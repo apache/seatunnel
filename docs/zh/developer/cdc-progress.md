@@ -9,14 +9,32 @@ checkpoint 或恢复行为，目前也不是稳定的 Connector API。
 Reader 和 Enumerator 报告不同类型的事实，且互不推断对方的状态：
 
 - Reader 报告自身生命周期、当前 split、已消费位置、该位置最近一次变化的时间以及最新源事件时间。
-- Enumerator 报告快照发现和分配状态、split 数量、剩余工作以及有界的活动 split 明细。
+- Enumerator 报告快照发现和分配状态、split 数量以及剩余工作。
 
 split 分配完成并不能证明 Reader 已进入追赶或增量读取阶段。
 
+## 类型
+
+该契约由 `org.apache.seatunnel.api.cdc` 中的九个类型组成，每个类型对应一个具体的报告需求：
+
+| 类型 | 存在的原因 |
+| --- | --- |
+| `CdcReaderProgressProvider` | Reader 实现的运行时入口。引擎对 Reader 实例做 `instanceof` 检测。 |
+| `CdcEnumeratorProgressProvider` | Split Enumerator 的对应入口。使用两个接口，使每个组件只能返回自己拥有的报告，引擎不需要向下转型。 |
+| `CdcReaderProgressReport` | Reader 拥有的事实：生命周期、当前 split、已消费位置、时间戳。 |
+| `CdcEnumeratorProgressReport` | Enumerator 拥有的事实：快照分配状态和 split 计数。 |
+| `CdcProgressValue<T>` + `CdcProgressAccuracy` | 每个报告值都携带自身精度，缺失或近似的值不会与精确值混淆。 |
+| `CdcProgressPosition` | 带有明确位置类型的 Connector 原生 offset 坐标，消费者按类型比较位置。 |
+| `CdcProgressLifecycle` | 由 split 推导的 Reader 阶段，在各启动模式下含义一致。 |
+| `CdcSnapshotAssignmentStatus` | Enumerator 阶段，Reader 生命周期无法替代。 |
+
+Source 上没有能力标记，也没有公共的报告父类型：引擎只与它已经创建的 Reader 和 Enumerator
+实例交互，两者都不需要。
+
 ## Provider 保证
 
-Source 通过 `SupportCdcProgress` 标记声明能力，其 Reader 或 Enumerator 实现
-`CdcProgressProvider#getCdcProgress()`，并满足以下要求：
+Reader 实现 `CdcReaderProgressProvider#getCdcReaderProgress()`，Enumerator 实现
+`CdcEnumeratorProgressProvider#getCdcEnumeratorProgress()`，并满足以下要求：
 
 - **非阻塞。** 返回 Connector 已经维护的快照，不执行数据源访问、网络访问、checkpoint 或其他
   阻塞 I/O，也不获取记录处理或 split 分配持有的锁。
@@ -57,7 +75,7 @@ Reader 的已消费位置是其最近观测到的位置，不是已完成 checkp
 | 生命周期 | 含义 |
 | --- | --- |
 | `UNKNOWN` | 尚未分配 split。 |
-| `SNAPSHOT` | Reader 正在读取快照 split。已消费位置为 `UNAVAILABLE`，split 水位由 Enumerator 报告。 |
+| `SNAPSHOT` | Reader 正在读取快照 split。已消费位置为 `UNAVAILABLE`，Enumerator 报告已分配、运行中和已完成的快照 split 数量。 |
 | `CATCH_UP` | Reader 正在消费变更流，但尚未越过必须遵守的快照高水位。 |
 | `INCREMENTAL` | Reader 只消费变更流。 |
 | `COMPLETED` | Reader 已完成所有将收到的 split，并已发出不再有元素的信号。有界作业的每个 Reader 都会到达该阶段；无界作业中，未持有变更流 split 的 Reader 在 Enumerator 无更多 split 可分配时到达该阶段。 |
@@ -90,8 +108,57 @@ Reader 的已消费位置是其最近观测到的位置，不是已完成 checkp
 
 已分配、已完成、运行中、已准备待分配以及尚未分块的表计数分别报告，避免延迟分块被一个含糊的
 剩余计数掩盖。存在的计数不为负；仅当三者均为 `EXACT` 时才校验 `assigned == completed + running`。
-活动 split 明细最多保留 `CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS` 条；`activeSplitsTruncated`
-表示是否有明细被省略，聚合计数仍描述完整状态。
+报告只包含计数；单个 split 的明细不属于该契约。
+
+## 接入示例
+
+Reader 把进度保存在它本来就维护的状态里，并对外提供其不可变快照。热路径上不会等待采集方：
+
+```java
+public class ExampleReader implements SourceReader<SeaTunnelRow, ExampleSplit>,
+        CdcReaderProgressProvider {
+
+    private volatile CdcReaderProgressReport latest;
+
+    @Override
+    public void pollNext(Collector<SeaTunnelRow> output) {
+        // ... 发出记录后，用刚消费的 offset 刷新快照：
+        latest = new CdcReaderProgressReport(
+                "Example-CDC",
+                CdcProgressLifecycle.INCREMENTAL,
+                currentSplitId,
+                CdcProgressValue.exact(new CdcProgressPosition(
+                        "EXAMPLE_LOG", 1, Collections.singletonMap("lsn", lsn))),
+                System.currentTimeMillis(),
+                null);
+    }
+
+    @Override
+    public CdcReaderProgressReport getCdcReaderProgress() {
+        return latest; // 处理首个 split 之前为 null
+    }
+}
+```
+
+Enumerator 通过 `CdcEnumeratorProgressProvider` 做同样的事，在分配状态变化时重建
+`CdcEnumeratorProgressReport`。没有快照阶段的 Source 报告 `CdcSnapshotAssignmentStatus.NOT_APPLICABLE`
+和 `CdcProgressValue.unsupported()` 计数。
+
+引擎侧是对称的。每个 Worker 上的周期采样器向每个 Source 任务索取其 Reader 的报告，并把非空报告
+批量发给协调器：
+
+```java
+CdcReaderProgressReport report =
+        reader instanceof CdcReaderProgressProvider
+                ? ((CdcReaderProgressProvider) reader).getCdcReaderProgress()
+                : null;
+if (report != null) {
+    batch.add(envelope(taskLocation, attemptId, sequence, observedAt, report));
+}
+```
+
+协调器通过 `CdcEnumeratorProgressProvider` 以同样方式询问 Enumerator 任务，并为每个任务保留最新
+报告。引擎如何调度、传输或存储报告由引擎自行决定；契约只规定这两个调用返回什么。
 
 ## 当前限制
 

@@ -11,15 +11,33 @@ Readers and enumerators report different facts, and neither infers the other's s
 
 - A reader reports its lifecycle, active split, consumed position, the time that position last
   changed, and the latest source event time.
-- An enumerator reports snapshot discovery and assignment status, split counts, remaining work, and
-  bounded active-split details.
+- An enumerator reports snapshot discovery and assignment status, split counts and remaining work.
 
 Completing split assignment does not prove that a reader has entered catch-up or incremental mode.
 
+## Types
+
+The contract is nine types in `org.apache.seatunnel.api.cdc`. Each exists for one reporting
+requirement:
+
+| Type | Why it exists |
+| --- | --- |
+| `CdcReaderProgressProvider` | The runtime entry point a reader implements. The engine detects it with `instanceof` on the reader instance. |
+| `CdcEnumeratorProgressProvider` | The same for the split enumerator. Two interfaces, so each component can only return the report it owns and the engine never downcasts. |
+| `CdcReaderProgressReport` | The reader-owned facts: lifecycle, active split, consumed position, timestamps. |
+| `CdcEnumeratorProgressReport` | The enumerator-owned facts: snapshot assignment status and split counts. |
+| `CdcProgressValue<T>` + `CdcProgressAccuracy` | Every reported value carries its own accuracy, so a missing or approximate value is never confused with an exact one. |
+| `CdcProgressPosition` | Connector-native offset coordinates under an explicit position family, so consumers compare positions per family. |
+| `CdcProgressLifecycle` | The reader phase, derived from the split, with one meaning across startup modes. |
+| `CdcSnapshotAssignmentStatus` | The enumerator phase, which the reader lifecycle cannot stand in for. |
+
+There is no capability marker on the source and no common report supertype: the engine needs
+neither, because it only talks to reader and enumerator instances it has already created.
+
 ## Provider guarantees
 
-A source opts in with the `SupportCdcProgress` marker. Its reader or enumerator then implements
-`CdcProgressProvider#getCdcProgress()`, which must satisfy the following:
+A reader implements `CdcReaderProgressProvider#getCdcReaderProgress()` and an enumerator implements
+`CdcEnumeratorProgressProvider#getCdcEnumeratorProgress()`. Both must satisfy the following:
 
 - **Non-blocking.** It returns a snapshot the connector already maintains. It never performs
   source, network, checkpoint or other blocking I/O, and never takes a lock that record processing
@@ -66,7 +84,7 @@ same thing in every startup mode:
 | Lifecycle | Meaning |
 | --- | --- |
 | `UNKNOWN` | No split has been assigned yet. |
-| `SNAPSHOT` | The reader is reading a snapshot split. The consumed position is `UNAVAILABLE`; split watermarks are reported by the enumerator. |
+| `SNAPSHOT` | The reader is reading a snapshot split. The consumed position is `UNAVAILABLE`; the enumerator reports how many snapshot splits are assigned, running and completed. |
 | `CATCH_UP` | The reader is consuming the change stream but has not yet passed the snapshot high watermarks it must honour. |
 | `INCREMENTAL` | The reader is consuming only the change stream. |
 | `COMPLETED` | The reader has finished every split it will receive and signalled that no more elements follow. Every reader of a bounded job reaches this stage; in an unbounded job, a reader that holds no change-stream split reaches it once the enumerator has nothing more to assign. |
@@ -102,9 +120,59 @@ the restore origin.
 Assigned, completed, running, prepared-remaining and remaining-unchunked-table counts are reported
 separately so that lazy chunk creation is not hidden behind one ambiguous remaining count. Present
 counts are non-negative; `assigned == completed + running` is enforced only when all three are
-`EXACT`. Active-split details are capped at `CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS`;
-`activeSplitsTruncated` says whether details were dropped, while the counts still describe the
-complete state.
+`EXACT`. The report carries counts only; per-split details are not part of this contract.
+
+## Adoption example
+
+A reader keeps its progress in state it already maintains and hands out an immutable snapshot of
+it. Nothing in the hot path waits for the collector:
+
+```java
+public class ExampleReader implements SourceReader<SeaTunnelRow, ExampleSplit>,
+        CdcReaderProgressProvider {
+
+    private volatile CdcReaderProgressReport latest;
+
+    @Override
+    public void pollNext(Collector<SeaTunnelRow> output) {
+        // ... emit records, then refresh the snapshot from the offset you just consumed:
+        latest = new CdcReaderProgressReport(
+                "Example-CDC",
+                CdcProgressLifecycle.INCREMENTAL,
+                currentSplitId,
+                CdcProgressValue.exact(new CdcProgressPosition(
+                        "EXAMPLE_LOG", 1, Collections.singletonMap("lsn", lsn))),
+                System.currentTimeMillis(),
+                null);
+    }
+
+    @Override
+    public CdcReaderProgressReport getCdcReaderProgress() {
+        return latest; // null until the first split is processed
+    }
+}
+```
+
+An enumerator does the same with `CdcEnumeratorProgressProvider`, rebuilding its
+`CdcEnumeratorProgressReport` whenever assignment state changes. A source that has no snapshot phase
+reports `CdcSnapshotAssignmentStatus.NOT_APPLICABLE` and `CdcProgressValue.unsupported()` counts.
+
+The engine side is symmetric. On each worker, the periodic sampler asks every source task for its
+reader's report and ships the non-null ones to the coordinator in one batch:
+
+```java
+CdcReaderProgressReport report =
+        reader instanceof CdcReaderProgressProvider
+                ? ((CdcReaderProgressProvider) reader).getCdcReaderProgress()
+                : null;
+if (report != null) {
+    batch.add(envelope(taskLocation, attemptId, sequence, observedAt, report));
+}
+```
+
+The coordinator asks the enumerator task the same way through `CdcEnumeratorProgressProvider` and
+keeps the latest report per task. How a given engine schedules, transports or stores reports is up
+to that engine; the contract only fixes what the two calls return.
 
 ## Current limitations
 

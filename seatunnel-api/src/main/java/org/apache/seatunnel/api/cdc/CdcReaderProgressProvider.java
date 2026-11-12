@@ -14,11 +14,25 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package org.apache.seatunnel.api.cdc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 
-/** Marker for immutable connector-owned CDC progress facts. */
+/**
+ * Implemented by a CDC source reader that can report its own progress.
+ *
+ * <p>The engine checks this interface on the reader instance at runtime; no other registration is
+ * needed. Implementations must return a snapshot the reader already maintains. Collection can run
+ * concurrently with reader callbacks, so this method must be thread-safe and must not perform
+ * source, network, checkpoint or other blocking I/O.
+ */
 @Experimental
-public interface CdcProgressReport {}
+public interface CdcReaderProgressProvider {
+
+    /**
+     * Returns the latest reader-owned report, or {@code null} when none is available yet.
+     *
+     * @return an immutable report, or {@code null}
+     */
+    CdcReaderProgressReport getCdcReaderProgress();
+}

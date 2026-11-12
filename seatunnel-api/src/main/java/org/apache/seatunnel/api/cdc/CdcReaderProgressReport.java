@@ -30,7 +30,7 @@ import java.util.Objects;
  * a later lifecycle-backed extension of the contract.
  */
 @Experimental
-public final class CdcReaderProgressReport implements CdcProgressReport {
+public final class CdcReaderProgressReport {
 
     /** Connector identifier returned by the source plugin. */
     private final String connectorType;

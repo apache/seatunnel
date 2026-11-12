@@ -14,26 +14,26 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package org.apache.seatunnel.api.cdc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 
 /**
- * Non-blocking capability for reading the latest immutable connector-owned CDC progress.
+ * Implemented by a CDC source split enumerator that can report its own snapshot assignment
+ * progress.
  *
- * <p>Implementations must return an already-maintained snapshot. Collection can run concurrently
- * with reader or enumerator lifecycle callbacks, so this method must be thread-safe and must not
- * perform source, network, checkpoint, or other blocking I/O. Returning {@code null} means that no
- * report is currently available.
+ * <p>The engine checks this interface on the enumerator instance at runtime; no other registration
+ * is needed. Implementations must return a snapshot the enumerator already maintains. Collection
+ * can run concurrently with enumerator callbacks, so this method must be thread-safe and must not
+ * take the locks that split assignment holds or perform blocking I/O.
  */
 @Experimental
-public interface CdcProgressProvider<R extends CdcProgressReport> {
+public interface CdcEnumeratorProgressProvider {
 
     /**
-     * Returns the latest local report, or {@code null} when one is not available yet.
+     * Returns the latest enumerator-owned report, or {@code null} when none is available yet.
      *
-     * @return an immutable connector-owned report, or {@code null}
+     * @return an immutable report, or {@code null}
      */
-    R getCdcProgress();
+    CdcEnumeratorProgressReport getCdcEnumeratorProgress();
 }

@@ -19,9 +19,6 @@ package org.apache.seatunnel.api.cdc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -31,12 +28,11 @@ import java.util.Objects;
  * splits that have already been created but not assigned. Remaining unchunked table count covers
  * tables that have not been converted into snapshot splits yet. These categories are intentionally
  * separate so lazy chunk creation is not hidden behind one ambiguous remaining count.
+ *
+ * <p>Per-split details are not part of this report; counts describe the complete state.
  */
 @Experimental
-public final class CdcEnumeratorProgressReport implements CdcProgressReport {
-
-    /** Maximum number of active split details retained in one report. */
-    public static final int MAX_ACTIVE_SPLITS = 100;
+public final class CdcEnumeratorProgressReport {
 
     /** Connector identifier returned by the source plugin. */
     private final String connectorType;
@@ -59,14 +55,8 @@ public final class CdcEnumeratorProgressReport implements CdcProgressReport {
     /** Number of captured tables that have not been chunked into splits. */
     private final CdcProgressValue<Integer> remainingUnchunkedTableCount;
 
-    /** Immutable per-split details for assigned splits that are not completed. */
-    private final List<CdcSnapshotSplitProgress> activeSplits;
-
-    /** Whether active split details were truncated to {@link #MAX_ACTIVE_SPLITS}. */
-    private final boolean activeSplitsTruncated;
-
     /**
-     * Creates a report with truncation inferred from the supplied split details.
+     * Creates a report.
      *
      * <p>Present count values must be non-negative. Assigned must equal completed plus running only
      * when all three counts are {@link CdcProgressAccuracy#EXACT}; mixed-accuracy counts need not
@@ -79,37 +69,7 @@ public final class CdcEnumeratorProgressReport implements CdcProgressReport {
             CdcProgressValue<Integer> completedSplitCount,
             CdcProgressValue<Integer> runningSplitCount,
             CdcProgressValue<Integer> preparedRemainingSplitCount,
-            CdcProgressValue<Integer> remainingUnchunkedTableCount,
-            List<CdcSnapshotSplitProgress> activeSplits) {
-        this(
-                connectorType,
-                snapshotAssignmentStatus,
-                assignedSplitCount,
-                completedSplitCount,
-                runningSplitCount,
-                preparedRemainingSplitCount,
-                remainingUnchunkedTableCount,
-                activeSplits,
-                activeSplits != null && activeSplits.size() > MAX_ACTIVE_SPLITS);
-    }
-
-    /**
-     * Creates a report retaining the caller's truncation indication.
-     *
-     * <p>Present count values must be non-negative. Assigned must equal completed plus running only
-     * when all three counts are {@link CdcProgressAccuracy#EXACT}; mixed-accuracy counts need not
-     * satisfy that equality.
-     */
-    public CdcEnumeratorProgressReport(
-            String connectorType,
-            CdcSnapshotAssignmentStatus snapshotAssignmentStatus,
-            CdcProgressValue<Integer> assignedSplitCount,
-            CdcProgressValue<Integer> completedSplitCount,
-            CdcProgressValue<Integer> runningSplitCount,
-            CdcProgressValue<Integer> preparedRemainingSplitCount,
-            CdcProgressValue<Integer> remainingUnchunkedTableCount,
-            List<CdcSnapshotSplitProgress> activeSplits,
-            boolean activeSplitsTruncated) {
+            CdcProgressValue<Integer> remainingUnchunkedTableCount) {
         this.connectorType =
                 Objects.requireNonNull(connectorType, "connectorType must not be null");
         this.snapshotAssignmentStatus =
@@ -135,14 +95,6 @@ public final class CdcEnumeratorProgressReport implements CdcProgressReport {
         validateCount("preparedRemainingSplitCount", preparedRemainingSplitCount);
         validateCount("remainingUnchunkedTableCount", remainingUnchunkedTableCount);
         validateExactSplitCounts(assignedSplitCount, completedSplitCount, runningSplitCount);
-        List<CdcSnapshotSplitProgress> splitDetails =
-                Objects.requireNonNull(activeSplits, "activeSplits must not be null");
-        int retainedSplitCount = Math.min(splitDetails.size(), MAX_ACTIVE_SPLITS);
-        this.activeSplits =
-                Collections.unmodifiableList(
-                        new ArrayList<>(splitDetails.subList(0, retainedSplitCount)));
-        this.activeSplitsTruncated =
-                activeSplitsTruncated || splitDetails.size() > MAX_ACTIVE_SPLITS;
     }
 
     public String getConnectorType() {
@@ -171,14 +123,6 @@ public final class CdcEnumeratorProgressReport implements CdcProgressReport {
 
     public CdcProgressValue<Integer> getRemainingUnchunkedTableCount() {
         return remainingUnchunkedTableCount;
-    }
-
-    public List<CdcSnapshotSplitProgress> getActiveSplits() {
-        return activeSplits;
-    }
-
-    public boolean isActiveSplitsTruncated() {
-        return activeSplitsTruncated;
     }
 
     private static void validateCount(String name, CdcProgressValue<Integer> count) {
