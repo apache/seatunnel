@@ -76,6 +76,13 @@
   - **描述**：`case_sensitive` 选项自 2.3.11 起就已存在于 Doris Source，但小写转换作用在一个随后被丢弃的中间对象上，该选项从未生效，配置中的原始大小写会原样进入 query-plan 请求。现在转换作用于 Source 实际使用的表配置。该选项只影响通过 `database` 和 `table` 配置的单表；`table_list` 条目与默认值（`true`）行为不变。
   - **影响**：配置 `case_sensitive = false` 且名称含大写的作业，现在会把 `TestDB.TestTable` 解析为 `testdb.testtable`。在名称匹配区分大小写的集群上，这会选中另一个对象，或导致查找失败。早期版本保存的 checkpoint 中也可能持有原始大小写名称的 split：恢复到如今按小写名称索引表的 Source 时，Reader 会报 `the table 'TestDB.TestTable' cannot be found in table_list of job configuration` 而失败，而不是读取该 split。
   - **迁移指南**：要保持历史拼写，请设置 `case_sensitive = true` 或删除该选项（默认值为 `true`）。要继续使用 `case_sensitive = false`，请在升级后从新的 checkpoint 启动作业，而不要恢复旧的 checkpoint；已保存的 split 不会被改写，因此旧的混大小写 checkpoint 无法服务于标识符已变为小写的作业。
+### Druid Sink：每批数据追加写入数据源，而不再替换时间区间
+
+- **行为变更：Druid Sink 将每批数据追加写入数据源**
+  - **受影响组件**：`seatunnel-connectors-v2/connector-druid`
+  - **描述**：Druid Sink 每批数据提交一个 `index_parallel` 索引任务，现在通过 `ParallelIndexIOConfig.appendToExisting = true` 把该批数据追加写入数据源，而不再替换该批数据所属时间区间的 segment。每行数据都以 writer 的启动时间作为 timestamp，因此同一个作业的所有批次都落在同一时间区间：如果不追加，作业的最后一个批次会替换前面批次写入的 segment。
+  - **影响**：重新运行作业时会保留之前运行写入的数据，而不再替换；作业也不会再替换其他作业写入同一时间区间的数据。Sink 不提供 exactly-once 或重放保证：如果 Druid 实际接受了提交但 Sink 没有收到响应（例如网络故障），该提交不会被去重，重试或重新运行作业可能重复写入这些行。升级前已写入的数据不会被修改。
+  - **迁移指南**：无需修改配置。重新运行作业前，如果不希望出现重复数据，请先删除上次运行写入的数据，或写入新的数据源。如果需要原有的替换行为，请在连接器之外自行执行 Druid 的替换流程，例如使用禁用 `appendToExisting` 的原生批量索引任务，或使用带 `REPLACE` 子句的 SQL 写入。
 
 ### Lance Sink：BIGINT 列创建为 int64
 
