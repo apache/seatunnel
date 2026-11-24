@@ -2,6 +2,23 @@ import ChangeLog from '../changelog/connector-lance.md';
 
 # Lance
 
+<!--
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements. See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with the
+License. You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 > Lance source 连接器
 
 ## 支持的引擎
@@ -20,7 +37,7 @@ import ChangeLog from '../changelog/connector-lance.md';
 
 ## 描述
 
-Lance source 从已有的 Lance 数据集中读取数据。它以批处理方式读取数据集的最新版本，每个 Lance fragment 对应一个 split，并根据数据集的 Arrow schema 推导 SeaTunnel 表结构。
+Lance source 从已有的 Lance 数据集中读取数据。它以批处理方式读取数据集，每个 Lance fragment 对应一个 split，并根据数据集的 Arrow schema 推导 SeaTunnel 表结构。作业规划时观察到的数据集版本会贯穿整个作业，即使数据集在作业运行期间被覆盖或压缩，所有 reader 读到的也是同一个一致的快照。
 
 当前连接器支持基于目录的 Lance namespace，包括本地文件系统路径和 `s3://` 等对象存储路径（通过 `lance.read.storage.options` 提供访问凭据）。
 
@@ -84,23 +101,29 @@ Lance 使用 Apache Arrow 类型系统。source 根据数据集的 Arrow schema 
 
 | Lance（Arrow）数据类型 | SeaTunnel 数据类型 |
 |-----------------------|-------------------|
-| int（32 位）          | int               |
-| int（64 位）          | bigint            |
+| int（32 位，有符号）  | int               |
+| int（64 位，有符号）  | bigint            |
+| uint（8/16/32 位）    | bigint            |
+| uint（64 位）         | decimal(20,0)     |
 | float                 | float             |
 | double                | double            |
 | utf8 / largeutf8      | string            |
 | bool                  | boolean           |
 | date                  | date              |
 | time                 | time              |
-| timestamp             | timestamp          |
+| timestamp             | timestamp         |
 | decimal               | decimal           |
 | binary / largebinary  | bytes             |
 | null                  | null              |
 | list                  | array             |
 
-struct、map 等复杂 Arrow 类型暂不支持，遇到时会直接报错，错误信息会指明出错的列。定长二进制列（Lance 用作向量的 Arrow 类型）同样会被拒绝：SeaTunnel 没有对应的定宽向量类型，因此连接器会快速报错，而不是将其强转为 bytes。Lance blob 列以普通 binary 形式呈现，按 `bytes` 读取（见上表）；其余 blob 形态同样走快速拒绝路径。
+无符号整数在 SeaTunnel 中没有等宽类型，因此做无损拓宽：8/16/32 位无符号值映射为 `bigint`（0 到 2^32-1），64 位无符号值映射为 `decimal(20,0)`（0 到 2^64-1），而不是回绕成负数。
 
-首版存在以下限制：数据集始终以其最新版本打开（不支持版本或快照选择）；每个 split 扫描其 fragment 的全部列（不支持列投影）；不支持过滤下推。列投影、版本选择与过滤下推将作为后续改进。
+数组（`list`）列在其元素类型为 int、bigint、float、double、boolean 或 string 时受支持；其他元素类型（如 date、timestamp、decimal、binary、嵌套 list）会在 schema 推导阶段直接报错，错误信息会指明出错的列。
+
+struct、map 等复杂 Arrow 类型暂不支持，遇到时会直接报错，错误信息会指明出错的列。定长二进制列同样会被拒绝：Lance 用定长二进制（以及同样常见的定长列表）表示向量 / embedding 列，SeaTunnel 没有对应的定宽向量类型，因此连接器会快速报错，而不是将其强转为 bytes。Lance blob 列以普通 binary 形式呈现，按 `bytes` 读取（见上表）；其余 blob 形态同样走快速拒绝路径。
+
+首版存在以下限制：数据集始终以作业规划时观察到的版本打开（不支持显式版本或快照选择）；每个 split 扫描其 fragment 的全部列（不支持列投影）；不支持过滤下推。列投影、显式版本选择与过滤下推将作为后续改进。
 
 ## 任务示例
 

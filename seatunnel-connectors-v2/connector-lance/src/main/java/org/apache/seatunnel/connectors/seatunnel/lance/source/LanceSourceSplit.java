@@ -24,7 +24,11 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-/** One split = one lance dataset fragment, identified by its fragment id. */
+/**
+ * One split = one lance dataset fragment, identified by its fragment id. The split also carries the
+ * dataset version that was pinned when the job was planned; readers open exactly that version, so a
+ * later overwrite or compaction cannot change what a restored split reads.
+ */
 @Data
 @Builder
 @NoArgsConstructor
@@ -36,6 +40,8 @@ public class LanceSourceSplit implements SourceSplit {
     private int fragmentId;
 
     private String splitId;
+
+    private long datasetVersion;
 
     @Override
     public String splitId() {

@@ -24,7 +24,15 @@ import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 
-/** Checkpoint state of the lance split enumerator. */
+/**
+ * Checkpoint state of the lance split enumerator.
+ *
+ * <p>{@code datasetVersion} is the version pinned when the job was planned; a restored enumerator
+ * keeps generating splits for that version instead of whatever is latest at restore time. {@code
+ * enumerationCompleted} records whether fragment discovery has already run; an empty restored queue
+ * therefore means "nothing left to do" instead of "never enumerated", which keeps datasets that are
+ * empty at planning time from being re-discovered after a failover.
+ */
 @Data
 @AllArgsConstructor
 public class LanceSourceState implements Serializable {
@@ -36,4 +44,8 @@ public class LanceSourceState implements Serializable {
     private Map<Integer, List<LanceSourceSplit>> pendingSplits;
 
     private int assignCount;
+
+    private long datasetVersion;
+
+    private boolean enumerationCompleted;
 }

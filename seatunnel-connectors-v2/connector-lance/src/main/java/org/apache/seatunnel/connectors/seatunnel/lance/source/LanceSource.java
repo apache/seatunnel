@@ -58,35 +58,14 @@ public class LanceSource
 
     private final CatalogTable producedTable;
 
+    /** Dataset version observed during planning; every split and reader is pinned to it. */
+    private final long datasetVersion;
+
     public LanceSource(ReadonlyConfig sourceConfig) {
         this.config = new LanceSourceConfig(sourceConfig);
-        this.producedTable = buildProducedTable(this.config);
-    }
-
-    /** Opens the dataset once to derive the produced catalog table from its Arrow schema. */
-    private CatalogTable buildProducedTable(LanceSourceConfig config) {
         try (Dataset dataset = Dataset.open(config.getDatasetPath(), config.toReadOptions())) {
-            Schema arrowSchema = dataset.getSchema();
-            List<Field> fields = arrowSchema.getFields();
-            List<PhysicalColumn> columns = new ArrayList<>(fields.size());
-            for (Field field : fields) {
-                SeaTunnelDataType<?> dataType = ArrowRowConverter.toSeaTunnelType(field);
-                columns.add(
-                        PhysicalColumn.of(
-                                field.getName(),
-                                dataType,
-                                (Long) null,
-                                field.isNullable(),
-                                null,
-                                null));
-            }
-            TableSchema tableSchema =
-                    TableSchema.builder().columns(new ArrayList<>(columns)).build();
-            TableIdentifier tableId =
-                    TableIdentifier.of(
-                            LanceCommonConfig.CONNECTOR_IDENTITY, "", "", resolveTableName(config));
-            return CatalogTable.of(
-                    tableId, tableSchema, Collections.emptyMap(), new ArrayList<>(), null);
+            this.datasetVersion = dataset.version();
+            this.producedTable = buildProducedTable(dataset);
         } catch (Exception e) {
             throw new LanceConnectorException(
                     LanceConnectorErrorCode.TABLE_DATASET_PATH_OPEN_EXCEPTION,
@@ -95,6 +74,30 @@ public class LanceSource
                             config.getDatasetPath(), e.getMessage()),
                     e);
         }
+    }
+
+    /** Derives the produced catalog table from the dataset's Arrow schema. */
+    private CatalogTable buildProducedTable(Dataset dataset) {
+        Schema arrowSchema = dataset.getSchema();
+        List<Field> fields = arrowSchema.getFields();
+        List<PhysicalColumn> columns = new ArrayList<>(fields.size());
+        for (Field field : fields) {
+            SeaTunnelDataType<?> dataType = ArrowRowConverter.toSeaTunnelType(field);
+            columns.add(
+                    PhysicalColumn.of(
+                            field.getName(),
+                            dataType,
+                            (Long) null,
+                            field.isNullable(),
+                            null,
+                            null));
+        }
+        TableSchema tableSchema = TableSchema.builder().columns(new ArrayList<>(columns)).build();
+        TableIdentifier tableId =
+                TableIdentifier.of(
+                        LanceCommonConfig.CONNECTOR_IDENTITY, "", "", resolveTableName(config));
+        return CatalogTable.of(
+                tableId, tableSchema, Collections.emptyMap(), new ArrayList<>(), null);
     }
 
     private static String resolveTableName(LanceSourceConfig config) {
@@ -125,7 +128,7 @@ public class LanceSource
     @Override
     public SourceSplitEnumerator<LanceSourceSplit, LanceSourceState> createEnumerator(
             SourceSplitEnumerator.Context<LanceSourceSplit> context) throws Exception {
-        return new LanceSourceSplitEnumerator(context, config, null);
+        return new LanceSourceSplitEnumerator(context, config, null, datasetVersion);
     }
 
     @Override
@@ -133,7 +136,9 @@ public class LanceSource
             SourceSplitEnumerator.Context<LanceSourceSplit> context,
             LanceSourceState checkpointState)
             throws Exception {
-        return new LanceSourceSplitEnumerator(context, config, checkpointState);
+        // The restored state's pinned version wins over the freshly observed one so a failover
+        // keeps reading the exact dataset version the job was planned against.
+        return new LanceSourceSplitEnumerator(context, config, checkpointState, datasetVersion);
     }
 
     @Override

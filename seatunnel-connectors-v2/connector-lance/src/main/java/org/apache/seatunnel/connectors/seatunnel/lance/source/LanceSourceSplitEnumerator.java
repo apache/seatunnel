@@ -42,6 +42,13 @@ import java.util.stream.Collectors;
 /**
  * Splits a lance dataset into one split per fragment and assigns them round-robin, mirroring the
  * milvus source enumerator.
+ *
+ * <p>Fragment discovery happens exactly once per job, in {@link #run()}, and the fact that it ran
+ * is persisted in checkpoint state ({@code enumerationCompleted}). A restored enumerator trusts
+ * that flag instead of inferring "never enumerated" from an empty queue, so fragments already
+ * completed before a failover are never re-assigned. All splits are built for the dataset version
+ * pinned at planning time, which keeps enumeration stable against concurrent overwrite or
+ * compaction.
  */
 @Slf4j
 public class LanceSourceSplitEnumerator
@@ -50,39 +57,60 @@ public class LanceSourceSplitEnumerator
     private final Context<LanceSourceSplit> context;
     private final LanceSourceConfig config;
 
+    /** Dataset version pinned at planning time; splits always carry this version. */
+    private final long datasetVersion;
+
     private final ConcurrentLinkedQueue<Integer> pendingFragmentIds;
     private final Map<Integer, List<LanceSourceSplit>> pendingSplits;
     private final Object stateLock = new Object();
     // Keeps round-robin assignment global across fragments and restore.
     private final AtomicInteger assignCount = new AtomicInteger(0);
+    /** Whether fragment discovery has already run for this job; persisted across checkpoints. */
+    private boolean enumerationCompleted;
 
     public LanceSourceSplitEnumerator(
             Context<LanceSourceSplit> context,
             LanceSourceConfig config,
-            LanceSourceState sourceState) {
+            LanceSourceState sourceState,
+            long datasetVersion) {
         this.context = context;
         this.config = config;
+        // A restored state's pinned version wins over the freshly planned one: failover must
+        // keep reading the version the job originally committed to.
+        this.datasetVersion =
+                sourceState == null ? datasetVersion : sourceState.getDatasetVersion();
         if (sourceState == null) {
             this.pendingFragmentIds = new ConcurrentLinkedQueue<>();
             this.pendingSplits = new HashMap<>();
+            this.enumerationCompleted = false;
         } else {
             this.pendingFragmentIds =
                     new ConcurrentLinkedQueue<>(sourceState.getPendingFragmentIds());
             this.pendingSplits = new HashMap<>(sourceState.getPendingSplits());
             this.assignCount.set(sourceState.getAssignCount());
+            this.enumerationCompleted = sourceState.isEnumerationCompleted();
         }
     }
 
     @Override
     public void open() {}
 
+    /**
+     * Runs fragment discovery (once per job) and hands the resulting splits to registered readers.
+     * The whole sequence is guarded by the checkpoint lock so a snapshot taken in between never
+     * observes a half-assigned queue.
+     */
     @Override
     public void run() throws Exception {
-        log.info("Starting lance split enumerator for dataset {}", config.getDatasetPath());
+        log.info(
+                "Starting lance split enumerator for dataset {} at version {}",
+                config.getDatasetPath(),
+                datasetVersion);
         Set<Integer> readers = context.registeredReaders();
         synchronized (stateLock) {
-            if (pendingFragmentIds.isEmpty()) {
+            if (!enumerationCompleted) {
                 pendingFragmentIds.addAll(discoverFragments());
+                enumerationCompleted = true;
             }
             while (!pendingFragmentIds.isEmpty()) {
                 int fragmentId = pendingFragmentIds.poll();
@@ -90,6 +118,7 @@ public class LanceSourceSplitEnumerator
                         LanceSourceSplit.builder()
                                 .fragmentId(fragmentId)
                                 .splitId(String.valueOf(fragmentId))
+                                .datasetVersion(datasetVersion)
                                 .build();
                 log.info("Generated split for fragment {}", fragmentId);
                 addPendingSplit(Collections.singletonList(split));
@@ -101,17 +130,19 @@ public class LanceSourceSplitEnumerator
         readers.forEach(context::signalNoMoreSplits);
     }
 
-    /** Lists the fragment ids of the dataset at its latest version. */
+    /** Lists the fragment ids of the dataset at the version pinned at planning time. */
     private Collection<Integer> discoverFragments() {
-        try (Dataset dataset = Dataset.open(config.getDatasetPath(), config.toReadOptions())) {
+        try (Dataset dataset =
+                Dataset.open(config.getDatasetPath(), config.toReadOptions(datasetVersion))) {
             List<Integer> fragmentIds =
                     dataset.getFragments().stream()
                             .map(Fragment::getId)
                             .sorted()
                             .collect(Collectors.toList());
             log.info(
-                    "Dataset {} has {} fragments: {}",
+                    "Dataset {} at version {} has {} fragments: {}",
                     config.getDatasetPath(),
+                    datasetVersion,
                     fragmentIds.size(),
                     fragmentIds);
             return fragmentIds;
@@ -160,6 +191,11 @@ public class LanceSourceSplitEnumerator
     @Override
     public void close() throws IOException {}
 
+    /**
+     * Returns splits a failed reader did not finish back to the pending pool. The splits keep their
+     * original dataset version, so a re-assigned split still reads the planned version. They are
+     * re-assigned to the returning reader when it is still registered.
+     */
     @Override
     public void addSplitsBack(List<LanceSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
@@ -202,13 +238,21 @@ public class LanceSourceSplitEnumerator
         }
     }
 
+    /**
+     * Captures the pending work: fragment ids not yet turned into splits, splits assigned but not
+     * yet handed to readers, the round-robin counter, the pinned dataset version, and whether
+     * discovery has run. Once {@code enumerationCompleted} is true, an empty pending queue means
+     * the dataset was fully distributed - not that it should be re-discovered.
+     */
     @Override
     public LanceSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (stateLock) {
             return new LanceSourceState(
                     new ArrayList<>(pendingFragmentIds),
                     new HashMap<>(pendingSplits),
-                    assignCount.get());
+                    assignCount.get(),
+                    datasetVersion,
+                    enumerationCompleted);
         }
     }
 

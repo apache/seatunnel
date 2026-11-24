@@ -46,4 +46,16 @@ public class LanceSourceConfig extends LanceCommonConfig {
                 .setStorageOptions(storageOptions == null ? new HashMap<>() : storageOptions)
                 .build();
     }
+
+    /**
+     * Builds read options pinned to one dataset version. Callers pass the version captured at
+     * planning time (or restored from checkpoint state) so enumeration and reading cannot drift to
+     * a different version of the dataset.
+     */
+    public ReadOptions toReadOptions(long datasetVersion) {
+        return new ReadOptions.Builder()
+                .setVersion(Math.toIntExact(datasetVersion))
+                .setStorageOptions(storageOptions == null ? new HashMap<>() : storageOptions)
+                .build();
+    }
 }

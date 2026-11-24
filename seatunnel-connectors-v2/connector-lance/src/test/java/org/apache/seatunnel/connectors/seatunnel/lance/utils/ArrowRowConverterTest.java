@@ -37,6 +37,10 @@ import org.apache.arrow.vector.TimeMicroVector;
 import org.apache.arrow.vector.TimeMilliVector;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
 import org.apache.arrow.vector.TimeStampMicroVector;
+import org.apache.arrow.vector.UInt1Vector;
+import org.apache.arrow.vector.UInt2Vector;
+import org.apache.arrow.vector.UInt4Vector;
+import org.apache.arrow.vector.UInt8Vector;
 import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.complex.ListVector;
@@ -54,6 +58,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -178,6 +183,137 @@ public class ArrowRowConverterTest {
                         LanceConnectorException.class,
                         () -> ArrowRowConverter.toSeaTunnelType(emptyList));
         Assertions.assertTrue(error.getMessage().contains("c_array"), error.getMessage());
+    }
+
+    @Test
+    void testListWithUnsupportedElementRejectedAtInferenceTime() {
+        // List<Date> and other non-whitelisted element types must fail while the schema is
+        // being derived, not at row-read time.
+        Field dateList =
+                new Field(
+                        "c_dates",
+                        FieldType.nullable(new ArrowType.List()),
+                        Collections.singletonList(
+                                field("element", new ArrowType.Date(DateUnit.DAY))));
+        LanceConnectorException error =
+                Assertions.assertThrows(
+                        LanceConnectorException.class,
+                        () -> ArrowRowConverter.toSeaTunnelType(dateList));
+        Assertions.assertTrue(error.getMessage().contains("c_dates"), error.getMessage());
+    }
+
+    @Test
+    void testUnsignedIntSchemaWidensLosslessly() {
+        Assertions.assertEquals(
+                BasicType.LONG_TYPE,
+                ArrowRowConverter.toSeaTunnelType("c_u8", new ArrowType.Int(8, false), null));
+        Assertions.assertEquals(
+                BasicType.LONG_TYPE,
+                ArrowRowConverter.toSeaTunnelType("c_u16", new ArrowType.Int(16, false), null));
+        Assertions.assertEquals(
+                BasicType.LONG_TYPE,
+                ArrowRowConverter.toSeaTunnelType("c_u32", new ArrowType.Int(32, false), null));
+        Assertions.assertEquals(
+                new DecimalType(20, 0),
+                ArrowRowConverter.toSeaTunnelType("c_u64", new ArrowType.Int(64, false), null));
+        // Signed mapping stays unchanged.
+        Assertions.assertEquals(
+                BasicType.INT_TYPE,
+                ArrowRowConverter.toSeaTunnelType("c_i32", new ArrowType.Int(32, true), null));
+        Assertions.assertEquals(
+                BasicType.LONG_TYPE,
+                ArrowRowConverter.toSeaTunnelType("c_i64", new ArrowType.Int(64, true), null));
+    }
+
+    @Test
+    void testReadFieldUnsignedInt32NoOverflow() {
+        UInt4Vector uintVector =
+                new UInt4Vector(
+                        "c_u32", FieldType.nullable(new ArrowType.Int(32, false)), allocator);
+        uintVector.allocateNew(2);
+        uintVector.setSafe(0, (int) 3000000000L);
+        uintVector.setSafe(1, -1); // 4294967295 stored as all-ones bits
+        uintVector.setValueCount(2);
+
+        try {
+            // Values above the signed range must come out as their true magnitude instead of
+            // wrapping negative (the pre-fix behavior read -1294967296 / -1).
+            Assertions.assertEquals(
+                    3000000000L, ArrowRowConverter.readField(uintVector, 0, BasicType.LONG_TYPE));
+            Assertions.assertEquals(
+                    4294967295L, ArrowRowConverter.readField(uintVector, 1, BasicType.LONG_TYPE));
+        } finally {
+            uintVector.close();
+        }
+    }
+
+    @Test
+    void testReadFieldUnsignedInt64NoOverflow() {
+        UInt8Vector uintVector =
+                new UInt8Vector(
+                        "c_u64", FieldType.nullable(new ArrowType.Int(64, false)), allocator);
+        uintVector.allocateNew(1);
+        uintVector.setSafe(0, Long.MAX_VALUE);
+        uintVector.setValueCount(1);
+
+        try {
+            Object value = ArrowRowConverter.readField(uintVector, 0, new DecimalType(20, 0));
+            // The no-overflow accessor returns BigInteger; DECIMAL columns carry BigDecimal.
+            Assertions.assertTrue(value instanceof BigDecimal, String.valueOf(value));
+            Assertions.assertEquals(BigDecimal.valueOf(Long.MAX_VALUE), value);
+        } finally {
+            uintVector.close();
+        }
+    }
+
+    @Test
+    void testReadFieldSmallUnsignedVectors() {
+        UInt1Vector u1Vector =
+                new UInt1Vector("c_u8", FieldType.nullable(new ArrowType.Int(8, false)), allocator);
+        u1Vector.allocateNew(1);
+        u1Vector.setSafe(0, (byte) 200); // 200 > signed Byte.MAX_VALUE
+        u1Vector.setValueCount(1);
+
+        UInt2Vector u2Vector =
+                new UInt2Vector(
+                        "c_u16", FieldType.nullable(new ArrowType.Int(16, false)), allocator);
+        u2Vector.allocateNew(1);
+        u2Vector.setSafe(0, 50000); // 50000 > signed Short.MAX_VALUE
+        u2Vector.setValueCount(1);
+
+        try {
+            Assertions.assertEquals(
+                    200L, ArrowRowConverter.readField(u1Vector, 0, BasicType.LONG_TYPE));
+            Assertions.assertEquals(
+                    50000L, ArrowRowConverter.readField(u2Vector, 0, BasicType.LONG_TYPE));
+        } finally {
+            u1Vector.close();
+            u2Vector.close();
+        }
+    }
+
+    @Test
+    void testReadFieldArrayWithNullElements() {
+        ListVector listVector = ListVector.empty("c_array", allocator);
+        UnionListWriter writer = listVector.getWriter();
+        writer.allocate();
+        writer.setPosition(0);
+        writer.startList();
+        writer.writeInt(1);
+        writer.writeNull();
+        writer.writeInt(3);
+        writer.endList();
+        listVector.setValueCount(1);
+
+        try {
+            Assertions.assertArrayEquals(
+                    new Integer[] {1, null, 3},
+                    (Integer[])
+                            ArrowRowConverter.readField(
+                                    listVector, 0, ArrayType.of(BasicType.INT_TYPE)));
+        } finally {
+            listVector.close();
+        }
     }
 
     @Test

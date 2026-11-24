@@ -30,6 +30,10 @@ import org.apache.seatunnel.connectors.seatunnel.lance.exception.LanceConnectorE
 import org.apache.seatunnel.connectors.seatunnel.lance.exception.LanceConnectorException;
 
 import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.UInt1Vector;
+import org.apache.arrow.vector.UInt2Vector;
+import org.apache.arrow.vector.UInt4Vector;
+import org.apache.arrow.vector.UInt8Vector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
@@ -38,9 +42,12 @@ import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.arrow.vector.util.Text;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -74,10 +81,21 @@ public class ArrowRowConverter {
             String fieldName, ArrowType arrowType, List<Field> children) {
         if (arrowType instanceof ArrowType.Int) {
             ArrowType.Int intType = (ArrowType.Int) arrowType;
-            if (intType.getBitWidth() <= 32) {
-                return BasicType.INT_TYPE;
+            if (intType.getIsSigned()) {
+                return intType.getBitWidth() <= 32 ? BasicType.INT_TYPE : BasicType.LONG_TYPE;
             }
-            return BasicType.LONG_TYPE;
+            // Unsigned ints have no same-width SeaTunnel type; widen losslessly instead of
+            // letting the signed reinterpretation turn large values negative.
+            switch (intType.getBitWidth()) {
+                case 8:
+                case 16:
+                case 32:
+                    // 0 .. 2^32-1 always fits a bigint.
+                    return BasicType.LONG_TYPE;
+                default:
+                    // 0 .. 2^64-1 needs 20 decimal digits.
+                    return new DecimalType(20, 0);
+            }
         }
         if (arrowType instanceof ArrowType.FloatingPoint) {
             ArrowType.FloatingPoint floatType = (ArrowType.FloatingPoint) arrowType;
@@ -120,14 +138,38 @@ public class ArrowRowConverter {
                                         + "cannot derive the array element type.",
                                 fieldName));
             }
-            return ArrayType.of(toSeaTunnelType(children.get(0)));
+            Field elementField = children.get(0);
+            // Only element types the row conversion (toArray) can materialize are accepted at
+            // schema-inference time, so an unsupported element fails when the schema is read
+            // and names the offending column instead of crashing at row-read time.
+            SeaTunnelDataType<?> elementType = toSeaTunnelType(elementField);
+            switch (elementType.getSqlType()) {
+                case INT:
+                case BIGINT:
+                case FLOAT:
+                case DOUBLE:
+                case BOOLEAN:
+                case STRING:
+                    return ArrayType.of(elementType);
+                default:
+                    throw new LanceConnectorException(
+                            LanceConnectorErrorCode.UNSUPPORTED_FIELD_TYPE,
+                            String.format(
+                                    "Field '%s' is a list whose element type '%s' is not "
+                                            + "supported inside arrays; supported element types "
+                                            + "are int, bigint, float, double, boolean and string.",
+                                    fieldName, elementField.getType()));
+            }
         }
         throw CommonError.unsupportedDataType("Lance", arrowType.toString(), fieldName);
     }
 
     /** Extracts the Java value of one cell using the vector's getObject, normalized per type. */
     public static Object readField(FieldVector vector, int rowIndex, SeaTunnelDataType<?> type) {
-        Object value = vector.getObject(rowIndex);
+        // Unsigned int vectors reinterpreting their bits as signed is the default getObject
+        // behavior; read through the no-overflow APIs so values above the signed range come
+        // out as their true magnitude.
+        Object value = unsignedAwareGetObject(vector, rowIndex);
         if (value == null) {
             return null;
         }
@@ -151,7 +193,9 @@ public class ArrowRowConverter {
             case TIMESTAMP:
                 return toLocalDateTime(value, vector);
             case DECIMAL:
-                return value;
+                // UInt64 values surface as BigInteger from the no-overflow accessor; DECIMAL
+                // columns are expected to carry BigDecimal downstream.
+                return value instanceof BigInteger ? new BigDecimal((BigInteger) value) : value;
             case BYTES:
                 return value;
             case NULL:
@@ -162,6 +206,29 @@ public class ArrowRowConverter {
                 throw CommonError.unsupportedDataType(
                         "Lance", type.getSqlType().toString(), vector.getField().getName());
         }
+    }
+
+    /**
+     * Reads a cell from an unsigned int vector via its no-overflow accessor; other vectors fall
+     * back to the standard getObject. Arrow 15's unsigned vectors otherwise reinterpret their bit
+     * pattern as the next-wider signed type and lose the true magnitude. UInt2Vector has no
+     * no-overflow accessor, but its getObject Character already carries the unsigned value.
+     */
+    private static Object unsignedAwareGetObject(FieldVector vector, int rowIndex) {
+        if (vector instanceof UInt4Vector) {
+            return ((UInt4Vector) vector).getObjectNoOverflow(rowIndex);
+        }
+        if (vector instanceof UInt8Vector) {
+            return ((UInt8Vector) vector).getObjectNoOverflow(rowIndex);
+        }
+        if (vector instanceof UInt1Vector) {
+            return ((UInt1Vector) vector).getObjectNoOverflow(rowIndex);
+        }
+        if (vector instanceof UInt2Vector) {
+            Character value = ((UInt2Vector) vector).getObject(rowIndex);
+            return value == null ? null : (int) value;
+        }
+        return vector.getObject(rowIndex);
     }
 
     private static LocalDate toLocalDate(Object value) {
@@ -177,9 +244,9 @@ public class ArrowRowConverter {
         return LocalDate.parse(value.toString());
     }
 
-    private static java.time.LocalTime toLocalTime(Object value, FieldVector vector) {
-        if (value instanceof java.time.LocalTime) {
-            return (java.time.LocalTime) value;
+    private static LocalTime toLocalTime(Object value, FieldVector vector) {
+        if (value instanceof LocalTime) {
+            return (LocalTime) value;
         }
         if (value instanceof LocalDateTime) {
             // TimeMilliVector.getObject returns an epoch-based LocalDateTime whose time-of-day
@@ -187,11 +254,11 @@ public class ArrowRowConverter {
             return ((LocalDateTime) value).toLocalTime();
         }
         if (value instanceof Number) {
-            return java.time.LocalTime.ofNanoOfDay(
+            return LocalTime.ofNanoOfDay(
                     scaleTimeOfDay(
                             ((Number) value).longValue(), unitOf(vector, ArrowType.Time.class)));
         }
-        return java.time.LocalTime.parse(value.toString());
+        return LocalTime.parse(value.toString());
     }
 
     private static LocalDateTime toLocalDateTime(Object value, FieldVector vector) {

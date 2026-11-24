@@ -43,7 +43,14 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
-/** Reads one lance fragment per split and emits its rows as SeaTunnelRow. */
+/**
+ * Reads one lance fragment per split and emits its rows as SeaTunnelRow.
+ *
+ * <p>Each split carries the dataset version pinned at planning time; the reader opens exactly that
+ * version, so a concurrent overwrite or compaction cannot change what a split reads. The dataset
+ * handle is opened lazily on the first split and closed in {@link #close()}, together with the
+ * allocator it was created with.
+ */
 @Slf4j
 public class LanceSourceReader implements SourceReader<SeaTunnelRow, LanceSourceSplit> {
 
@@ -87,6 +94,11 @@ public class LanceSourceReader implements SourceReader<SeaTunnelRow, LanceSource
         log.info("Close lance source reader success");
     }
 
+    /**
+     * Drains one pending split per call under the checkpoint lock and emits its rows. The lock
+     * makes the emit visible to checkpoint barriers, so a restored reader re-reads at most the
+     * splits that were still pending at snapshot time.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         boolean processedSplit = false;
@@ -125,10 +137,20 @@ public class LanceSourceReader implements SourceReader<SeaTunnelRow, LanceSource
         }
     }
 
+    /** Reads one fragment at the dataset version the split was planned against. */
     private void readSplit(LanceSourceSplit split, Collector<SeaTunnelRow> output)
             throws Exception {
-        if (dataset == null || dataset.closed()) {
-            dataset = Dataset.open(config.getDatasetPath(), config.toReadOptions());
+        if (dataset == null || dataset.closed() || dataset.version() != split.getDatasetVersion()) {
+            if (dataset != null) {
+                dataset.close();
+            }
+            // The 4-arg overload reuses this reader's allocator instead of letting lance-core
+            // create (and leak) its own.
+            dataset =
+                    Dataset.open(
+                            allocator,
+                            config.getDatasetPath(),
+                            config.toReadOptions(split.getDatasetVersion()));
         }
         Fragment fragment = dataset.getFragment(split.getFragmentId());
 
@@ -155,6 +177,7 @@ public class LanceSourceReader implements SourceReader<SeaTunnelRow, LanceSource
         noMoreSplit = true;
     }
 
+    /** Snapshots the splits this reader has received but not yet finished reading. */
     @Override
     public List<LanceSourceSplit> snapshotState(long checkpointId) {
         return new ArrayList<>(pendingSplits);

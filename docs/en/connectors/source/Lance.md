@@ -2,6 +2,23 @@ import ChangeLog from '../changelog/connector-lance.md';
 
 # Lance
 
+<!--
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements. See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with the
+License. You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 > Lance source connector
 
 ## Support These Engines
@@ -20,9 +37,11 @@ import ChangeLog from '../changelog/connector-lance.md';
 
 ## Description
 
-The Lance source reads rows from an existing Lance dataset. It reads the latest version of the
-dataset in batch mode, one split per dataset fragment, and derives the SeaTunnel schema from the
-dataset's Arrow schema.
+The Lance source reads rows from an existing Lance dataset. It reads the dataset in batch mode,
+one split per dataset fragment, and derives the SeaTunnel schema from the dataset's Arrow
+schema. The dataset version observed when the job is planned is pinned for the whole job, so
+every reader sees the same consistent snapshot even if the dataset is overwritten or compacted
+while the job runs.
 
 The connector currently works with directory-based Lance namespaces, including local filesystem
 paths and object storage paths such as `s3://` (with `lance.read.storage.options` for
@@ -88,8 +107,10 @@ the sink's `lance.write.storage.options`. For MinIO or other S3-compatible objec
 
 | Lance (Arrow) Type    | SeaTunnel Type |
 |-----------------------|----------------|
-| int (32 bit)          | int            |
-| int (64 bit)          | bigint         |
+| int (32 bit, signed)  | int            |
+| int (64 bit, signed)  | bigint         |
+| uint (8/16/32 bit)    | bigint         |
+| uint (64 bit)         | decimal(20,0)  |
 | float                 | float          |
 | double                | double         |
 | utf8 / largeutf8      | string         |
@@ -102,9 +123,13 @@ the sink's `lance.write.storage.options`. For MinIO or other S3-compatible objec
 | null                  | null           |
 | list                  | array          |
 
-Struct, map and other complex Arrow types are not supported and are rejected with an error that names the offending column. Fixed-size binary columns (the Arrow type Lance uses for vectors) are rejected the same way: they have no faithful SeaTunnel counterpart, so the source fails fast instead of coercing them to bytes. Lance blob columns surface as plain binary and are read as `bytes` (see the mapping table above); any other blob representation falls into the same fail-fast rejection.
+Unsigned integers have no same-width SeaTunnel type, so they are widened losslessly: 8/16/32-bit unsigned values fit a `bigint` (0 to 2^32-1) and 64-bit unsigned values become `decimal(20,0)` (0 to 2^64-1), instead of wrapping to negative numbers.
 
-The first version has the following limitations: the dataset is always opened at its latest version (no version or snapshot selection), every split scans all columns of its fragment (no column projection), and filter push-down is not supported. Column projection, version selection and filter push-down are natural follow-ups.
+Array (`list`) columns are supported when their element type is int, bigint, float, double, boolean or string; other element types (e.g. date, timestamp, decimal, binary, nested lists) are rejected at schema-inference time with an error that names the column.
+
+Struct, map and other complex Arrow types are not supported and are rejected with an error that names the offending column. Fixed-size binary columns are rejected the same way: Lance uses them (and the equally common fixed-size list) for vector / embedding columns, which have no faithful SeaTunnel counterpart, so the source fails fast instead of coercing them to bytes. Lance blob columns surface as plain binary and are read as `bytes` (see the mapping table above); any other blob representation falls into the same fail-fast rejection.
+
+The first version has the following limitations: the dataset is always opened at the version observed at job-planning time (no explicit version or snapshot selection), every split scans all columns of its fragment (no column projection), and filter push-down is not supported. Column projection, explicit version selection and filter push-down are natural follow-ups.
 
 ## Examples
 
