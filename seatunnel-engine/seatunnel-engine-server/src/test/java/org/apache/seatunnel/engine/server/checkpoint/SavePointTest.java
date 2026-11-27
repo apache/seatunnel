@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -136,7 +135,6 @@ public class SavePointTest extends AbstractSeaTunnelServerTest<SavePointTest> {
     }
 
     @Test
-    @Disabled()
     public void testSavePointOnServerRestart() throws InterruptedException {
         savePointAndRestore(true);
     }
@@ -144,7 +142,7 @@ public class SavePointTest extends AbstractSeaTunnelServerTest<SavePointTest> {
     public void savePointAndRestore(boolean needRestart) throws InterruptedException {
         String outPath = "/tmp/hive/warehouse/test3";
 
-        long jobId = 823342L;
+        long jobId = System.currentTimeMillis();
         FileUtils.createNewDir(outPath);
 
         // 1 Start a streaming mode job
