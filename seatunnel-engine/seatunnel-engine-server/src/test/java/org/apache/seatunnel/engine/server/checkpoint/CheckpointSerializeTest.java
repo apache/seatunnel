@@ -51,9 +51,11 @@ import java.util.Set;
  * state bytes nested in {@link ActionSubtaskState} - without losing information.
  *
  * <p>The round trip is exercised for {@link CheckpointType#CHECKPOINT_TYPE} and {@link
- * CheckpointType#SAVEPOINT_TYPE}, the two types checkpoint storage actually persists: {@code
- * CheckpointCoordinator#completePendingCheckpoint} only stores checkpoints whose type satisfies
- * {@link CheckpointType#notCompletedCheckpoint()}.
+ * CheckpointType#SAVEPOINT_TYPE} - the automatic periodic checkpoint and the user-triggered
+ * savepoint - as two examples of the types that checkpoint storage persists: {@code
+ * CheckpointCoordinator#completePendingCheckpoint} stores every checkpoint whose type satisfies
+ * {@link CheckpointType#notCompletedCheckpoint()}, which excludes only {@link
+ * CheckpointType#COMPLETED_POINT_TYPE}.
  */
 public class CheckpointSerializeTest {
 
