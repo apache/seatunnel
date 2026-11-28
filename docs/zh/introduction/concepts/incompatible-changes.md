@@ -8,10 +8,25 @@
 
 - **行为变更：`CAST(value AS DECIMAL(p,s))` 对 DECIMAL 或 STRING 来源按四舍五入（远离零方向）舍入**
   - **影响组件**：`Sql` Transform（Zeta SQL 引擎）
-  - **描述**：此前 DECIMAL 或 STRING 来源按 `CEILING` 舍入到目标精度，被舍弃的位会让正数向上取、负数向零取：将值为 `1.21` 的 DECIMAL 或 STRING 列转换为 `DECIMAL(10,1)` 得到 `1.3`，值为 `-1.25` 时得到 `-1.2`。而 FLOAT 或 DOUBLE 来源已经按四舍五入（远离零方向）处理，得到 `1.2` 和 `-1.3`，同一个值会因来源类型不同而得到不同的 DECIMAL。数值型 SQL 字面量（如 `CAST(1.21 AS DECIMAL(10,1))`）属于 DOUBLE 来源，此前就得到 `1.2`；带引号的字面量（如 `CAST('1.21' AS DECIMAL(10,1))`）属于 STRING 来源。现在所有来源类型都按四舍五入（远离零方向）舍入。FLOAT 或 DOUBLE 来源仍先按其精确的二进制值转换，因此在舍入边界附近，结果可能与相同数字的 STRING 或 DECIMAL 来源不同，也可能与数据库中的 `CAST` 不同：值为 `1.15` 的 STRING 或 DECIMAL 列在小数位数为 1 时得到 `1.2`，而值为 `1.15` 的 DOUBLE 列，或数值字面量 `CAST(1.15 AS DECIMAL(10,1))`，得到 `1.1`，因为其精确值是 `1.149999999999999911...`。`COALESCE` 或 `IFNULL` 将结果转换为由第一个参数推断出的 DECIMAL 类型时，也按同样的方式舍入：当 `dec2_col` 为 `DECIMAL(20,2)` 且为 NULL 时，`COALESCE(dec2_col, dec4_col)` 对 `1.2345` 此前得到 `1.24`，现在得到 `1.23`。`CASE` 也使用同一转换，但其结果类型取各分支中最大的小数位数，因此只有当某个值的小数位数多于其声明类型时才会舍弃位数。
-  - **影响**：将 DECIMAL 或 STRING 列转换为更小小数位数的作业（无论是通过 `CAST` 显式转换，还是通过 `COALESCE` 或 `IFNULL` 隐式转换）可能得到不同的值：被舍弃部分小于一半的正数现在向下舍入，被舍弃部分大于等于一半的负数现在向远离零的方向舍入。不舍弃位数的转换仅在结果符合目标精度时保持不变。
+  - **描述**：此前 DECIMAL 或 STRING 来源按 `CEILING` 舍入到目标小数位数 `s`，被舍弃的位会让正数向上取、负数向零取：将值为 `1.21` 的 DECIMAL 或 STRING 列转换为 `DECIMAL(10,1)` 得到 `1.3`，值为 `-1.25` 时得到 `-1.2`。而 FLOAT 或 DOUBLE 来源已经按四舍五入（远离零方向）处理，得到 `1.2` 和 `-1.3`，同一个值会因来源类型不同而得到不同的 DECIMAL。数值型 SQL 字面量（如 `CAST(1.21 AS DECIMAL(10,1))`）属于 DOUBLE 来源，此前就得到 `1.2`；带引号的字面量（如 `CAST('1.21' AS DECIMAL(10,1))`）属于 STRING 来源。现在所有来源类型都按四舍五入（远离零方向）舍入。FLOAT 或 DOUBLE 来源仍先按其精确的二进制值转换，因此在舍入边界附近，结果可能与相同数字的 STRING 或 DECIMAL 来源不同，也可能与数据库中的 `CAST` 不同：值为 `1.15` 的 STRING 或 DECIMAL 列在小数位数为 1 时得到 `1.2`，而值为 `1.15` 的 DOUBLE 列，或数值字面量 `CAST(1.15 AS DECIMAL(10,1))`，得到 `1.1`，因为其精确值是 `1.149999999999999911...`。`COALESCE` 或 `IFNULL` 将结果转换为由第一个参数推断出的 DECIMAL 类型时，也按同样的方式舍入：当 `dec2_col` 为 `DECIMAL(20,2)` 且为 NULL 时，`COALESCE(dec2_col, dec4_col)` 对 `1.2345` 此前得到 `1.24`，现在得到 `1.23`。`CASE` 也使用同一转换，但其结果类型取各分支中最大的小数位数，因此只有当某个分支的值的小数位数多于推断出的结果类型时才会舍弃位数，例如 DOUBLE 分支，或 `MOD(a, b)` 这类实际值的小数位数多于其推断类型的函数结果；这些值现在同样按四舍五入（远离零方向）舍入：当 `a` 为 `DECIMAL(3,2)` 且值为 `1.21`、`b` 为 `DECIMAL(2,1)` 且值为 `2.0` 时，`CASE WHEN 1=1 THEN MOD(a, b) ELSE b END` 此前得到 `1.3`，现在得到 `1.2`。
+  - **影响**：将 DECIMAL 或 STRING 列转换为更小小数位数的作业（无论是通过 `CAST` 显式转换，还是通过 `COALESCE` 或 `IFNULL` 隐式转换）可能得到不同的值：被舍弃部分小于一半的正数现在向下舍入，被舍弃部分大于等于一半的负数现在向远离零的方向舍入。不舍弃位数的转换仅在结果符合目标精度时保持不变；例如 `CAST(10 AS DECIMAL(2,1))` 不舍弃位数，但会失败，因为 `10.0` 需要三位精度。
   - **迁移指南**：无需修改配置。请检查将 DECIMAL 或 STRING 列转换为更小小数位数的作业，包括结果为 DECIMAL 的 `COALESCE` 和 `IFNULL` 表达式；升级前后写出的值在最后一位上可能不同。
   - **范围校验**：舍入后的值必须符合精度 `p`。例如，`CAST('-9.95' AS DECIMAL(2,1))` 会失败，因为 `-10.0` 需要三位精度；`TRY_CAST` 返回 `NULL`，而 `CAST('-9.94' AS DECIMAL(2,1))` 返回 `-9.9`。相同的精度检查也适用于 `COALESCE`、`IFNULL` 的隐式 DECIMAL 转换。`CASE` 保留原有的推断类型转换行为，不新增该精度检查；其分支内的显式 CAST 仍校验声明的目标类型。如需保留舍入后的值，请增大目标精度。
+
+### 文件连接器：ORC ZSTD 输出需要兼容的读取器
+
+- **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
+- **变更说明**：`orc-core:nohive` 从 1.5.6 升级为 1.8.7，共享 ORC sink 配置规则接受 ZSTD，并将 ZSTD 映射为 ORC `CompressionKind.ZSTD`。现在可以读取 ZSTD 压缩的 ORC 文件，且 `compress_codec = "zstd"` 会实际生成 ZSTD 压缩文件，而不是映射为 NONE。此前，文件工厂会在配置校验阶段拒绝 ORC/ZSTD；绕过该规则的调用路径则可能静默生成未压缩文件。
+- **兼容性影响**：新生成的 ZSTD 文件要求下游读取器支持 ORC ZSTD。保留 ORC 文件版本 0.12 并不能让旧读取器支持该压缩格式。已有文件不会被重写，默认压缩仍为 NONE。
+- **迁移指南**：启用 ORC ZSTD 前先验证或升级下游读取器。分阶段升级期间，可显式保留双方均支持的 SNAPPY 或 ZLIB 等压缩格式。 (#13084)
+
+### HBase sink：DELETE 行删除映射的数据
+
+`DELETE` 行现在会删除本 sink 映射列簇中不晚于该变更时间戳的所有单元格版本。此前这些行会将旧值作为 Put 写入，未映射列簇仍不受影响。仅投影 rowkey 和版本列时，没有映射列簇，sink 会拒绝 DELETE 行。请在投影中包含目标列簇的至少一个数据列。
+需要原先仅追加行为的作业应在 sink 前过滤 DELETE 行。`UPDATE_BEFORE` 行现在会被忽略，不再作为 Put 写入。修改 rowkey 时需要上游显式发送旧键 DELETE 和新键 INSERT。
+使用 `version_column` 提供正确排序的时间戳：相同或更早时间戳的 Put 无法覆盖删除标记。
+关闭 HBase 客户端定时刷新（默认行为）时，checkpoint 刷新会等待 region server 接受数据。依赖 checkpoint 刷新的作业应保持定时刷新关闭。`wal_write = false` 仍不能防止 region server 崩溃导致的数据丢失。
+无需迁移配置或 checkpoint 格式。
 
 ### MongoDB Sink：未配置的缓冲与重试选项使用文档中的默认值
 
@@ -21,12 +36,34 @@
   - **影响**：数据按批写入目标端，每批最多 1000 行，而不再逐行写入，写入远端服务器的吞吐量会大幅提升。每个 writer 的第一行仍会立即写入。30 秒间隔只在有新数据到达时检查，因此在没有后续数据时，它不能限制未写满的批次等待多久。未写满的批次会在下一次 checkpoint、writer 关闭时写入；如果在 `env` 中设置了 `sink.flush.interval`，引擎的定时 flush 也会写入（仅 Zeta 支持，默认关闭）。失败的批量写入会在作业失败前最多重试 3 次，依次等待 1、2、3 秒。重试会重新发送整个有序批次，因此在 `upsert-enable = false` 时，如果批次已部分写入，重试可能因主键重复而失败；这与此前显式设置 `retry.max` 时的行为相同。显式设置了这些选项的作业不受影响。
   - **迁移指南**：如需文档中描述的行为，无需修改配置。如需保持此前的行为，请显式设置 `buffer-flush.max-rows = 1` 和 `retry.max = 0`。把 `buffer-flush.max-rows` 调小到大于 1 的值只能减少缓冲的行数，在没有后续数据时，不能限制未写满的批次等待多久。如果流式作业需要缓冲的数据在一定时间内可见，请依赖 checkpoint，或在 `env` 中设置 `sink.flush.interval`（Zeta）。如需每一行立即写入，请设置 `buffer-flush.max-rows = 1`。(#13198)
 
+### Flink schema evolution：checkpoint 协议与按表路由
+
+启用 schema evolution 的 Flink CDC 任务改为使用按表 keyed state 保存 Sink schema 进度和等待行。
+源端协议和算子拓扑也不同于此前的本地协调器实现及 broadcast/union state 实现。
+这些旧实现生成的 checkpoint 和 savepoint 不支持直接用于升级恢复，当前没有状态迁移适配器。
+`--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，
+可能导致数据丢失或使用错误表结构解释数据。
+
+请保留旧任务构件和可恢复的 savepoint 用于回滚。建议规划受控切换：向独立目标执行新的全量快照，
+校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
+不要简单丢弃状态后从最新源端位点继续。
+
+增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
+
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
 
 - **行为变更：请求体数组的元素是 JSON 对象，而不再是字符串**
   - **描述**：`array_mode = true` 时，Http Sink 此前把每行的序列化结果作为字符串加入请求数组，请求体为 `["{\"id\":1}","{\"id\":2}"]`，而不是文档描述的 JSON 数组。现在发送的是 `[{"id":1},{"id":2}]`。自 2.3.11 起的各版本发送的都是字符串数组。`array_mode = false` 不受影响。
   - **影响**：此前因请求体格式报错的接口现在可以正常接收。专门适配旧格式、把每个元素再按 JSON 字符串解码的接收方，现在收到的是对象，需要修改。
   - **迁移指南**：无需修改配置。如果接收方会把数组的每个元素从字符串解码，请改为直接使用该元素。
+
+### Doris Source：`case_sensitive = false` 现在会将单表 `database`/`table` 转为小写
+
+- **行为变更：单表 Doris Source 配置 `case_sensitive = false` 时，`database` 与 `table` 名称按小写解析**
+  - **描述**：`case_sensitive` 选项自 2.3.11 起就已存在于 Doris Source，但小写转换作用在一个随后被丢弃的中间对象上，该选项从未生效，配置中的原始大小写会原样进入 query-plan 请求。现在转换作用于 Source 实际使用的表配置。该选项只影响通过 `database` 和 `table` 配置的单表；`table_list` 条目与默认值（`true`）行为不变。
+  - **影响**：配置 `case_sensitive = false` 且名称含大写的作业，现在会把 `TestDB.TestTable` 解析为 `testdb.testtable`。在名称匹配区分大小写的集群上，这会选中另一个对象，或导致查找失败。早期版本保存的 checkpoint 中也可能持有原始大小写名称的 split：恢复到如今按小写名称索引表的 Source 时，Reader 会报 `the table 'TestDB.TestTable' cannot be found in table_list of job configuration` 而失败，而不是读取该 split。
+  - **迁移指南**：要保持历史拼写，请设置 `case_sensitive = true` 或删除该选项（默认值为 `true`）。要继续使用 `case_sensitive = false`，请在升级后从新的 checkpoint 启动作业，而不要恢复旧的 checkpoint；已保存的 split 不会被改写，因此旧的混大小写 checkpoint 无法服务于标识符已变为小写的作业。
 
 ### Lance Sink：BIGINT 列创建为 int64
 
@@ -162,6 +199,27 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：使用默认配置时，时间戳写成 `yyyy-MM-dd HH:mm:ss`（`T` 改为空格，丢弃小数秒），时间写成 `HH:mm:ss`。依赖原 ISO 格式的下游需要调整。
   - **迁移指南**：如需保留 ISO 格式，请在 Sink 上配置 `datetime_format`，例如 `YYYY_MM_DD_HH_MM_SS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss`），或使用 `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss.SSS`）保留毫秒，并在读取时为 Source 配置对应的 `datetime_format`。
 
+### 条件选项规则按 AND 优先于 OR 的顺序求值
+
+SeaTunnel 使用 `Condition` 校验条件选项规则，并通过 Zeta REST API 和元数据导出 CLI 描述这些规则。3.1.0 中已废弃的 `Expression` 类及相关公共构造器、工厂方法、getter 和校验方法仍可供已有插件 jar 调用。
+
+升级后，运行时会将旧表达式展开为一条条件链，按 AND 优先于 OR 的顺序求值。这个变化也适用于已编译的插件。例如，3.1.0 将 `A.and(B).or(C)` 求值为 `A && (B || C)`，现在则是 `(A && B) || C`。当 A、B 为假且 C 为真时，现在会触发必填校验。多个旧表达式节点内部的分组边界也会被展开。如果规则依赖原有分组，请明确改写，例如将 `A && (B || C)` 写成 `(A && B) || (A && C)`。
+
+新规则可使用 `conditional(trigger, requiredOptions...)` 添加条件必填项，或使用 `conditionalRule(trigger, nestedRule)` 添加嵌套规则。先声明触发条件引用的选项，再通过 `getCondition()` 读取触发条件。旧的 `getExpression()` 返回独立副本。每个 OR 分支对应一个外层节点，分支内的 AND 条件保存在该节点中。如需修改规则，请使用新的触发条件重新构建。
+
+```java
+Condition<?> trigger = Condition.of(MODE, "snapshot").or(REPLAY, true);
+OptionRule rule = OptionRule.builder()
+        .optional(MODE, REPLAY)
+        .conditional(trigger, START_TIME)
+        .conditionalRule(trigger, OptionRule.builder().bundled(USERNAME, PASSWORD).build())
+        .build();
+```
+
+依赖校验报错或导出元数据的工具，请按 AND 优先于 OR 的规则解读表达式文本。遍历条件规则导出的触发条件树时，请读取表达式节点上的 `operator` 和 `next`。每个节点的 `condition` 描述一个谓词。
+
+`Condition.equals` 和 `hashCode` 会计入每个节点的 `ConditionExtension`。如果工厂要求等价规则比较相等，可以复用扩展实例，或为扩展实现按值比较的 `equals` 和 `hashCode`。
+
 ### 原生 CLI 帮助退出码
 
 `seatunnel.sh -h` 现在以 `0` 而非 `234` 退出。
@@ -180,6 +238,12 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
 - **行为变更**：使用 `decoding.plugin.name = "pgoutput"` 的流式作业会从源表结构中排除 PostgreSQL 发布未发布的列，包括 PostgreSQL 18 之前的生成列、虚拟生成列以及发布列列表中省略的列。仅快照作业和其他解码插件不受影响。
 - **影响**：下次启动或恢复作业时，快照和自动创建的目标表将不再包含未发布的非主键列。依赖这些列的现有目标表和下游使用方可能需要调整表结构或字段映射；此前流式更新可能将这些列写为 NULL，或因表结构不匹配而失败。如果必需的主键未发布（包括仅发布 INSERT 的发布），作业现在会在启动时失败，而不是保留该列并在流式同步中输出 NULL 主键。
 - **迁移指南**：升级前检查发布配置及下游表结构。在 PostgreSQL 18 中，设置 `publish_generated_columns = stored` 的发布可以保留存储生成列；虚拟生成列仍不会发布。使用发布列列表时，请加入所有必需主键列（包括 `table-names-config.primaryKeys` 配置的主键）和其他必需列。发布 UPDATE/DELETE 时，PostgreSQL 还要求包含副本标识列。请调整目标表结构和下游映射，移除其他未发布的列；没有显式列列表的发布仍遵循生成列规则。
+
+### PostgreSQL CDC：新增用户自定义枚举和范围类型列
+
+- **行为变更**：使用 `decoding.plugin.name = "pgoutput"` 并开启 Schema 变更时，用户自定义枚举、范围或多范围类型的新增列，类型名改为 `format_type(oid, NULL)` 的结果：需要时加引号，类型所在 schema 不在源连接 `search_path` 中时带上 schema。此前下游收到的是不带引号和 schema 的 `pg_type.typname`。
+- **影响**：PostgreSQL JDBC Sink 现在执行的是类似 `ALTER TABLE ... ADD c inv.mood` 的语句，而不是 `ADD c mood`。如果 Sink 此前把不带 schema 的类型名解析为另一个 schema 中的同名类型，现在会在 Sink 端失败。如果无法从源端 `pg_type` 读取列类型名，作业会以 `POSTGRES-05` 失败。
+- **迁移指南**：升级前，请在 Sink 数据库中按源端相同的 schema 创建新增列用到的用户自定义类型。
 
 ### Markdown File Source 的 `child_ids` 数组
 
@@ -700,6 +764,14 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
   - **变更说明**：此前 XML 读取器使用默认的 dom4j `SAXReader` 解析用户提供的文件，DTD 处理和外部实体解析均保持 JAXP 默认行为。精心构造的 `DOCTYPE`/外部实体载荷可能导致 worker 节点本地文件泄露、SSRF 式请求，或通过实体展开（"billion laughs"）耗尽内存。现在 `XmlReadStrategy` 的所有解析都会经过加固后的 reader：启用 JAXP 安全处理特性、彻底拒绝任何 `<!DOCTYPE ...>` 声明、禁用外部通用/参数实体及外部 DTD 加载，并额外安装一个拒绝一切解析请求的 `EntityResolver` 作为与具体解析器实现无关的兜底防护。
   - **影响**：此前仅因携带 `<!DOCTYPE ...>` 声明才能被解析的 XML 文件——即使该声明是不引用任何外部 `SYSTEM`/`PUBLIC` 资源的良性声明——现在会以 `FileConnectorException(FILE_READ_FAILED)` 失败。该行为没有配置项可以恢复为旧版本的处理方式。
   - **迁移指南**：在使用 SeaTunnel 读取前，移除 XML 文件中的 `DOCTYPE` 声明，或对文件做预处理/重新导出。不带 `DOCTYPE` 声明的合法 XML 文件不受影响。(#11250)
+
+### CDC 连接器变更
+
+- **弃用说明：兼容窗口结束后将拒绝继承的 CDC Sink schema change no-op**
+  - **影响范围**：`schema-changes.enabled = true` 且 Sink writer 未实现 `SupportSchemaEvolutionSinkWriter` 的 CDC 作业
+  - **变更说明**：在 `evolve` 模式下，两个受支持的 Flink sink 路径优先使用 `SupportSchemaEvolutionSinkWriter`，并在调用显式覆写的 deprecated `SinkWriter.applySchemaChange` 时记录告警。在一个版本的兼容窗口内，继承默认 no-op 的 writer 也会记录告警并丢弃事件；该兜底将在下一个版本移除。(#11162)
+  - **影响**：仅继承 deprecated no-op 的现有 CDC 作业在兼容窗口内仍能运行，但 Sink schema 不会演进；兼容兜底移除后此类作业会失败。
+  - **迁移指南**：实现幂等的 `SupportSchemaEvolutionSinkWriter` 以完成端到端 schema evolution。也可以关闭 `schema-changes.enabled`，或排除 Sink 不应接收的事件类型。`schema-changes.behavior = ignore` 只适用于纯注释变更，不能屏蔽行结构变更。
 
 ### 转换变更
 

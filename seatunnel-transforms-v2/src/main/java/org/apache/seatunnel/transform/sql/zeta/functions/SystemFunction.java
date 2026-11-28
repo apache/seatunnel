@@ -263,6 +263,14 @@ public class SystemFunction {
                         value, targetType, bounds.min, bounds.max));
     }
 
+    private static TransformException decimalOverflow(Object value, int precision, int scale) {
+        return new TransformException(
+                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                String.format(
+                        "Value %s cannot be converted to DECIMAL(%d,%d): rounded value exceeds precision",
+                        value, precision, scale));
+    }
+
     public static Object castAs(List<Object> args) {
         return castAs(args, true);
     }
@@ -414,18 +422,25 @@ public class SystemFunction {
                 }
                 Integer precision = (Integer) args.get(2);
                 Integer scale = (Integer) args.get(3);
+                long integerDigits = (long) bigDecimal.precision() - bigDecimal.scale();
+                if (checkDecimalPrecision
+                        && bigDecimal.signum() != 0
+                        && integerDigits > (long) precision - scale) {
+                    throw decimalOverflow(v1, precision, scale);
+                }
                 // Round half away from zero for every source type: 1.21 -> 1.2,
                 // 1.25 -> 1.3, -1.25 -> -1.3. FLOAT and DOUBLE are rounded from their exact
                 // binary value, so near a boundary they can differ from the same digits as
                 // STRING or DECIMAL (1.15d is 1.1499999..., which gives 1.1 at scale 1).
-                BigDecimal rounded = bigDecimal.setScale(scale, RoundingMode.HALF_UP);
+                // Values below one tenth of the smallest target unit round to zero. Avoid
+                // constructing a huge power of ten for inputs such as 1E-2147483647.
+                BigDecimal rounded =
+                        bigDecimal.signum() == 0 || integerDigits < -(long) scale
+                                ? BigDecimal.ZERO.setScale(scale)
+                                : bigDecimal.setScale(scale, RoundingMode.HALF_UP);
                 // A carry during rounding can exceed the declared precision.
                 if (checkDecimalPrecision && rounded.precision() > precision) {
-                    throw new TransformException(
-                            CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
-                            String.format(
-                                    "Value %s cannot be converted to DECIMAL(%d,%d): rounded value exceeds precision",
-                                    v1, precision, scale));
+                    throw decimalOverflow(v1, precision, scale);
                 }
                 return rounded;
             case "BOOLEAN":
