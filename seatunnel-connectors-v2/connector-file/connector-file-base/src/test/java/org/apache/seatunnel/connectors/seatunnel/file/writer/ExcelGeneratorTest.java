@@ -340,6 +340,9 @@ public class ExcelGeneratorTest {
         excelGenerator.writeData(new SeaTunnelRow(new Object[] {new BigDecimal("1E+2147483647")}));
         // A non-BigDecimal value in a DECIMAL column is converted through its text
         excelGenerator.writeData(new SeaTunnelRow(new Object[] {2.5d}));
+        // Underflow to double zero must still preserve a nonzero decimal as compact text.
+        excelGenerator.writeData(new SeaTunnelRow(new Object[] {new BigDecimal("1E-2147483647")}));
+        excelGenerator.writeData(new SeaTunnelRow(new Object[] {new BigDecimal("-1E+2147483647")}));
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         excelGenerator.flushAndCloseExcel(output);
 
@@ -352,6 +355,12 @@ public class ExcelGeneratorTest {
             Row converted = workbook.getSheetAt(0).getRow(2);
             assertEquals(CellType.NUMERIC, converted.getCell(0).getCellType());
             assertEquals(2.5, converted.getCell(0).getNumericCellValue(), 0.0);
+            assertEquals(
+                    "1E-2147483647",
+                    workbook.getSheetAt(0).getRow(3).getCell(0).getStringCellValue());
+            assertEquals(
+                    "-1E+2147483647",
+                    workbook.getSheetAt(0).getRow(4).getCell(0).getStringCellValue());
         }
     }
 
