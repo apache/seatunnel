@@ -34,6 +34,7 @@ import org.mockito.Mockito;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -44,6 +45,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 class HarvestSourceReaderTest {
@@ -414,6 +419,76 @@ class HarvestSourceReaderTest {
                 Assertions.assertThrows(IOException.class, () -> reader.pollNext(new Rows()));
             }
             Assertions.assertEquals(1, server.getRequestCount());
+        }
+    }
+
+    @Test
+    void truncatedResponseFailsWithoutRetryOrPartialEmission() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(
+                    new MockResponse()
+                            .setBody(page(1, "null", entry(1) + "," + entry(2)))
+                            .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+            server.start();
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    reader(
+                            server,
+                            HarvestSourceFactoryTest.options(),
+                            context,
+                            ignored -> Assertions.fail("Transport errors must not be retried"))) {
+                reader.open();
+                Rows output = new Rows();
+                Assertions.assertThrows(IOException.class, () -> reader.pollNext(output));
+                Assertions.assertTrue(output.values.isEmpty());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+            }
+            Assertions.assertEquals(1, server.getRequestCount());
+        }
+    }
+
+    @Test
+    void closeUnblocksAnOutstandingRequestWithoutCompletingTheSplit() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+            server.start();
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            Map<String, Object> options = HarvestSourceFactoryTest.options();
+            options.put("socket_timeout_ms", 30000);
+            try (HarvestSourceReader reader = reader(server, options, context, Thread::sleep)) {
+                reader.open();
+                Rows output = new Rows();
+                Future<?> read =
+                        executor.submit(
+                                () -> {
+                                    reader.pollNext(output);
+                                    return null;
+                                });
+                Assertions.assertNotNull(server.takeRequest(5, TimeUnit.SECONDS));
+                // A blocked network request must not block the checkpoint lock either.
+                Future<byte[]> checkpoint =
+                        executor.submit(
+                                () -> {
+                                    synchronized (output.getCheckpointLock()) {
+                                        return reader.snapshotState(1).get(0).getState();
+                                    }
+                                });
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, checkpoint.get(5, TimeUnit.SECONDS));
+                reader.close();
+                ExecutionException failure =
+                        Assertions.assertThrows(
+                                ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
+                Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+            }
+            Assertions.assertEquals(1, server.getRequestCount());
+        } finally {
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
