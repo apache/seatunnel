@@ -65,6 +65,8 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                                     .equals(
                                             exchange.getRequestHeaders()
                                                     .getFirst("Harvest-Account-Id"))
+                            || !"Apache SeaTunnel (https://seatunnel.apache.org/)"
+                                    .equals(exchange.getRequestHeaders().getFirst("User-Agent"))
                             || !"GET".equals(exchange.getRequestMethod())
                             || query == null
                             || !query.contains("per_page=2")

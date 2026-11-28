@@ -149,6 +149,9 @@ class HarvestSourceReaderTest {
                         "Bearer " + HarvestSourceFactoryTest.TOKEN,
                         request.getHeader("Authorization"));
                 Assertions.assertEquals("12345", request.getHeader("Harvest-Account-Id"));
+                Assertions.assertEquals(
+                        "Apache SeaTunnel (https://seatunnel.apache.org/)",
+                        request.getHeader("User-Agent"));
                 Assertions.assertFalse(request.getPath().contains(HarvestSourceFactoryTest.TOKEN));
             }
         }
@@ -308,7 +311,11 @@ class HarvestSourceReaderTest {
             }
             Assertions.assertEquals(java.util.Collections.singletonList(2000L), waits);
             Assertions.assertEquals(1, rows.values.size());
-            Assertions.assertEquals(server.takeRequest().getPath(), server.takeRequest().getPath());
+            RecordedRequest first = server.takeRequest(5, TimeUnit.SECONDS);
+            RecordedRequest retry = server.takeRequest(5, TimeUnit.SECONDS);
+            Assertions.assertNotNull(first);
+            Assertions.assertNotNull(retry);
+            Assertions.assertEquals(first.getPath(), retry.getPath());
         }
     }
 

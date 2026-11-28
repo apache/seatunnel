@@ -53,8 +53,10 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
     private final Clock clock;
     private final Sleeper sleeper;
     private volatile CloseableHttpClient client;
+    // Page offsets are deliberately not checkpointed: mutable API pages cannot be resumed safely.
     private long page = 1;
     private final CatalogTable table;
+    // A restored terminal split signals completion without making another API request.
     private boolean restoredFinished;
 
     HarvestSourceReader(
@@ -76,6 +78,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         this.sleeper = sleeper;
     }
 
+    /** Creates a bounded HTTP client; redirects and implicit transport retries remain disabled. */
     @Override
     public void open() {
         RequestConfig request =
@@ -93,6 +96,11 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
                         .build();
     }
 
+    /**
+     * Fetches and converts a page outside the checkpoint lock, then emits it under that lock.
+     * Completion is recorded only after every row is collected; failed unfinished reads replay from
+     * page one on recovery, so partially collected pages may be emitted again.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         if (noMoreSplits) {
@@ -152,11 +160,15 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         }
     }
 
+    /**
+     * Encodes version 1 and the finished flag; credentials and mutable page offsets are excluded.
+     */
     @Override
     protected byte[] snapshotStateToBytes(long checkpointId) {
         return new byte[] {1, (byte) ((noMoreSplits || restoredFinished) ? 1 : 0)};
     }
 
+    /** Validates the two-byte state; unfinished splits replay from the initial page. */
     @Override
     protected void restoreState(byte[] state) {
         if (state.length != 2 || state[0] != 1 || (state[1] != 0 && state[1] != 1)) {
@@ -165,6 +177,11 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         restoredFinished = state[1] == 1;
     }
 
+    /**
+     * Requests the current page, retrying only explicit transient HTTP statuses within configured
+     * limits. Responses are closed before sleeping, and neither requests nor waits hold the
+     * checkpoint lock.
+     */
     private JsonNode requestPage() throws Exception {
         URIBuilder uri = new URIBuilder(config.endpoint);
         uri.addParameter("page", Long.toString(page));
@@ -180,7 +197,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
             HttpGet request = new HttpGet(uri.build());
             request.setHeader("Authorization", "Bearer " + config.accessToken);
             request.setHeader("Harvest-Account-Id", config.accountId);
-            request.setHeader("User-Agent", "Apache-SeaTunnel/Harvest");
+            request.setHeader("User-Agent", "Apache SeaTunnel (https://seatunnel.apache.org/)");
             request.setHeader("Accept", "application/json");
             long delay;
             try (CloseableHttpResponse response = client.execute(request)) {
@@ -220,6 +237,10 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         }
     }
 
+    /**
+     * Parses seconds or an HTTP date. Overflow exceeds the retry limit; malformed headers use the
+     * configured local backoff, as documented for this connector.
+     */
     private long retryAfterMillis(Header header) {
         if (header == null) {
             return 0;
@@ -254,6 +275,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         return new IOException("Harvest time_entries page " + page + ": " + reason);
     }
 
+    /** Releases transport resources, including an outstanding request during cancellation. */
     @Override
     public void close() throws IOException {
         CloseableHttpClient current = client;

@@ -46,6 +46,7 @@ public class HarvestSource extends AbstractSingleSplitSource<SeaTunnelRow> {
         return "Harvest";
     }
 
+    /** Rejects streaming jobs because the paginated endpoint supports bounded exports only. */
     @Override
     public void setJobContext(JobContext context) {
         if (context.getJobMode() != JobMode.BATCH) {
