@@ -391,6 +391,10 @@ public class CancelDuringMasterFailoverIT {
                 }
                 throw e;
             } finally {
+                // The config file is consumed when the job is submitted, so it can be removed as
+                // soon as this attempt ends; the job's own config is already serialized in the
+                // cluster. A leftover file must not accumulate per attempt under /tmp/test_conf.
+                FileUtils.deleteFile(jobConfigFile);
                 if (!handedToTestOwner) {
                     // Covers AssertionError as well as checked failures: never leave an armed,
                     // interrupt-resistant gate behind for a retry or for teardown.
