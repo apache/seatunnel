@@ -30,7 +30,10 @@ import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.or
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleTypeConverter.ORACLE_CLOB;
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleTypeConverter.ORACLE_NCLOB;
 
-/** Oracle converter for generated DML, retaining the existing streaming non-null LOB handling. */
+/**
+ * Binds generated Oracle DML LOB nulls without changing the inherited streaming non-null path.
+ * Custom SQL and dialect subclasses retain their existing converter and parameter-type contract.
+ */
 public class OracleDmlRowConverter extends OracleJdbcRowConverter {
 
     private static final long serialVersionUID = 1L;

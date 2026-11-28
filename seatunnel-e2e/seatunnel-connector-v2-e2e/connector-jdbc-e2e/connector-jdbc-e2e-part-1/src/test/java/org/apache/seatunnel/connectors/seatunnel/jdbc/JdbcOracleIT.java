@@ -21,6 +21,8 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.MultiTableFailurePolicy;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
@@ -32,12 +34,19 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oracle.OracleCatal
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oracle.OracleURLParser;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceTableConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormat;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormatBuilder;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.SimpleJdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.FixedChunkSplitter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.StringRangeSplitDecision;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 
@@ -57,6 +66,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Date;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -65,10 +75,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -96,6 +109,10 @@ public class JdbcOracleIT extends AbstractJdbcIT {
                     "/jdbc_oracle_source_to_sink_use_select1.conf",
                     "/jdbc_oracle_source_to_sink_use_select2.conf",
                     "/jdbc_oracle_source_to_sink_use_select3.conf");
+
+    private static final String STRING_RANGE_TABLE = "E2E_STRING_RANGE_SPLIT";
+    private static final int STRING_RANGE_ROWS = 300;
+    private static final int STRING_RANGE_PARTITIONS = 4;
 
     private static final String CREATE_SQL =
             "create table %s\n"
@@ -190,6 +207,163 @@ public class JdbcOracleIT extends AbstractJdbcIT {
     }
 
     /**
+     * Runs Oracle String range splitting against a real database through the production table
+     * resolution path: a schema-qualified {@code table_path} is resolved by the Oracle catalog,
+     * validated against the real session, encoding and ALL_TAB_COLUMNS metadata, split by key
+     * range, and every split is read back through the reader-side session check.
+     *
+     * <p>It fails if validation looks up a different object than the split SQL reads (the
+     * schema-qualified path would then be rejected), if range boundaries drop or duplicate rows, or
+     * if a nullable split column is accepted by an explicit range strategy instead of being
+     * rejected, and AUTO stops falling back to a hash split that still reads every row.
+     */
+    @Test
+    public void testStringRangeSplitReadsEverySchemaQualifiedRow() throws Exception {
+        String qualifiedTable = SCHEMA + "." + STRING_RANGE_TABLE;
+        try (Statement statement = connection.createStatement()) {
+            // ORDER_KEY is NOT NULL and therefore eligible for range splitting; NULLABLE_KEY holds
+            // the same values but is declared nullable, so only its metadata differs.
+            statement.execute(
+                    "CREATE TABLE "
+                            + qualifiedTable
+                            + " (ORDER_KEY VARCHAR2(4) NOT NULL PRIMARY KEY,"
+                            + " NULLABLE_KEY VARCHAR2(4))");
+            try {
+                Set<String> expectedKeys = new HashSet<>();
+                try (PreparedStatement insert =
+                        connection.prepareStatement(
+                                "INSERT INTO "
+                                        + qualifiedTable
+                                        + " (ORDER_KEY, NULLABLE_KEY) VALUES (?, ?)")) {
+                    for (int i = 0; i < STRING_RANGE_ROWS; i++) {
+                        String key = String.format("K%03d", i);
+                        expectedKeys.add(key);
+                        insert.setString(1, key);
+                        insert.setString(2, key);
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+                // The shared IT connection disables auto-commit; the splitter reads through its
+                // own connection and must see the inserted rows.
+                connection.commit();
+
+                // The real NOT NULL table must not validate a nullable query projection.
+                StringRangeSplitDecision queryDecision =
+                        new OracleDialect()
+                                .validateStringRangeSplit(
+                                        connection,
+                                        JdbcSourceTable.builder()
+                                                .tablePath(TablePath.of(SCHEMA, STRING_RANGE_TABLE))
+                                                .query(
+                                                        "SELECT NULL AS ORDER_KEY FROM "
+                                                                + qualifiedTable)
+                                                .build(),
+                                        "ORDER_KEY",
+                                        1);
+                Assertions.assertFalse(queryDecision.isSafe());
+                Assertions.assertTrue(queryDecision.getReason().contains("without a custom query"));
+
+                List<JdbcSourceSplit> rangeSplits = new ArrayList<>();
+                Assertions.assertEquals(
+                        expectedKeys,
+                        readAllStringSplitKeys("range", qualifiedTable, "ORDER_KEY", rangeSplits));
+                Assertions.assertTrue(rangeSplits.size() > 1, "expected several range splits");
+                for (JdbcSourceSplit split : rangeSplits) {
+                    Assertions.assertFalse(split.getSplitStart() instanceof Integer);
+                }
+
+                JdbcConnectorException rejected =
+                        Assertions.assertThrows(
+                                JdbcConnectorException.class,
+                                () ->
+                                        readAllStringSplitKeys(
+                                                "range",
+                                                qualifiedTable,
+                                                "NULLABLE_KEY",
+                                                new ArrayList<>()));
+                Assertions.assertTrue(
+                        rejected.getMessage().contains("NULLABLE_KEY is nullable"),
+                        rejected.getMessage());
+
+                List<JdbcSourceSplit> autoSplits = new ArrayList<>();
+                Assertions.assertEquals(
+                        expectedKeys,
+                        readAllStringSplitKeys("auto", qualifiedTable, "NULLABLE_KEY", autoSplits));
+                Assertions.assertEquals(STRING_RANGE_PARTITIONS, autoSplits.size());
+                for (JdbcSourceSplit split : autoSplits) {
+                    Assertions.assertTrue(split.getSplitStart() instanceof Integer);
+                }
+            } finally {
+                statement.execute("DROP TABLE " + qualifiedTable);
+            }
+        }
+    }
+
+    /**
+     * Resolves {@code tablePath} through the Oracle catalog exactly as the Jdbc source does, then
+     * reads every generated split and returns the split column values. Each value must be read
+     * once; a duplicate means two splits overlap.
+     */
+    private Set<String> readAllStringSplitKeys(
+            String strategy,
+            String tablePath,
+            String partitionColumn,
+            List<JdbcSourceSplit> generatedSplits)
+            throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        JdbcSourceTableConfig tableConfig =
+                JdbcSourceTableConfig.builder()
+                        .tablePath(tablePath)
+                        .partitionColumn(partitionColumn)
+                        .partitionNumber(STRING_RANGE_PARTITIONS)
+                        .useSelectCount(false)
+                        .skipAnalyze(true)
+                        .useRegex(false)
+                        .build();
+        Map<TablePath, JdbcSourceTable> tables =
+                JdbcCatalogUtils.getTables(
+                        JdbcConnectionConfig.builder()
+                                .url(jdbcUrl)
+                                .driverName(jdbcCase.getDriverClass())
+                                .username(jdbcCase.getUserName())
+                                .password(jdbcCase.getPassword())
+                                .build(),
+                        Collections.singletonList(tableConfig),
+                        MultiTableFailurePolicy.FAIL_FAST);
+        Assertions.assertEquals(1, tables.size());
+        JdbcSourceTable sourceTable = tables.values().iterator().next();
+
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("url", jdbcUrl);
+        configMap.put("driver", jdbcCase.getDriverClass());
+        configMap.put("username", jdbcCase.getUserName());
+        configMap.put("password", jdbcCase.getPassword());
+        configMap.put("table_path", tablePath);
+        configMap.put("partition_column", partitionColumn);
+        configMap.put("split.string-strategy", strategy);
+
+        Set<String> keys = new HashSet<>();
+        try (FixedChunkSplitter splitter =
+                new FixedChunkSplitter(JdbcSourceConfig.of(ReadonlyConfig.fromMap(configMap)))) {
+            Collection<JdbcSourceSplit> splits = splitter.generateSplits(sourceTable);
+            generatedSplits.addAll(splits);
+            for (JdbcSourceSplit split : splits) {
+                try (PreparedStatement splitStatement =
+                                splitter.generateSplitStatement(
+                                        split, sourceTable.getCatalogTable().getTableSchema());
+                        ResultSet resultSet = splitStatement.executeQuery()) {
+                    while (resultSet.next()) {
+                        String key = resultSet.getString(partitionColumn);
+                        Assertions.assertTrue(keys.add(key), "duplicated split key: " + key);
+                    }
+                }
+            }
+        }
+        return keys;
+    }
+
+    /**
      * Disabled on Spark: TIMESTAMP WITH LOCAL TIME ZONE is now mapped to TIMESTAMP_TZ
      * (OffsetDateTime). Spark encodes TIMESTAMP_TZ as DecimalType(18, 5) internally, causing
      * byte-level mismatch on Oracle round-trip. See JdbcMysqlTimestampIT for the same limitation.
@@ -221,7 +395,11 @@ public class JdbcOracleIT extends AbstractJdbcIT {
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
     }
 
-    /** Real-driver coverage for generated statements across short/long LOB and null transitions. */
+    /**
+     * Checks complete short/long LOB values across null-first batches and generated DML
+     * transitions. The real driver path preserves supported INSERT, UPDATE and short MERGE
+     * behavior.
+     */
     @Test
     public void testGeneratedDmlWithLobNullTransitions() throws Exception {
         String table = "E2E_LOB_NULL_TRANSITIONS";
@@ -246,7 +424,10 @@ public class JdbcOracleIT extends AbstractJdbcIT {
         }
     }
 
-    /** Detects driver batch fragmentation without depending on wall-clock timing. */
+    /**
+     * Detects sparse-null driver batch fragmentation through session-local SQL*Net round trips. A
+     * batch-scaled ceiling avoids treating machine speed as a correctness requirement.
+     */
     @Test
     public void testSparseLobNullsKeepRoundTripsBatchScaled() throws Exception {
         String table = "E2E_LOB_BATCH_ROUNDTRIPS";
@@ -311,19 +492,10 @@ public class JdbcOracleIT extends AbstractJdbcIT {
         }
     }
 
-    private static long oracleRoundTrips(Connection writerConnection) throws Exception {
-        // The existing Oracle IT initialization grants DBA to its isolated TESTUSER.
-        try (Statement statement = writerConnection.createStatement();
-                ResultSet result =
-                        statement.executeQuery(
-                                "SELECT m.value FROM v$mystat m JOIN v$statname n ON n.statistic#=m.statistic# "
-                                        + "WHERE n.name='SQL*Net roundtrips to/from client'")) {
-            Assertions.assertTrue(result.next());
-            return result.getLong(1);
-        }
-    }
-
-    /** A typed CLOB null must still select the CLOB overload in unrestricted custom SQL. */
+    /**
+     * Retains CLOB overload dispatch for typed nulls in unrestricted custom SQL. Generated-DML
+     * binder selection must not change this separate parameter-type contract.
+     */
     @Test
     public void testCustomSqlPreservesLobNullOverload() throws Exception {
         String table = "E2E_LOB_CUSTOM_NULL";
@@ -385,127 +557,6 @@ public class JdbcOracleIT extends AbstractJdbcIT {
                 statement.executeUpdate("DROP PACKAGE " + dispatch);
             }
         }
-    }
-
-    private void writeAndCheckLobNullRows(String table, String mode, int phase) throws Exception {
-        TableSchema schema = lobNullSchema();
-        JdbcConnectionConfig connectionConfig = lobNullConnectionConfig(17);
-        JdbcSinkConfig sinkConfig =
-                JdbcSinkConfig.builder()
-                        .jdbcConnectionConfig(connectionConfig)
-                        .table(table)
-                        .primaryKeys("insert".equals(mode) ? null : Collections.singletonList("ID"))
-                        .enableUpsert("merge".equals(mode))
-                        .build();
-        JdbcOutputFormat format =
-                new JdbcOutputFormatBuilder(
-                                new OracleDialect(),
-                                new SimpleJdbcConnectionProvider(connectionConfig),
-                                sinkConfig,
-                                schema,
-                                schema)
-                        .commitOnFlush(true)
-                        .build();
-        format.open();
-        try {
-            for (int id = 1; id <= 144; id++) {
-                SeaTunnelRow row =
-                        new SeaTunnelRow(lobNullValues(id, phase, !"merge".equals(mode)));
-                if (phase == 1) {
-                    row.setRowKind(RowKind.UPDATE_AFTER);
-                }
-                format.writeRecord(row);
-            }
-            format.flush();
-        } finally {
-            format.close();
-        }
-        try (Statement statement = connection.createStatement();
-                ResultSet result =
-                        statement.executeQuery("SELECT ID,C,N,B FROM " + table + " ORDER BY ID")) {
-            for (int id = 1; id <= 144; id++) {
-                Object[] expected = lobNullValues(id, phase, !"merge".equals(mode));
-                Assertions.assertTrue(result.next(), "Missing LOB row " + id);
-                Assertions.assertEquals(id, result.getLong(1));
-                String text = (String) expected[1];
-                // Oracle maps zero-length character/binary stream binds to SQL NULL.
-                String expectedText = text != null && text.isEmpty() ? null : text;
-                byte[] binary = (byte[]) expected[3];
-                byte[] expectedBinary = binary != null && binary.length == 0 ? null : binary;
-                Assertions.assertEquals(expectedText, result.getString(2), "CLOB row " + id);
-                Assertions.assertEquals(expectedText, result.getString(3), "NCLOB row " + id);
-                Assertions.assertArrayEquals(expectedBinary, result.getBytes(4), "BLOB row " + id);
-            }
-            Assertions.assertFalse(result.next(), "Unexpected extra LOB row");
-        }
-    }
-
-    private static TableSchema lobNullSchema() {
-        return TableSchema.builder()
-                .column(
-                        PhysicalColumn.builder()
-                                .name("ID")
-                                .dataType(BasicType.LONG_TYPE)
-                                .nullable(false)
-                                .sourceType("NUMBER")
-                                .build())
-                .column(
-                        PhysicalColumn.builder()
-                                .name("C")
-                                .dataType(BasicType.STRING_TYPE)
-                                .sourceType("CLOB")
-                                .build())
-                .column(
-                        PhysicalColumn.builder()
-                                .name("N")
-                                .dataType(BasicType.STRING_TYPE)
-                                .sourceType("NCLOB")
-                                .build())
-                .column(
-                        PhysicalColumn.builder()
-                                .name("B")
-                                .dataType(PrimitiveByteArrayType.INSTANCE)
-                                .sourceType("BLOB")
-                                .build())
-                .build();
-    }
-
-    private JdbcConnectionConfig lobNullConnectionConfig(int batchSize) {
-        return JdbcConnectionConfig.builder()
-                .url(jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost()))
-                .driverName(DRIVER_CLASS)
-                .username(jdbcCase.getUserName())
-                .password(jdbcCase.getPassword())
-                .autoCommit(false)
-                .batchSize(batchSize)
-                .batchIntervalMs(0)
-                .maxRetries(0)
-                .build();
-    }
-
-    private static Object[] lobNullValues(int id, int phase, boolean longValues) {
-        // Older Oracle/driver versions cannot MERGE long LOB binds through SELECT FROM DUAL.
-        // Exercise long values with INSERT and UPDATE, and the supported short MERGE path.
-        int[] lengths =
-                longValues
-                        ? new int[] {
-                            -1, 0, 1, 1333, 1334, 2000, 2001, 4000, 4001, 32767, 32768, 65536
-                        }
-                        : new int[] {-1, 0, 1, 128};
-        int length = lengths[(id + phase) % lengths.length];
-        // Start with a complete null-only batch, including NCLOB's national-character form.
-        if (id <= 17 || length < 0) {
-            return new Object[] {(long) id, null, null, null};
-        }
-        String text = ("\u4e2d\uD83D\uDE00\u00e9".repeat((length + 3) / 4)).substring(0, length);
-        if (!text.isEmpty() && Character.isHighSurrogate(text.charAt(text.length() - 1))) {
-            text = text.substring(0, text.length() - 1) + "x";
-        }
-        byte[] binary = new byte[length];
-        for (int i = 0; i < length; i++) {
-            binary[i] = (byte) (i + id + phase);
-        }
-        return new Object[] {(long) id, text, text, binary};
     }
 
     @TestTemplate
@@ -719,5 +770,138 @@ public class JdbcOracleIT extends AbstractJdbcIT {
         } catch (Exception e) {
             log.error("Error when analyze table", e);
         }
+    }
+
+    private static long oracleRoundTrips(Connection writerConnection) throws Exception {
+        // The existing Oracle IT initialization grants DBA to its isolated TESTUSER.
+        try (Statement statement = writerConnection.createStatement();
+                ResultSet result =
+                        statement.executeQuery(
+                                "SELECT m.value FROM v$mystat m JOIN v$statname n ON n.statistic#=m.statistic# "
+                                        + "WHERE n.name='SQL*Net roundtrips to/from client'")) {
+            Assertions.assertTrue(result.next());
+            return result.getLong(1);
+        }
+    }
+
+    private void writeAndCheckLobNullRows(String table, String mode, int phase) throws Exception {
+        TableSchema schema = lobNullSchema();
+        JdbcConnectionConfig connectionConfig = lobNullConnectionConfig(17);
+        JdbcSinkConfig sinkConfig =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(connectionConfig)
+                        .table(table)
+                        .primaryKeys("insert".equals(mode) ? null : Collections.singletonList("ID"))
+                        .enableUpsert("merge".equals(mode))
+                        .build();
+        JdbcOutputFormat format =
+                new JdbcOutputFormatBuilder(
+                                new OracleDialect(),
+                                new SimpleJdbcConnectionProvider(connectionConfig),
+                                sinkConfig,
+                                schema,
+                                schema)
+                        .commitOnFlush(true)
+                        .build();
+        format.open();
+        try {
+            for (int id = 1; id <= 144; id++) {
+                SeaTunnelRow row =
+                        new SeaTunnelRow(lobNullValues(id, phase, !"merge".equals(mode)));
+                if (phase == 1) {
+                    row.setRowKind(RowKind.UPDATE_AFTER);
+                }
+                format.writeRecord(row);
+            }
+            format.flush();
+        } finally {
+            format.close();
+        }
+        try (Statement statement = connection.createStatement();
+                ResultSet result =
+                        statement.executeQuery("SELECT ID,C,N,B FROM " + table + " ORDER BY ID")) {
+            for (int id = 1; id <= 144; id++) {
+                Object[] expected = lobNullValues(id, phase, !"merge".equals(mode));
+                Assertions.assertTrue(result.next(), "Missing LOB row " + id);
+                Assertions.assertEquals(id, result.getLong(1));
+                String text = (String) expected[1];
+                // Oracle maps zero-length character/binary stream binds to SQL NULL.
+                String expectedText = text != null && text.isEmpty() ? null : text;
+                byte[] binary = (byte[]) expected[3];
+                byte[] expectedBinary = binary != null && binary.length == 0 ? null : binary;
+                Assertions.assertEquals(expectedText, result.getString(2), "CLOB row " + id);
+                Assertions.assertEquals(expectedText, result.getString(3), "NCLOB row " + id);
+                Assertions.assertArrayEquals(expectedBinary, result.getBytes(4), "BLOB row " + id);
+            }
+            Assertions.assertFalse(result.next(), "Unexpected extra LOB row");
+        }
+    }
+
+    private static TableSchema lobNullSchema() {
+        return TableSchema.builder()
+                .column(
+                        PhysicalColumn.builder()
+                                .name("ID")
+                                .dataType(BasicType.LONG_TYPE)
+                                .nullable(false)
+                                .sourceType("NUMBER")
+                                .build())
+                .column(
+                        PhysicalColumn.builder()
+                                .name("C")
+                                .dataType(BasicType.STRING_TYPE)
+                                .sourceType("CLOB")
+                                .build())
+                .column(
+                        PhysicalColumn.builder()
+                                .name("N")
+                                .dataType(BasicType.STRING_TYPE)
+                                .sourceType("NCLOB")
+                                .build())
+                .column(
+                        PhysicalColumn.builder()
+                                .name("B")
+                                .dataType(PrimitiveByteArrayType.INSTANCE)
+                                .sourceType("BLOB")
+                                .build())
+                .build();
+    }
+
+    private JdbcConnectionConfig lobNullConnectionConfig(int batchSize) {
+        return JdbcConnectionConfig.builder()
+                .url(jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost()))
+                .driverName(DRIVER_CLASS)
+                .username(jdbcCase.getUserName())
+                .password(jdbcCase.getPassword())
+                .autoCommit(false)
+                .batchSize(batchSize)
+                .batchIntervalMs(0)
+                .maxRetries(0)
+                .build();
+    }
+
+    private static Object[] lobNullValues(int id, int phase, boolean longValues) {
+        // Older Oracle/driver versions cannot MERGE long LOB binds through SELECT FROM DUAL.
+        // Exercise long values with INSERT and UPDATE, and the supported short MERGE path.
+        int[] lengths =
+                longValues
+                        ? new int[] {
+                            -1, 0, 1, 1333, 1334, 2000, 2001, 4000, 4001, 32767, 32768, 65536
+                        }
+                        : new int[] {-1, 0, 1, 128};
+        int length = lengths[(id + phase) % lengths.length];
+        // Start with a complete null-only batch, including NCLOB's national-character form.
+        if (id <= 17 || length < 0) {
+            return new Object[] {(long) id, null, null, null};
+        }
+        String text = ("\u4e2d\uD83D\uDE00\u00e9".repeat((length + 3) / 4)).substring(0, length);
+        if (!text.isEmpty() && Character.isHighSurrogate(text.charAt(text.length() - 1))) {
+            text = text.substring(0, text.length() - 1) + "x";
+        }
+        byte[] binary = new byte[length];
+        for (int i = 0; i < length; i++) {
+            binary[i] = (byte) (i + id + phase);
+        }
+        return new Object[] {(long) id, text, text, binary};
     }
 }
