@@ -41,8 +41,10 @@ import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MySqlCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MysqlCreateTableSqlBuilder;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb.DuckDBTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql.MySqlTypeConverter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql.MysqlDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcMultiTableResourceManager;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSink;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSinkFactory;
@@ -1078,6 +1080,54 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
                         Statement dropStatement = dropConnection.createStatement()) {
                     dropStatement.execute("DROP TABLE IF EXISTS " + tableName);
                 }
+            }
+        }
+    }
+
+    @Test
+    public void testStringReadPreservesDriverDecoding() throws SQLException {
+        String value = "中文é";
+        JdbcRowConverter converter = new MysqlDialect().getRowConverter();
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("value")
+                                        .dataType(BasicType.STRING_TYPE)
+                                        .build())
+                        .build();
+        try (Connection connection =
+                        DriverManager.getConnection(
+                                getUrl()
+                                        + "?useSSL=false&characterEncoding=UTF-8"
+                                        + "&clobCharacterEncoding=ISO-8859-1",
+                                MYSQL_USERNAME,
+                                MYSQL_PASSWORD);
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TEMPORARY TABLE jdbc_string_decoding"
+                            + " (id INT, value TEXT CHARACTER SET utf8mb4)");
+            try (PreparedStatement insert =
+                    connection.prepareStatement("INSERT INTO jdbc_string_decoding VALUES (?, ?)")) {
+                int id = 0;
+                for (String text : new String[] {value, "", null}) {
+                    insert.setInt(1, ++id);
+                    insert.setString(2, text);
+                    Assertions.assertEquals(1, insert.executeUpdate());
+                }
+            }
+            try (ResultSet rs =
+                    statement.executeQuery("SELECT value FROM jdbc_string_decoding ORDER BY id")) {
+                Assertions.assertTrue(rs.next());
+                Assertions.assertEquals(
+                        String.class.getName(), rs.getMetaData().getColumnClassName(1));
+                Assertions.assertNotEquals(value, rs.getObject(1));
+                Assertions.assertEquals(value, converter.toInternal(rs, schema).getField(0));
+                Assertions.assertTrue(rs.next());
+                Assertions.assertEquals("", converter.toInternal(rs, schema).getField(0));
+                Assertions.assertTrue(rs.next());
+                Assertions.assertNull(converter.toInternal(rs, schema).getField(0));
+                Assertions.assertFalse(rs.next());
             }
         }
     }

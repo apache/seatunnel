@@ -10,6 +10,8 @@ JDBC Source is a bounded source: it reads the rows visible to the database query
 
 If this is your first JDBC Source job, start with [Choose a read mode](#choose-a-read-mode) and the [Quick start](#quick-start-postgresql). The complete option reference follows those sections.
 
+For STRING fields, the default MySQL row converter keeps the JDBC driver's `getString` decoding, including SQL NULL and empty strings. Other row converters and subclasses keep their existing read path. If result-set metadata explicitly declares `java.lang.String`, it reads the value directly instead of first calling `getObject`. BLOB and unknown or unavailable metadata retain the existing object-based conversion path; BLOB-as-string still decodes the full BLOB as UTF-8 and releases it. This does not change driver character-encoding properties.
+
 ## GoldenDB
 
 To use the MySQL-compatible JDBC dialect and catalog with a GoldenDB driver, explicitly set `dialect = "GoldenDB"` along with its matching driver class and URL, for example:
