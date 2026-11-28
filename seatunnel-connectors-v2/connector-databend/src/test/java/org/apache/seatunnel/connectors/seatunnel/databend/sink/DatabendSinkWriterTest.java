@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -34,10 +35,12 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -394,6 +397,51 @@ public class DatabendSinkWriterTest {
         verify(preparedStatement).addBatch();
         // One row is below the batch size, so nothing is executed yet.
         verify(preparedStatement, never()).executeBatch();
+    }
+
+    /**
+     * Goes through write() of a real writer in traditional mode. databend-jdbc 0.3.7 sends a byte[]
+     * parameter as the raw bytes, which a BINARY column parses as hex: {0x00, 0xFF, 0x10} fails the
+     * insert, and the four bytes of the text "CAFE" are stored as the two bytes 0xCA 0xFE. So a
+     * BYTES value is bound as its hex text.
+     */
+    @Test
+    public void testWriteBindsBytesAsHexText() throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement preparedStatement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(startsWith("INSERT INTO test_db.target_table")))
+                .thenReturn(preparedStatement);
+        DatabendSinkWriter sinkWriter =
+                traditionalWriter(
+                        connection,
+                        new SeaTunnelRowType(
+                                new String[] {"id", "payload", "hex_digit_bytes", "empty", "none"},
+                                new SeaTunnelDataType<?>[] {
+                                    BasicType.INT_TYPE,
+                                    PrimitiveByteArrayType.INSTANCE,
+                                    PrimitiveByteArrayType.INSTANCE,
+                                    PrimitiveByteArrayType.INSTANCE,
+                                    PrimitiveByteArrayType.INSTANCE
+                                }));
+
+        sinkWriter.write(
+                new SeaTunnelRow(
+                        new Object[] {
+                            1,
+                            new byte[] {0x00, (byte) 0xFF, 0x10},
+                            "CAFE".getBytes(StandardCharsets.US_ASCII),
+                            new byte[0],
+                            null
+                        }));
+
+        verify(preparedStatement).setObject(1, 1);
+        verify(preparedStatement).setString(2, "00FF10");
+        verify(preparedStatement).setString(3, "43414645");
+        verify(preparedStatement).setString(4, "");
+        verify(preparedStatement).setNull(5, Types.VARCHAR);
+        verify(preparedStatement, never()).setObject(anyInt(), any(byte[].class));
+        verify(preparedStatement, never()).setBytes(anyInt(), any());
+        verify(preparedStatement).addBatch();
     }
 
     /**
