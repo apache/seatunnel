@@ -1484,6 +1484,24 @@ public class RestApiIT {
         }
     }
 
+    @Test
+    public void testSubmitJobsRejectsInvalidBatchEntries() {
+        for (String url : submitJobsUrls()) {
+            String jobName = "invalid-batch-shape-" + System.nanoTime();
+            given().body(
+                            "[{\"params\": {\"jobName\": \""
+                                    + jobName
+                                    + "\"}, "
+                                    + SUBMIT_JOBS_ENTRY_JOB
+                                    + "}, null]")
+                    .post(url)
+                    .then()
+                    .statusCode(400);
+            Assertions.assertFalse(jobNameExists(jobName));
+            given().body("{}").post(url).then().statusCode(400);
+        }
+    }
+
     /** The v1 and the v2 {@code /submit-jobs} endpoint of node1. */
     private List<String> submitJobsUrls() {
         return Arrays.asList(

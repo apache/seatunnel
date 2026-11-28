@@ -113,10 +113,16 @@ public class RestUtil {
     }
 
     public static List<Tuple2<Map<String, String>, Config>> buildConfigList(JsonNode jsonNode) {
+        if (jsonNode == null || !jsonNode.isArray()) {
+            throw new IllegalArgumentException("Batch job request must be a JSON array");
+        }
         return StreamSupport.stream(jsonNode.spliterator(), false)
-                .filter(JsonNode::isObject)
                 .map(
                         node -> {
+                            if (!node.isObject()) {
+                                throw new IllegalArgumentException(
+                                        "Every batch job entry must be a JSON object");
+                            }
                             Map<String, Object> nodeMap = JsonUtils.toMap(node);
                             Map<String, String> params =
                                     toStringParams(nodeMap.remove(REST_SUBMIT_JOBS_PARAMS));

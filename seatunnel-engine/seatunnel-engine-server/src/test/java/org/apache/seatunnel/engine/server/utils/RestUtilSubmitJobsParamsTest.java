@@ -111,7 +111,12 @@ class RestUtilSubmitJobsParamsTest {
                 requestParamsOf("[{\"params\": {\"jobId\": 9223372036854775807}, " + JOB + "}]");
         Assertions.assertEquals("9223372036854775807", requestParams.get(RestConstant.JOB_ID));
 
-        for (String number : new String[] {"1e3", "1.5", "9223372036854775808"}) {
+        Assertions.assertEquals(
+                "-9223372036854775808",
+                requestParamsOf("[{\"params\": {\"jobId\": -9223372036854775808}, " + JOB + "}]")
+                        .get(RestConstant.JOB_ID));
+        for (String number :
+                new String[] {"1e3", "1.5", "9223372036854775808", "-9223372036854775809"}) {
             IllegalArgumentException exception =
                     Assertions.assertThrows(
                             IllegalArgumentException.class,

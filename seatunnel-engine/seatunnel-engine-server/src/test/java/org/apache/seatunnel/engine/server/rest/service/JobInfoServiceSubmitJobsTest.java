@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 
+import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
@@ -113,6 +114,9 @@ class JobInfoServiceSubmitJobsTest {
             "{\"jobName\": {\"a\": 1}}",
             "{\"jobId\": 1.5}",
             "{\"jobId\": \"abc\"}",
+            "{\"jobId\": \"\", \"isStartWithSavePoint\": true}",
+            "{\"jobId\": \"  \" , \"isStartWithSavePoint\": true}",
+            "{\"dryRun\": true}",
             "{\"restoreMode\": \"CHECKPOINT\", \"restoreSourceJobId\": \"abc\"}",
             "{\"restoreMode\": \"CHECKPOINT\", \"restoreSourceJobId\": \"\"}",
             "{\"restoreMode\": \"SAVEPOINT\", \"restoreSourceJobId\": \" \"}"
@@ -165,6 +169,83 @@ class JobInfoServiceSubmitJobsTest {
         RecordingJobInfoService service = new RecordingJobInfoService();
         service.submitJobs(bytes("[{\"params\": {\"jobId\": \"123\"}, " + JOB + "}]"));
         Assertions.assertEquals("123", service.submittedParams.get(0).get(RestConstant.JOB_ID));
+    }
+
+    @Test
+    void testSavepointUsesJobIdAndExplicitSourceTakesPrecedence() {
+        for (String mode : new String[] {"SAVEPOINT", "savepoint"}) {
+            RecordingJobInfoService service = new RecordingJobInfoService();
+            service.submitJobs(
+                    bytes(
+                            "[{\"params\": {\"restoreMode\": \""
+                                    + mode
+                                    + "\", \"jobId\": 123}, "
+                                    + JOB
+                                    + "}]"));
+            Map<String, String> params = service.submittedParams.get(0);
+            Assertions.assertEquals(RestoreMode.SAVEPOINT, BaseService.resolveRestoreMode(params));
+            Assertions.assertEquals(
+                    Long.valueOf(123),
+                    BaseService.resolveRestoreSourceJobId(params, RestoreMode.SAVEPOINT));
+            params.put(RestConstant.RESTORE_SOURCE_JOB_ID, "456");
+            Assertions.assertEquals(
+                    Long.valueOf(456),
+                    BaseService.resolveRestoreSourceJobId(params, RestoreMode.SAVEPOINT));
+            params.put(RestConstant.RESTORE_SOURCE_JOB_ID, " ");
+            Assertions.assertEquals(
+                    Long.valueOf(123),
+                    BaseService.resolveRestoreSourceJobId(params, RestoreMode.SAVEPOINT));
+        }
+    }
+
+    @Test
+    void testLegacyRestoreAndCheckpointBoundaries() {
+        Map<String, String> params = new HashMap<>();
+        params.put(RestConstant.IS_START_WITH_SAVE_POINT, "true");
+        params.put(RestConstant.JOB_ID, "123");
+        Assertions.assertEquals(RestoreMode.SAVEPOINT, BaseService.resolveRestoreMode(params));
+        Assertions.assertEquals(
+                Long.valueOf(123),
+                BaseService.resolveRestoreSourceJobId(
+                        params, BaseService.resolveRestoreMode(params)));
+        params.put(RestConstant.RESTORE_MODE, "NONE");
+        Assertions.assertEquals(RestoreMode.NONE, BaseService.resolveRestoreMode(params));
+        params.put(RestConstant.RESTORE_MODE, "CHECKPOINT");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        BaseService.resolveRestoreSourceJobId(
+                                params, BaseService.resolveRestoreMode(params)));
+        params.put(RestConstant.RESTORE_SOURCE_JOB_ID, "456");
+        Assertions.assertEquals(
+                Long.valueOf(456),
+                BaseService.resolveRestoreSourceJobId(
+                        params, BaseService.resolveRestoreMode(params)));
+        params.put(RestConstant.RESTORE_MODE, "untrusted\nvalue");
+        Assertions.assertEquals(
+                "restoreMode must be NONE, CHECKPOINT or SAVEPOINT",
+                Assertions.assertThrows(
+                                IllegalArgumentException.class,
+                                () -> BaseService.resolveRestoreMode(params))
+                        .getMessage());
+    }
+
+    @Test
+    void testInvalidBatchShapeNeverSubmitsEarlierEntries() {
+        for (String body :
+                new String[] {
+                    "null",
+                    "{}",
+                    "[1]",
+                    "[{" + JOB + "}, null]",
+                    "[{" + JOB + "}, []]",
+                    "[{" + JOB + "}, \"bad\"]"
+                }) {
+            RecordingJobInfoService service = new RecordingJobInfoService();
+            Assertions.assertThrows(
+                    IllegalArgumentException.class, () -> service.submitJobs(bytes(body)));
+            Assertions.assertTrue(service.submittedParams.isEmpty(), body);
+        }
     }
 
     private static byte[] bytes(String body) {
