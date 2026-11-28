@@ -531,6 +531,14 @@ public class PendingRestoreMasterFailoverIT {
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(SLOT_NUM);
         seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+        // The monitor history is bounded per pipeline (default 32) and evicts on every completion.
+        // The assertions below compare the first checkpoint completed after admission against a
+        // baseline, so the configured window must cover every checkpoint the fixture can produce
+        // while it waits; the query limit alone does not keep the earliest entry alive.
+        seaTunnelConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .setMonitorHistorySize(CHECKPOINT_HISTORY_LIMIT);
         return seaTunnelConfig;
     }
 

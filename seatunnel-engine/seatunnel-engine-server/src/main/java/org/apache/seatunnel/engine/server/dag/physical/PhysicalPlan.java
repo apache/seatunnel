@@ -60,6 +60,13 @@ public class PhysicalPlan {
     /** Delay between two worker termination checks of a cancelled pending job. */
     private static final long PENDING_CANCEL_TERMINATION_POLL_INTERVAL_MILLIS = 200L;
 
+    /**
+     * Delay before a pending cancellation retries the reclamation of its retained worker
+     * executions. A slow task can outlive the first budget, so the cancellation keeps ownership of
+     * its slots and tries again instead of reporting a terminal state it did not reach.
+     */
+    private static final long PENDING_CANCEL_RECLAIM_RETRY_INTERVAL_MILLIS = 5_000L;
+
     private final List<SubPlan> pipelineList;
 
     private final AtomicInteger finishedPipelineNum = new AtomicInteger(0);
@@ -218,7 +225,15 @@ public class PhysicalPlan {
         if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
             // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
             // the 'CANCELLED' state because it has not yet started running
-            cancelDeployedTasksOfPendingJob();
+            if (!cancelDeployedTasksOfPendingJob()) {
+                // The retained worker execution did not confirm termination within the budget.
+                // Reporting CANCELED here would drop the coordinator bookkeeping while its slots
+                // are still owned by user code, so the cancellation stays owned (CANCELING) and
+                // retries the reclamation until the execution is quiescent.
+                updateJobState(JobStatus.CANCELING);
+                schedulePendingCancellationReclaimRetry();
+                return;
+            }
             updateJobState(JobStatus.CANCELED);
             jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
         } else {
@@ -248,15 +263,18 @@ public class PhysicalPlan {
      * confirmation does not arrive before the deadline, the ownership is deliberately kept, so a
      * slow or interrupt-resistant task can never write into a slot that was already handed to
      * another job; the failed reclamation is logged instead of being reported as freed capacity.
+     *
+     * @return {@code true} when nothing is left to reclaim, {@code false} when at least one
+     *     retained execution did not confirm termination and its slots are still owned
      */
-    private void cancelDeployedTasksOfPendingJob() {
+    private boolean cancelDeployedTasksOfPendingJob() {
         if (pipelineList.stream()
                 .allMatch(
                         pipeline ->
                                 pipeline.getPipelineState() == null
                                         || PipelineStatus.CREATED.equals(
                                                 pipeline.getPipelineState()))) {
-            return;
+            return true;
         }
         log.info(
                 "{} is pending but still owns deployed tasks, cancel them before ending",
@@ -268,9 +286,57 @@ public class PhysicalPlan {
             log.error(
                     "{} still has worker tasks that did not confirm termination, keeping their slot allocations instead of reporting freed capacity.",
                     jobFullName);
-            return;
+            return false;
         }
         pipelineList.forEach(jobMaster::releasePipelineResource);
+        return true;
+    }
+
+    /**
+     * Retries the reclamation of a pending cancellation whose retained worker execution outlived
+     * the first budget.
+     *
+     * <p>The cancellation already removed the pending entry from the coordinator, so this plan is
+     * the only owner left for those slots. It therefore keeps the job in {@link
+     * JobStatus#CANCELING} and re-runs the owned reclamation until the execution is quiescent; only
+     * then does the job become terminal. Reporting CANCELED earlier would advertise capacity that
+     * user code can still write to.
+     */
+    private void schedulePendingCancellationReclaimRetry() {
+        jobMaster
+                .getExecutorService()
+                .submit(
+                        () -> {
+                            try {
+                                Thread.sleep(PENDING_CANCEL_RECLAIM_RETRY_INTERVAL_MILLIS);
+                                if (getJobStatus().isEndState()) {
+                                    return;
+                                }
+                                if (cancelDeployedTasksOfPendingJob()) {
+                                    updateJobState(JobStatus.CANCELED);
+                                    jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
+                                    log.info(
+                                            "{} confirmed termination of its retained worker tasks and completed the pending cancellation",
+                                            jobFullName);
+                                } else {
+                                    log.warn(
+                                            "{} still cannot reclaim its retained worker slots, retrying the pending cancellation",
+                                            jobFullName);
+                                    schedulePendingCancellationReclaimRetry();
+                                }
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                log.warn(
+                                        "{} was interrupted while retrying its pending cancellation",
+                                        jobFullName);
+                            } catch (Throwable e) {
+                                log.error(
+                                        "{} failed to retry the pending cancellation reclamation: {}",
+                                        jobFullName,
+                                        ExceptionUtils.getMessage(e));
+                                schedulePendingCancellationReclaimRetry();
+                            }
+                        });
     }
 
     /**

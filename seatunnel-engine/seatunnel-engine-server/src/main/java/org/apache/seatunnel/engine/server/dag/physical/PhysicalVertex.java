@@ -62,6 +62,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -224,6 +226,17 @@ public class PhysicalVertex {
      * callers that hand capacity back must keep waiting instead of treating it as terminated.
      */
     private Boolean queryWorkerExecutionActive(TaskGroupLocation taskGroupLocation) {
+        return queryWorkerExecutionActive(taskGroupLocation, 0L);
+    }
+
+    /**
+     * Queries the worker execution state with a bounded wait on the RPC.
+     *
+     * @param timeoutMillis maximum time to wait for the answer, or a non-positive value to wait
+     *     without a local deadline
+     */
+    private Boolean queryWorkerExecutionActive(
+            TaskGroupLocation taskGroupLocation, long timeoutMillis) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
@@ -252,7 +265,19 @@ public class PhysicalVertex {
                                 worker)
                         .invoke();
         try {
-            return (Boolean) invoke.get();
+            if (timeoutMillis <= 0L) {
+                return (Boolean) invoke.get();
+            }
+            return (Boolean) invoke.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            // The worker acknowledged the cancel request but did not answer this later check
+            // within the remaining cancel budget. That is not proof that user code stopped, so the
+            // answer stays unknown and the caller must keep waiting / keep the slot owned.
+            invoke.cancel(true);
+            log.error(
+                    String.format(
+                            "CheckTaskGroupIsExecutingOperation %s did not answer within %d ms, the worker execution state is unknown.",
+                            taskGroupLocation, timeoutMillis));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.error(
@@ -289,10 +314,18 @@ public class PhysicalVertex {
      */
     public boolean awaitExecutionTerminated(long deadlineMillis, long pollIntervalMillis) {
         while (true) {
-            if (Boolean.FALSE.equals(queryWorkerExecutionActive(taskGroupLocation))) {
+            long remainingMillis = deadlineMillis - System.currentTimeMillis();
+            if (remainingMillis <= 0) {
+                log.warn(
+                        "{} did not confirm termination on the worker before the cancel deadline, its slot must not be reused.",
+                        taskFullName);
+                return false;
+            }
+            if (Boolean.FALSE.equals(
+                    queryWorkerExecutionActive(taskGroupLocation, remainingMillis))) {
                 return true;
             }
-            long remainingMillis = deadlineMillis - System.currentTimeMillis();
+            remainingMillis = deadlineMillis - System.currentTimeMillis();
             if (remainingMillis <= 0) {
                 log.warn(
                         "{} did not confirm termination on the worker before the cancel deadline, its slot must not be reused.",
