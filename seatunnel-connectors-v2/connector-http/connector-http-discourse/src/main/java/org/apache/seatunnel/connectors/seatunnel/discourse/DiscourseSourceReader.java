@@ -16,6 +16,7 @@
  */
 package org.apache.seatunnel.connectors.seatunnel.discourse;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonFactory;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,20 +29,12 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSplitReader;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
 
-import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
-import org.apache.http.config.ConnectionConfig;
-import org.apache.http.config.MessageConstraints;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.impl.conn.DefaultManagedHttpClientConnection;
-import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
-import org.apache.http.impl.conn.SystemDefaultRoutePlanner;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -62,8 +55,6 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class DiscourseSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
     static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-    private static final int CONNECT_TIMEOUT_MS = 10_000;
-    private static final int SOCKET_TIMEOUT_MS = 30_000;
     // Elapsed fetch budget also bounds peers that keep the socket active with a slow body.
     private static final long FETCH_TIMEOUT_MS = 30_000;
 
@@ -76,8 +67,6 @@ final class DiscourseSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
     private final SingleSplitReaderContext context;
     // Fixed in production; the package-private constructor permits short real-I/O regressions.
     private final long fetchTimeoutMs;
-    private final ObjectMapper mapper =
-            new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /*
      * Sticky cancellation is checked before dispatch and while decoding category/topic rows.
      */
@@ -151,45 +140,7 @@ final class DiscourseSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
      */
     @Override
     public void open() {
-        // The default factory logs every API header and wire byte at DEBUG. Replace only that
-        // factory, retaining the full client chain and this version's default TLS socket registry.
-        PoolingHttpClientConnectionManager connections =
-                new PoolingHttpClientConnectionManager(
-                        (route, config) ->
-                                new DefaultManagedHttpClientConnection(
-                                        "discourse-source",
-                                        config.getBufferSize(),
-                                        config.getFragmentSizeHint(),
-                                        null,
-                                        null,
-                                        config.getMessageConstraints(),
-                                        null,
-                                        null,
-                                        null,
-                                        null));
-        connections.setDefaultConnectionConfig(
-                ConnectionConfig.custom()
-                        .setMessageConstraints(
-                                MessageConstraints.custom()
-                                        .setMaxHeaderCount(100)
-                                        .setMaxLineLength(16 * 1024)
-                                        .build())
-                        .build());
-        client =
-                HttpClients.custom()
-                        .setConnectionManager(connections)
-                        .setDefaultRequestConfig(
-                                RequestConfig.custom()
-                                        .setConnectTimeout(CONNECT_TIMEOUT_MS)
-                                        .setConnectionRequestTimeout(CONNECT_TIMEOUT_MS)
-                                        .setSocketTimeout(SOCKET_TIMEOUT_MS)
-                                        .build())
-                        .disableRedirectHandling()
-                        .disableAutomaticRetries()
-                        .disableCookieManagement()
-                        .disableAuthCaching()
-                        .setRoutePlanner(new SystemDefaultRoutePlanner(ProxySelector.getDefault()))
-                        .build();
+        client = DiscourseHttpClient.create();
     }
 
     /*
@@ -370,6 +321,13 @@ final class DiscourseSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
     private List<SeaTunnelRow> decodeRows(byte[] bytes) throws IOException {
         final JsonNode body;
         try {
+            // Keep native byte/BOM/UTF8 handling while preventing names from outliving this
+            // response through parent-loader canonicalizer roots or the static intern cache.
+            ObjectMapper mapper =
+                    new ObjectMapper(
+                                    new JsonFactory()
+                                            .disable(JsonFactory.Feature.INTERN_FIELD_NAMES))
+                            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
             body = mapper.readTree(bytes);
         } catch (IOException e) {
             // Do not attach parser diagnostics, which may quote the upstream response.

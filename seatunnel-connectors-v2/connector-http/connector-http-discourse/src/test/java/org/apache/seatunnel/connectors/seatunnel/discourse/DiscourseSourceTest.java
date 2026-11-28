@@ -16,6 +16,8 @@
  */
 package org.apache.seatunnel.connectors.seatunnel.discourse;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.util.InternCache;
+
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
@@ -28,6 +30,9 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReader
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -43,14 +48,23 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
+import okio.Buffer;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -563,6 +577,206 @@ class DiscourseSourceTest {
         }
     }
 
+    @Test
+    void incomingNamesStayResponseOwnedWithoutChangingNativeByteDecoding() throws Exception {
+        String unique = "discourse-response-" + UUID.randomUUID();
+        String valid =
+                "{\"category_list\":{\"categories\":[{\"id\":1,\"name\":\"雪\",\"slug\":\"one\"}]},\""
+                        + unique
+                        + "\":true}";
+        assertFalse(InternCache.instance.containsKey(unique));
+        try (MockWebServer server = new MockWebServer();
+                DiscourseSourceReader reader =
+                        reader(
+                                source(server.url("/").toString(), "CATEGORIES"),
+                                new TestContext())) {
+            server.enqueue(json(valid));
+            assertEquals("雪", reader.fetchRows().get(0).getField(1));
+            assertFalse(
+                    InternCache.instance.containsKey(unique),
+                    "Ignored input names must not enter the parent-loader intern cache");
+            server.enqueue(
+                    new MockResponse()
+                            .setBody(
+                                    new Buffer()
+                                            .write(
+                                                    new byte[] {
+                                                        (byte) 0xef, (byte) 0xbb, (byte) 0xbf
+                                                    })
+                                            .write(valid.getBytes(StandardCharsets.UTF_8))));
+            assertEquals(1L, reader.fetchRows().get(0).getField(0));
+            server.enqueue(
+                    new MockResponse()
+                            .setBody(
+                                    new Buffer()
+                                            .write(new byte[] {(byte) 0xfe, (byte) 0xff})
+                                            .write(valid.getBytes(StandardCharsets.UTF_16BE))));
+            assertEquals("雪", reader.fetchRows().get(0).getField(1));
+            Buffer malformed =
+                    new Buffer()
+                            .writeUtf8("{\"category_list\":{\"categories\":[{\"id\":1,\"name\":\"")
+                            .writeByte(0xff)
+                            .writeUtf8("\",\"slug\":\"one\"}]}}");
+            server.enqueue(new MockResponse().setBody(malformed));
+            assertEquals(
+                    "Discourse response is not valid JSON",
+                    assertThrows(IOException.class, reader::fetchRows).getMessage());
+            assertFalse(InternCache.instance.containsKey(unique));
+            assertEquals(4, server.getRequestCount());
+        }
+    }
+
+    @Test
+    void nativeProxyRefusalAndChallengeBoundariesRemainFiniteAndQuiet() throws Exception {
+        String marker = "discourse-private-upstream-" + UUID.randomUUID();
+        String challenge =
+                Base64.getEncoder().encodeToString(marker.getBytes(StandardCharsets.UTF_8));
+        LoggerContext logging = (LoggerContext) LogManager.getContext(false);
+        Configuration configuration = logging.getConfiguration();
+        LoggerConfig previous = configuration.getLoggers().get("org.apache.http");
+        List<String> messages = new CopyOnWriteArrayList<>();
+        AbstractAppender capture =
+                new AbstractAppender(
+                        "discourse-native-boundary-capture",
+                        null,
+                        null,
+                        true,
+                        Property.EMPTY_ARRAY) {
+                    @Override
+                    public void append(LogEvent event) {
+                        // Observe client/adapter diagnostics, not the independent fixture's logs.
+                        String name = event.getLoggerName();
+                        if (name.startsWith("org.apache.http")
+                                || name.startsWith(
+                                        "org.apache.seatunnel.connectors.seatunnel.discourse")) {
+                            messages.add(event.getMessage().getFormattedMessage());
+                        }
+                    }
+                };
+        capture.start();
+        Level previousRoot = configuration.getRootLogger().getLevel();
+        configuration.getRootLogger().setLevel(Level.DEBUG);
+        configuration.getRootLogger().addAppender(capture, Level.DEBUG, null);
+        LoggerConfig diagnostic = new LoggerConfig("org.apache.http", Level.DEBUG, false);
+        diagnostic.addAppender(capture, Level.DEBUG, null);
+        configuration.removeLogger("org.apache.http");
+        configuration.addLogger("org.apache.http", diagnostic);
+        logging.updateLoggers();
+        try {
+            LogFactory.getLog("org.apache.http").debug("discourse-native-positive-control");
+            LogManager.getLogger(DiscourseHttpClient.class).debug("discourse-native-root-control");
+            // Real target401, ordinary proxy407, and HTTPS CONNECT403/407 all keep the
+            // existing empty HTTP-credential policy: one request, no generated auth header.
+            for (int mode = 0; mode < 4; mode++) {
+                try (MockWebServer server = new MockWebServer()) {
+                    boolean proxy = mode != 0;
+                    boolean tunnel = mode >= 2;
+                    int status = mode == 0 ? 401 : mode == 2 ? 403 : 407;
+                    MockResponse response =
+                            new MockResponse()
+                                    .setStatus("HTTP/1.1 " + status + " " + marker)
+                                    .setBody("refused");
+                    if (status != 403) {
+                        response.setHeader(
+                                proxy ? "Proxy-Authenticate" : "WWW-Authenticate",
+                                (mode == 1 ? "Kerberos " : "Negotiate ") + challenge);
+                    }
+                    server.enqueue(response);
+                    server.start();
+                    ProxySelector selector = fixtureProxy(proxy ? server : null);
+                    try (CloseableHttpClient client = DiscourseHttpClient.create(selector)) {
+                        URI target =
+                                proxy
+                                        ? URI.create(
+                                                (tunnel ? "https" : "http")
+                                                        + "://discourse-proxy-fixture.invalid/latest.json")
+                                        : server.url("/latest.json").uri();
+                        try (CloseableHttpResponse actual = client.execute(new HttpGet(target))) {
+                            assertEquals(status, actual.getStatusLine().getStatusCode());
+                            assertEquals(
+                                    "Discourse HTTP response",
+                                    actual.getStatusLine().getReasonPhrase());
+                        }
+                    }
+                    RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+                    assertTrue(request != null);
+                    assertEquals(tunnel ? "CONNECT" : "GET", request.getMethod());
+                    assertNull(request.getHeader("Authorization"));
+                    assertNull(request.getHeader("Proxy-Authorization"));
+                    assertEquals(1, server.getRequestCount());
+                    String logs = String.join("\n", messages);
+                    assertFalse(logs.contains(marker));
+                    assertFalse(logs.contains(challenge));
+                }
+            }
+            for (int mode = 0; mode < 3; mode++) {
+                try (MockWebServer server = new MockWebServer()) {
+                    MockResponse refusal =
+                            new MockResponse().setResponseCode(mode == 1 ? 407 : 403);
+                    if (mode == 2) {
+                        refusal.setBody("").setHeader("Content-Length", 3 * 1024 * 1024);
+                    } else {
+                        String body = "x".repeat(2 * 1024 * 1024 + 1);
+                        refusal.setBody(Integer.toHexString(body.length()) + "\r\n" + body)
+                                .setHeader("Transfer-Encoding", "chunked");
+                    }
+                    server.enqueue(refusal);
+                    server.start();
+                    CloseableHttpClient client = DiscourseHttpClient.create(fixtureProxy(server));
+                    ExecutorService worker = Executors.newSingleThreadExecutor();
+                    try {
+                        Future<?> response =
+                                worker.submit(
+                                        () -> {
+                                            try (CloseableHttpResponse ignored =
+                                                    client.execute(
+                                                            new HttpGet(
+                                                                    "https://discourse-proxy-fixture.invalid/latest.json"))) {
+                                                return null;
+                                            }
+                                        });
+                        RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+                        assertTrue(request != null);
+                        assertEquals("CONNECT", request.getMethod());
+                        ExecutionException failure =
+                                assertThrows(
+                                        ExecutionException.class,
+                                        () -> response.get(5, TimeUnit.SECONDS));
+                        assertTrue(
+                                failure.getCause()
+                                        instanceof DiscourseHttpClient.ProxyBodyLimitException);
+                        assertEquals(
+                                "Discourse proxy response exceeds the 2 MiB limit",
+                                failure.getCause().getMessage());
+                        assertNull(failure.getCause().getCause());
+                        assertEquals(1, server.getRequestCount());
+                    } finally {
+                        // The missing terminal chunk would hold old native buffering for its
+                        // 30-second idle timeout. Close transport before joining that old path.
+                        client.close();
+                        worker.shutdownNow();
+                        assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+                    }
+                }
+            }
+            String logs = String.join("\n", messages);
+            assertTrue(logs.contains("discourse-native-positive-control"));
+            assertTrue(logs.contains("discourse-native-root-control"));
+            assertTrue(logs.contains("Connection request:"));
+            assertFalse(logs.contains(marker));
+            assertFalse(logs.contains(challenge));
+        } finally {
+            configuration.removeLogger("org.apache.http");
+            if (previous != null) {
+                configuration.addLogger("org.apache.http", previous);
+            }
+            configuration.getRootLogger().removeAppender(capture.getName());
+            configuration.getRootLogger().setLevel(previousRoot);
+            logging.updateLoggers();
+            capture.stop();
+        }
+    }
+
     private static DiscourseSourceReader deadlineReader(
             MockWebServer server, TestContext context, long timeoutMs) {
         DiscourseSource source = source(server.url("/").toString(), "CATEGORIES");
@@ -651,6 +865,30 @@ class DiscourseSourceTest {
             config.put((String) options[i], options[i + 1]);
         }
         return new DiscourseSource(ReadonlyConfig.fromMap(config));
+    }
+
+    /*
+     * Selects a real local HTTP proxy or direct transport without changing the JVM selector.
+     * Native SystemDefaultRoutePlanner still performs routing in the client under test.
+     */
+    private static ProxySelector fixtureProxy(MockWebServer proxy) {
+        return new ProxySelector() {
+            @Override
+            public List<Proxy> select(URI uri) {
+                return Collections.singletonList(
+                        proxy == null
+                                ? Proxy.NO_PROXY
+                                : new Proxy(
+                                        Proxy.Type.HTTP,
+                                        new InetSocketAddress(
+                                                proxy.getHostName(), proxy.getPort())));
+            }
+
+            @Override
+            public void connectFailed(URI uri, SocketAddress address, IOException error) {
+                // This selector owns no external health state; the actual client reports failure.
+            }
+        };
     }
 
     private static MockResponse json(String body) {

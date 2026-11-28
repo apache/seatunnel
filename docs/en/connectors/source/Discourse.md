@@ -56,7 +56,11 @@ or different rows. Use the source's `id` and the site identity if you need to de
 Decoded responses larger than 16 MiB fail the job rather than producing partial results. The HTTP
 fetch has a 30-second elapsed deadline, including continuously progressing responses. A timeout
 fails the fetch without emitting partially decoded rows. Responses are limited to 100 headers and
-16 KiB per status/header line.
+16 KiB per status/header line. HTTPS-over-HTTP-proxy CONNECT refusal bodies have a separate
+2 MiB encoded-byte limit, enforced before native buffering or draining. Incoming JSON field-name
+caches belong to each response and do not intern arbitrary names into the engine's shared cache.
+These boundaries do not claim to bound the entire JVM heap. Native DNS and authentication-provider
+work retain their platform cancellation behavior; an expired result is not accepted.
 
 The complete response is validated before any row is emitted. The reader retains that response
 and emits at most one row per poll, allowing the engine's cooperative checkpoint handoff between
