@@ -134,6 +134,11 @@
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-shade-guava</artifactId>
         </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-shade-bcprov</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

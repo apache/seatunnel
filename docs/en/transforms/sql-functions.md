@@ -1206,6 +1206,50 @@ AES_DECRYPT(AES_ENCRYPT(name, 'mySecretPass'), 'mySecretPass')
 
 AES_DECRYPT(cipher, 'mySecretPass', '1234567890123456')
 
+### SM4_ENCRYPT
+
+```SM4_ENCRYPT(value, key[, iv]) -> BINARY```
+
+Encrypts `value` with SM4/CBC/PKCS5Padding and returns raw ciphertext bytes (BINARY). Returns **NULL** if `value` is **NULL**. Available in both the Zeta and Calcite SQL transforms.
+
+The result is raw bytes, intentionally different from the Base64 string envelope of `AES_ENCRYPT`/`AES_DECRYPT`: the output is byte-for-byte interchangeable with any conforming external SM4/CBC implementation. Use `TO_BASE64` on the result only for display or storage, and decode it back to raw bytes before calling `SM4_DECRYPT`.
+
+- `value`: the plaintext to encrypt. Any non-null scalar value is converted to a string; array and map inputs are rejected.
+- `key`: the secret key. If it starts with `base64:`, the remainder is decoded as a raw SM4 key and must be exactly 16 bytes (SM4 is 128-bit only; there are no 192/256 variants). Any other value is treated as a passphrase: it is hashed once with SHA-256 and the first 16 bytes are used, so arbitrary-length passphrases are supported. Passphrase mode is an unsalted fast KDF; for strong protection use a random `base64:` key and treat it as a secret. A `base64:` key and a passphrase are not interchangeable.
+- `iv`: optional initialization vector. If provided, its UTF-8 bytes are used as the IV and must be exactly 16 bytes; the returned value contains only the encrypted bytes and the caller is responsible for storing the IV. If omitted, a random 16-byte IV is generated per call and prepended to the ciphertext, so `SM4_DECRYPT` can recover it without an explicit IV. An explicit `NULL` IV is rejected (omit the argument instead).
+
+Example:
+
+SM4_ENCRYPT(name, 'mySecretPass')
+
+SM4_ENCRYPT(name, 'mySecretPass', '1234567890123456')
+
+SM4_ENCRYPT(name, 'base64:MTIzNDU2Nzg5MDEyMzQ1Ng==')
+
+SELECT SM4_DECRYPT(SM4_ENCRYPT(name, 'mySecretPass'), 'mySecretPass') AS name_dec FROM dual
+
+NOTE:
+- CBC is an unauthenticated mode: a wrong key or a corrupted ciphertext may (about once in 256) decrypt to garbage instead of throwing. Do not rely on a decryption error to detect a wrong key.
+- When `iv` is omitted the ciphertext is non-deterministic (a fresh random IV is generated for each call). To get a deterministic ciphertext, provide an explicit `iv`.
+
+### SM4_DECRYPT
+
+```SM4_DECRYPT(ciphertext, key[, iv]) -> STRING```
+
+Decrypts raw SM4/CBC/PKCS5Padding ciphertext bytes (BINARY) and returns the UTF-8 plaintext. Returns **NULL** if `ciphertext` is **NULL**. Available in both the Zeta and Calcite SQL transforms.
+
+- `ciphertext`: the raw ciphertext bytes produced by `SM4_ENCRYPT`. A Base64 string is not accepted: `TO_BASE64` is display-only storage, decode it back to raw bytes before calling `SM4_DECRYPT`.
+- `key`: the secret key, with the same conventions as `SM4_ENCRYPT`. It must match the key used for encryption.
+- `iv`: optional initialization vector. When omitted, the first 16 bytes of the ciphertext are treated as the IV (the format produced by `SM4_ENCRYPT` without an IV). When provided, its UTF-8 bytes are used as the IV (must be 16 bytes) and the whole payload is treated as the ciphertext. An explicit `NULL` IV is rejected.
+
+Example:
+
+SM4_DECRYPT(cipher, 'mySecretPass')
+
+SM4_DECRYPT(SM4_ENCRYPT(name, 'mySecretPass'), 'mySecretPass')
+
+SM4_DECRYPT(cipher, 'mySecretPass', '1234567890123456')
+
 ## JSON Functions
 
 ### GET_JSON_OBJECT
