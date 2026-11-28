@@ -28,8 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A successful help request on a native entrypoint exits with {@code 0}; argument errors keep the
- * usage exit code. The default parser overload must stay on {@code 234} so the Spark and Flink
- * launchers keep their protocol.
+ * usage exit code. Both the long {@code --help} form and the short {@code -h} form are covered,
+ * because {@code seatunnel-connector.sh} injects {@code -h} when it is run with no arguments. The
+ * default parser overload staying on {@code 234} for the Spark and Flink launchers is asserted in
+ * {@code ClientCommandArgsTest#testDefaultHelpRetainsUsageExitCodeBeforeValidation}.
  */
 class NativeEntrypointHelpExitCodeTest {
 
@@ -44,22 +46,25 @@ class NativeEntrypointHelpExitCodeTest {
     }
 
     @Test
-    void metadataExportHelpExitsZero() throws Exception {
-        assertEquals(
-                0, catchSystemExit(() -> SeaTunnelMetadataExporter.main(new String[] {"--help"})));
+    void connectorShortHelpExitsZero() throws Exception {
+        // seatunnel-connector.sh injects -h when it is called with no arguments
+        assertEquals(0, catchSystemExit(() -> SeaTunnelConnector.main(new String[] {"-h"})));
     }
 
     @Test
-    void defaultParseKeepsUsageExitCode() throws Exception {
-        int statusCode =
-                catchSystemExit(
-                        () ->
-                                CommandLineUtils.parse(
-                                        new String[] {"--help"},
-                                        new ServerCommandArgs(),
-                                        "legacy-shell",
-                                        true));
-        assertEquals(USAGE_EXIT_CODE, statusCode);
+    void serverShortHelpExitsZero() throws Exception {
+        assertEquals(0, catchSystemExit(() -> SeaTunnelServer.main(new String[] {"-h"})));
+    }
+
+    @Test
+    void metadataExportShortHelpExitsZero() throws Exception {
+        assertEquals(0, catchSystemExit(() -> SeaTunnelMetadataExporter.main(new String[] {"-h"})));
+    }
+
+    @Test
+    void metadataExportHelpExitsZero() throws Exception {
+        assertEquals(
+                0, catchSystemExit(() -> SeaTunnelMetadataExporter.main(new String[] {"--help"})));
     }
 
     @Test

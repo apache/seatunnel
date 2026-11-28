@@ -19,13 +19,12 @@ package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.common.constants.EngineType;
 import org.apache.seatunnel.core.starter.SeaTunnel;
+import org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants;
 import org.apache.seatunnel.core.starter.exception.CommandException;
 import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
 public class SeaTunnelServer {
-
-    private static final int HELP_EXIT_CODE = 0;
 
     public static void main(String[] args) throws CommandException {
         ServerCommandArgs serverCommandArgs =
@@ -34,7 +33,7 @@ public class SeaTunnelServer {
                         new ServerCommandArgs(),
                         EngineType.SEATUNNEL.getStarterShellName(),
                         true,
-                        HELP_EXIT_CODE);
+                        SeaTunnelStarterConstants.HELP_EXIT_CODE);
         SeaTunnel.run(serverCommandArgs.buildCommand());
     }
 }

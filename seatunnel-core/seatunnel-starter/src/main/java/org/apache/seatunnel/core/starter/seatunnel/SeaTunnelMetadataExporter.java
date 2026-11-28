@@ -18,6 +18,7 @@
 package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.core.starter.SeaTunnel;
+import org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants;
 import org.apache.seatunnel.core.starter.seatunnel.args.MetadataExportCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
@@ -34,12 +35,15 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class SeaTunnelMetadataExporter {
     private static final String SHELL_NAME = "seatunnel-metadata-export.sh";
-    private static final int HELP_EXIT_CODE = 0;
 
     public static void main(String[] args) {
         MetadataExportCommandArgs commandArgs =
                 CommandLineUtils.parse(
-                        args, new MetadataExportCommandArgs(), SHELL_NAME, true, HELP_EXIT_CODE);
+                        args,
+                        new MetadataExportCommandArgs(),
+                        SHELL_NAME,
+                        true,
+                        SeaTunnelStarterConstants.HELP_EXIT_CODE);
         SeaTunnel.run(commandArgs.buildCommand());
     }
 }

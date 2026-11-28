@@ -80,9 +80,21 @@ The same strictness applies wherever the shared JSON-to-row conversion is used w
 
 ### Native CLI help exit code
 
-`seatunnel.sh -h` now exits with `0` instead of `234`.
-Update scripts that recognize native help by exit code `234`. The Spark/Flink Java launcher
-protocol still uses `234`; its wrapper scripts continue to translate help to exit `0`.
+A served help request now exits with `0` instead of `234` on these entrypoints:
+
+- `seatunnel.sh -h` / `--help`
+- `seatunnel-application.sh -h` / `--help`
+- `seatunnel-cluster.sh -h` / `--help`
+- `seatunnel-connector.sh -h` / `--help`, and `seatunnel-connector.sh` with no arguments, which
+  injects `-h`
+- `seatunnel-metadata-export.sh -h` / `--help`
+- `seatunnel-edge-agent.sh -h` / `--help`, and `seatunnel-edge-agent.sh db help`
+
+Update scripts that recognize native help by exit code `234` on these entrypoints.
+
+What does not change: an argument error still exits `234` on every entrypoint, including a bare
+`seatunnel-edge-agent.sh db` and a malformed form such as `db help --yes`. The Spark/Flink Java
+launcher protocol still uses `234`; its wrapper scripts continue to translate help to exit `0`.
 
 ### CDC: nullable columns are no longer used as the snapshot split column
 
