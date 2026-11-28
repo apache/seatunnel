@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.e2e.connector.websocket.server;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
 import org.apache.seatunnel.e2e.common.util.DependencyJar;
@@ -44,9 +47,12 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -638,6 +644,9 @@ class WebSocketServerIT extends TestSuiteBase {
         }
 
         private void start(boolean restore) throws Exception {
+            // A restored job may retain its old savepoint overview. Compare native IDs rather
+            // than resettable completed counters, and require a new ordinary checkpoint below.
+            long previousCheckpoint = engine.completedCheckpointId(id, false);
             active =
                     CompletableFuture.supplyAsync(
                             () -> {
@@ -662,11 +671,12 @@ class WebSocketServerIT extends TestSuiteBase {
                                     if (!"RUNNING".equals(engine.getJobStatus(id))) {
                                         return false;
                                     }
-                                    try (Socket probe = connect()) {
-                                        return true;
-                                    } catch (IOException notBoundYet) {
-                                        return false;
-                                    }
+                                    // RUNNING precedes reader.open, and a published Docker port
+                                    // can accept TCP before the owned listener exists. A new
+                                    // completed checkpoint proves open/bind and task readiness
+                                    // without consuming a listener connection slot.
+                                    return engine.completedCheckpointId(id, true)
+                                            > previousCheckpoint;
                                 });
             } catch (Exception | AssertionError error) {
                 close();
@@ -703,6 +713,56 @@ class WebSocketServerIT extends TestSuiteBase {
 
         int port() {
             return server.getMappedPort(PORT);
+        }
+
+        /**
+         * Reads this single-pipeline fixture's native completed checkpoint ID with bounded owned
+         * HTTP I/O. Restore loads its old checkpoint internally without republishing completion;
+         * the ordinary-type filter and pre-dispatch baseline therefore require new execution.
+         */
+        private long completedCheckpointId(String job, boolean regularOnly) throws IOException {
+            URL endpoint =
+                    new URL("http", host(), server.getMappedPort(8080), "/jobs/checkpoints/" + job);
+            HttpURLConnection connection =
+                    (HttpURLConnection) endpoint.openConnection(Proxy.NO_PROXY);
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(2000);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Connection", "close");
+            try {
+                if (connection.getResponseCode() != 200) {
+                    throw new IOException("Checkpoint readiness API did not return HTTP 200");
+                }
+                byte[] body;
+                try (InputStream input = connection.getInputStream()) {
+                    body = input.readNBytes(1024 * 1024 + 1);
+                    if (body.length > 1024 * 1024) {
+                        connection.disconnect();
+                        throw new IOException("Checkpoint readiness response exceeds 1 MiB");
+                    }
+                }
+                JsonNode overview = new ObjectMapper().readTree(body);
+                if (overview == null) {
+                    throw new IOException("Checkpoint readiness response has no JSON object");
+                }
+                for (JsonNode pipeline : overview.path("pipelines")) {
+                    if (pipeline.path("pipelineId").asInt(-1) != 1) {
+                        continue;
+                    }
+                    JsonNode completed = pipeline.path("latestCompleted");
+                    if (!"COMPLETED".equals(completed.path("status").asText())
+                            || regularOnly
+                                    && !"checkpoint"
+                                            .equals(completed.path("checkpointType").asText())) {
+                        return -1;
+                    }
+                    return completed.path("checkpointId").asLong(-1);
+                }
+                return -1;
+            } finally {
+                connection.disconnect();
+            }
         }
     }
 
