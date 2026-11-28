@@ -141,7 +141,7 @@ public class DualFormatCheckpointReaderTest {
     @EnumSource(Backend.class)
     public void testV1OnlyIsRestoredAsBefore(Backend backend) throws Exception {
         use(backend);
-        storeV1(3, "v1-3");
+        storeV1(3);
 
         PipelineState latest =
                 DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID);
@@ -154,7 +154,7 @@ public class DualFormatCheckpointReaderTest {
     @EnumSource(Backend.class)
     public void testNewerV2WinsAndCarriesTheSamePayloadShape(Backend backend) throws Exception {
         use(backend);
-        storeV1(3, "v1-3");
+        storeV1(3);
         storeV2(4);
 
         PipelineState latest =
@@ -171,7 +171,7 @@ public class DualFormatCheckpointReaderTest {
     public void testNewerV1WinsOverOlderV2(Backend backend) throws Exception {
         use(backend);
         storeV2(4);
-        storeV1(5, "v1-5");
+        storeV1(5);
 
         Assertions.assertEquals(
                 "v1-5",
@@ -183,7 +183,7 @@ public class DualFormatCheckpointReaderTest {
     public void testCorruptedLatestMetadataFallsBackToOlderCheckpoint(Backend backend)
             throws Exception {
         use(backend);
-        storeV1(2, "v1-2");
+        storeV1(2);
         storeV2(6);
         storeV2(7);
         corruptMetadata(7);
@@ -201,7 +201,7 @@ public class DualFormatCheckpointReaderTest {
     @EnumSource(Backend.class)
     public void testIncompleteV2CheckpointIsIgnored(Backend backend) throws Exception {
         use(backend);
-        storeV1(2, "v1-2");
+        storeV1(2);
         // a chk dir without _metadata: the master crashed before committing it
         Files.createDirectories(
                 namespace.resolve(CheckpointFileLayout.checkpointDir(JOB_ID, PIPELINE_ID, 9)));
@@ -253,8 +253,8 @@ public class DualFormatCheckpointReaderTest {
     @EnumSource(Backend.class)
     public void testCorruptLatestV1FallsBackToOlderV1(Backend backend) throws Exception {
         use(backend);
-        storeV1(2, "v1-2");
-        storeV1(3, "v1-3");
+        storeV1(2);
+        storeV1(3);
         corruptV1(3);
 
         Assertions.assertEquals(
@@ -269,7 +269,7 @@ public class DualFormatCheckpointReaderTest {
     @EnumSource(Backend.class)
     public void testAllV1CorruptAndNoV2FailsClosed(Backend backend) throws Exception {
         use(backend);
-        storeV1(3, "v1-3");
+        storeV1(3);
         corruptV1(3);
 
         CheckpointStorageException latestFailure =
@@ -299,8 +299,8 @@ public class DualFormatCheckpointReaderTest {
     @EnumSource(Backend.class)
     public void testV1FileThatCannotBeReadFailsTheRestore(Backend backend) throws Exception {
         use(backend);
-        storeV1(2, "v1-2");
-        storeV1(3, "v1-3");
+        storeV1(2);
+        storeV1(3);
         Path file = v1File(3);
         Set<PosixFilePermission> original = makeUnreadable(file);
         try {
@@ -367,7 +367,7 @@ public class DualFormatCheckpointReaderTest {
     public void testCorruptV1DoesNotHideValidV2(Backend backend) throws Exception {
         use(backend);
         storeV2(4);
-        storeV1(5, "v1-5");
+        storeV1(5);
         corruptV1(5);
 
         Assertions.assertEquals(
@@ -496,7 +496,7 @@ public class DualFormatCheckpointReaderTest {
                 text(DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID)));
 
         // v1 ids count as well
-        storeV1(12, "v1-12");
+        storeV1(12);
         corruptV1(12);
         Assertions.assertEquals(
                 12,
@@ -504,12 +504,142 @@ public class DualFormatCheckpointReaderTest {
                         storage, JOB_ID, PIPELINE_ID));
     }
 
+    /**
+     * A v1 file whose outer {@link PipelineState} is valid but whose payload is not a checkpoint,
+     * or is a truncated one, is corrupt content: restore falls back to the older valid checkpoint
+     * instead of selecting it and failing later in the coordinator.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testV1WithInvalidInnerCheckpointFallsBack(Backend backend) throws Exception {
+        use(backend);
+        storeV1(2);
+        storeV1Raw(3, "not a checkpoint".getBytes(StandardCharsets.UTF_8));
+        byte[] valid = payload(JOB_ID, 1, 4, CHECKPOINT, V1_COMPLETED_TIMESTAMP);
+        storeV1Raw(4, Arrays.copyOf(valid, valid.length / 2));
+
+        Assertions.assertEquals(
+                "v1-2",
+                text(DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID)));
+        Assertions.assertEquals(
+                Collections.singletonList("v1-2"),
+                texts(DualFormatCheckpointReader.getCheckpoints(storage, JOB_ID, PIPELINE_ID)));
+        Assertions.assertEquals(
+                2,
+                DualFormatCheckpointReader.getLatestCheckpointOfType(
+                                storage, JOB_ID, PIPELINE_ID, RestoreMode.CHECKPOINT)
+                        .getCheckpointId());
+    }
+
+    /**
+     * A v1 file whose outer {@link PipelineState} matches its name but whose payload is the
+     * checkpoint of another job, pipeline or checkpoint id is skipped, as for v2 metadata.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testV1HoldingAnotherCheckpointIsSkipped(Backend backend) throws Exception {
+        use(backend);
+        storeV1(2);
+        storeV1Raw(3, payload("200", 1, 3, CHECKPOINT, V1_COMPLETED_TIMESTAMP));
+        storeV1Raw(4, payload(JOB_ID, 2, 4, CHECKPOINT, V1_COMPLETED_TIMESTAMP));
+        storeV1Raw(5, payload(JOB_ID, 1, 9, CHECKPOINT, V1_COMPLETED_TIMESTAMP));
+
+        PipelineState latest =
+                DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID);
+        Assertions.assertEquals(2, latest.getCheckpointId());
+        Assertions.assertEquals("v1-2", text(latest));
+        Assertions.assertEquals(
+                Collections.singletonList("v1-2"),
+                texts(DualFormatCheckpointReader.getCheckpoints(storage, JOB_ID, PIPELINE_ID)));
+    }
+
+    /** A v1 file of another job moved into this job's directory is skipped. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testV1FileOfAnotherJobIsSkipped(Backend backend) throws Exception {
+        use(backend);
+        storeV1(2);
+        // the outer state belongs to job 200; only its payload claims this job
+        v1WriteTime++;
+        storage.storeCheckPoint(
+                PipelineState.builder()
+                        .jobId("200")
+                        .pipelineId(Integer.parseInt(PIPELINE_ID))
+                        .checkpointId(3)
+                        .states(payload(JOB_ID, 1, 3, CHECKPOINT, V1_COMPLETED_TIMESTAMP))
+                        .build());
+        try (Stream<Path> stream = Files.list(namespace.resolve("200"))) {
+            for (Path file :
+                    stream.filter(f -> f.getFileName().toString().endsWith(".ser"))
+                            .collect(Collectors.toList())) {
+                Files.move(file, namespace.resolve(JOB_ID).resolve(file.getFileName()));
+            }
+        }
+        Assertions.assertEquals(2, storage.listV1Checkpoints(JOB_ID, PIPELINE_ID).size());
+
+        Assertions.assertEquals(
+                "v1-2",
+                text(DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID)));
+    }
+
+    /** Only v1 candidates with invalid payloads: fail closed instead of starting from scratch. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testAllV1InnerCheckpointsInvalidFailsClosed(Backend backend) throws Exception {
+        use(backend);
+        storeV1Raw(3, "not a checkpoint".getBytes(StandardCharsets.UTF_8));
+        storeV1Raw(4, payload("200", 1, 4, CHECKPOINT, V1_COMPLETED_TIMESTAMP));
+
+        CheckpointStorageException latestFailure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class,
+                        () ->
+                                DualFormatCheckpointReader.getLatestCheckpoint(
+                                        storage, JOB_ID, PIPELINE_ID));
+        Assertions.assertTrue(latestFailure.getMessage().contains("all are corrupt"));
+        Assertions.assertTrue(latestFailure.getMessage().contains("v1 checkpoint 3"));
+        Assertions.assertTrue(latestFailure.getMessage().contains("v1 checkpoint 4"));
+        Assertions.assertThrows(
+                CheckpointStorageException.class,
+                () -> DualFormatCheckpointReader.getCheckpoints(storage, JOB_ID, PIPELINE_ID));
+    }
+
+    /**
+     * Typed restore classifies an invalid v1 payload as a corrupt candidate: a savepoint restore
+     * refuses an older savepoint while it is newer, instead of failing on deserialization.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testTypedRestoreTreatsInvalidV1PayloadAsCorrupt(Backend backend) throws Exception {
+        use(backend);
+        storeV1Typed(2, SAVEPOINT);
+        storeV1Raw(3, "not a checkpoint".getBytes(StandardCharsets.UTF_8));
+
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class,
+                        () ->
+                                DualFormatCheckpointReader.getLatestCheckpointOfType(
+                                        storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT));
+        Assertions.assertTrue(failure.getMessage().contains("savepoint 2"), failure.getMessage());
+        Assertions.assertTrue(
+                failure.getMessage().contains("v1 checkpoint 3"), failure.getMessage());
+
+        // a valid savepoint newer than the corrupt candidate is used
+        storeV1Typed(4, SAVEPOINT);
+        Assertions.assertEquals(
+                4,
+                DualFormatCheckpointReader.getLatestCheckpointOfType(
+                                storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT)
+                        .getCheckpointId());
+    }
+
     @ParameterizedTest
     @EnumSource(Backend.class)
     public void testGetCheckpointsMergesBothFormatsAndSkipsCorrupted(Backend backend)
             throws Exception {
         use(backend);
-        storeV1(1, "v1-1");
+        storeV1(1);
         storeV2(2);
         storeV2(3);
         corruptMetadata(3);
@@ -551,6 +681,11 @@ public class DualFormatCheckpointReaderTest {
     private static final CheckpointType CHECKPOINT = CheckpointType.CHECKPOINT_TYPE;
     private static final CheckpointType SAVEPOINT = CheckpointType.SAVEPOINT_TYPE;
 
+    /** Completed timestamps marking the format a test checkpoint was stored in. */
+    private static final long V1_COMPLETED_TIMESTAMP = 11L;
+
+    private static final long V2_COMPLETED_TIMESTAMP = 2L;
+
     private interface Read {
         Object run() throws Exception;
     }
@@ -582,12 +717,16 @@ public class DualFormatCheckpointReaderTest {
         return original;
     }
 
-    private void storeV1(long checkpointId, String payload) throws Exception {
-        storeV1Raw(checkpointId, payload.getBytes(StandardCharsets.UTF_8));
+    /**
+     * Stores a v1 checkpoint holding a real serialized {@link CompletedCheckpoint}, as in
+     * production.
+     */
+    private void storeV1(long checkpointId) throws Exception {
+        storeV1Typed(checkpointId, CHECKPOINT);
     }
 
     private void storeV1Typed(long checkpointId, CheckpointType type) throws Exception {
-        storeV1Raw(checkpointId, payload(JOB_ID, 1, checkpointId, type));
+        storeV1Raw(checkpointId, payload(JOB_ID, 1, checkpointId, type, V1_COMPLETED_TIMESTAMP));
     }
 
     /**
@@ -618,6 +757,19 @@ public class DualFormatCheckpointReaderTest {
 
     private static byte[] payload(
             String jobId, int pipelineId, long checkpointId, CheckpointType type) {
+        return payload(jobId, pipelineId, checkpointId, type, V2_COMPLETED_TIMESTAMP);
+    }
+
+    /**
+     * A serialized {@link CompletedCheckpoint}; its completed timestamp tells which format the test
+     * stored it in, see {@link #text}.
+     */
+    private static byte[] payload(
+            String jobId,
+            int pipelineId,
+            long checkpointId,
+            CheckpointType type,
+            long completedTimestamp) {
         return new ProtoStuffSerializer()
                 .serialize(
                         new CompletedCheckpoint(
@@ -626,7 +778,7 @@ public class DualFormatCheckpointReaderTest {
                                 checkpointId,
                                 1L,
                                 type,
-                                2L,
+                                completedTimestamp,
                                 new HashMap<>(),
                                 new HashMap<>()));
     }
@@ -691,17 +843,16 @@ public class DualFormatCheckpointReaderTest {
     }
 
     /**
-     * Labels a restored state: v1 test payloads are plain text ({@code v1-<id>}), v2 payloads are
-     * serialized checkpoints ({@code v2-<id>}).
+     * Labels a restored state as {@code v1-<id>} or {@code v2-<id>}. Both formats hold a serialized
+     * {@link CompletedCheckpoint}; the format it was stored in is marked by its completed
+     * timestamp.
      */
     private static String text(PipelineState state) {
-        String text = new String(state.getStates(), StandardCharsets.UTF_8);
-        if (text.startsWith("v1-")) {
-            return text;
-        }
         CompletedCheckpoint checkpoint =
                 new ProtoStuffSerializer()
                         .deserialize(state.getStates(), CompletedCheckpoint.class);
-        return "v2-" + checkpoint.getCheckpointId();
+        String format =
+                checkpoint.getCompletedTimestamp() == V1_COMPLETED_TIMESTAMP ? "v1-" : "v2-";
+        return format + checkpoint.getCheckpointId();
     }
 }

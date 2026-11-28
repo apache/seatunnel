@@ -283,9 +283,11 @@ public abstract class AbstractChunkSupportStorage extends AbstractCheckpointStor
                             file.getCheckpointId()),
                     e);
         }
-        // a truncated or foreign file can deserialize without an error into an incomplete state
+        // a truncated or foreign file can deserialize without an error into an incomplete state;
+        // the states payload stays opaque here, the engine validates the checkpoint it holds
         if (state == null
                 || state.getStates() == null
+                || !file.getJobId().equals(state.getJobId())
                 || state.getCheckpointId() != file.getCheckpointId()
                 || !String.valueOf(state.getPipelineId()).equals(file.getPipelineId())) {
             throw new CorruptCheckpointException(

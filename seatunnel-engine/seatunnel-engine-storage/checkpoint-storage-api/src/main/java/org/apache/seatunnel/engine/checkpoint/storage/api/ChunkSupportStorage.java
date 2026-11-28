@@ -127,8 +127,11 @@ public interface ChunkSupportStorage extends CheckpointStorage {
      * skip unreadable files, every failure is thrown, so restore can tell an unreadable checkpoint
      * apart from a missing one.
      *
+     * <p>Only the outer {@link PipelineState} is validated; its {@link PipelineState#getStates()}
+     * payload is opaque to the storage and must be validated by the caller.
+     *
      * @throws CorruptCheckpointException if the file cannot be deserialized or does not contain the
-     *     pipeline and checkpoint its name claims
+     *     job, pipeline and checkpoint its location claims
      * @throws CheckpointStorageException if the file could not be read
      */
     PipelineState readV1Checkpoint(V1CheckpointFile file) throws CheckpointStorageException;

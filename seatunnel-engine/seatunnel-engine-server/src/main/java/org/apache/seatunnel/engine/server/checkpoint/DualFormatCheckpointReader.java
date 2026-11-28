@@ -237,12 +237,27 @@ final class DualFormatCheckpointReader {
         return candidates;
     }
 
-    /** Reads a v1 candidate; returns {@code null} if it is corrupt, throws if it is unreadable. */
+    /**
+     * Reads a v1 candidate and checks that the {@link CompletedCheckpoint} it holds is the
+     * checkpoint of the job, pipeline and checkpoint id the file is stored as; returns {@code null}
+     * if it is corrupt, throws if it is unreadable.
+     *
+     * <p>The storage validates only the outer {@link PipelineState}. Its payload is what {@link
+     * CheckpointCoordinator} deserializes on restore, so a truncated or foreign payload must be
+     * classified here, while older candidates can still be used.
+     */
     private static PipelineState readV1(
             ChunkSupportStorage storage, V1CheckpointFile file, Candidates candidates)
             throws CheckpointStorageException {
         try {
-            return storage.readV1Checkpoint(file);
+            PipelineState state = storage.readV1Checkpoint(file);
+            checkIdentity(
+                    state.getStates(),
+                    file.getJobId(),
+                    file.getPipelineId(),
+                    file.getCheckpointId(),
+                    "v1 checkpoint " + file.getLocation());
+            return state;
         } catch (CorruptCheckpointException e) {
             candidates.corrupt(file.getCheckpointId(), "v1", e);
             log.warn(
@@ -270,7 +285,14 @@ final class DualFormatCheckpointReader {
             throws CheckpointStorageException {
         try {
             MetadataEnvelope envelope = storage.readMetadata(jobId, pipelineId, checkpointId);
-            checkIdentity(envelope.getPayload(), jobId, pipelineId, checkpointId);
+            checkIdentity(
+                    envelope.getPayload(),
+                    jobId,
+                    pipelineId,
+                    checkpointId,
+                    String.format(
+                            "Checkpoint metadata of job %s, pipeline %s, checkpoint %d",
+                            jobId, pipelineId, checkpointId));
             return PipelineState.builder()
                     .jobId(jobId)
                     .pipelineId(Integer.parseInt(pipelineId))
@@ -290,8 +312,16 @@ final class DualFormatCheckpointReader {
         }
     }
 
+    /**
+     * Checks that a payload is a serialized {@link CompletedCheckpoint} of the given job, pipeline
+     * and checkpoint id, as both formats store it.
+     *
+     * @param source the candidate, for the exception message
+     * @throws CorruptCheckpointException if the payload cannot be deserialized or holds another
+     *     checkpoint
+     */
     private static void checkIdentity(
-            byte[] payload, String jobId, String pipelineId, long checkpointId)
+            byte[] payload, String jobId, String pipelineId, long checkpointId, String source)
             throws CorruptCheckpointException {
         CompletedCheckpoint checkpoint;
         try {
@@ -299,9 +329,8 @@ final class DualFormatCheckpointReader {
         } catch (Exception e) {
             throw new CorruptCheckpointException(
                     String.format(
-                            "Checkpoint metadata of job %s, pipeline %s, checkpoint %d cannot be "
-                                    + "deserialized",
-                            jobId, pipelineId, checkpointId),
+                            "%s (job %s, pipeline %s, checkpoint %d) cannot be deserialized",
+                            source, jobId, pipelineId, checkpointId),
                     e);
         }
         if (checkpoint == null
@@ -310,8 +339,8 @@ final class DualFormatCheckpointReader {
                 || !String.valueOf(checkpoint.getJobId()).equals(jobId)) {
             throw new CorruptCheckpointException(
                     String.format(
-                            "Checkpoint metadata in the directory of job %s, pipeline %s, "
-                                    + "checkpoint %d holds checkpoint %s",
+                            "%s, stored as job %s, pipeline %s, checkpoint %d, holds checkpoint %s",
+                            source,
                             jobId,
                             pipelineId,
                             checkpointId,
