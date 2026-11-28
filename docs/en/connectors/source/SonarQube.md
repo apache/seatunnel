@@ -36,6 +36,16 @@ The `SonarQube` source reads current main-branch measures for one SonarQube Comm
 | `metric_keys` | List of String | Yes | 1 to 50 distinct [metric keys](https://docs.sonarsource.com/sonarqube-community-build/user-guide/code-metrics/metrics-definition). |
 | `token_env` | String | No | Name of a worker environment variable containing a SonarQube user token. Requires HTTPS. Don’t place the token in the job file. |
 
+## Resource limits and recovery
+
+The decompressed report is limited to 2 MiB. Response headers are limited to 100 entries and 16 KiB per line; a proxy CONNECT refusal body is limited to 2 MiB before native tunnel buffering or cleanup consumption. Oversized or malformed responses fail explicitly. These are fixed safety limits, not additional configuration options.
+
+Connection and socket-inactivity timeouts remain 30 seconds. Fetching and validating the complete response additionally has a 120-second elapsed budget. Waiting to emit already validated rows, downstream row throttling and checkpoint handoff do not consume this fetch budget. The source accepts one validated row per poll so the engine can coordinate checkpoints between rows. Cancellation aborts the owned request and suppresses late rows or successful completion.
+
+Restoration rereads the entire current project report, including any previously emitted measures; it does not resume at a saved metric. A new report can differ from the earlier one. Checkpoint/savepoint cooperation does not add a remote snapshot or exactly-once source guarantee.
+
+The connector's HTTP diagnostics protect Bearer credentials, report-only payload and raw upstream challenge/status/error details. Configured project, metric, route and principal metadata remain ordinary diagnostics. Intentional sink output follows the selected sink's settings; private-project permission and live provider access still require deployment validation.
+
 ## Output
 
 | Field | Type | Meaning |

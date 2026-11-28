@@ -29,6 +29,10 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
+/**
+ * Registers the dedicated project-measures source and its stable options through the existing SPI.
+ * Authentication, report validation and transport ownership stay inside this connector.
+ */
 @AutoService(Factory.class)
 public class SonarQubeSourceFactory implements TableSourceFactory {
     static final String IDENTIFIER = "SonarQube";

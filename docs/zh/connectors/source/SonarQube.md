@@ -36,6 +36,16 @@ import ChangeLog from '../changelog/connector-http-sonarqube.md';
 | `metric_keys` | List of String | 是 | 1 到 50 个不重复的[度量标识](https://docs.sonarsource.com/sonarqube-community-build/user-guide/code-metrics/metrics-definition)。 |
 | `token_env` | String | 否 | 存放 SonarQube 用户令牌的 Worker 环境变量名称。要求 HTTPS。不要把令牌写入任务配置。 |
 
+## 资源限制与恢复
+
+解压后的报告最多为 2 MiB。响应头最多 100 项，每行最多 16 KiB；代理 CONNECT 拒绝响应在原生隧道缓冲或清理读取之前限制为 2 MiB。过大或格式错误的响应会明确失败。这些是固定安全限制，不是新增配置选项。
+
+连接和 Socket 空闲超时仍为 30 秒。获取并完整校验报告另有 120 秒的总时限；等待输出已校验的行、下游行限速及 checkpoint 协作不占用该请求时限。每次 poll 最多接收一行，使引擎可以在行间协调 checkpoint。取消任务会中止连接器持有的请求，并阻止迟到数据或成功结束信号。
+
+恢复时会重新读取整个项目的当前报告，包括之前已输出的度量，不会从保存的度量位置继续。新的报告可以与之前不同；支持 checkpoint/savepoint 协作并不提供远端快照或源端精确一次保证。
+
+连接器的 HTTP 诊断保护 Bearer 凭据、报告专属内容以及上游原始认证挑战、状态和错误详情。已配置的项目、度量、路由及主体标识仍是普通诊断信息。用户主动选择的 Sink 输出遵循该 Sink 设置；私有项目权限和实际服务访问仍需在部署环境验证。
+
 ## 输出
 
 | 字段 | 类型 | 说明 |
