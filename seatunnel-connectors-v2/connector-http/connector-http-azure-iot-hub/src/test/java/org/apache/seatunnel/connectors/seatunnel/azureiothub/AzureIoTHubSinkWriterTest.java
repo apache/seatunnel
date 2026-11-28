@@ -72,20 +72,21 @@ class AzureIoTHubSinkWriterTest {
         SeaTunnelDataType<?>[] fields = new SeaTunnelDataType<?>[1000];
         for (int index = 0; index < names.length; index++) {
             names[index] = "field" + index;
-            fields[index] = BasicType.STRING_TYPE;
+            fields[index] = new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE);
         }
         SeaTunnelRowType nestedType = new SeaTunnelRowType(names, fields);
         Object[] values = new Object[1000];
-        Arrays.fill(values, "v");
-        TrackingRow shared = new TrackingRow(values);
+        TrackingMap leaves = new TrackingMap(1, "v");
+        Arrays.fill(values, leaves);
+        SeaTunnelRow shared = new SeaTunnelRow(values);
         TrackingMap map = new TrackingMap(16, shared);
         AzureIoTHubSinkWriter writer =
                 writer(rowType(new MapType<>(BasicType.STRING_TYPE, nestedType)), 512);
         try {
             assertThrows(
                     IOException.class, () -> writer.write(new SeaTunnelRow(new Object[] {map})));
-            assertTrue(shared.visited > 0);
-            assertTrue(shared.visited < 1000, "Reject within the first logical nested row");
+            assertTrue(leaves.visited > 0);
+            assertTrue(leaves.visited < 1000, "Reject within the first logical nested row");
             assertTrue(map.visited < 16);
         } finally {
             writer.close();
@@ -277,29 +278,6 @@ class AzureIoTHubSinkWriterTest {
         @Override
         public String toString() {
             throw new AssertionError("Rejected input must not be rendered in diagnostics");
-        }
-    }
-
-    /**
-     * Proves shared wide rows are rejected before all fields, rather than after full tree creation.
-     * Diagnostic rendering fails deliberately because it would expand the rejected input again.
-     */
-    private static final class TrackingRow extends SeaTunnelRow {
-        private int visited;
-
-        private TrackingRow(Object[] values) {
-            super(values);
-        }
-
-        @Override
-        public Object getField(int index) {
-            visited++;
-            return super.getField(index);
-        }
-
-        @Override
-        public String toString() {
-            throw new AssertionError("Rejected row must not be rendered in diagnostics");
         }
     }
 }
