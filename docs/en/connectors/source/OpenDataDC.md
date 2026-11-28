@@ -60,6 +60,8 @@ Each GET has a 30-second abort deadline and rejects results decoded after that e
 limited to 4 MiB; JSON is limited to 200,000 tokens and nesting depth 64, with duplicate keys and trailing roots rejected.
 HTTP parsing uses an 8 KiB line limit and a 64-header count limit. These fixed budgets also apply to trusted mirrors;
 reduce `page_size` when projected rows make a page too large. Rejected responses do not commit a page or advance its checkpoint cursor.
+Proxy CONNECT refusal bodies have a separate 4 MiB encoded-byte limit before native tunnel buffering or authentication cleanup.
+Declared or streamed excess aborts the connection before unread cleanup can drain it. These are dedicated admission limits, not a universal JVM heap or exact wire-consumption guarantee.
 
 ```hocon
 env {

@@ -138,6 +138,7 @@ class CrashesApi implements Closeable {
         this.client =
                 HttpClients.custom()
                         .useSystemProperties()
+                        .setRequestExecutor(new OpenDataDcRequestExecutor(maxResponseBytes))
                         .setRoutePlanner(new SystemDefaultRoutePlanner(proxySelector))
                         // Headers are parsed before application code can inspect the response body.
                         .setDefaultConnectionConfig(
