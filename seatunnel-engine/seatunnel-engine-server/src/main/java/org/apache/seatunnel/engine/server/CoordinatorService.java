@@ -239,6 +239,16 @@ public class CoordinatorService {
      */
     @VisibleForTesting static volatile Consumer<Long> submissionClaimGate;
 
+    /**
+     * Test-only gate invoked after the admission persisted its {@link JobInfo} and initialized the
+     * {@link JobMaster}, but before the coordinator-generation check publishes it.
+     *
+     * <p>It exists so a regression test can step the coordinator down inside that window and let
+     * the next active master restore the persisted record before the stale admission resumes.
+     * Production code never installs it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> admissionPauseGate;
+
     private final PeekBlockingQueue<PendingJobInfo> pendingJobQueue =
             new PeekBlockingQueue<>(PendingJobInfo::getJobId);
 
@@ -1604,6 +1614,10 @@ public class CoordinatorService {
                                                 initializationTimestamp, jobImmutableInformation);
                                 runningJobInfoIMap.put(jobId, submittedJobInfo);
                                 jobMaster.init(initializationTimestamp, false);
+                                Consumer<Long> pauseGate = admissionPauseGate;
+                                if (pauseGate != null) {
+                                    pauseGate.accept(jobId);
+                                }
                                 // Initialize the JobMaster and add it to the pendingJobQueue,
                                 // ensuring that calling the getJobMaster method does not return
                                 // NULL when the jobSubmitFuture is still running.
@@ -1672,8 +1686,33 @@ public class CoordinatorService {
                                 // copies only when they are the ones this attempt created, so
                                 // entries created by a newer generation are not evicted alongside
                                 // them.
-                                if (submittedJobInfo != null) {
-                                    runningJobInfoIMap.remove(jobId, submittedJobInfo);
+                                //
+                                // Losing coordinator ownership is not the same as a failed
+                                // admission: once the JobInfo is persisted and the JobMaster is
+                                // initialized, the next active master can already restore that
+                                // record. Removing it from a stale generation would delete the
+                                // recovery point of a job the successor is driving. Re-check the
+                                // generation under the step-down monitor, so either this
+                                // generation still owns the admission and nothing was published,
+                                // or ownership moved and the durable record is kept.
+                                boolean ownershipLost;
+                                synchronized (this) {
+                                    ownershipLost =
+                                            admissionGeneration != coordinatorGeneration.get();
+                                    if (submittedJobInfo != null && !ownershipLost) {
+                                        runningJobInfoIMap.remove(jobId, submittedJobInfo);
+                                    }
+                                }
+                                if (ownershipLost) {
+                                    logger.warning(
+                                            String.format(
+                                                    "The coordinator stepped down while admitting job %s; the persisted job info is kept for the next active master to restore instead of being rolled back by the stale generation. jobName: %s",
+                                                    jobId,
+                                                    jobMaster == null
+                                                            ? "unknown"
+                                                            : jobMaster
+                                                                    .getJobImmutableInformation()
+                                                                    .getJobName()));
                                 }
                                 if (jobMaster != null) {
                                     runningJobMasterMap.remove(jobId, jobMaster);

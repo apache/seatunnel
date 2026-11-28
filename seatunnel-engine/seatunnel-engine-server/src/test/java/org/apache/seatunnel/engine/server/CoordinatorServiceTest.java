@@ -1532,6 +1532,128 @@ public class CoordinatorServiceTest {
         }
     }
 
+    /**
+     * A step-down can land after an admission persisted its {@code JobInfo} and initialized its
+     * {@code JobMaster}, but before the coordinator-generation check publishes that master. The
+     * next active master restores the job from that very record while the stale admission is still
+     * running; the stale generation must then not delete the successor's recovery point.
+     */
+    @Test
+    void testStepDownAfterInitBeforePublicationKeepsDurableJobInfoForRestore() throws Exception {
+        String clusterName =
+                TestUtils.getClusterName(
+                        "CoordinatorServiceTest_testStepDownAfterInitBeforePublicationKeepsDurableJobInfoForRestore");
+        HazelcastInstanceImpl instance =
+                SeaTunnelServerStarter.createHazelcastInstance(clusterName);
+        CountDownLatch admissionParked = new CountDownLatch(1);
+        CountDownLatch resumeAdmission = new CountDownLatch(1);
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinatorService = server.getCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            // A stream job: it must not reach a terminal state on its own, otherwise the terminal
+            // zombie cleanup would remove the very record this test asserts on.
+            LogicalDag logicalDag =
+                    TestUtils.createTestLogicalPlan(
+                            "stream_fake_to_console.conf",
+                            "step_down_after_init_before_publication",
+                            jobId);
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            logicalDag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = instance.getSerializationService().toData(jobImmutableInformation);
+
+            CoordinatorService.admissionPauseGate =
+                    pausedJobId -> {
+                        admissionParked.countDown();
+                        try {
+                            Assertions.assertTrue(
+                                    resumeAdmission.await(60, TimeUnit.SECONDS),
+                                    "the test must resume the pinned admission");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    };
+
+            PassiveCompletableFuture<Void> submitFuture =
+                    coordinatorService.submitJob(
+                            jobId, data, jobImmutableInformation.isStartWithSavePoint());
+            Assertions.assertTrue(
+                    admissionParked.await(60, TimeUnit.SECONDS),
+                    "the admission must reach the post-init, pre-publication window");
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId),
+                    "the admission must persist its job info before the publication window");
+            Assertions.assertNull(
+                    coordinatorService.getJobMaster(jobId),
+                    "the admission must not be published while it is pinned before the generation"
+                            + " check");
+
+            // Step down while the stale admission is still pinned, then let the next activation
+            // restore the job from the persisted record.
+            coordinatorService.clearCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertNotNull(
+                                            coordinatorService.getJobMaster(jobId),
+                                            "the next active master must restore the job from the"
+                                                    + " persisted job info"));
+            JobMaster restoredMaster = coordinatorService.getJobMaster(jobId);
+
+            // Resume the stale admission: it must detect the lost generation, fail the submission
+            // and keep the durable record the successor is now running from.
+            resumeAdmission.countDown();
+            await().atMost(20, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            submitFuture.isCompletedExceptionally(),
+                                            "the stale generation must fail the submission"));
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId),
+                    "a stale generation must not roll back takeover-visible durable metadata, it"
+                            + " is the record the active master restores the job from");
+            Assertions.assertSame(
+                    restoredMaster,
+                    coordinatorService.getJobMaster(jobId),
+                    "the successor's restored JobMaster must survive the stale rollback");
+
+            // The recovery point must stay stable after the stale rollback: the successor's
+            // JobMaster and the durable record it was restored from are both still there.
+            await().during(3, TimeUnit.SECONDS)
+                    .atMost(6, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        instance.getMap(Constant.IMAP_RUNNING_JOB_INFO)
+                                                .containsKey(jobId),
+                                        "the durable job info must stay available for the next"
+                                                + " active master");
+                                Assertions.assertSame(
+                                        restoredMaster,
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the successor's JobMaster must stay in charge");
+                            });
+        } finally {
+            CoordinatorService.admissionPauseGate = null;
+            resumeAdmission.countDown();
+            Thread.interrupted();
+            instance.shutdown();
+        }
+    }
+
     @Test
     void testGetPendingJobInfo() {
         SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
