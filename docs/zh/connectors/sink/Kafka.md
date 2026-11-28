@@ -96,7 +96,9 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 在 AT_LEAST_ONCE 中，生产者将等待 Kafka 缓冲区中所有未完成的消息在检查点上被 Kafka 生产者确认，该模式下能保证数据至少写入kafka一次，即使任务失败
 NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢失，并且消息可能会重复，该模式下，任务失败重试可能会产生数据丢失或重复。
 
-使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并确保每个运行中的作业使用唯一的 `transaction_prefix`。多个作业复用同一个事务前缀，可能导致 Kafka 事务冲突。
+使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并为每个同时运行的 Kafka Sink 配置唯一的 `transaction_prefix`，同一作业中的多个 Sink 也一样。多个 Sink 复用事务前缀可能导致 Kafka 事务冲突。
+
+新建的并行 writer 会在配置的前缀后追加子任务索引；单 writer 保留配置的前缀。未配置前缀时，每个新 writer 使用基于 UUID 的前缀。恢复时沿用 checkpoint 中保存的前缀，以便使用原事务 ID 隔离未完成的事务。
 
 ### 合并更新事件
 

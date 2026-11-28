@@ -4,6 +4,18 @@
 
 ## dev
 
+### Kafka Sink：并行 writer 使用唯一事务 ID
+
+新建的 `EXACTLY_ONCE` Sink 在并行度大于一时，配置
+`transaction_prefix = "orders"` 将生成 `orders-subtask-0-1`、
+`orders-subtask-1-1` 等事务 ID，避免两个 writer 都使用 `orders-1` 而相互隔离。
+单 writer 保留配置的前缀。未配置前缀时，新 writer 使用 `SeaTunnel-<UUID>`，
+替代原来的四位随机数字后缀。
+
+升级前请调整依赖旧事务 ID 格式的 ACL 和监控规则。每个同时运行的 Kafka Sink
+应使用不同的配置前缀，同一作业中的多个 Sink 也一样。恢复时沿用 checkpoint
+中的原始前缀，以便隔离未完成的事务；本次变更不会重命名 checkpoint 已保存的事务 ID。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

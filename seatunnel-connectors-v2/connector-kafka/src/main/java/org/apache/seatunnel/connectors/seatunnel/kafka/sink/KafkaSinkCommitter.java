@@ -41,34 +41,45 @@ public class KafkaSinkCommitter implements SinkCommitter<KafkaCommitInfo> {
         this.pluginConfig = pluginConfig;
     }
 
+    /** Checkpoint callbacks may run on engine threads without the Kafka connector classloader. */
     @Override
     public List<KafkaCommitInfo> commit(List<KafkaCommitInfo> commitInfos) {
         if (commitInfos.isEmpty()) {
             return commitInfos;
         }
-        for (KafkaCommitInfo commitInfo : commitInfos) {
-            String transactionId = commitInfo.getTransactionId();
-            if (log.isDebugEnabled()) {
-                log.debug("Committing transaction {}, commitInfo {}", transactionId, commitInfo);
-            }
-            KafkaProducer<?, ?> producer = getProducer(commitInfo);
-            producer.commitTransaction();
-            producer.flush();
-        }
-        closeProducer();
+        KafkaClientUtils.runWithConnectorClassLoader(
+                () -> {
+                    for (KafkaCommitInfo commitInfo : commitInfos) {
+                        String transactionId = commitInfo.getTransactionId();
+                        if (log.isDebugEnabled()) {
+                            log.debug(
+                                    "Committing transaction {}, commitInfo {}",
+                                    transactionId,
+                                    commitInfo);
+                        }
+                        KafkaProducer<?, ?> producer = getProducer(commitInfo);
+                        producer.commitTransaction();
+                        producer.flush();
+                    }
+                    closeProducer();
+                });
         return commitInfos;
     }
 
+    /** Abort resolves the same configured Kafka client classes as a successful commit. */
     @Override
     public void abort(List<KafkaCommitInfo> commitInfos) {
         if (commitInfos.isEmpty()) {
             return;
         }
-        for (KafkaCommitInfo commitInfo : commitInfos) {
-            KafkaProducer<?, ?> producer = getProducer(commitInfo);
-            producer.abortTransaction();
-        }
-        closeProducer();
+        KafkaClientUtils.runWithConnectorClassLoader(
+                () -> {
+                    for (KafkaCommitInfo commitInfo : commitInfos) {
+                        KafkaProducer<?, ?> producer = getProducer(commitInfo);
+                        producer.abortTransaction();
+                    }
+                    closeProducer();
+                });
     }
 
     private KafkaInternalProducer<?, ?> getProducer(KafkaCommitInfo commitInfo) {

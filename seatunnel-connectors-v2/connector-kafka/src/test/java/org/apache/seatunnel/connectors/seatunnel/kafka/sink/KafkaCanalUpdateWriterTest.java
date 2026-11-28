@@ -113,6 +113,36 @@ class KafkaCanalUpdateWriterTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredTransactionPrefixDoesNotFenceAnotherWriter(boolean merge) {
+        Map<String, Object> config = config("EXACTLY_ONCE");
+        config.put("merge_update_event", merge);
+        config.put("transaction_prefix", "orders-job");
+        List<String> transactionIds = new ArrayList<>();
+        for (int index = 0; index < 2; index++) {
+            SinkWriter.Context context = mock(SinkWriter.Context.class);
+            when(context.getIndexOfSubtask()).thenReturn(index);
+            when(context.getNumberOfParallelSubtasks()).thenReturn(2);
+            KafkaProduceSender<byte[], byte[]> sender = sender("EXACTLY_ONCE");
+            KafkaSinkWriter writer =
+                    new KafkaSinkWriter(
+                            context,
+                            TYPE,
+                            ReadonlyConfig.fromMap(config),
+                            Collections.emptyList(),
+                            sender);
+            ArgumentCaptor<String> transaction = ArgumentCaptor.forClass(String.class);
+            verify(sender).beginTransaction(transaction.capture());
+            transactionIds.add(transaction.getValue());
+            writer.close();
+        }
+        Assertions.assertNotEquals(
+                transactionIds.get(0),
+                transactionIds.get(1),
+                "Concurrent producers using one configured job prefix must not fence each other");
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"NON", "AT_LEAST_ONCE", "EXACTLY_ONCE"})
     void checkpointBetweenImagesRestoresImmutableBefore(String semantics) throws Exception {
         KafkaProduceSender<byte[], byte[]> firstSender = sender(semantics);

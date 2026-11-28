@@ -100,7 +100,9 @@ In EXACTLY_ONCE, producer will write all messages in a Kafka transaction that wi
 In AT_LEAST_ONCE, producer will wait for all outstanding messages in the Kafka buffers to be acknowledged by the Kafka producer on a checkpoint.
 NON does not provide any guarantees: messages may be lost in case of issues on the Kafka broker and messages may be duplicated.
 
-For `EXACTLY_ONCE`, enable checkpoints and make sure every running job uses a unique `transaction_prefix`. Reusing the same transaction prefix across jobs can cause Kafka transaction conflicts.
+For `EXACTLY_ONCE`, enable checkpoints and give every concurrently running Kafka sink a unique `transaction_prefix`, including separate sinks in the same job. Reusing a prefix across sinks can cause Kafka transaction conflicts.
+
+New parallel writers append their subtask index to a configured prefix; a single writer retains the configured prefix. Without a configured prefix, each new writer generates a UUID-based prefix. Restored writers reuse the prefix saved in their checkpoint so unfinished transactions are fenced using their original IDs.
 
 ### Merge Update Events
 

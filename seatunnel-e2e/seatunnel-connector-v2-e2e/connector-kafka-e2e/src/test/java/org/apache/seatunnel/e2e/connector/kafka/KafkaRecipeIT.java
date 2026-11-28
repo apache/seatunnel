@@ -254,26 +254,26 @@ public class KafkaRecipeIT extends TestSuiteBase implements TestResource {
                         });
     }
 
-    /** A real MySQL CDC update must produce one Canal UPDATE with both database images. */
+    /**
+     * Checks committed Canal updates from a parallel MySQL CDC job before and after savepoint
+     * restore.
+     */
     @TestTemplate
     public void testMysqlCdcToKafkaCanalMerge(TestContainer container) throws Exception {
         String jobId = String.valueOf(JobIdGenerator.newJobId());
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        CompletableFuture<Void> job =
-                CompletableFuture.runAsync(
+        AtomicReference<CompletableFuture<Void>> job =
+                new AtomicReference<>(startCanalJob(container, jobId, failure, false));
+        Properties consumerConfig = kafkaConsumerConfig();
+        consumerConfig.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
+        // Resource cleanup failures are suppressed onto the original assertion, not substituted for
+        // it.
+        try (AutoCloseable stopJob =
                         () -> {
-                            try {
-                                org.testcontainers.containers.Container.ExecResult result =
-                                        container.executeJob(
-                                                "/kafka/mysqlcdc_to_kafka_canal_merge.conf", jobId);
-                                if (result.getExitCode() != 0) {
-                                    failure.set(new IllegalStateException(result.getStderr()));
-                                }
-                            } catch (Exception e) {
-                                failure.set(e);
-                            }
-                        });
-        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(kafkaConsumerConfig())) {
+                            container.cancelJob(jobId);
+                            job.get().get(30, TimeUnit.SECONDS);
+                        };
+                KafkaConsumer<String, String> consumer = new KafkaConsumer<>(consumerConfig)) {
             TopicPartition partition = new TopicPartition(TOPIC_NAME, 0);
             consumer.assign(Collections.singletonList(partition));
             consumer.seek(partition, 0);
@@ -317,10 +317,66 @@ public class KafkaRecipeIT extends TestSuiteBase implements TestResource {
                                 Assertions.assertEquals(
                                         "39.99", update.get("data").get(0).get("amount").asText());
                             });
-        } finally {
-            container.cancelJob(jobId);
-            job.get(30, TimeUnit.SECONDS);
+            org.testcontainers.containers.Container.ExecResult savepoint =
+                    container.savepointJob(jobId);
+            Assertions.assertEquals(
+                    0, savepoint.getExitCode(), savepoint.getStdout() + savepoint.getStderr());
+            job.get().get(30, TimeUnit.SECONDS);
+            assertNoJobFailure(failure);
+            ObjectNode previous = events.get(2);
+            executeSql("UPDATE shop.orders SET status = 1, amount = 40.01 WHERE id = 1001");
+            job.set(startCanalJob(container, jobId, failure, true));
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertNoJobFailure(failure);
+                                for (ConsumerRecord<String, String> record :
+                                        consumer.poll(Duration.ofMillis(200))) {
+                                    Assertions.assertNotNull(record.value());
+                                    events.add(parsePayload(record.value()));
+                                }
+                                Assertions.assertEquals(
+                                        4,
+                                        events.size(),
+                                        "Restore must neither repeat the snapshot nor lose an update");
+                                ObjectNode update = events.get(3);
+                                Assertions.assertEquals("UPDATE", update.path("type").asText());
+                                Assertions.assertEquals(previous.get("data"), update.get("old"));
+                                Assertions.assertEquals(
+                                        1001L, update.path("data").get(0).path("id").asLong());
+                                Assertions.assertEquals(
+                                        1, update.path("data").get(0).path("status").asInt());
+                                Assertions.assertEquals(
+                                        "40.01",
+                                        update.path("data").get(0).path("amount").asText());
+                            });
         }
+    }
+
+    private CompletableFuture<Void> startCanalJob(
+            TestContainer container,
+            String jobId,
+            AtomicReference<Throwable> failure,
+            boolean restore) {
+        return CompletableFuture.runAsync(
+                () -> {
+                    try {
+                        org.testcontainers.containers.Container.ExecResult result =
+                                restore
+                                        ? container.restoreJob(
+                                                "/kafka/mysqlcdc_to_kafka_canal_merge.conf", jobId)
+                                        : container.executeJob(
+                                                "/kafka/mysqlcdc_to_kafka_canal_merge.conf", jobId);
+                        if (result.getExitCode() != 0) {
+                            failure.set(
+                                    new IllegalStateException(
+                                            result.getStdout() + result.getStderr()));
+                        }
+                    } catch (Exception e) {
+                        failure.set(e);
+                    }
+                });
     }
 
     /** Releases the Kafka and MySQL containers after each validation run. */

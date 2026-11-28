@@ -36,7 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
-import java.util.Random;
+import java.util.UUID;
 
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.ASSIGN_PARTITIONS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.BOOTSTRAP_SERVERS;
@@ -57,8 +57,6 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
     private final KafkaProduceSender<byte[], byte[]> kafkaProducerSender;
     private final SeaTunnelRowSerializer<byte[], byte[]> seaTunnelRowSerializer;
     private final KafkaCanalUpdateBuffer canalUpdateBuffer;
-
-    private static final int PREFIX_RANGE = 10000;
 
     public KafkaSinkWriter(
             SinkWriter.Context context,
@@ -86,11 +84,14 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
 
         if (pluginConfig.get(TRANSACTION_PREFIX) != null) {
             this.transactionPrefix = pluginConfig.get(TRANSACTION_PREFIX);
+            if (context.getNumberOfParallelSubtasks() > 1) {
+                this.transactionPrefix += "-subtask-" + context.getIndexOfSubtask();
+            }
         } else {
-            Random random = new Random();
-            this.transactionPrefix = String.format("SeaTunnel%04d", random.nextInt(PREFIX_RANGE));
+            this.transactionPrefix = "SeaTunnel-" + UUID.randomUUID();
         }
 
+        // Existing checkpoints keep their original transaction IDs so recovery can fence them.
         restoreState(kafkaStates);
         if (KafkaSemantics.EXACTLY_ONCE.equals(getKafkaSemantics(pluginConfig))) {
             this.kafkaProducerSender =

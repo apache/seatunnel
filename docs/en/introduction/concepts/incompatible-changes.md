@@ -5,6 +5,20 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Kafka sink: unique transaction IDs for parallel writers
+
+For a new `EXACTLY_ONCE` sink with parallelism greater than one, a configured
+`transaction_prefix = "orders"` now produces IDs such as `orders-subtask-0-1`
+and `orders-subtask-1-1`, instead of both writers using `orders-1` and fencing
+each other. A single writer keeps the configured prefix. Without a configured
+prefix, new writers use `SeaTunnel-<UUID>` instead of a four-digit random suffix.
+
+Before upgrading, update any transactional-ID ACLs or monitoring rules that
+depend on the old format. Use a distinct configured prefix for each concurrently
+running Kafka sink, including sinks in the same job. Restored writers retain
+their checkpoint's original prefix so they can fence unfinished transactions;
+this change does not rename transaction IDs already stored in checkpoints.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
