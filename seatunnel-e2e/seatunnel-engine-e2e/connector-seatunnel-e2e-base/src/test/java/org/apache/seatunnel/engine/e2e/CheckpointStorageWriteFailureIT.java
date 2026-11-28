@@ -57,9 +57,9 @@ import lombok.extern.slf4j.Slf4j;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -247,36 +247,16 @@ public class CheckpointStorageWriteFailureIT {
                     "the engine must have retried the checkpoint write after the failures");
 
             // ---- Phase 3: the rejected checkpoints must not be selectable for recovery.
-            // The job keeps checkpointing every second, so both the storage listing and the
-            // client's selection are moving targets: observe them first, then let the storage's
-            // completed-write ledger catch up with those exact ids (see awaitStoredCheckpointIds).
-            List<PipelineState> persisted = getAllCheckpoints(checkpointStorage, jobId);
-            Set<Long> persistedIds =
-                    persisted.stream()
-                            .map(PipelineState::getCheckpointId)
-                            .collect(Collectors.toSet());
-            List<JobPipelineCheckpointData> selectable =
-                    jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT);
-            Assertions.assertEquals(
-                    1,
-                    selectable.size(),
-                    "the job must expose exactly one checkpoint for its pipeline: " + selectable);
-            long selectableId = selectable.get(0).getCheckpointId();
-            Assertions.assertFalse(persistedIds.isEmpty(), "storage holds no persisted checkpoint");
-            Assertions.assertEquals(
-                    persistedIds.size(), persisted.size(), "a checkpoint must be persisted once");
-            List<Long> observedIds = new ArrayList<>(persistedIds);
-            observedIds.add(selectableId);
-            awaitStoredCheckpointIds(observedIds);
-            List<Long> storedIds = new ArrayList<>(FailingCheckpointStorage.storedCheckpointIds());
-            for (Long persistedId : persistedIds) {
-                Assertions.assertTrue(
-                        storedIds.contains(persistedId),
-                        "storage returned checkpoint "
-                                + persistedId
-                                + " that was never written successfully: "
-                                + storedIds);
-            }
+            // The job keeps checkpointing every second and LocalFileStorage publishes the final
+            // file name before it writes the payload, so one listing can deserialize a
+            // half-published checkpoint. Observe storage and the client selection as one snapshot
+            // and retry the whole observation until every id it returns already has its write
+            // completed (see observeStableCheckpoints), so a captured partial file cannot be
+            // mistaken for a stored checkpoint.
+            StorageObservation observation =
+                    observeStableCheckpoints(checkpointStorage, jobClient, jobId);
+            Set<Long> persistedIds = observation.persistedIds;
+            long selectableId = observation.selectableId;
             for (Long rejectedId : rejectedIds) {
                 Assertions.assertFalse(
                         persistedIds.contains(rejectedId),
@@ -301,19 +281,13 @@ public class CheckpointStorageWriteFailureIT {
                             + selectableId
                             + " while storage already held "
                             + latestPersistedId);
-            Assertions.assertTrue(
-                    storedIds.contains(selectableId),
-                    "the selectable checkpoint "
-                            + selectableId
-                            + " was never written successfully: "
-                            + storedIds);
             Assertions.assertFalse(
                     rejectedIds.contains(selectableId),
                     "a checkpoint rejected by storage must never become selectable: "
                             + selectableId);
             Assertions.assertEquals(
                     CheckpointType.CHECKPOINT_TYPE,
-                    selectable.get(0).getCheckpointType(),
+                    observation.selectableType,
                     "a periodic checkpoint must remain a periodic checkpoint");
             List<Long> completedIds =
                     checkpointInfos(checkpointMonitor, jobId, CheckpointStatus.COMPLETED).stream()
@@ -432,50 +406,99 @@ public class CheckpointStorageWriteFailureIT {
     }
 
     /**
-     * Waits until {@link FailingCheckpointStorage} has recorded a successful write for every
-     * checkpoint id that the test observed in storage.
+     * Observes the persisted checkpoints and the client's selectable checkpoint as one coherent
+     * snapshot, retrying the whole observation until it is stable.
      *
-     * <p>The job keeps checkpointing every second while this test reads storage, so a storage
-     * listing and the client's checkpoint selection are moving targets: a newer checkpoint can be
-     * persisted between two reads. The delegated local-file storage also publishes the checkpoint
-     * file before {@code storeCheckPoint} appends the id to the completed-write ledger, so the
-     * ledger can lag the file listing by that one window. The ledger only grows, so re-reading it
-     * until the already observed ids show up yields a consistent snapshot: a checkpoint that is
-     * readable in storage without a recorded successful write still fails the test, while a newer
-     * checkpoint that legitimately persisted in the meantime no longer can.
+     * <p>{@code LocalFileStorage.storeCheckPoint} creates the final checkpoint file before it
+     * writes the payload and its read helpers list those same names, while {@link
+     * FailingCheckpointStorage} only records an id after the delegated write returned. A single
+     * listing can therefore deserialize a partially written file and its payload may then be
+     * captured as a real checkpoint. Every id returned by storage or selected by the client must
+     * already be present in the completed-write ledger, which is exactly the "the bytes and the
+     * write result are complete" condition; the check re-reads storage instead of re-reading only
+     * the ledger, so a partial file cannot be repaired away by a later ledger update.
      *
-     * @param observedIds checkpoint ids that storage returned to the test
+     * <p>The job keeps checkpointing during the observation, so a listing may legitimately change
+     * between attempts. Only a snapshot in which every observed id has a completed write, has no
+     * duplicate, and where the client exposes exactly one selectable checkpoint is returned.
      */
-    private static void awaitStoredCheckpointIds(Collection<Long> observedIds) {
-        Awaitility.await()
-                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(100, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () -> {
-                            List<Long> storedIds =
-                                    new ArrayList<>(FailingCheckpointStorage.storedCheckpointIds());
-                            for (Long observedId : observedIds) {
-                                Assertions.assertTrue(
-                                        storedIds.contains(observedId),
-                                        "checkpoint "
-                                                + observedId
-                                                + " is readable in checkpoint storage but the "
-                                                + "storage plugin never recorded a successful "
-                                                + "write for it: "
-                                                + storedIds);
-                            }
-                        });
+    private static StorageObservation observeStableCheckpoints(
+            CheckpointStorage checkpointStorage, JobClient jobClient, long jobId)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STATE_TIMEOUT_SECONDS);
+        Throwable lastFailure = null;
+        while (System.nanoTime() < deadline) {
+            try {
+                return readStableObservation(checkpointStorage, jobClient, jobId);
+            } catch (Throwable failure) {
+                lastFailure = failure;
+                Thread.sleep(100L);
+            }
+        }
+        return Assertions.fail(
+                "checkpoint storage never produced a coherent, fully written observation of job "
+                        + jobId
+                        + " within "
+                        + STATE_TIMEOUT_SECONDS
+                        + "s",
+                lastFailure);
     }
 
-    /**
-     * Sends a job cancel request and waits for it with a hard time bound.
-     *
-     * <p>{@link ClientJobProxy#cancelJob()} joins a response future that has no timeout of its own,
-     * so it can block forever when the member that owns the job is already unhealthy.
-     *
-     * @param job job to cancel, {@code null} when the job was never submitted
-     * @return {@code true} if the cancel request completed within {@link #CLEANUP_TIMEOUT_SECONDS}
-     */
+    private static StorageObservation readStableObservation(
+            CheckpointStorage checkpointStorage, JobClient jobClient, long jobId) {
+        List<PipelineState> persisted = getAllCheckpoints(checkpointStorage, jobId);
+        Assertions.assertFalse(persisted.isEmpty(), "storage holds no persisted checkpoint");
+        Set<Long> persistedIds = new LinkedHashSet<>();
+        for (PipelineState state : persisted) {
+            Assertions.assertTrue(
+                    persistedIds.add(state.getCheckpointId()),
+                    "a checkpoint must be persisted once, duplicate id "
+                            + state.getCheckpointId()
+                            + " in "
+                            + persistedIds);
+        }
+        List<Long> storedIds = new ArrayList<>(FailingCheckpointStorage.storedCheckpointIds());
+        for (Long persistedId : persistedIds) {
+            Assertions.assertTrue(
+                    storedIds.contains(persistedId),
+                    "storage listed checkpoint "
+                            + persistedId
+                            + " before its write completed (possibly a half-published file); "
+                            + "completed writes="
+                            + storedIds);
+        }
+        List<JobPipelineCheckpointData> selectable =
+                jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT);
+        Assertions.assertEquals(
+                1,
+                selectable.size(),
+                "the job must expose exactly one checkpoint for its pipeline: " + selectable);
+        long selectableId = selectable.get(0).getCheckpointId();
+        Assertions.assertTrue(
+                storedIds.contains(selectableId),
+                "the client selected checkpoint "
+                        + selectableId
+                        + " before its write completed; completed writes="
+                        + storedIds);
+        return new StorageObservation(
+                persistedIds, selectableId, selectable.get(0).getCheckpointType());
+    }
+
+    /** One coherent observation of what storage persisted and what the client can select. */
+    private static final class StorageObservation {
+
+        private final Set<Long> persistedIds;
+        private final long selectableId;
+        private final CheckpointType selectableType;
+
+        private StorageObservation(
+                Set<Long> persistedIds, long selectableId, CheckpointType selectableType) {
+            this.persistedIds = persistedIds;
+            this.selectableId = selectableId;
+            this.selectableType = selectableType;
+        }
+    }
+
     private static boolean cancelJobBounded(ClientJobProxy job) {
         if (job == null) {
             return true;
