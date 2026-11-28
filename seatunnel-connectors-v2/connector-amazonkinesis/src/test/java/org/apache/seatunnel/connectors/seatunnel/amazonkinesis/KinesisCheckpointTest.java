@@ -131,7 +131,8 @@ class KinesisCheckpointTest {
         for (int index = 0; index < 16; index++) {
             entries.values.put("k" + index, shared);
         }
-        try (KinesisWriter writer = writer(type, "json", 512)) {
+        KinesisWriter writer = writer(type, "json", 512);
+        try (AutoCloseable cleanup = writer::close) {
             assertThrows(
                     IOException.class,
                     () -> writer.write(new SeaTunnelRow(new Object[] {entries})));
@@ -140,10 +141,11 @@ class KinesisCheckpointTest {
         }
         String[] repeated = new String[16];
         Arrays.fill(repeated, shared);
-        try (KinesisWriter writer = writer(rowType(ArrayType.STRING_ARRAY_TYPE), "json", 512)) {
+        KinesisWriter arrayWriter = writer(rowType(ArrayType.STRING_ARRAY_TYPE), "json", 512);
+        try (AutoCloseable cleanup = arrayWriter::close) {
             assertThrows(
                     IOException.class,
-                    () -> writer.write(new SeaTunnelRow(new Object[] {repeated})));
+                    () -> arrayWriter.write(new SeaTunnelRow(new Object[] {repeated})));
         }
     }
 
@@ -262,7 +264,8 @@ class KinesisCheckpointTest {
     void preflightsUtf8TextAndPlainDecimalExpansion() throws Exception {
         assertArrayEquals("雪😀".getBytes(StandardCharsets.UTF_8), KinesisPayload.text("雪😀", 7));
         assertThrows(IllegalArgumentException.class, () -> KinesisPayload.text("雪😀", 6));
-        try (KinesisWriter writer = writer(rowType(BasicType.STRING_TYPE), "text", 6)) {
+        KinesisWriter writer = writer(rowType(BasicType.STRING_TYPE), "text", 6);
+        try (AutoCloseable cleanup = writer::close) {
             assertThrows(
                     IOException.class, () -> writer.write(new SeaTunnelRow(new Object[] {"雪😀"})));
         }

@@ -418,6 +418,47 @@ class Provider(Handler):
         self.wfile.write(payload)
 
 
+class DecodedPageProvider(Provider):
+    """Serves one finite decoded page while leaving every previous fixture mode unchanged."""
+
+    def action(self, mode, op, body, nth, call):
+        if mode != "decoded-page":
+            return super().action(mode, op, body, nth, call)
+        if op == "DescribeStreamSummary":
+            return super().action(mode, op, body, nth, call)
+        if op == "ListShards":
+            if body.get("StreamARN") != ARN or body.get("NextToken") is not None:
+                raise ValueError("wrong decoded-page discovery")
+            item = shard(SHARD_A, True)
+            item["SequenceNumberRange"] = {"StartingSequenceNumber": "1000", "EndingSequenceNumber": "1063"}
+            self.result({"Shards": [item]})
+        elif op == "GetShardIterator":
+            if body.get("StreamARN") != ARN or body.get("ShardId") != SHARD_A:
+                raise ValueError("wrong decoded-page shard scope")
+            position = body.get("ShardIteratorType")
+            if position == "TRIM_HORIZON" and body.get("StartingSequenceNumber") is None:
+                first = 1000
+            elif position == "AFTER_SEQUENCE_NUMBER":
+                committed = body.get("StartingSequenceNumber", "")
+                if not re.fullmatch(r"10[0-5][0-9]|106[0-2]", committed):
+                    raise ValueError("wrong decoded-page committed sequence")
+                first = int(committed) + 1
+            else:
+                raise ValueError("wrong decoded-page start position")
+            self.result({"ShardIterator": "decoded:" + str(first)})
+        elif op == "GetRecords":
+            token = body.get("ShardIterator", "")
+            if body.get("Limit") != 64 or not re.fullmatch(r"decoded:10[0-5][0-9]|decoded:106[0-3]", token):
+                raise ValueError("wrong decoded-page read")
+            first = int(token.split(":")[1])
+            records = [record(str(i), ("record-" + str(i) + "-雪").encode(), "key-" + str(i))
+                       for i in range(first, 1064)]
+            self.result(get_records(records))
+            call["records_returned"] = len(records)
+        else:
+            raise ValueError("unexpected decoded-page operation")
+
+
 class Control(Handler):
     def do_GET(self):
         global scenario
@@ -442,7 +483,7 @@ class Control(Handler):
         self.reply(200, b"{}", "application/json")
 
 
-service = ThreadingHTTPServer(("", 443), Provider)
+service = ThreadingHTTPServer(("", 443), DecodedPageProvider)
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain("/cert.pem", "/key.pem")
 service.socket = tls.wrap_socket(service.socket, server_side=True)

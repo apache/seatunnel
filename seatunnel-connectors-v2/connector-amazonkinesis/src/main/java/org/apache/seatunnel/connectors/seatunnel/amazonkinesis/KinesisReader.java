@@ -63,7 +63,9 @@ import java.util.regex.Pattern;
 final class KinesisReader implements SourceReader<SeaTunnelRow, KinesisSplit> {
     private static final int MAX_SHARDS = 8192;
     private static final int MAX_DISCOVERY_PAGES = 128;
-    private static final int ROWS_PER_POLL = 64;
+    // Return to the engine checkpoint handoff after each accepted record, including throttled
+    // output.
+    private static final int ROWS_PER_POLL = 1;
 
     private final KinesisConnection.Settings connectionSettings;
     private final AmazonKinesisSource.ReadSettings options;
@@ -139,7 +141,7 @@ final class KinesisReader implements SourceReader<SeaTunnelRow, KinesisSplit> {
 
     /**
      * Poll owns output and logical progress. Network discovery and reads run without the engine
-     * lock.
+     * lock. Each accepted record returns to the engine so an announced checkpoint can proceed.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {

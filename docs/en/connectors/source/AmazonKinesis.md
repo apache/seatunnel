@@ -70,6 +70,11 @@ shared read quotas, and an absent or expired provider position determine what da
 Source restore uses SeaTunnel checkpoints and remains scoped to one job. Separate jobs read their
 configured starting positions.
 
+Each poll accepts at most one record before returning to the engine checkpoint handoff, even
+when output is throttled. The reader keeps the rest of its validated page without another API
+request; recovery still resumes after the last collected sequence. One blocked collection remains
+subject to normal engine behavior.
+
 ```hocon
 env {
   job.mode = "STREAMING"

@@ -27,6 +27,7 @@ import org.apache.seatunnel.e2e.common.util.DependencyJar;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.Driver;
 import org.testcontainers.containers.Container;
@@ -540,6 +541,102 @@ class AmazonKinesisIT extends TestSuiteBase {
                 "invalid payload, key or size");
         assertEquals(0, filter(signedCalls(), "PutRecords").size());
         assertEquals(0, accepted().size());
+    }
+
+    /**
+     * A complete decoded page must yield to later checkpoints under output throttling. Completed
+     * savepoint recovery resumes strictly after its persisted sequence without hiding duplicates
+     * behind a primary key; ordinary SQL visibility is not a periodic-checkpoint commit receipt.
+     */
+    @Test
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    void checkpointsDecodedRecordsAndRestoresTheSavepointTail() throws Exception {
+        String config = "/source_batch_throttled.conf";
+        select("decoded-page");
+        String job = jobId();
+        List<String> arguments =
+                args("TRIM_HORIZON", 10000, 120000, "text", "payload", 3, 100, 100);
+        List<List<String>> expected = new ArrayList<>();
+        for (int i = 1000; i < 1064; i++) {
+            String sequence = Integer.toString(i);
+            expected.add(
+                    row(A, sequence, "key-" + sequence, WHEN, b64("record-" + sequence + "-雪")));
+        }
+        int baseline = engine.getServerLogs().length();
+        CompletableFuture<Container.ExecResult> original = submit(config, job, arguments, false);
+        CompletableFuture<Container.ExecResult> restored = null;
+        try {
+            await().atMost(45, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(!rows().isEmpty() && rows().size() < 64);
+                                List<JsonNode> reads = filter(signedCalls(), "GetRecords");
+                                assertEquals(1, reads.size());
+                                assertEquals(64, reads.get(0).path("records_returned").asInt());
+                            });
+            long completed = engine.getCompletedCheckpointCount(job);
+            // Two later completions exclude a checkpoint already injected before the first row.
+            await().atMost(15, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(
+                                        engine.getCompletedCheckpointCount(job) >= completed + 2);
+                                assertTrue(!rows().isEmpty() && rows().size() < 64);
+                                assertEquals("RUNNING", engine.getJobStatus(job));
+                                assertEquals(1, filter(signedCalls(), "GetRecords").size());
+                            });
+            assertSuccess(engine.savepointJob(job), baseline);
+            await().atMost(20, TimeUnit.SECONDS)
+                    .until(() -> "SAVEPOINT_DONE".equals(engine.getJobStatus(job)));
+            assertSuccess(original.get(40, TimeUnit.SECONDS), baseline);
+            List<List<String>> prefix = rows();
+            assertTrue(!prefix.isEmpty() && prefix.size() < 64);
+            assertEquals(expected.subList(0, prefix.size()), prefix);
+            String committed = prefix.get(prefix.size() - 1).get(2);
+            assertEquals(1, filter(signedCalls(), "GetRecords").size());
+
+            int restoredBaseline = engine.getServerLogs().length();
+            restored = submit(config, job, arguments, true);
+            assertSuccess(restored.get(120, TimeUnit.SECONDS), restoredBaseline);
+            assertEquals(expected, rows());
+            List<JsonNode> all = signedCalls();
+            List<JsonNode> iterators = filter(all, "GetShardIterator");
+            assertEquals(2, iterators.size());
+            assertEquals(
+                    Arrays.asList("TRIM_HORIZON", "AFTER_SEQUENCE_NUMBER"),
+                    values(iterators, "ShardIteratorType"));
+            assertFalse(iterators.get(0).path("body").has("StartingSequenceNumber"));
+            assertEquals(
+                    committed,
+                    iterators.get(1).path("body").path("StartingSequenceNumber").asText());
+            assertEquals(Arrays.asList(A, A), values(iterators, "ShardId"));
+            assertEquals(Arrays.asList(ARN, ARN), values(iterators, "StreamARN"));
+            List<JsonNode> reads = filter(all, "GetRecords");
+            assertEquals(2, reads.size());
+            assertEquals(64, reads.get(0).path("records_returned").asInt());
+            assertEquals(64 - prefix.size(), reads.get(1).path("records_returned").asInt());
+            assertEquals(2, filter(all, "DescribeStreamSummary").size());
+            assertEquals(2, filter(all, "ListShards").size());
+        } finally {
+            try {
+                String status = engine.getJobStatus(job);
+                if ("RUNNING".equals(status)
+                        || "PENDING".equals(status)
+                        || "RESTARTING".equals(status)) {
+                    engine.cancelJob(job);
+                }
+            } finally {
+                try {
+                    if (!original.isDone()) {
+                        original.get(45, TimeUnit.SECONDS);
+                    }
+                } finally {
+                    if (restored != null && !restored.isDone()) {
+                        restored.get(45, TimeUnit.SECONDS);
+                    }
+                }
+            }
+        }
     }
 
     private void prepareTls() throws Exception {

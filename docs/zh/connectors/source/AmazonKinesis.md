@@ -63,6 +63,10 @@ import ChangeLog from '../changelog/connector-amazonkinesis.md';
 可读数据受 AWS 保留期、时间戳精度和共享限额约束。SeaTunnel 检查点用于恢复同一作业，
 独立提交的新作业使用各自的起始位置。
 
+每次轮询最多接收一条记录后便返回引擎检查点交接位置，下游限速时也保持此边界。读取器保留已验证
+页面中的剩余记录，不会为每条记录重复请求 API；恢复仍从最后成功收集的序列号之后继续。单次收集
+本身阻塞时仍受引擎原有行为约束。
+
 ```hocon
 env {
   job.mode = "STREAMING"
