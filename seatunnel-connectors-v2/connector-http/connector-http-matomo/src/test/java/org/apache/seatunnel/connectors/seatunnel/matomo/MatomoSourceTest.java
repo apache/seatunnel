@@ -573,7 +573,9 @@ class MatomoSourceTest {
                     refusal.setBody("").setHeader("Content-Length", 3 * 1024 * 1024);
                 } else {
                     String body = "x".repeat(2 * 1024 * 1024 + 1);
-                    refusal.setBody(Integer.toHexString(body.length()) + "\r\n" + body + "\r\n")
+                    // MockWebServer appends one CRLF for empty trailers. Leave this raw chunk's
+                    // terminator to it so the next chunk-size line remains genuinely absent.
+                    refusal.setBody(Integer.toHexString(body.length()) + "\r\n" + body)
                             .setHeader("Transfer-Encoding", "chunked");
                 }
                 if (mode == 1) {
