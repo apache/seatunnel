@@ -107,6 +107,7 @@ connector-kafka
 connector-kudu
 connector-maxcompute
 connector-couchbase
+connector-http-customerly
 connector-mongodb
 connector-nebulagraph
 connector-neo4j
