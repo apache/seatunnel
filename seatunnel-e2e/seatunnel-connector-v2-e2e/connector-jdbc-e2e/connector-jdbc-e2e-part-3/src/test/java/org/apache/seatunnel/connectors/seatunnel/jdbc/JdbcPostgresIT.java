@@ -565,15 +565,26 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         // PostgreSQL reports 40P01 for one flush and the sink must roll back and replay the
         // whole flush transaction. Writers released from the same barrier normally interleave;
         // the scenario is retried in the rare case their batches do not overlap.
+        assertConcurrentUpsertDeadlockIsRetried(null);
+    }
+
+    @Test
+    public void testDeadlockRetryWithUpdateConditionSql() throws Exception {
+        // The same scenario through the ordered executor. The condition is true for the rows of
+        // both writers, so every row of the replayed flush is written again.
+        assertConcurrentUpsertDeadlockIsRetried(":value <> target.value");
+    }
+
+    private void assertConcurrentUpsertDeadlockIsRetried(String updateCondition) throws Exception {
         boolean deadlockObserved = false;
         for (int attempt = 0; attempt < 3 && !deadlockObserved; attempt++) {
-            deadlockObserved = runConcurrentUpsertDeadlockAttempt();
+            deadlockObserved = runConcurrentUpsertDeadlockAttempt(updateCondition);
         }
         Assertions.assertTrue(
                 deadlockObserved, "PostgreSQL should report a deadlock between the two writers");
     }
 
-    private boolean runConcurrentUpsertDeadlockAttempt() throws Exception {
+    private boolean runConcurrentUpsertDeadlockAttempt(String updateCondition) throws Exception {
         String table = "public.jdbc_deadlock_real_upsert_test";
         String auditTable = "public.jdbc_deadlock_real_upsert_audit";
         // A large batch keeps both writers executing server-side long enough that the opposite
@@ -611,9 +622,11 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         RollbackCountingProvider descendingProvider =
                 new RollbackCountingProvider(new SimpleJdbcConnectionProvider(connectionConfig));
         JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> ascending =
-                createUpsertOutput(connectionConfig, table, false, ascendingProvider);
+                createUpsertOutput(
+                        connectionConfig, table, false, updateCondition, ascendingProvider);
         JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> descending =
-                createUpsertOutput(connectionConfig, table, false, descendingProvider);
+                createUpsertOutput(
+                        connectionConfig, table, false, updateCondition, descendingProvider);
         CyclicBarrier startBarrier = new CyclicBarrier(2);
         ExecutorService executorService = Executors.newFixedThreadPool(2);
         try {
@@ -730,6 +743,7 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
                         connectionConfig,
                         table,
                         true,
+                        null,
                         new SimpleJdbcConnectionProvider(connectionConfig));
         try {
             output.open();
@@ -764,6 +778,7 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
                     JdbcConnectionConfig connectionConfig,
                     String table,
                     boolean keyOrdered,
+                    String updateCondition,
                     JdbcConnectionProvider connectionProvider) {
         // The schema-qualified table keeps the generated upsert/delete SQL and the test DDL in
         // the same schema, independent of the connection's search_path.
@@ -777,6 +792,7 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
                         .primaryKeys(Collections.singletonList("id"))
                         .enableUpsert(true)
                         .upsertBatchKeyOrdered(keyOrdered)
+                        .updateConditionSql(updateCondition)
                         .build();
         TableSchema tableSchema =
                 TableSchema.builder()

@@ -284,6 +284,10 @@ public class JdbcOutputFormatBuilderTest {
                 "cannot be used with support_upsert_by_insert_only = true");
         assertUpdateConditionRejected(
                 new PostgresDialect(),
+                updateConditionConfig().upsertBatchKeyOrdered(true).build(),
+                "cannot be used with upsert_batch_key_ordered = true");
+        assertUpdateConditionRejected(
+                new PostgresDialect(),
                 updateConditionConfig().updateConditionSql(":missing > target.update_time").build(),
                 "unknown column 'missing'");
     }

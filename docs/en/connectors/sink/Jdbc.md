@@ -691,6 +691,7 @@ Requirements, otherwise the job fails when it starts:
 - `generate_sink_sql = true`, without `query`
 - `primary_keys` set in the sink options. The primary key or unique key of the table is not used instead
 - `enable_upsert = true`, `use_copy_statement = false` and `support_upsert_by_insert_only = false`
+- `upsert_batch_key_ordered = false`, because this option writes the changes in the order they arrive
 
 When a flush fails and is retried, the whole batch is applied again in the same order. With a condition such as `:update_time > target.update_time`, changes that were already applied are skipped.
 

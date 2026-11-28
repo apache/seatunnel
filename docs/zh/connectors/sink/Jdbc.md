@@ -687,6 +687,7 @@ WHERE (EXCLUDED."update_time" > target."update_time")
 - `generate_sink_sql = true`，且不配置 `query`
 - 在 Sink 选项中设置了 `primary_keys`。不会改用表的主键或唯一键
 - `enable_upsert = true`、`use_copy_statement = false` 且 `support_upsert_by_insert_only = false`
+- `upsert_batch_key_ordered = false`，因为该选项按变更到达的顺序写入
 
 当一次刷新失败并重试时，整个批次会按相同顺序重新执行。对于 `:update_time > target.update_time` 这样的条件，已经执行过的变更会被跳过。
 

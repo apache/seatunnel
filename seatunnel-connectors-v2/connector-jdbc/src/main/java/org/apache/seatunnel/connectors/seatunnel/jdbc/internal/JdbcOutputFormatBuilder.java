@@ -335,6 +335,10 @@ public class JdbcOutputFormatBuilder {
             throw invalidUpdateCondition(
                     "it cannot be used with support_upsert_by_insert_only = true");
         }
+        // Rows are written in arrival order, so they cannot be sorted by key as well.
+        if (jdbcSinkConfig.isUpsertBatchKeyOrdered()) {
+            throw invalidUpdateCondition("it cannot be used with upsert_batch_key_ordered = true");
+        }
         String[] fieldNames = tableSchema.getFieldNames();
         for (String fieldName : fieldNames) {
             if (!isBindableColumnName(fieldName, fieldNames)) {

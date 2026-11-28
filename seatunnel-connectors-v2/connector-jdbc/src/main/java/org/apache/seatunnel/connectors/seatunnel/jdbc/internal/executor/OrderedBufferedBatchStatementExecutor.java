@@ -149,6 +149,19 @@ public class OrderedBufferedBatchStatementExecutor
         deleteExecutor.clearBatch();
     }
 
+    /** The buffer is kept until a flush succeeds, so a rolled back flush can be replayed. */
+    @Override
+    public boolean supportsTransactionConflictRetry() {
+        return true;
+    }
+
+    /** Drops only the statement batches; the buffered rows stay for the next attempt. */
+    @Override
+    public void resetForTransactionConflictRetry() throws SQLException {
+        upsertExecutor.clearBatch();
+        deleteExecutor.clearBatch();
+    }
+
     private static boolean hasNullField(SeaTunnelRow key) {
         for (Object field : key.getFields()) {
             if (field == null) {

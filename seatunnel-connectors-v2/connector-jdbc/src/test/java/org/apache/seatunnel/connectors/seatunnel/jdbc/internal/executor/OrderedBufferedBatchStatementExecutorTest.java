@@ -236,6 +236,34 @@ public class OrderedBufferedBatchStatementExecutorTest extends BufferExecutorTes
     }
 
     @Test
+    void testTransactionConflictRetryKeepsBufferedRows() throws SQLException {
+        List<String> log = new ArrayList<>();
+        FlakyExecutor upserts = new FlakyExecutor(log);
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new OrderedBufferedBatchStatementExecutor(
+                        upserts,
+                        new LoggingExecutor("delete", log),
+                        keyById(),
+                        Function.identity(),
+                        false);
+        Assertions.assertTrue(executor.supportsTransactionConflictRetry());
+
+        executor.addToBatch(row(RowKind.INSERT, 1, "a", 1));
+        executor.addToBatch(row(RowKind.INSERT, 2, "b", 2));
+        upserts.failNextExecute = true;
+        Assertions.assertThrows(SQLException.class, executor::executeBatch);
+
+        executor.resetForTransactionConflictRetry();
+        Assertions.assertTrue(upserts.pending.isEmpty());
+
+        log.clear();
+        executor.executeBatch();
+        Assertions.assertEquals(
+                Arrays.asList("clear", "upsert[1, a, 1]", "upsert[2, b, 2]", "execute upsert"),
+                log);
+    }
+
+    @Test
     void testClearBatchDropsBufferedRows() throws SQLException {
         List<String> log = new ArrayList<>();
         JdbcBatchStatementExecutor<SeaTunnelRow> executor = newExecutor(log);
