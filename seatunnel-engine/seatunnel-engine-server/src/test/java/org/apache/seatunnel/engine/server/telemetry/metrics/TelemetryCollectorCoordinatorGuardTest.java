@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics;
 
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.server.CoordinatorService;
@@ -29,9 +30,11 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOp
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.ClusterMetricExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobMetricExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobStatusMetricExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobThreadPoolStatusExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.ReportMetricsOperationExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.RequestSlotOperationExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.SlotMetricExports;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,6 +51,7 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.version.Version;
 import io.prometheus.client.Collector;
+import io.prometheus.client.CollectorRegistry;
 
 import java.lang.reflect.Field;
 import java.net.InetAddress;
@@ -464,6 +468,48 @@ public class TelemetryCollectorCoordinatorGuardTest {
                 .warning(
                         Mockito.eq("Skip cluster_info metric: unable to resolve master address"),
                         Mockito.any(UnknownHostException.class));
+    }
+
+    /**
+     * Extends the startup-deadlock regression guard to both new operational collectors. Neither
+     * worker scrapes nor coordinator startup may trigger coordinator acquisition.
+     */
+    @Test
+    void testOperationalMetricsDoNotAccessUnreadyCoordinator() {
+        for (boolean master : new boolean[] {false, true}) {
+            Mockito.when(mockNode.isMaster()).thenReturn(master);
+            Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
+            Assertions.assertEquals(
+                    Collections.emptyList(), new SlotMetricExports(mockNode).collect());
+            Assertions.assertEquals(
+                    Collections.emptyList(), new JobStatusMetricExports(mockNode).collect());
+        }
+        Mockito.verify(mockServer, Mockito.never()).getCoordinatorService();
+        Mockito.verify(mockServer, Mockito.never()).getSeaTunnelConfig();
+    }
+
+    /**
+     * Disabled job metrics must not query history, and registration must reserve names without
+     * collecting from the coordinator even when it is ready.
+     */
+    @Test
+    void testOperationalMetricRegistrationDoesNotCollect() {
+        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
+        Mockito.when(mockServer.getSeaTunnelConfig()).thenReturn(new SeaTunnelConfig());
+        Assertions.assertEquals(
+                Collections.emptyList(), new JobStatusMetricExports(mockNode).collect());
+        CollectorRegistry registry = new CollectorRegistry();
+        new JobStatusMetricExports(mockNode).register(registry);
+        new SlotMetricExports(mockNode).register(registry);
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> new JobStatusMetricExports(mockNode).register(registry));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> new SlotMetricExports(mockNode).register(registry));
+        Mockito.verify(mockServer, Mockito.never()).getCoordinatorService();
+        Mockito.verify(mockCoordinatorService, Mockito.never()).getJobHistoryService();
     }
 
     private void assertMetricSample(
