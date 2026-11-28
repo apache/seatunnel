@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.doris.sink.writer;
 
+import org.apache.seatunnel.shade.com.google.common.hash.Hashing;
 import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -172,7 +173,10 @@ public class DorisSinkWriter
         // source table identity so sub-writers are distinct, while the same writer keeps the same
         // prefix across attempts. The stable prefix is what lets a restarted writer abort
         // pre-committed transactions left by a failed attempt that never completed a checkpoint.
-        this.labelPrefix = baseLabelPrefix + "_" + sourceTableDiscriminator(sourceTableId);
+        this.labelPrefix =
+                boundedLabelPrefix(
+                        baseLabelPrefix + "_" + sourceTableDiscriminator(sourceTableId),
+                        dorisSinkConfig.getEnable2PC());
         // A restored writer must abort the pre-committed transactions created with the prefix
         // persisted in its state. For a state written before the discriminator existed the
         // persisted prefix is the old, shared prefix; the new run still uses the stable one.
@@ -536,6 +540,11 @@ public class DorisSinkWriter
                     streamLoad.abortPreCommit(
                             restoredLabelPrefix != null ? restoredLabelPrefix : labelPrefix,
                             lastCheckpointId + 1);
+                    if (restoredLabelPrefix != null && !restoredLabelPrefix.equals(labelPrefix)) {
+                        // A previous upgrade attempt may have pre-committed the new prefix before
+                        // completing its first checkpoint. Clean both identities on every restore.
+                        streamLoad.abortPreCommit(labelPrefix, lastCheckpointId + 1);
+                    }
                 }
                 return new InitializedStreamLoad(node, streamLoad);
             } catch (Exception e) {
@@ -578,6 +587,22 @@ public class DorisSinkWriter
                     streamLoadName,
                     closeException);
         }
+    }
+
+    /**
+     * Bounds newly created ASCII prefixes once per writer, leaving room for every label suffix.
+     * Hash the complete identity so truncating long table paths does not merge distinct writers.
+     * Restored prefixes are kept separately and must never be rewritten before aborting old loads.
+     */
+    private static String boundedLabelPrefix(String prefix, boolean enable2PC) {
+        // A signed decimal long needs at most 20 characters; a signed base36 long needs 14.
+        int maxPrefixLength = 128 - (enable2PC ? 21 : 36);
+        if (prefix.length() <= maxPrefixLength || !prefix.matches("[-_A-Za-z0-9:]+")) {
+            // Preserve existing invalid-character and server-specific Unicode label behavior.
+            return prefix;
+        }
+        String digest = Hashing.sha256().hashString(prefix, StandardCharsets.UTF_8).toString();
+        return prefix.substring(0, maxPrefixLength - digest.length() - 1) + "_" + digest;
     }
 
     private static final class InitializedStreamLoad {

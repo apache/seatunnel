@@ -229,6 +229,8 @@ public class DorisIT extends AbstractDorisIT {
         initializeJdbcTable();
         batchInsertUniqueTableData();
 
+        // Both jobs use long ASCII label prefixes; the non-2PC job also flushes every row.
+        // Keep the existing full-value assertions so label repair cannot hide lost batches.
         Container.ExecResult execResult = container.executeJob("/doris_source_and_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
         checkSinkData();
