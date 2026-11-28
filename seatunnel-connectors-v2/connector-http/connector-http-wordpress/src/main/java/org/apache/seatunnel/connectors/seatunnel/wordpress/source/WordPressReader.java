@@ -32,6 +32,8 @@ import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.utils.URIBuilder;
+import org.apache.http.config.ConnectionConfig;
+import org.apache.http.config.MessageConstraints;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 
@@ -136,6 +138,17 @@ final class WordPressReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         CloseableHttpClient client =
                 HttpClients.custom()
                         .useSystemProperties()
+                        .setRequestExecutor(new WordPressRequestExecutor(MAX_BYTES))
+                        // Header admission precedes the report-body limit and keeps native manager
+                        // defaults.
+                        .setDefaultConnectionConfig(
+                                ConnectionConfig.custom()
+                                        .setMessageConstraints(
+                                                MessageConstraints.custom()
+                                                        .setMaxHeaderCount(100)
+                                                        .setMaxLineLength(16 * 1024)
+                                                        .build())
+                                        .build())
                         .disableAutomaticRetries()
                         .disableCookieManagement()
                         .disableRedirectHandling()

@@ -29,6 +29,8 @@ Reads published posts from one public WordPress.com site using the [WordPress.co
 - Zeta BATCH jobs enable periodic engine checkpoints only when `checkpoint.interval` is set in `env`. Those checkpoints do not persist remote page progress; restored readers replay the configured window.
 - Each response is fully validated before output, and the reader yields after each accepted row so a decoded page does not monopolize checkpoint injection under row throttling. One downstream collection can still block; checkpointing does not make the mutable publication window a remote snapshot.
 
+HTTP response headers are limited to 100 entries and 16 KiB per status/header line. Report pages remain limited to 4 MiB after decompression; proxy CONNECT refusal bodies have a separate 4 MiB encoded-byte limit before native tunnel buffering or authentication cleanup. Oversized refusal content shuts down its connection before unread cleanup. These are dedicated admission limits, not a universal JVM heap or exact wire-consumption guarantee.
+
 ## Options
 
 | Name | Type | Required | Default | Description |

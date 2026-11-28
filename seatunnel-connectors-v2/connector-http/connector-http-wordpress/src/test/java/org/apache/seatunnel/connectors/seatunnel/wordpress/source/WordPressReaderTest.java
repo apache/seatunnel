@@ -23,14 +23,30 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
 
+import org.apache.http.HttpHost;
+import org.apache.http.auth.AuthScope;
+import org.apache.http.auth.UsernamePasswordCredentials;
+import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.impl.client.BasicCredentialsProvider;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.DefaultClientConnectionReuseStrategy;
+import org.apache.http.impl.client.HttpClients;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -103,7 +119,7 @@ class WordPressReaderTest {
                             reply.apply(exchange.getRequestURI().getQuery())
                                     .getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(status, bytes.length);
-                    try (java.io.OutputStream out = exchange.getResponseBody()) {
+                    try (OutputStream out = exchange.getResponseBody()) {
                         out.write(bytes);
                     }
                 });
@@ -365,6 +381,141 @@ class WordPressReaderTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> new WordPressSource(ReadonlyConfig.fromMap(options)));
+    }
+
+    /**
+     * Exercises native CONNECT buffering and reusable 407 cleanup before a held refusal can finish.
+     * Fixture credentials/proxy/reuse are client-local; no JVM selector or authenticator changes.
+     */
+    @Test
+    void boundsConnectRefusalsBeforeNativeBufferingAndAuthenticationCleanup() throws Exception {
+        int limit = 4194304;
+        for (int mode = 0; mode < 3; mode++) {
+            boolean declared = mode == 0;
+            boolean authentication = mode == 2;
+            CountDownLatch headers = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            ExecutorService operations = Executors.newFixedThreadPool(2);
+            BasicCredentialsProvider credentials = new BasicCredentialsProvider();
+            credentials.setCredentials(
+                    AuthScope.ANY,
+                    new UsernamePasswordCredentials("proxy-fixture", "proxy-fixture"));
+            try (ServerSocket proxy = new ServerSocket(0, 1);
+                    CloseableHttpClient client =
+                            HttpClients.custom()
+                                    .useSystemProperties()
+                                    .setProxy(new HttpHost("127.0.0.1", proxy.getLocalPort()))
+                                    .setDefaultCredentialsProvider(credentials)
+                                    // Force the native 407 consume branch, independently of JVM
+                                    // defaults.
+                                    .setConnectionReuseStrategy(
+                                            DefaultClientConnectionReuseStrategy.INSTANCE)
+                                    .setRequestExecutor(new WordPressRequestExecutor(limit))
+                                    .disableAutomaticRetries()
+                                    .disableRedirectHandling()
+                                    .setDefaultRequestConfig(
+                                            RequestConfig.custom()
+                                                    .setConnectTimeout(2000)
+                                                    .setSocketTimeout(15000)
+                                                    .build())
+                                    .build()) {
+                proxy.setSoTimeout(5000);
+                Future<?> peer =
+                        operations.submit(
+                                () -> {
+                                    try (Socket connection = proxy.accept()) {
+                                        connection.setSoTimeout(5000);
+                                        BufferedReader input =
+                                                new BufferedReader(
+                                                        new InputStreamReader(
+                                                                connection.getInputStream(),
+                                                                StandardCharsets.US_ASCII));
+                                        assertTrue(
+                                                input.readLine()
+                                                        .startsWith(
+                                                                "CONNECT bounded-proxy.invalid:443 "));
+                                        String line;
+                                        while ((line = input.readLine()) != null
+                                                && !line.isEmpty()) {
+                                            // Only finite native client request headers precede the
+                                            // refusal.
+                                        }
+                                        OutputStream output = connection.getOutputStream();
+                                        output.write(
+                                                ("HTTP/1.1 "
+                                                                + (authentication
+                                                                        ? "407 Proxy Authentication Required"
+                                                                        : "503 Unavailable")
+                                                                + "\r\n"
+                                                                + (authentication
+                                                                        ? "Proxy-Authenticate: Basic realm=\"bounded-proxy\"\r\n"
+                                                                        : "")
+                                                                + (declared
+                                                                        ? "Content-Length: "
+                                                                                + (limit + 1)
+                                                                                + "\r\n"
+                                                                        : "Transfer-Encoding: chunked\r\n")
+                                                                + "Connection: keep-alive\r\n\r\n")
+                                                        .getBytes(StandardCharsets.US_ASCII));
+                                        output.flush();
+                                        headers.countDown();
+                                        if (!declared) {
+                                            output.write(
+                                                    (Integer.toHexString(limit + 1) + "\r\n")
+                                                            .getBytes(StandardCharsets.US_ASCII));
+                                            byte[] block = new byte[8192];
+                                            for (int remaining = limit + 1; remaining > 0; ) {
+                                                int count = Math.min(block.length, remaining);
+                                                output.write(block, 0, count);
+                                                remaining -= count;
+                                            }
+                                            output.flush();
+                                        }
+                                        if (!release.await(15, TimeUnit.SECONDS)) {
+                                            throw new IOException("Proxy fixture was not released");
+                                        }
+                                        if (!declared) {
+                                            output.write(
+                                                    "\r\n0\r\n\r\n"
+                                                            .getBytes(StandardCharsets.US_ASCII));
+                                        }
+                                    } catch (IOException expected) {
+                                        // Admission intentionally shuts down before the held body
+                                        // completes.
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                });
+                Future<IOException> rejected =
+                        operations.submit(
+                                () ->
+                                        assertThrows(
+                                                IOException.class,
+                                                () -> {
+                                                    try (CloseableHttpResponse ignored =
+                                                            client.execute(
+                                                                    new HttpGet(
+                                                                            "https://bounded-proxy.invalid/"))) {
+                                                        // The executor must reject before native
+                                                        // buffering can return.
+                                                    }
+                                                }));
+                assertTrue(headers.await(5, TimeUnit.SECONDS));
+                assertTrue(
+                        rejected.get(5, TimeUnit.SECONDS)
+                                .getMessage()
+                                .contains(
+                                        "WordPress proxy CONNECT response exceeds the byte budget"));
+                assertEquals(1, release.getCount(), "Rejection precedes refusal completion");
+                release.countDown();
+                peer.get(5, TimeUnit.SECONDS);
+            } finally {
+                // Client/socket close occurs before joining a failed old implementation's read.
+                release.countDown();
+                operations.shutdownNow();
+                assertTrue(operations.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
     }
 
     private void holdResponse(CountDownLatch received, CountDownLatch release) {
