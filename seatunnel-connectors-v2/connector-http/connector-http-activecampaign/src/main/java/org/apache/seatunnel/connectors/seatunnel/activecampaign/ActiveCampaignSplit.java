@@ -22,7 +22,10 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
-/** Checkpoints hold positions and verification digests, without raw records or credentials. */
+/**
+ * Stores only resource/page/prefix positions and bounded verification digests/history. Copies
+ * detach mutable arrays/deques; reader checkpoint locks coordinate row and position advancement.
+ */
 final class ActiveCampaignSplit implements SourceSplit {
     private static final long serialVersionUID = 1L;
     private static final byte[] NO_PAGE = new byte[0];
@@ -41,6 +44,10 @@ final class ActiveCampaignSplit implements SourceSplit {
         this.identity = identity.clone();
     }
 
+    /**
+     * Detaches mutable verification/history state so a later row commit cannot change an already
+     * captured checkpoint snapshot.
+     */
     ActiveCampaignSplit copy() {
         ActiveCampaignSplit copy = new ActiveCampaignSplit(identity);
         copy.resource = resource;
@@ -52,7 +59,10 @@ final class ActiveCampaignSplit implements SourceSplit {
         return copy;
     }
 
-    /** Advance the page together with its committed output state. */
+    /**
+     * Advances a completed page together with its committed prefix state. Terminal resources clear
+     * their bounded history; continuation remembers only the recent fingerprint window.
+     */
     void completePage(int nextOffset, String fingerprint, boolean empty) {
         emitted = 0;
         pageDigest = NO_PAGE;

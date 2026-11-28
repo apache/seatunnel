@@ -32,6 +32,7 @@ LOCK = threading.Lock()
 RELEASE = threading.Event()
 REQUESTS = []
 MODE = "normal"
+HASH_CHANGED = False
 BIG_ID = 1234567890123456789012345678901234567890
 
 
@@ -72,7 +73,7 @@ class QuietHandler(BaseHTTPRequestHandler):
 
 class Control(QuietHandler):
     def dispatch(self):
-        global MODE
+        global MODE, HASH_CHANGED
         route = urlsplit(self.path)
         if route.path == "/ready":
             self.respond(200, {"ready": True})
@@ -80,9 +81,14 @@ class Control(QuietHandler):
             RELEASE.set()
             with LOCK:
                 MODE = parse_qs(route.query)["mode"][0]
+                HASH_CHANGED = False
                 REQUESTS.clear()
                 RELEASE.clear()
             self.respond(200, {"selected": True})
+        elif route.path == "/change-hash":
+            with LOCK:
+                HASH_CHANGED = True
+            self.respond(200, {"changed": True})
         elif route.path == "/release":
             RELEASE.set()
             self.respond(200, {"released": True})
@@ -169,6 +175,32 @@ class Provider(QuietHandler):
             return
         if mode == "wrong-root":
             self.respond(200, {"unexpected": [{"id": PRIVATE}]})
+            return
+        if mode == "bad-utf8":
+            self.respond(200, b'{"campaigns":[{"id":"utf8","name":"\xff"}],"meta":{"total":1}}')
+            return
+        if mode == "handoff":
+            values = []
+            for index in range(offset, min(offset + limit, 40)):
+                value = record(resource, index)
+                key = ("provider-key-" + str(index) + "-").ljust(4096, "x")
+                value[key] = "雪-" + str(index)
+                values.append(value)
+            payload = encoded({resource: values, "meta": {"total": 40}})
+            # Send the same native JSON shape through two accepted byte encodings.
+            payload = b"\xfe\xff" + payload.decode("utf-8").encode("utf-16-be") if offset == 0 else b"\xef\xbb\xbf" + payload
+            self.respond(200, payload)
+            return
+        if mode == "hash":
+            values = [record(resource, index) for index in range(100)]
+            values[0]["name"] = "HASH_SURROGATE_SENTINEL"
+            with LOCK:
+                changed = HASH_CHANGED
+            # The wire remains valid UTF8 JSON containing an escaped, unpaired UTF16 unit.
+            payload = encoded({resource: values, "meta": {"total": 100}}).replace(
+                b'"HASH_SURROGATE_SENTINEL"', b'"\\ud801"' if changed else b'"\\ud800"'
+            )
+            self.respond(200, payload)
             return
         if mode == "bad-meta":
             self.respond(200, {resource: [], "meta": {"total": "unknown"}})

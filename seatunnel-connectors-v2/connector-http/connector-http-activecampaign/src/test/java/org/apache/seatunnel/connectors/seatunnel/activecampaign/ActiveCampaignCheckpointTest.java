@@ -37,6 +37,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * Exercises real early/terminal reader state with isolated engine contexts. These component
+ * controls do not certify provider transport, live credentials or executed engine recovery.
+ */
 class ActiveCampaignCheckpointTest {
     private static final ActiveCampaignSourceOptions.Settings SETTINGS =
             new ActiveCampaignSourceOptions.Settings(

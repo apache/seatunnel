@@ -67,7 +67,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Exercises the installed plugin through Zeta with an independent HTTPS fixture and JDBC sink. */
+/**
+ * Exercises the installed plugin through Zeta, an independent HTTPS fixture and exact JDBC rows.
+ * Native checkpoint/savepoint counters are separate from output visibility; Console observations
+ * are acceptance traces, not transactional commit receipts or live-provider certification.
+ */
 class ActiveCampaignSourceIT extends TestSuiteBase {
     private static final String HOST = "tenant.activecampaign.test";
     private static final String ORIGIN = "https://" + HOST + ":8443";
@@ -154,64 +158,6 @@ class ActiveCampaignSourceIT extends TestSuiteBase {
                     }
                 };
         engine.startUp();
-    }
-
-    private static void tls() throws Exception {
-        Path file = temp.resolve("server.p12");
-        Process keytool =
-                new ProcessBuilder(
-                                Paths.get(System.getProperty("java.home"), "bin", "keytool")
-                                        .toString(),
-                                "-genkeypair",
-                                "-noprompt",
-                                "-alias",
-                                "fixture",
-                                "-keyalg",
-                                "RSA",
-                                "-keysize",
-                                "2048",
-                                "-validity",
-                                "2",
-                                "-dname",
-                                "CN=" + HOST,
-                                "-ext",
-                                "SAN=dns:" + HOST + ",dns:foreign.activecampaign.test",
-                                "-storetype",
-                                "PKCS12",
-                                "-keystore",
-                                file.toString(),
-                                "-storepass",
-                                PASSWORD)
-                        .redirectErrorStream(true)
-                        .redirectOutput(temp.resolve("keytool.log").toFile())
-                        .start();
-        if (!keytool.waitFor(30, TimeUnit.SECONDS)) {
-            keytool.destroyForcibly();
-            throw new IllegalStateException("Fixture certificate generation timed out");
-        }
-        assertEquals(0, keytool.exitValue());
-        KeyStore privateStore = KeyStore.getInstance("PKCS12");
-        try (InputStream fileStream = Files.newInputStream(file)) {
-            privateStore.load(fileStream, PASSWORD.toCharArray());
-        }
-        Certificate cert = privateStore.getCertificate("fixture");
-        pem("CERTIFICATE", cert.getEncoded(), temp.resolve("cert.pem"));
-        pem(
-                "PRIVATE KEY",
-                privateStore.getKey("fixture", PASSWORD.toCharArray()).getEncoded(),
-                temp.resolve("key.pem"));
-        KeyStore trust = KeyStore.getInstance("JKS");
-        trust.load(null, null);
-        trust.setCertificateEntry("fixture", cert);
-        try (OutputStream out = Files.newOutputStream(temp.resolve("trust.jks"))) {
-            trust.store(out, PASSWORD.toCharArray());
-        }
-    }
-
-    private static void pem(String type, byte[] bytes, Path file) throws Exception {
-        String base64 = Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(bytes);
-        Files.writeString(
-                file, "-----BEGIN " + type + "-----\n" + base64 + "\n-----END " + type + "-----\n");
     }
 
     @AfterAll
@@ -484,6 +430,172 @@ class ActiveCampaignSourceIT extends TestSuiteBase {
         }
     }
 
+    @Test
+    void checkpointsBetweenDecodedRowsAndRestoresNativeEncodedPages() throws Exception {
+        select("handoff");
+        String config = "/activecampaign_handoff_to_postgresql.conf";
+        String job = nextJobId();
+        List<String> slow = arguments(ORIGIN, token, 20, 2, 4, 60000, 262144, 1);
+        List<String> fast = arguments(ORIGIN, token, 20, 2, 4, 60000, 262144, 100000);
+        CompletableFuture<Container.ExecResult> active = submit(config, job, slow);
+        try {
+            await().atMost(40, TimeUnit.SECONDS).until(() -> !rows().isEmpty());
+            long before = engine.getCompletedCheckpointCount(job);
+            await().atMost(15, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(engine.getCompletedCheckpointCount(job) >= before + 2);
+                                assertTrue(
+                                        rows().size() < 20,
+                                        "The first decoded page must still be partial");
+                                assertEquals(Collections.singletonList("campaigns:0"), routes());
+                            });
+            assertSuccess(engine.savepointJob(job));
+            assertSuccess(active.get(60, TimeUnit.SECONDS));
+            int committed = rows().size();
+            assertTrue(committed > 0 && committed < 40);
+            assertRows(
+                    IntStream.range(0, committed)
+                            .mapToObj(ActiveCampaignSourceIT::handoffRow)
+                            .collect(Collectors.toList()));
+            List<String> expectedRoutes = new ArrayList<>(routes());
+            assertTrue(
+                    expectedRoutes.equals(Collections.singletonList("campaigns:0"))
+                            || expectedRoutes.equals(Arrays.asList("campaigns:0", "campaigns:20")));
+            if (committed < 20) {
+                assertEquals(Collections.singletonList("campaigns:0"), expectedRoutes);
+            }
+            expectedRoutes.add("campaigns:" + (committed < 20 ? 0 : 20));
+            if (committed < 20) {
+                expectedRoutes.add("campaigns:20");
+            }
+            assertSuccess(engine.restoreJob(config, job, fast.toArray(new String[0])));
+            assertEquals(expectedRoutes, routes());
+            assertRows(
+                    IntStream.range(0, 40)
+                            .mapToObj(ActiveCampaignSourceIT::handoffRow)
+                            .collect(Collectors.toList()));
+        } finally {
+            try {
+                releaseAndCancel(job);
+            } finally {
+                if (!active.isDone()) {
+                    active.get(45, TimeUnit.SECONDS);
+                }
+            }
+        }
+        // This source-owned byte-parser control emits neither a row nor a continuation request.
+        assertFailure("bad-utf8", "malformed or unsupported JSON response", 1, 2, 4000, 65536);
+        assertTrue(rows().isEmpty());
+        assertEquals(Collections.singletonList("campaigns:0"), routes());
+    }
+
+    @Test
+    void rejectsChangedWholePageAfterNativePartialSavepoint() throws Exception {
+        select("hash");
+        String config = "/activecampaign_hash_to_console.conf";
+        String job = nextJobId();
+        List<String> slow = arguments(ORIGIN, token, 100, 2, 4, 60000, 65536, 4);
+        List<String> fast = arguments(ORIGIN, token, 100, 2, 4, 60000, 65536, 100000);
+        int outputStart = engine.getServerLogs().length();
+        CompletableFuture<Container.ExecResult> active = submit(config, job, slow);
+        try {
+            await().atMost(40, TimeUnit.SECONDS)
+                    .until(() -> !consoleCampaignIds(outputStart).isEmpty());
+            long before = engine.getCompletedCheckpointCount(job);
+            await().atMost(20, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(engine.getCompletedCheckpointCount(job) > before);
+                                assertTrue(consoleCampaignIds(outputStart).size() < 100);
+                            });
+            assertSuccess(engine.savepointJob(job));
+            assertSuccess(active.get(60, TimeUnit.SECONDS));
+            List<String> prefix = consoleCampaignIds(outputStart);
+            assertTrue(!prefix.isEmpty() && prefix.size() < 100);
+            assertEquals(BIG_ID, prefix.get(0));
+            assertEquals(Collections.singletonList("campaigns:0"), routes());
+            // At the old16-row quantum a native checkpoint cuts at16/32/... of this100-row
+            // page. Changing its first accepted record must invalidate the WHOLE page digest.
+            control("/change-hash");
+            int restoreStart = engine.getServerLogs().length();
+            checkFailure(
+                    engine.restoreJob(config, job, fast.toArray(new String[0])),
+                    restoreStart,
+                    "checkpointed page changed during recovery");
+            assertTrue(
+                    consoleCampaignIds(restoreStart).isEmpty(),
+                    "Changed-page verification must fail before any restored tail is accepted");
+            assertEquals(Arrays.asList("campaigns:0", "campaigns:0"), routes());
+        } finally {
+            try {
+                releaseAndCancel(job);
+            } finally {
+                if (!active.isDone()) {
+                    active.get(45, TimeUnit.SECONDS);
+                }
+            }
+        }
+    }
+
+    private static void tls() throws Exception {
+        Path file = temp.resolve("server.p12");
+        Process keytool =
+                new ProcessBuilder(
+                                Paths.get(System.getProperty("java.home"), "bin", "keytool")
+                                        .toString(),
+                                "-genkeypair",
+                                "-noprompt",
+                                "-alias",
+                                "fixture",
+                                "-keyalg",
+                                "RSA",
+                                "-keysize",
+                                "2048",
+                                "-validity",
+                                "2",
+                                "-dname",
+                                "CN=" + HOST,
+                                "-ext",
+                                "SAN=dns:" + HOST + ",dns:foreign.activecampaign.test",
+                                "-storetype",
+                                "PKCS12",
+                                "-keystore",
+                                file.toString(),
+                                "-storepass",
+                                PASSWORD)
+                        .redirectErrorStream(true)
+                        .redirectOutput(temp.resolve("keytool.log").toFile())
+                        .start();
+        if (!keytool.waitFor(30, TimeUnit.SECONDS)) {
+            keytool.destroyForcibly();
+            throw new IllegalStateException("Fixture certificate generation timed out");
+        }
+        assertEquals(0, keytool.exitValue());
+        KeyStore privateStore = KeyStore.getInstance("PKCS12");
+        try (InputStream fileStream = Files.newInputStream(file)) {
+            privateStore.load(fileStream, PASSWORD.toCharArray());
+        }
+        Certificate cert = privateStore.getCertificate("fixture");
+        pem("CERTIFICATE", cert.getEncoded(), temp.resolve("cert.pem"));
+        pem(
+                "PRIVATE KEY",
+                privateStore.getKey("fixture", PASSWORD.toCharArray()).getEncoded(),
+                temp.resolve("key.pem"));
+        KeyStore trust = KeyStore.getInstance("JKS");
+        trust.load(null, null);
+        trust.setCertificateEntry("fixture", cert);
+        try (OutputStream out = Files.newOutputStream(temp.resolve("trust.jks"))) {
+            trust.store(out, PASSWORD.toCharArray());
+        }
+    }
+
+    private static void pem(String type, byte[] bytes, Path file) throws Exception {
+        String base64 = Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(bytes);
+        Files.writeString(
+                file, "-----BEGIN " + type + "-----\n" + base64 + "\n-----END " + type + "-----\n");
+    }
+
     private void assertFailure(
             String scenario, String message, int calls, int pages, int deadline, int byteLimit)
             throws Exception {
@@ -627,24 +739,6 @@ class ActiveCampaignSourceIT extends TestSuiteBase {
         }
     }
 
-    private static class FixtureEngine extends SeaTunnelContainer {
-        boolean hasFinalPipelineCheckpoint(String job) throws Exception {
-            URL url =
-                    new URL(
-                            "http",
-                            server.getHost(),
-                            server.getMappedPort(8080),
-                            "/jobs/checkpoints/" + job);
-            for (JsonNode pipeline : get(url).path("pipelines")) {
-                if ("completed-point"
-                        .equals(pipeline.path("latestCompleted").path("checkpointType").asText())) {
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
-
     private Connection sql() throws Exception {
         return DriverManager.getConnection(
                 postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
@@ -685,5 +779,58 @@ class ActiveCampaignSourceIT extends TestSuiteBase {
         List<String> sorted = new ArrayList<>(expected);
         Collections.sort(sorted);
         assertEquals(sorted, rows());
+    }
+    /*
+     * Matches the independent fixture's ordinary record plus one distinct4096-character key.
+     * Exact PostgreSQL JSON values verify native encodings/precision, without measuring the heap.
+     */
+    private static String handoffRow(int index) {
+        String base = row("campaigns", index);
+        String prefix = "provider-key-" + index + "-";
+        String key = prefix + "x".repeat(4096 - prefix.length());
+        return base.substring(0, base.length() - 1) + ",\"" + key + "\":\"雪-" + index + "\"}";
+    }
+
+    /*
+     * Observes accepted Console rows after a captured boundary. Native completed checkpoints and
+     * savepoint completion are asserted separately; these lines are not transaction receipts.
+     */
+    private List<String> consoleCampaignIds(int offset) {
+        String logs = engine.getServerLogs();
+        assertTrue(logs.length() >= offset, "Fixture logs must not rotate during the case");
+        String marker = "SeaTunnelRow#kind=INSERT : campaigns, ";
+        List<String> ids = new ArrayList<>();
+        for (String line : logs.substring(offset).split("\\R")) {
+            int start = line.indexOf(marker);
+            if (start >= 0) {
+                int value = start + marker.length();
+                int end = line.indexOf(", ", value);
+                assertTrue(end > value);
+                ids.add(line.substring(value, end));
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Queries the real per-pipeline checkpoint API while reusing the existing engine container.
+     * This fixture does not infer completion from output rows or mock checkpoint state.
+     */
+    private static class FixtureEngine extends SeaTunnelContainer {
+        boolean hasFinalPipelineCheckpoint(String job) throws Exception {
+            URL url =
+                    new URL(
+                            "http",
+                            server.getHost(),
+                            server.getMappedPort(8080),
+                            "/jobs/checkpoints/" + job);
+            for (JsonNode pipeline : get(url).path("pipelines")) {
+                if ("completed-point"
+                        .equals(pipeline.path("latestCompleted").path("checkpointType").asText())) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 }

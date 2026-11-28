@@ -59,13 +59,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
 
-/** Exposes a single cancellable HTTP exchange without header or wire logging. */
+/**
+ * Owns one serial account transport and a parser settings template. Each response receives fresh
+ * parser roots; a raw TCP socket is published before DNS/TLS and remains abortable through cleanup.
+ */
 final class ActiveCampaignHttp implements AutoCloseable {
     private static final MessageConstraints HEADERS =
             MessageConstraints.custom().setMaxLineLength(16384).setMaxHeaderCount(64).build();
     private static final int MAX_JSON_TOKENS = 250000;
     private final ActiveCampaignSourceOptions.Settings settings;
     private final ScheduledThreadPoolExecutor timer;
+    // A settings template only: external bytes must use a response-owned copy of its roots.
     private final ObjectMapper mapper;
     private boolean closed;
     private Socket current;
@@ -78,6 +82,7 @@ final class ActiveCampaignHttp implements AutoCloseable {
         timer.setRemoveOnCancelPolicy(true);
         JsonFactory json =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -99,7 +104,10 @@ final class ActiveCampaignHttp implements AutoCloseable {
         return thread;
     }
 
-    /** All attempts are charged to the same deadline and account pacing. */
+    /**
+     * Charges every attempt/backoff to the same page deadline and account pacing. Only one worker
+     * uses this transport; late or canceled results never become a published page.
+     */
     JsonNode fetch(String resource, int offset, long deadline) throws InterruptedException {
         for (int attempt = 1; ; attempt++) {
             check(resource, deadline);
@@ -138,6 +146,38 @@ final class ActiveCampaignHttp implements AutoCloseable {
         }
     }
 
+    /**
+     * Rejects cancellation or a late page result without clearing the worker interrupt. Platform
+     * DNS/provider operations retain their native cancellation behavior.
+     */
+    synchronized void check(String resource, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("ActiveCampaign request closed");
+        }
+        if (deadline - System.nanoTime() <= 0) {
+            throw failure(resource, "page deadline exceeded");
+        }
+    }
+
+    static Failure failure(String resource, String reason) {
+        return new Failure("ActiveCampaign " + resource + " " + reason);
+    }
+
+    /**
+     * Closes the published raw socket before stopping its deadline timer. It never waits on a TLS
+     * wrapper or owns the polling thread.
+     */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        closeSocket(current);
+        timer.shutdownNow();
+    }
+
+    /**
+     * Publishes raw TCP and arms the shared page deadline before DNS/connect/TLS. Ownership remains
+     * through resource close so cancellation/deadline can abort even during TLS cleanup.
+     */
     private JsonNode exchange(String resource, int offset, long deadline)
             throws IOException, HttpException, Retry, InterruptedException {
         Socket raw = new Socket(Proxy.NO_PROXY);
@@ -218,6 +258,11 @@ final class ActiveCampaignHttp implements AutoCloseable {
         }
     }
 
+    /**
+     * Bounds decompressed bytes, preflights native tokens, then builds a tree with the same
+     * response- owned mapper. Both passes retain byte/BOM validation and exact admitted numeric
+     * semantics.
+     */
     private JsonNode decode(String resource, HttpResponse response, Socket socket, long deadline)
             throws IOException, InterruptedException {
         HttpEntity entity = response.getEntity();
@@ -257,7 +302,9 @@ final class ActiveCampaignHttp implements AutoCloseable {
                 // The transport is already being discarded.
             }
         }
-        try (JsonParser parser = mapper.getFactory().createParser(bytes)) {
+        // The template retains constraints/features only; neither parse may reuse its name roots.
+        ObjectMapper responseMapper = mapper.copy();
+        try (JsonParser parser = responseMapper.getFactory().createParser(bytes)) {
             int tokens = 0;
             while (parser.nextToken() != null) {
                 if (++tokens > MAX_JSON_TOKENS) {
@@ -267,7 +314,7 @@ final class ActiveCampaignHttp implements AutoCloseable {
                     check(resource, deadline);
                 }
             }
-            JsonNode root = mapper.readTree(bytes);
+            JsonNode root = responseMapper.readTree(bytes);
             if (root == null
                     || !root.isObject()
                     || present(root.get("errors"))
@@ -322,26 +369,6 @@ final class ActiveCampaignHttp implements AutoCloseable {
         }
     }
 
-    synchronized void check(String resource, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("ActiveCampaign request closed");
-        }
-        if (deadline - System.nanoTime() <= 0) {
-            throw failure(resource, "page deadline exceeded");
-        }
-    }
-
-    static Failure failure(String resource, String reason) {
-        return new Failure("ActiveCampaign " + resource + " " + reason);
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        closeSocket(current);
-        timer.shutdownNow();
-    }
-
     private static void closeSocket(Socket socket) {
         if (socket != null) {
             try {
@@ -352,6 +379,10 @@ final class ActiveCampaignHttp implements AutoCloseable {
         }
     }
 
+    /**
+     * Carries only connector-owned resource/reason text. Upstream payloads, credentials and
+     * transport causes are never retained in this diagnostic.
+     */
     static final class Failure extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
@@ -360,6 +391,10 @@ final class ActiveCampaignHttp implements AutoCloseable {
         }
     }
 
+    /**
+     * Carries a bounded retry reason and provider delay floor within the same page deadline. It is
+     * private to the serial transport attempt loop, not durable reader state.
+     */
     private static final class Retry extends Exception {
         private static final long serialVersionUID = 1L;
         private final String reason;

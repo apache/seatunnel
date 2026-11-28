@@ -29,6 +29,10 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
+/**
+ * Registers the dedicated source through Factory SPI and shares its actual option definitions.
+ * Source construction validates the account origin, selected resources and finite scan limits.
+ */
 @AutoService(Factory.class)
 public final class ActiveCampaignSourceFactory implements TableSourceFactory {
     @Override

@@ -37,7 +37,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** A finite, serial export of the selected account collections. */
+/**
+ * Creates a finite, serial export with fixed resource/id/JSON columns. One reader owns the scan;
+ * the dedicated enumerator and split preserve early, partial-page and terminal recovery positions.
+ */
 public final class ActiveCampaignSource
         implements SeaTunnelSource<SeaTunnelRow, ActiveCampaignSplit, ActiveCampaignSplit> {
     private static final long serialVersionUID = 1L;
@@ -100,7 +103,8 @@ public final class ActiveCampaignSource
     }
 
     /**
-     * Retains the initial fallback through early checkpoints until a reader position is available.
+     * Retains an initial/restored fallback until reader state can be returned. Assignment flags are
+     * transient and coordinated on context; early checkpoints must not erase an unreceived split.
      */
     static final class Enumerator
             implements SourceSplitEnumerator<ActiveCampaignSplit, ActiveCampaignSplit> {
@@ -123,6 +127,10 @@ public final class ActiveCampaignSource
         @Override
         public void open() {}
 
+        /**
+         * Starts dispatch from already registered readers under the context monitor. Fallback
+         * remains available for an early checkpoint until an actual reader split is returned.
+         */
         @Override
         public void run() {
             synchronized (context) {
@@ -131,18 +139,10 @@ public final class ActiveCampaignSource
             }
         }
 
-        private void dispatch(int reader) {
-            if (!running) {
-                return;
-            }
-            if (reader == 0 && !assigned) {
-                context.assignSplit(reader, fallback.copy());
-                assigned = true;
-            } else if (reader != 0 && ended.add(reader)) {
-                context.signalNoMoreSplits(reader);
-            }
-        }
-
+        /**
+         * Verifies and copies returned reader state before reassigning reader zero. An empty return
+         * preserves the fallback for an assignment that never reached its reader.
+         */
         @Override
         public void addSplitsBack(List<ActiveCampaignSplit> splits, int subtaskId) {
             synchronized (context) {
@@ -182,6 +182,10 @@ public final class ActiveCampaignSource
             registerReader(subtaskId);
         }
 
+        /**
+         * Captures a detached fallback without response rows or credentials. Reader positions are
+         * restored separately through the returned split path.
+         */
         @Override
         public ActiveCampaignSplit snapshotState(long checkpointId) {
             synchronized (context) {
@@ -194,5 +198,17 @@ public final class ActiveCampaignSource
 
         @Override
         public void close() {}
+
+        private void dispatch(int reader) {
+            if (!running) {
+                return;
+            }
+            if (reader == 0 && !assigned) {
+                context.assignSplit(reader, fallback.copy());
+                assigned = true;
+            } else if (reader != 0 && ended.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
+        }
     }
 }

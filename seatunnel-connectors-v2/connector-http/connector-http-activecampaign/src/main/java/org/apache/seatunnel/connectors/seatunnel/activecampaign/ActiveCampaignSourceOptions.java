@@ -34,6 +34,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * Defines stable scan options and immutable runtime settings. Scan identity binds the ASCII origin,
+ * resource order and page size; page/ID verification separately hashes exact UTF16 units.
+ */
 public final class ActiveCampaignSourceOptions {
     private static final List<String> ALL =
             Collections.unmodifiableList(
@@ -92,6 +96,11 @@ public final class ActiveCampaignSourceOptions {
 
     private ActiveCampaignSourceOptions() {}
 
+    /**
+     * Validates finite account scan bounds before runtime allocation/dispatch. Identity
+     * verification accepts only compatible positions; credentials belong to runtime settings, never
+     * split state.
+     */
     static final class Settings implements Serializable {
         private static final long serialVersionUID = 1L;
         final String host;
@@ -136,33 +145,18 @@ public final class ActiveCampaignSourceOptions {
             identity = digest(authority + "\n" + String.join(",", resources) + "\n" + pageSize);
         }
 
-        private static URI origin(String value) {
-            if (value != null && value.length() <= 512) {
-                try {
-                    URI uri = new URI(value);
-                    if ("https".equalsIgnoreCase(uri.getScheme())
-                            && uri.getHost() != null
-                            && !uri.getHost().startsWith("[")
-                            && uri.getRawUserInfo() == null
-                            && uri.getRawQuery() == null
-                            && uri.getRawFragment() == null
-                            && (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
-                            && uri.getPort() >= -1
-                            && uri.getPort() != 0
-                            && uri.getPort() <= 65535) {
-                        return uri;
-                    }
-                } catch (URISyntaxException malformed) {
-                    // Configured URLs can contain credentials. Report the option name only.
-                }
-            }
-            throw invalidOption(BASE_URL);
-        }
-
+        /**
+         * Creates the first resource/page position with the immutable scan identity. No runtime
+         * credential or response object becomes checkpoint payload.
+         */
         ActiveCampaignSplit initial() {
             return new ActiveCampaignSplit(identity);
         }
 
+        /**
+         * Rejects incompatible scan identity, invalid prefix/digest bounds and malformed terminal
+         * positions before assigning or restoring a split.
+         */
         void verify(ActiveCampaignSplit split) {
             if (split == null
                     || split.version != 1
@@ -190,6 +184,29 @@ public final class ActiveCampaignSourceOptions {
             }
         }
 
+        private static URI origin(String value) {
+            if (value != null && value.length() <= 512) {
+                try {
+                    URI uri = new URI(value);
+                    if ("https".equalsIgnoreCase(uri.getScheme())
+                            && uri.getHost() != null
+                            && !uri.getHost().startsWith("[")
+                            && uri.getRawUserInfo() == null
+                            && uri.getRawQuery() == null
+                            && uri.getRawFragment() == null
+                            && (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
+                            && uri.getPort() >= -1
+                            && uri.getPort() != 0
+                            && uri.getPort() <= 65535) {
+                        return uri;
+                    }
+                } catch (URISyntaxException malformed) {
+                    // Configured URLs can contain credentials. Report the option name only.
+                }
+            }
+            throw invalidOption(BASE_URL);
+        }
+
         private static int bounded(
                 ReadonlyConfig config, Option<Integer> option, int min, int max) {
             Integer value = config.get(option);
@@ -208,6 +225,32 @@ public final class ActiveCampaignSourceOptions {
         try {
             return MessageDigest.getInstance("SHA-256")
                     .digest(value.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable");
+        }
+    }
+
+    /**
+     * Hashes complete record/ID sequences without charset replacement of unpaired UTF16 units.
+     * Every String is framed by its int32 big-endian code-unit length before explicit char bytes;
+     * scan identity deliberately keeps its separate, unchanged ASCII/UTF8 digest above.
+     */
+    static byte[] digestStrings(Iterable<String> values) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (String value : values) {
+                int length = value.length();
+                digest.update((byte) (length >>> 24));
+                digest.update((byte) (length >>> 16));
+                digest.update((byte) (length >>> 8));
+                digest.update((byte) length);
+                for (int i = 0; i < length; i++) {
+                    char unit = value.charAt(i);
+                    digest.update((byte) (unit >>> 8));
+                    digest.update((byte) unit);
+                }
+            }
+            return digest.digest();
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 is unavailable");
         }

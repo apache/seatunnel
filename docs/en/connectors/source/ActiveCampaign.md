@@ -56,6 +56,25 @@ The source advances the offset by the requested page size. With a valid `meta.to
 
 A checkpoint saves the resource, page offset, and emitted row position. For a partial page, the source fetches that page again and verifies its content before skipping emitted rows. Resume with the same origin, resources in the same order, and page size. Remote changes can alter the page contents or offsets, and the API supplies no cross-page snapshot. Use a downstream key such as `(resource, id)` when consuming collections that change during a scan.
 
+The reader validates a complete page off the checkpoint lock and accepts at most one row per
+poll before returning to the engine's cooperative checkpoint handoff. A single downstream collect
+can still wait; this is not an unconditional checkpoint timing guarantee. Whole-page verification
+includes the unaccepted suffix and uses exact Java UTF16 code units with length framing, rather
+than a charset conversion that can replace admitted characters. This does not make changing remote
+offsets a stable snapshot or provide exactly-once delivery.
+
+Input and progress limits are finite: 64 response headers and 16 KiB per status/header line;
+JSON nesting depth 100, number length 1000 and at most 250000 tokens per page. Duplicate JSON keys
+and trailing documents are rejected. Each response owns its parser-name roots and does not intern
+arbitrary names into the shared cache. Numeric precision is retained within these admission limits;
+the byte ceiling is not a whole-JVM heap guarantee. A page cannot exceed its requested record count;
+IDs must be nonblank text or integral numbers with at most 256 characters after rendering, and
+`meta.total` must be a nonnegative integer of at most 40 digits. The recent-page fingerprint window
+contains 128 pages; up to 10 consecutive empty continuation pages are allowed, and another empty
+continuation fails. `max_pages` still bounds the whole resource scan. `base_url` is at most 512
+characters and `token` is nonempty visible ASCII of at most 2048 characters. DNS retains platform
+cancellation behavior; a result completed after its page deadline is not accepted.
+
 ## Example
 
 ```hocon

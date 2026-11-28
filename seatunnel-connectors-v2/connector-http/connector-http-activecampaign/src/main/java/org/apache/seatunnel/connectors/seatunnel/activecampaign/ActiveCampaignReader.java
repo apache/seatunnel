@@ -40,8 +40,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+/**
+ * Prepares one page on an owned daemon worker outside checkpoint locks, then accepts one row per
+ * poll. Polling owns the pending page; stateLock protects copied checkpoint positions and committed
+ * prefixes. The complete page is verified before any restored prefix can be skipped.
+ */
 final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCampaignSplit> {
-    private static final int ROWS_PER_POLL = 16;
+    // Return to the engine handoff after each accepted row, without changing durable positions.
+    private static final int ROWS_PER_POLL = 1;
     private final ActiveCampaignSourceOptions.Settings settings;
     private final Context context;
     private final Object stateLock = new Object();
@@ -61,6 +67,10 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         this.context = context;
     }
 
+    /**
+     * Creates at most one owned transport/worker for reader zero under the lifecycle monitor.
+     * Closed or inactive readers allocate no transport.
+     */
     @Override
     public void open() {
         synchronized (lifecycle) {
@@ -73,7 +83,10 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         }
     }
 
-    /** Uses at most one in-flight page and leaves the engine thread available for barriers. */
+    /**
+     * Keeps at most one page in flight and accepts one row before the engine's barrier handoff.
+     * Fetch/validation never hold the collector monitor; one downstream collect can still wait.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         String resource;
@@ -104,6 +117,78 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         }
     }
 
+    /**
+     * Copies only the position/digests under stateLock. Worker-owned response data is never
+     * checkpointed and does not change committed positions.
+     */
+    @Override
+    public List<ActiveCampaignSplit> snapshotState(long checkpointId) {
+        synchronized (stateLock) {
+            return split == null
+                    ? Collections.emptyList()
+                    : Collections.singletonList(split.copy());
+        }
+    }
+
+    /**
+     * Verifies and copies the single assignment to reader zero before polling. Duplicate or
+     * incompatible assignments fail instead of restarting an existing scan.
+     */
+    @Override
+    public void addSplits(List<ActiveCampaignSplit> splits) {
+        if (splits.size() != 1 || context.getIndexOfSubtask() != 0) {
+            throw new IllegalStateException("Invalid ActiveCampaign reader assignment");
+        }
+        ActiveCampaignSplit incoming = splits.get(0);
+        settings.verify(incoming);
+        synchronized (stateLock) {
+            if (split != null) {
+                throw new IllegalStateException("Duplicate ActiveCampaign reader assignment");
+            }
+            split = incoming.copy();
+        }
+    }
+
+    @Override
+    public void handleNoMoreSplits() {
+        synchronized (stateLock) {
+            noMoreSplits = true;
+        }
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Marks closure and aborts raw transport before interrupting the owned worker. It does not wait
+     * on checkpoint/state locks or turn cancellation into successful completion.
+     */
+    @Override
+    public void cancel() {
+        synchronized (lifecycle) {
+            closed = true;
+            if (client != null) {
+                client.close();
+            }
+            if (worker != null) {
+                worker.shutdownNow();
+            }
+        }
+    }
+
+    /**
+     * Delegates sticky cancellation and raw transport/worker release without signaling successful
+     * completion or waiting for a checkpoint lock.
+     */
+    @Override
+    public void close() {
+        cancel();
+    }
+
+    /**
+     * Keeps one page future and copied starting position. Short polling waits leave the engine
+     * available for barriers; no late completed page is accepted beyond its original deadline.
+     */
     private boolean receive(String resource) throws Exception {
         if (pending == null) {
             ActiveCampaignSplit position;
@@ -148,6 +233,11 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         return !closed;
     }
 
+    /**
+     * Validates the complete response and ordered-record digest before publication. Restore
+     * verifies the entire page, including its unaccepted suffix, before skipping a committed
+     * prefix.
+     */
     private Page prepare(String resource, ActiveCampaignSplit position, long expires)
             throws InterruptedException {
         JsonNode response = client.fetch(resource, position.offset, expires);
@@ -158,7 +248,7 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         int next = nextOffset(resource, position, records.size(), response.get("meta"));
         Set<String> ids = new TreeSet<>();
         List<SeaTunnelRow> rows = new ArrayList<>(records.size());
-        StringBuilder orderedRecords = new StringBuilder();
+        List<String> orderedRecords = new ArrayList<>(records.size());
         for (JsonNode item : records) {
             client.check(resource, expires);
             JsonNode idNode = item.get("id");
@@ -176,9 +266,9 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
             SeaTunnelRow row = new SeaTunnelRow(new Object[] {resource, id, value});
             row.setTableId(TablePath.DEFAULT.getFullName());
             rows.add(row);
-            orderedRecords.append(value).append('\n');
+            orderedRecords.add(value);
         }
-        byte[] digest = ActiveCampaignSourceOptions.digest(orderedRecords.toString());
+        byte[] digest = ActiveCampaignSourceOptions.digestStrings(orderedRecords);
         if (position.emitted != 0
                 && (rows.size() <= position.emitted
                         || !MessageDigest.isEqual(digest, position.pageDigest))) {
@@ -186,13 +276,9 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         }
         String fingerprint = null;
         if (!ids.isEmpty()) {
-            StringBuilder idSet = new StringBuilder();
-            for (String id : ids) {
-                idSet.append(id.length()).append(':').append(id);
-            }
             fingerprint =
                     Base64.getEncoder()
-                            .encodeToString(ActiveCampaignSourceOptions.digest(idSet.toString()));
+                            .encodeToString(ActiveCampaignSourceOptions.digestStrings(ids));
             if (position.history.contains(fingerprint)) {
                 throw ActiveCampaignHttp.failure(resource, "pagination repeated a previous page");
             }
@@ -242,7 +328,10 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         throw ActiveCampaignHttp.failure(resource, "invalid meta.total");
     }
 
-    /** The row and the reader position advance under the same checkpoint lock. */
+    /**
+     * Commits the accepted row and its verification position under the same checkpoint locks. A
+     * failed collect leaves the prefix unchanged; final/empty pages advance as one transition.
+     */
     private void emit(Collector<SeaTunnelRow> output) {
         int end = Math.min(page.rows.size(), split.emitted + ROWS_PER_POLL);
         while (!closed && split.emitted < end) {
@@ -256,58 +345,10 @@ final class ActiveCampaignReader implements SourceReader<SeaTunnelRow, ActiveCam
         }
     }
 
-    @Override
-    public List<ActiveCampaignSplit> snapshotState(long checkpointId) {
-        synchronized (stateLock) {
-            return split == null
-                    ? Collections.emptyList()
-                    : Collections.singletonList(split.copy());
-        }
-    }
-
-    @Override
-    public void addSplits(List<ActiveCampaignSplit> splits) {
-        if (splits.size() != 1 || context.getIndexOfSubtask() != 0) {
-            throw new IllegalStateException("Invalid ActiveCampaign reader assignment");
-        }
-        ActiveCampaignSplit incoming = splits.get(0);
-        settings.verify(incoming);
-        synchronized (stateLock) {
-            if (split != null) {
-                throw new IllegalStateException("Duplicate ActiveCampaign reader assignment");
-            }
-            split = incoming.copy();
-        }
-    }
-
-    @Override
-    public void handleNoMoreSplits() {
-        synchronized (stateLock) {
-            noMoreSplits = true;
-        }
-    }
-
-    @Override
-    public void notifyCheckpointComplete(long checkpointId) {}
-
-    @Override
-    public void cancel() {
-        synchronized (lifecycle) {
-            closed = true;
-            if (client != null) {
-                client.close();
-            }
-            if (worker != null) {
-                worker.shutdownNow();
-            }
-        }
-    }
-
-    @Override
-    public void close() {
-        cancel();
-    }
-
+    /**
+     * Retains one fully validated response and its whole-page verification digest. Only the polling
+     * thread publishes/consumes it; checkpoint state stores positions and digests, not these rows.
+     */
     private static final class Page {
         private final List<SeaTunnelRow> rows;
         private final byte[] digest;
