@@ -58,7 +58,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -190,7 +195,14 @@ public class MultiPipelineCheckpointRetentionIT {
                     RetentionTrackingStorage.awaitFenceHeld(
                             PIPELINE_COUNT, STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
                     "both pipelines must reach the retention fence: "
-                            + describe(pipelines(checkpointMonitor, jobId)));
+                            + describe(pipelines(checkpointMonitor, jobId))
+                            + ", "
+                            + RetentionTrackingStorage.fenceState());
+            Assertions.assertTrue(
+                    RetentionTrackingStorage.isFenceHeld(PIPELINE_COUNT),
+                    "the retention fence must still hold both pipelines while the frozen ledger is "
+                            + "inspected: "
+                            + RetentionTrackingStorage.fenceState());
             Assertions.assertEquals(
                     JobStatus.RUNNING,
                     coordinatorService.getJobStatus(jobId),
@@ -345,7 +357,13 @@ public class MultiPipelineCheckpointRetentionIT {
                     RetentionTrackingStorage.awaitFenceHeld(
                             PIPELINE_COUNT, STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
                     "both pipelines must reach the second retention fence: "
-                            + describe(pipelines(checkpointMonitor, jobId)));
+                            + describe(pipelines(checkpointMonitor, jobId))
+                            + ", "
+                            + RetentionTrackingStorage.fenceState());
+            Assertions.assertTrue(
+                    RetentionTrackingStorage.isFenceHeld(PIPELINE_COUNT),
+                    "the second retention fence must still hold both pipelines: "
+                            + RetentionTrackingStorage.fenceState());
             Map<Integer, PipelineCheckpointOverview> symmetric =
                     pipelines(checkpointMonitor, jobId);
             Assertions.assertEquals(
@@ -362,7 +380,7 @@ public class MultiPipelineCheckpointRetentionIT {
             RetentionTrackingStorage.releaseFence();
 
             // ---- Phase 5: cancellation still cleans checkpoint data for the whole job.
-            job.cancelJob();
+            cancelJobBounded(job, STATE_TIMEOUT_SECONDS, "phase-5 cancellation");
             awaitJobStatus(coordinatorService, jobId, JobStatus.CANCELED);
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -378,20 +396,34 @@ public class MultiPipelineCheckpointRetentionIT {
                     "the job-level checkpoint cleanup must have been requested");
         } finally {
             RetentionTrackingStorage.releaseFence();
-            if (job != null) {
-                try {
-                    job.cancelJob();
-                } catch (Throwable e) {
-                    log.info("Ignoring failure while cancelling job during cleanup", e);
+            // Every teardown owner is attempted independently: one failing close must not skip the
+            // following shutdown steps, and a stuck cancel must not outlive the test.
+            try {
+                if (job != null) {
+                    cancelJobQuietly(job, STATE_TIMEOUT_SECONDS);
                 }
+            } catch (Throwable e) {
+                log.info("Ignoring failure while cancelling job during cleanup", e);
             }
-            if (engineClient != null) {
-                engineClient.close();
+            try {
+                if (engineClient != null) {
+                    engineClient.close();
+                }
+            } catch (Throwable e) {
+                log.info("Ignoring failure while closing the client during cleanup", e);
             }
-            if (node != null) {
-                node.shutdown();
+            try {
+                if (node != null) {
+                    node.shutdown();
+                }
+            } catch (Throwable e) {
+                log.info("Ignoring failure while shutting down the node during cleanup", e);
             }
-            deleteRecursively(namespace);
+            try {
+                deleteRecursively(namespace);
+            } catch (Throwable e) {
+                log.info("Ignoring failure while deleting the temp namespace during cleanup", e);
+            }
         }
     }
 
@@ -410,6 +442,12 @@ public class MultiPipelineCheckpointRetentionIT {
             long jobId,
             int pipelineId,
             PipelineCheckpointOverview pipeline) {
+        Assertions.assertTrue(
+                RetentionTrackingStorage.isFenceHeld(PIPELINE_COUNT),
+                "pipeline "
+                        + pipelineId
+                        + " must be inspected while the retention fence still holds both pipelines: "
+                        + RetentionTrackingStorage.fenceState());
         long completed = pipeline.getCounts().getCompleted();
         Assertions.assertEquals(
                 0L,
@@ -731,6 +769,47 @@ public class MultiPipelineCheckpointRetentionIT {
                                         expected,
                                         coordinatorService.getJobStatus(jobId),
                                         "status of job " + jobId));
+    }
+
+    /**
+     * Cancels the job through a test-owned bounded future, so a stalled cancel cannot keep the
+     * scenario running past its budget and cannot skip the remaining cleanup steps.
+     */
+    private static void cancelJobBounded(ClientJobProxy job, long timeoutSeconds, String phase)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        ExecutorService executor = newCancelExecutor(phase);
+        try {
+            Future<?> cancel = executor.submit(job::cancelJob);
+            cancel.get(timeoutSeconds, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** Best-effort bounded cancellation used from the finally block. */
+    private static void cancelJobQuietly(ClientJobProxy job, long timeoutSeconds) {
+        ExecutorService executor = newCancelExecutor("cleanup");
+        try {
+            Future<?> cancel = executor.submit(job::cancelJob);
+            cancel.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            log.warn("Cancelling the job during cleanup did not return within {}s", timeoutSeconds);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            log.info("Ignoring failure while cancelling job during cleanup", e.getCause());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static ExecutorService newCancelExecutor(String phase) {
+        return Executors.newSingleThreadExecutor(
+                runnable -> {
+                    Thread thread = new Thread(runnable, "retention-it-cancel-" + phase);
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     private static String describe(Map<Integer, PipelineCheckpointOverview> pipelines) {

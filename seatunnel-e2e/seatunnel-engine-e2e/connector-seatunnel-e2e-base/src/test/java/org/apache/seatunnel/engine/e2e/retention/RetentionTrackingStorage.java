@@ -56,11 +56,20 @@ public class RetentionTrackingStorage extends LocalFileStorage {
     private static final AtomicReference<CheckpointFence> ACTIVE_FENCE = new AtomicReference<>();
 
     /**
-     * Upper bound for how long a checkpoint thread may stay parked in a fence. The test only holds
-     * a fence long enough to read the frozen ledger, so this bound never fires in a passing run; it
-     * exists so that a test failure cannot leave the job's checkpoint threads blocked forever.
+     * Upper bound for how long one checkpoint thread may stay parked in a fence. The test only
+     * holds a fence long enough to read the frozen ledger, so this bound never fires in a passing
+     * run. It is a bounded acquisition budget, not a plain sleep: a thread that runs out of it
+     * aborts the store and fails the gate instead of continuing into a checkpoint that the test
+     * would still count as frozen.
      */
-    private static final long FENCE_PARK_TIMEOUT_MILLIS = 20_000L;
+    private static final long FENCE_PARK_TIMEOUT_MILLIS = 60_000L;
+
+    /**
+     * Upper bound for the whole observation, measured from arming. If the test thread is stalled
+     * (or fails before releasing), the watchdog fails the gate and releases it, so a checkpoint
+     * thread can never resume storage work while the test still believes the boundary is frozen.
+     */
+    private static final long FENCE_WATCHDOG_TIMEOUT_MILLIS = 10 * 60_000L;
 
     private static final long FENCE_POLL_MILLIS = 20L;
 
@@ -73,7 +82,10 @@ public class RetentionTrackingStorage extends LocalFileStorage {
         STORED_IDS.clear();
         DELETE_REQUESTS.clear();
         JOB_LEVEL_DELETES.set(0);
-        ACTIVE_FENCE.set(null);
+        CheckpointFence previous = ACTIVE_FENCE.getAndSet(null);
+        if (previous != null) {
+            previous.release();
+        }
     }
 
     public static List<Long> storedIds(String jobId, int pipelineId) {
@@ -113,7 +125,7 @@ public class RetentionTrackingStorage extends LocalFileStorage {
      * @param rotatorHold completed checkpoints the rotating pipeline is held at
      */
     public static void armAsymmetricFence(long anchorHold, long rotatorHold) {
-        ACTIVE_FENCE.set(CheckpointFence.asymmetric(anchorHold, rotatorHold));
+        arm(CheckpointFence.asymmetric(anchorHold, rotatorHold));
     }
 
     /**
@@ -123,18 +135,42 @@ public class RetentionTrackingStorage extends LocalFileStorage {
      * @param pipelineIds pipelines that must park before their next store
      */
     public static void armFenceForPipelines(Collection<Integer> pipelineIds) {
-        ACTIVE_FENCE.set(CheckpointFence.forPipelines(new HashSet<>(pipelineIds)));
+        arm(CheckpointFence.forPipelines(new HashSet<>(pipelineIds)));
+    }
+
+    private static void arm(CheckpointFence fence) {
+        ACTIVE_FENCE.set(fence);
+        fence.startWatchdog();
     }
 
     /**
      * Waits until at least {@code expectedPipelines} pipelines are parked in the current fence.
      *
-     * @return {@code true} if all expected pipelines parked before the timeout
+     * <p>Returns {@code false} not only on timeout but also when the fence itself failed (a parked
+     * thread ran out of its budget, was interrupted, or the watchdog expired), because in those
+     * cases the "parked" pipelines are no longer a stable observation boundary.
+     *
+     * @return {@code true} if all expected pipelines are parked and the fence is still valid
      */
     public static boolean awaitFenceHeld(int expectedPipelines, long timeout, TimeUnit unit)
             throws InterruptedException {
         CheckpointFence fence = ACTIVE_FENCE.get();
         return fence != null && fence.awaitAllParked(expectedPipelines, timeout, unit);
+    }
+
+    /**
+     * Asserts that the current fence is still holding all expected pipelines, so callers can prove
+     * that a read really happens inside the frozen boundary instead of after an expired gate.
+     */
+    public static boolean isFenceHeld(int expectedPipelines) {
+        CheckpointFence fence = ACTIVE_FENCE.get();
+        return fence != null && fence.isHeld(expectedPipelines);
+    }
+
+    /** Diagnostic description of the current fence, used in assertion messages. */
+    public static String fenceState() {
+        CheckpointFence fence = ACTIVE_FENCE.get();
+        return fence == null ? "no active fence" : fence.describe();
     }
 
     /** Releases the current fence, if any, and lets parked checkpoint threads continue. */
@@ -217,6 +253,7 @@ public class RetentionTrackingStorage extends LocalFileStorage {
         private final AtomicBoolean anchorClaimed = new AtomicBoolean();
         private final Set<Integer> parked = ConcurrentHashMap.newKeySet();
         private final CountDownLatch released = new CountDownLatch(1);
+        private final AtomicReference<String> gateFailure = new AtomicReference<>();
         private volatile boolean disarmed;
 
         private CheckpointFence(long anchorHold, long rotatorHold, Set<Integer> pipelineIds) {
@@ -246,22 +283,85 @@ public class RetentionTrackingStorage extends LocalFileStorage {
             return storedCheckpoints >= anchorHold && anchorClaimed.compareAndSet(false, true);
         }
 
-        void park(int pipelineId) {
+        void park(int pipelineId) throws CheckpointStorageException {
             parked.add(pipelineId);
             try {
-                released.await(FENCE_PARK_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                if (released.await(FENCE_PARK_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                    return;
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                String failure =
+                        "checkpoint thread for pipeline "
+                                + pipelineId
+                                + " was interrupted while parked in the retention fence";
+                failGate(failure);
+                throw new CheckpointStorageException(failure, e);
             }
+            String failure =
+                    "checkpoint thread for pipeline "
+                            + pipelineId
+                            + " exceeded the "
+                            + FENCE_PARK_TIMEOUT_MILLIS
+                            + " ms retention-fence budget; the observation boundary is no longer "
+                            + "frozen";
+            failGate(failure);
+            throw new CheckpointStorageException(failure);
         }
 
         boolean awaitAllParked(int expected, long timeout, TimeUnit unit)
                 throws InterruptedException {
             long deadline = System.nanoTime() + unit.toNanos(timeout);
             while (parked.size() < expected && System.nanoTime() < deadline) {
+                if (gateFailure.get() != null) {
+                    return false;
+                }
                 Thread.sleep(FENCE_POLL_MILLIS);
             }
-            return parked.size() >= expected;
+            return parked.size() >= expected && gateFailure.get() == null;
+        }
+
+        boolean isHeld(int expected) {
+            return !disarmed && gateFailure.get() == null && parked.size() >= expected;
+        }
+
+        String describe() {
+            return "fence{parked="
+                    + parked
+                    + ", expectedHold="
+                    + (pipelineIds != null ? pipelineIds : "asymmetric")
+                    + ", disarmed="
+                    + disarmed
+                    + ", failure="
+                    + gateFailure.get()
+                    + '}';
+        }
+
+        void failGate(String failure) {
+            gateFailure.compareAndSet(null, failure);
+        }
+
+        void startWatchdog() {
+            Thread watchdog =
+                    new Thread(
+                            () -> {
+                                try {
+                                    if (!released.await(
+                                            FENCE_WATCHDOG_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                                        failGate(
+                                                "the test did not release the retention fence within "
+                                                        + FENCE_WATCHDOG_TIMEOUT_MILLIS
+                                                        + " ms; the observation boundary expired "
+                                                        + "while assertions may still be running");
+                                        release();
+                                    }
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            },
+                            "retention-fence-watchdog");
+            watchdog.setDaemon(true);
+            watchdog.start();
         }
 
         void release() {
