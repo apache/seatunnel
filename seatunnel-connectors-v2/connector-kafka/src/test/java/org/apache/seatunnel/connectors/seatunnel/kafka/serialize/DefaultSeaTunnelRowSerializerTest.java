@@ -81,7 +81,7 @@ public class DefaultSeaTunnelRowSerializerTest {
     }
 
     @Test
-    public void testCanalJsonMergeUpdateEvent() {
+    public void testCanalSerializationIsStatelessForWriterManagedMerging() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
                         new String[] {"id", "name"},
@@ -105,7 +105,7 @@ public class DefaultSeaTunnelRowSerializerTest {
         before.setRowKind(RowKind.UPDATE_BEFORE);
         before.setTableId("db.table");
         ProducerRecord<byte[], byte[]> beforeRecord = serializer.serializeRow(before);
-        Assertions.assertNull(beforeRecord.value());
+        Assertions.assertNotNull(beforeRecord.value());
         Assertions.assertNotNull(beforeRecord.key());
 
         SeaTunnelRow after = new SeaTunnelRow(new Object[] {1, "new"});
@@ -113,8 +113,8 @@ public class DefaultSeaTunnelRowSerializerTest {
         after.setTableId("db.table");
         ProducerRecord<byte[], byte[]> afterRecord = serializer.serializeRow(after);
         String value = new String(afterRecord.value(), StandardCharsets.UTF_8);
-        Assertions.assertTrue(value.contains("\"type\":\"UPDATE\""));
-        Assertions.assertTrue(value.contains("\"old\":[{\"id\":1,\"name\":\"old\"}]"));
+        Assertions.assertTrue(value.contains("\"type\":\"INSERT\""));
+        Assertions.assertFalse(value.contains("\"name\":\"old\""));
         Assertions.assertTrue(value.contains("\"data\":[{\"id\":1,\"name\":\"new\"}]"));
     }
 

@@ -105,6 +105,7 @@ class KafkaFactoryTest {
         config.put("topic", "test-topic");
         config.put("format", "canal_json");
         config.put("merge_update_event", true);
+        config.put("partition_key_fields", java.util.Collections.singletonList("id"));
 
         Assertions.assertDoesNotThrow(() -> validateSink(config));
     }

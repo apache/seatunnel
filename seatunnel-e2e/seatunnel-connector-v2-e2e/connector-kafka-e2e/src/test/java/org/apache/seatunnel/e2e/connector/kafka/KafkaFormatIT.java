@@ -389,6 +389,16 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
     public void testFormatCanalCheck(TestContainer container)
             throws IOException, InterruptedException {
         LOG.info("====================== Check Canal======================");
+        TopicPartition mergedPartition = new TopicPartition(CANAL_MERGE_KAFKA_SINK_TOPIC, 0);
+        long mergeStartOffset =
+                kafkaConsumer
+                        .endOffsets(Collections.singletonList(mergedPartition))
+                        .get(mergedPartition);
+        TopicPartition defaultPartition = new TopicPartition(CANAL_KAFKA_SINK_TOPIC, 0);
+        long defaultStartOffset =
+                kafkaConsumer
+                        .endOffsets(Collections.singletonList(defaultPartition))
+                        .get(defaultPartition);
         Container.ExecResult execCanalResultKafka =
                 container.executeJob("/canalFormatIT/kafka_source_canal_to_kafka.conf");
         Assertions.assertEquals(
@@ -398,8 +408,8 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(
                 0, execCanalResultToPgSql.getExitCode(), execCanalResultToPgSql.getStderr());
         // Check Canal
-        checkCanalFormat();
-        checkCanalMergedUpdates();
+        checkCanalFormat(defaultStartOffset);
+        checkCanalMergedUpdates(mergeStartOffset);
     }
 
     @TestTemplate
@@ -608,13 +618,15 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
         Assertions.assertIterableEquals(postgreSinkTableList, checkArraysResult);
     }
 
-    private void checkCanalMergedUpdates() throws IOException {
+    /** Checks only records appended by this engine invocation, including exact event counts. */
+    private void checkCanalMergedUpdates(long startOffset) throws IOException {
         TopicPartition partition = new TopicPartition(CANAL_MERGE_KAFKA_SINK_TOPIC, 0);
         kafkaConsumer.unsubscribe();
         kafkaConsumer.assign(Collections.singletonList(partition));
-        kafkaConsumer.seekToBeginning(Collections.singletonList(partition));
+        kafkaConsumer.seek(partition, startOffset);
         Assertions.assertEquals(
-                12L, kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
+                startOffset + 12L,
+                kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
         List<JsonNode> events = new ArrayList<>();
         ObjectMapper mapper = new ObjectMapper();
         await().atMost(60, TimeUnit.SECONDS)
@@ -652,7 +664,7 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
         Assertions.assertTrue(events.get(11).get("old").isNull());
     }
 
-    private void checkCanalFormat() {
+    private void checkCanalFormat(long startOffset) {
         List<String> expectedResult =
                 Arrays.asList(
                         "{\"old\":null,\"data\":[{\"id\":1101,\"name\":\"scooter\",\"description\":\"Small 2-wheel scooter\",\"weight\":\"3.14\"}],\"type\":\"INSERT\",\"database\":null,\"table\":\"test-cdc_mds\",\"ts\":1697788900618}",
@@ -671,9 +683,13 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
                         "{\"old\":null,\"data\":[{\"id\":1109,\"name\":\"spare tire\",\"description\":\"24 inch spare tire\",\"weight\":\"22.2\"}],\"type\":\"DELETE\",\"database\":null,\"table\":\"test-cdc_mds\",\"ts\":1697788900619}");
 
         ArrayList<String> result = new ArrayList<>();
-        ArrayList<String> topics = new ArrayList<>();
-        topics.add(CANAL_KAFKA_SINK_TOPIC);
-        kafkaConsumer.subscribe(topics);
+        TopicPartition partition = new TopicPartition(CANAL_KAFKA_SINK_TOPIC, 0);
+        kafkaConsumer.unsubscribe();
+        kafkaConsumer.assign(Collections.singletonList(partition));
+        kafkaConsumer.seek(partition, startOffset);
+        Assertions.assertEquals(
+                startOffset + expectedResult.size(),
+                kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
         await().atMost(60000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {

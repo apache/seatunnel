@@ -76,11 +76,8 @@ public class CanalJsonSerializationSchema implements SerializationSchema {
                 return null;
             }
 
-            SeaTunnelRow updateBeforeRow = cacheUpdateBeforeRow;
-            cacheUpdateBeforeRow = null;
             if (mergeUpdateEventFlag && row.getRowKind() == RowKind.UPDATE_AFTER) {
-                reuse.setField(
-                        0, updateBeforeRow == null ? null : new SeaTunnelRow[] {updateBeforeRow});
+                reuse.setField(0, new SeaTunnelRow[] {cacheUpdateBeforeRow});
             } else {
                 reuse.setField(0, null);
             }
@@ -88,6 +85,10 @@ public class CanalJsonSerializationSchema implements SerializationSchema {
             reuse.setField(1, new SeaTunnelRow[] {row});
             reuse.setField(2, rowKind2String(row.getRowKind()));
 
+            // The envelope is reused: absent metadata must not leak from the preceding row.
+            reuse.setField(3, null);
+            reuse.setField(4, null);
+            reuse.setField(5, null);
             if (!StringUtils.isEmpty(row.getTableId())) {
                 reuse.setField(3, TablePath.of(row.getTableId()).getDatabaseName());
                 reuse.setField(4, TablePath.of(row.getTableId()).getTableName());

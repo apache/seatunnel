@@ -74,7 +74,7 @@ public class KafkaSinkOptions extends KafkaBaseOptions {
                     .booleanType()
                     .defaultValue(false)
                     .withDescription(
-                            "Only used when format is canal_json. When true, an UPDATE_BEFORE and UPDATE_AFTER pair is emitted as one UPDATE event.");
+                            "Requires canal_json and nonempty partition_key_fields identifying source rows. Adjacent matching UPDATE_BEFORE/UPDATE_AFTER pairs become one checkpoint-aware UPDATE event.");
 
     public static final Option<String> TRANSACTION_PREFIX =
             Options.key("transaction_prefix")

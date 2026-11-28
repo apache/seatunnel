@@ -69,6 +69,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -251,6 +252,75 @@ public class KafkaRecipeIT extends TestSuiteBase implements TestResource {
                             Assertions.assertEquals(
                                     "mysql_cdc", payload1003.get("sync_source").asText());
                         });
+    }
+
+    /** A real MySQL CDC update must produce one Canal UPDATE with both database images. */
+    @TestTemplate
+    public void testMysqlCdcToKafkaCanalMerge(TestContainer container) throws Exception {
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        CompletableFuture<Void> job =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                org.testcontainers.containers.Container.ExecResult result =
+                                        container.executeJob(
+                                                "/kafka/mysqlcdc_to_kafka_canal_merge.conf", jobId);
+                                if (result.getExitCode() != 0) {
+                                    failure.set(new IllegalStateException(result.getStderr()));
+                                }
+                            } catch (Exception e) {
+                                failure.set(e);
+                            }
+                        });
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(kafkaConsumerConfig())) {
+            TopicPartition partition = new TopicPartition(TOPIC_NAME, 0);
+            consumer.assign(Collections.singletonList(partition));
+            consumer.seek(partition, 0);
+            List<ObjectNode> events = new ArrayList<>();
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertNoJobFailure(failure);
+                                for (ConsumerRecord<String, String> record :
+                                        consumer.poll(Duration.ofMillis(200))) {
+                                    Assertions.assertNotNull(record.value());
+                                    events.add(parsePayload(record.value()));
+                                }
+                                Assertions.assertEquals(2, events.size());
+                            });
+            ObjectNode before =
+                    events.stream()
+                            .filter(event -> event.get("data").get(0).get("id").asLong() == 1001L)
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError("Missing snapshot row"));
+            executeSql("UPDATE shop.orders SET status = 2, amount = 39.99 WHERE id = 1001");
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertNoJobFailure(failure);
+                                for (ConsumerRecord<String, String> record :
+                                        consumer.poll(Duration.ofMillis(200))) {
+                                    Assertions.assertNotNull(record.value());
+                                    events.add(parsePayload(record.value()));
+                                }
+                                Assertions.assertEquals(3, events.size());
+                                ObjectNode update = events.get(2);
+                                Assertions.assertEquals("UPDATE", update.get("type").asText());
+                                Assertions.assertEquals(before.get("data"), update.get("old"));
+                                Assertions.assertEquals(
+                                        1001L, update.get("data").get(0).get("id").asLong());
+                                Assertions.assertEquals(
+                                        2, update.get("data").get(0).get("status").asInt());
+                                Assertions.assertEquals(
+                                        "39.99", update.get("data").get(0).get("amount").asText());
+                            });
+        } finally {
+            container.cancelJob(jobId);
+            job.get(30, TimeUnit.SECONDS);
+        }
     }
 
     /** Releases the Kafka and MySQL containers after each validation run. */

@@ -16,7 +16,7 @@ import ChangeLog from '../changelog/connector-kafka.md';
 - [ ] [cdc](../../introduction/concepts/connector-v2-features.md)
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
-> 默认情况下，`semantics` 为 `NON`：消息直接发送，不使用事务，不保证不丢不重（失败时消息可能丢失或重复）。将 `semantics` 设置为 `EXACTLY_ONCE` 后才会使用 2pc（Kafka 事务）实现精确一次语义。
+> 默认的 `semantics = NON` 直接发送记录，不使用 Kafka 事务。故障时可能丢失或重复发送记录。设置 `semantics = EXACTLY_ONCE` 并启用 checkpoint 后，Sink 会随 checkpoint 提交 Kafka 事务。参见[语义](#语义)。
 
 ## 描述
 
@@ -49,6 +49,8 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 
 ## 接收器选项
 
+> 注意：`partition` 和 `partition_key_fields` 互斥，同时配置会校验失败，只能配置其中一个。
+
 |          名称          |   类型   | 是否需要 | 默认值  | 描述                                                                                                                                                                                                                                                                 |
 |----------------------|--------|------|------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | topic                | String | 是    | -    | 当表用作接收器时，topic 名称是要写入数据的 topic                                                                                                                                                                                                                                     |
@@ -62,7 +64,7 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 | assign_partitions    | Array  | 否    | -    | 可以根据消息的内容决定发送哪个分区,该参数的作用是分发信息                                                                                                                                                                                                                                      |
 | transaction_prefix   | String | 否    | -    | 当 `semantics` 为 `EXACTLY_ONCE` 时，生产者会把消息写入 Kafka 事务。Kafka 通过 transaction id 区分不同事务，因此不同作业应使用不同前缀。                                                                                                                                           |
 | format               | String | 否    | json | 数据格式。默认格式是json。可选 text, canal_json, debezium_json, compatible_debezium_json, ogg_json, maxwell_json, avro, protobuf 和 native。如果使用 json 或 text 格式，默认字段分隔符是 `,`。如果自定义分隔符，请添加 `field_delimiter` 选项。如果使用 canal 格式，请参考 [canal-json](../formats/canal-json.md)。如果使用 debezium 格式，请参阅 [debezium-json](../formats/debezium-json.md) 了解详细信息 |
-| merge_update_event  | boolean | 否   | false | 仅当 `format` 为 `canal_json` 时生效。设置为 true 时，相邻的 `UPDATE_BEFORE` 和 `UPDATE_AFTER` 会合并为一条 Canal `UPDATE` 消息。 |
+| merge_update_event  | boolean | 否   | false | 必须使用 `format = "canal_json"` 并配置非空的 `partition_key_fields`。同一源记录的相邻前后镜像合并为一条 Canal `UPDATE`，具体限制见下文。 |
 | field_delimiter      | String | 否    | ,    | 自定义数据格式的字段分隔符                                                                                                                                                                                                                                                      |
 | common-options       |        | 否    | -    | Sink插件常用参数，请参考 [Sink常用选项 ](../common-options/sink-common-options.md) 了解详情                                                                                                                                                                                                         |
 |protobuf_message_name|String|否|-| format配置为protobuf时生效，取Message名称                                                                                                                                                                                                                                    |
@@ -98,7 +100,13 @@ NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢
 
 ### 合并更新事件
 
-当 `format = "canal_json"` 且 `merge_update_event = true` 时，Kafka Sink 会缓存 `UPDATE_BEFORE`，并将它与后续的 `UPDATE_AFTER` 合并为一条 Canal `UPDATE` 消息。该功能要求这两条记录按顺序到达同一个 Sink writer。默认值为 false 时，更新记录保持原有的 DELETE 和 INSERT 行为。
+当 `format = "canal_json"` 且 `merge_update_event = true` 时，必须配置非空的 `partition_key_fields` 来唯一标识源记录（通常使用主键），同一记录的变更必须有序到达同一个 writer。同表、同键、同 topic 的相邻 BEFORE/AFTER 合并为一条 Canal UPDATE，完整前后镜像分别写入 `old` 和 `data`。默认 false 保留 DELETE/INSERT 行为。
+
+Writer 缓存序列化字节与路由，上游复用行对象不会改变前镜像。所有 semantics 模式的 checkpoint 均保存缓存，旧 checkpoint 没有缓存字段时仍可恢复。含待配对缓存的状态必须保持 writer 分配、并行度并继续启用合并，扩缩容或关闭合并会明确拒绝。这不会提升所选模式的投递保证。
+
+交错事件及键、topic、表变化保留 DELETE/INSERT，不会合并无关记录。配对使用包括 schema 在内的完整源表 ID。未配对 AFTER 输出 INSERT；仍有 BEFORE 时关闭 writer 会报错，包括取消或 savepoint 后停止，已成功捕获该镜像的 checkpoint 仍保留它。不会静默丢弃或发送 tombstone。完整更新必须提供两个镜像。
+
+所有键字段均不能为 null。开启合并后，Kafka key 使用固定 INSERT 类型、不带事件时间的 Canal 外层结构，确保不同变更类型的 key 字节一致。消息 value 仍携带真实变更类型和事件时间，使用 `kafka_message_value_fields` 投影时也会保留。必须使用 Kafka 默认的按键分区方式；`assign_partitions`、自定义 `kafka.config.partitioner.class` 和 `partitioner.ignore.keys=true` 会被拒绝，因为这些配置无法保证相同路由。
 
 ### 分区关键字段
 
