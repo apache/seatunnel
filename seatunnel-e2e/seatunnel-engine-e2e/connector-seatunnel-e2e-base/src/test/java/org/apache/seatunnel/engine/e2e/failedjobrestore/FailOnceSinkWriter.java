@@ -20,7 +20,11 @@ package org.apache.seatunnel.engine.e2e.failedjobrestore;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -42,11 +46,35 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
     private static volatile boolean ARMED = false;
     private static volatile int failAtWriteCount = Integer.MAX_VALUE;
 
+    /** Set when the test asks the next {@code snapshotState} call to park. */
+    private static final AtomicBoolean SNAPSHOT_HOLD_ARMED = new AtomicBoolean(false);
+
+    /** Set by {@link #releaseSnapshotHold()} for the snapshot that is currently parked. */
+    private static final AtomicBoolean SNAPSHOT_HOLD_RELEASE = new AtomicBoolean(false);
+
+    /** True from the moment a parked {@code snapshotState} starts until it returns. */
+    private static final AtomicBoolean SNAPSHOT_HOLDING = new AtomicBoolean(false);
+
+    /** Lowest checkpoint id whose {@code snapshotState} may park once the gate is armed. */
+    private static volatile long snapshotHoldFromId = Long.MAX_VALUE;
+
+    /** Checkpoint id of the parked {@code snapshotState}, or {@code -1} when none is parked. */
+    private static volatile long heldSnapshotCheckpointId = -1L;
+
+    /** Highest checkpoint id that reached {@code snapshotState}, or {@code -1} for none. */
+    private static volatile long lastSnapshotCheckpointId = -1L;
+
     /** Clears the counters and disarms the failure; called before the first job submission. */
     public static void reset() {
         WRITE_COUNT.set(0);
         ARMED = false;
         failAtWriteCount = Integer.MAX_VALUE;
+        SNAPSHOT_HOLD_RELEASE.set(false);
+        SNAPSHOT_HOLDING.set(false);
+        SNAPSHOT_HOLD_ARMED.set(false);
+        snapshotHoldFromId = Long.MAX_VALUE;
+        heldSnapshotCheckpointId = -1L;
+        lastSnapshotCheckpointId = -1L;
     }
 
     /** Arms exactly one failure {@code extraWrites} rows from now. */
@@ -58,6 +86,58 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
     /** Number of rows written so far, across the failed job and its restored job. */
     public static int writeCount() {
         return WRITE_COUNT.get();
+    }
+
+    /**
+     * Arms the gate so that the {@code snapshotState} call of {@code fromCheckpointId} or a later
+     * checkpoint parks here.
+     *
+     * <p>Used by the restore phase with the id of the destination's <em>second</em> checkpoint: the
+     * first checkpoint then completes normally and stays the destination's latest completed
+     * checkpoint while the test reads and asserts it, because the next one cannot complete. Without
+     * that boundary a from-scratch restore could complete further checkpoints before the observer
+     * looks, which is exactly the failure mode the checkpoint-id assertion must catch. Targeting an
+     * id instead of "the next call" keeps the fixture from parking a checkpoint whose id the test
+     * has not reasoned about.
+     */
+    public static void armSnapshotHold(long fromCheckpointId) {
+        SNAPSHOT_HOLD_RELEASE.set(false);
+        SNAPSHOT_HOLDING.set(false);
+        heldSnapshotCheckpointId = -1L;
+        snapshotHoldFromId = fromCheckpointId;
+        SNAPSHOT_HOLD_ARMED.set(true);
+    }
+
+    /** Waits until a snapshot armed by {@link #armSnapshotHold()} is parked in the sink. */
+    public static boolean awaitSnapshotHeld(long timeout, TimeUnit unit) {
+        long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
+        while (System.nanoTime() < deadlineNanos) {
+            if (SNAPSHOT_HOLDING.get()) {
+                return true;
+            }
+            try {
+                Thread.sleep(20L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** Checkpoint id of the parked snapshot, or {@code -1} when none is parked. */
+    public static long heldSnapshotCheckpointId() {
+        return heldSnapshotCheckpointId;
+    }
+
+    /** Highest checkpoint id that reached {@code snapshotState}, or {@code -1} for none. */
+    public static long lastSnapshotCheckpointId() {
+        return lastSnapshotCheckpointId;
+    }
+
+    /** Releases the parked {@code snapshotState} so the held checkpoint can complete. */
+    public static void releaseSnapshotHold() {
+        SNAPSHOT_HOLD_RELEASE.set(true);
     }
 
     @Override
@@ -74,6 +154,28 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
             throw new IllegalStateException(
                     "fail-once sink: intentional write failure after " + written + " rows");
         }
+    }
+
+    @Override
+    public List<Void> snapshotState(long checkpointId) {
+        lastSnapshotCheckpointId = checkpointId;
+        if (SNAPSHOT_HOLD_ARMED.get()
+                && checkpointId >= snapshotHoldFromId
+                && SNAPSHOT_HOLD_ARMED.compareAndSet(true, false)) {
+            heldSnapshotCheckpointId = checkpointId;
+            SNAPSHOT_HOLDING.set(true);
+            try {
+                long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(120L);
+                while (!SNAPSHOT_HOLD_RELEASE.get() && System.nanoTime() < deadlineNanos) {
+                    Thread.sleep(20L);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                SNAPSHOT_HOLDING.set(false);
+            }
+        }
+        return Collections.emptyList();
     }
 
     @Override

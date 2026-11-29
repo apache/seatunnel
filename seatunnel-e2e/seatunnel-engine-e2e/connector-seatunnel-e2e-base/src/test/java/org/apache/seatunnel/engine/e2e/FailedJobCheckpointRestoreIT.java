@@ -43,8 +43,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -89,11 +89,13 @@ import java.util.stream.Collectors;
  * sink to fail once, so the failure is strictly after an observed checkpoint. With {@code
  * job.retry.times=0} the job must end {@code FAILED}. The test then requires that the failed job's
  * checkpoint files still exist and that their names stop changing (no zombie checkpoint
- * coordinator), and restores a fresh destination job from that checkpoint. The destination must
- * reach {@code RUNNING}, write new rows, and its earliest retained checkpoint id must be greater
- * than the source's last completed checkpoint id; a from-scratch restore would start at id 1 and be
- * caught by that assertion. The test is kept in its own class because the failure-armed sink and
- * its static counters must not leak into the sibling restore tests.
+ * coordinator). It then re-reads the source checkpoint that is actually selected from quiescent
+ * storage and restores a fresh destination job from it, with the destination's second checkpoint
+ * parked inside the sink. While that checkpoint is parked the first completed destination
+ * checkpoint is the only one visible, so the test can assert that its id is exactly the selected
+ * source checkpoint id plus one; a from-scratch restore starts near id 1 and is caught there, even
+ * when the observation happens late. The test is kept in its own class because the failure-armed
+ * sink and its static counters must not leak into the sibling restore tests.
  */
 @Slf4j
 public class FailedJobCheckpointRestoreIT {
@@ -159,7 +161,7 @@ public class FailedJobCheckpointRestoreIT {
             sourceJobId = sourceJob.getJobId();
             awaitJobStatus(sourceJob, JobStatus.RUNNING);
 
-            JobPipelineCheckpointData lastSourceCheckpoint =
+            JobPipelineCheckpointData sourceCheckpointBeforeFailure =
                     awaitCheckpoint(
                             jobClient,
                             sourceJobId,
@@ -203,6 +205,35 @@ public class FailedJobCheckpointRestoreIT {
             // checkpoint id sequence instead of starting from scratch.
             JobConfig restoreConfig = new JobConfig();
             restoreConfig.setName("failed-job-checkpoint-restored");
+            // The restore selects the source job's last completed checkpoint. Read it back after
+            // the job is FAILED and its checkpoint files have stopped changing, so the assertion
+            // compares the destination against the checkpoint the restore actually selects instead
+            // of a sample taken before the failure, when more periodic checkpoints could still
+            // complete.
+            JobPipelineCheckpointData selectedSourceCheckpoint =
+                    newestCheckpoint(jobClient, sourceJobId);
+            Assertions.assertNotNull(
+                    selectedSourceCheckpoint,
+                    "the failed job must still expose the checkpoint a restore can select");
+            Assertions.assertEquals(
+                    PIPELINE_ID,
+                    selectedSourceCheckpoint.getPipelineId(),
+                    "the fixture must keep its single pipeline");
+            Assertions.assertTrue(
+                    selectedSourceCheckpoint.getCheckpointId()
+                            >= sourceCheckpointBeforeFailure.getCheckpointId(),
+                    "the selected checkpoint must not be older than the checkpoint observed before"
+                            + " the failure, but was "
+                            + selectedSourceCheckpoint.getCheckpointId()
+                            + " versus "
+                            + sourceCheckpointBeforeFailure.getCheckpointId());
+
+            // Park the destination's second checkpoint before the restore starts: the first
+            // completed checkpoint then stays the destination's latest completed checkpoint while
+            // the test reads it, so a from-scratch restore that has already progressed can no
+            // longer slip past the assertion below. The first checkpoint is expected to be the
+            // selected source checkpoint plus one, so the second one is that id plus one again.
+            FailOnceSinkWriter.armSnapshotHold(selectedSourceCheckpoint.getCheckpointId() + 2L);
             restoredJob =
                     engineClient
                             .restoreFromCheckpointExecutionContext(
@@ -219,21 +250,45 @@ public class FailedJobCheckpointRestoreIT {
                     "A checkpoint restore must use the requested destination job id");
             awaitJobStatus(restoredJob, JobStatus.RUNNING);
 
-            JobPipelineCheckpointData firstRestoredCheckpoint =
-                    awaitAnyCheckpoint(jobClient, destinationJobId, "restored job checkpoint");
-            Assertions.assertEquals(
-                    PIPELINE_ID,
-                    firstRestoredCheckpoint.getPipelineId(),
-                    "The restored fixture must keep its single pipeline");
+            // The second checkpoint is parked in the sink, so exactly the first completed
+            // checkpoint is visible and its identity cannot be replaced by a later one.
+            boolean secondCheckpointParked =
+                    FailOnceSinkWriter.awaitSnapshotHeld(60, TimeUnit.SECONDS);
             Assertions.assertTrue(
-                    firstRestoredCheckpoint.getCheckpointId()
-                            > lastSourceCheckpoint.getCheckpointId(),
-                    "A checkpoint restore must seed the destination checkpoint sequence above the "
-                            + "source's last completed checkpoint "
-                            + lastSourceCheckpoint.getCheckpointId()
-                            + ", but the destination's first observed checkpoint is "
-                            + firstRestoredCheckpoint.getCheckpointId()
-                            + " (a from-scratch restore would start near id 1)");
+                    secondCheckpointParked,
+                    "the restored job never reached checkpoint "
+                            + (selectedSourceCheckpoint.getCheckpointId() + 2)
+                            + " (the source checkpoint plus one, then the next one that must be"
+                            + " parked); the highest checkpoint id that reached the sink was "
+                            + FailOnceSinkWriter.lastSnapshotCheckpointId()
+                            + ", so the destination did not continue the source checkpoint"
+                            + " sequence");
+            Assertions.assertEquals(
+                    selectedSourceCheckpoint.getCheckpointId() + 2L,
+                    FailOnceSinkWriter.heldSnapshotCheckpointId(),
+                    "the parked checkpoint must be the destination's second checkpoint, so the "
+                            + "first one is the only completed checkpoint that can be observed");
+            // The client checkpoint API returns only the latest checkpoint of each pipeline, so it
+            // cannot distinguish the first completed checkpoint from a later one. The retained
+            // files
+            // of the destination job are the actual completed-checkpoint set, and while the second
+            // checkpoint is parked the first one is the only entry they can hold.
+            Set<Long> destinationCheckpointIds =
+                    awaitCompletedCheckpointIds(
+                            new File(CHECKPOINT_STORAGE_ROOT + destinationJobId));
+            Assertions.assertEquals(
+                    Collections.singleton(selectedSourceCheckpoint.getCheckpointId() + 1),
+                    destinationCheckpointIds,
+                    "A checkpoint restore must seed the destination checkpoint id counter from the "
+                            + "selected source checkpoint "
+                            + selectedSourceCheckpoint.getCheckpointId()
+                            + ", so the only completed destination checkpoint must be "
+                            + (selectedSourceCheckpoint.getCheckpointId() + 1)
+                            + ", but the destination completed "
+                            + destinationCheckpointIds
+                            + " (a from-scratch restore starts near id 1 and would already have"
+                            + " completed several checkpoints when the gate parks)");
+            FailOnceSinkWriter.releaseSnapshotHold();
 
             // The restored job is a live, progressing job, not a rejected or parked one.
             int writesBeforeRestoreProgress = FailOnceSinkWriter.writeCount();
@@ -251,6 +306,9 @@ public class FailedJobCheckpointRestoreIT {
             engineClient.cancelJob(destinationJobId);
             awaitJobStatus(restoredJob, JobStatus.CANCELED);
         } finally {
+            // Never leave a checkpoint parked in the fixture: the job cannot settle while its
+            // snapshotState call is still blocked.
+            FailOnceSinkWriter.releaseSnapshotHold();
             if (restoredJob != null) {
                 try {
                     engineClient.cancelJob(restoredJob.getJobId());
@@ -317,38 +375,44 @@ public class FailedJobCheckpointRestoreIT {
         return latest.get();
     }
 
-    /** Waits until the job has at least one checkpoint and returns the earliest retained one. */
-    private static JobPipelineCheckpointData awaitAnyCheckpoint(
-            JobClient jobClient, long jobId, String description) {
-        AtomicReference<JobPipelineCheckpointData> earliest = new AtomicReference<>();
+    /**
+     * Returns the ids of the completed checkpoints whose files the job directory holds.
+     *
+     * <p>Local checkpoint files are named {@code <timestamp>_<random>_<pipelineId>_<checkpointId>
+     * .ser}, so the retained file set is the only place that shows how many checkpoints a job
+     * actually completed. {@code JobClient#getCheckpointData} selects the latest checkpoint of each
+     * pipeline and therefore cannot prove that an earlier checkpoint is the first one.
+     */
+    private static Set<Long> awaitCompletedCheckpointIds(File checkpointDir) {
+        AtomicReference<Set<Long>> ids = new AtomicReference<>();
         Awaitility.await()
                 .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
-                            List<JobPipelineCheckpointData> checkpoints =
-                                    jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT);
+                            Set<Long> current = completedCheckpointIds(checkpointDir);
                             Assertions.assertFalse(
-                                    checkpoints.isEmpty(),
-                                    "No checkpoint for " + description + " of job " + jobId);
-                            earliest.set(
-                                    checkpoints.stream()
-                                            .filter(data -> data.getPipelineId() == PIPELINE_ID)
-                                            .min(
-                                                    Comparator.comparingLong(
-                                                            JobPipelineCheckpointData
-                                                                    ::getCheckpointId))
-                                            .orElseThrow(
-                                                    () ->
-                                                            new AssertionError(
-                                                                    "No checkpoint for pipeline "
-                                                                            + PIPELINE_ID
-                                                                            + " of job "
-                                                                            + jobId
-                                                                            + ": "
-                                                                            + checkpoints)));
+                                    current.isEmpty(),
+                                    "the destination job directory "
+                                            + checkpointDir
+                                            + " holds no completed checkpoint file");
+                            ids.set(current);
                         });
-        return earliest.get();
+        return ids.get();
+    }
+
+    /**
+     * Parses the checkpoint id out of every local checkpoint file name in {@code checkpointDir}.
+     */
+    private static Set<Long> completedCheckpointIds(File checkpointDir) {
+        return checkpointFileNames(checkpointDir).stream()
+                .map(FailedJobCheckpointRestoreIT::checkpointIdFromFileName)
+                .collect(Collectors.toSet());
+    }
+
+    private static long checkpointIdFromFileName(String fileName) {
+        String withoutSuffix = fileName.substring(0, fileName.length() - ".ser".length());
+        return Long.parseLong(withoutSuffix.substring(withoutSuffix.lastIndexOf('-') + 1));
     }
 
     private static JobPipelineCheckpointData newestCheckpoint(JobClient jobClient, long jobId) {
