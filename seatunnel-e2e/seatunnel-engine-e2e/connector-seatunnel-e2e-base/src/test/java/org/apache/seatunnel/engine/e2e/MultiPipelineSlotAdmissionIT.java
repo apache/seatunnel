@@ -32,6 +32,8 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.diagnostic.PendingJobDiagnostic;
+import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -45,11 +47,10 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * End-to-end coverage for the atomic slot admission of a multi-pipeline job on the Zeta engine.
@@ -65,11 +66,14 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>a two-pipeline job needs four slots, so its pre-apply can satisfy the first pipeline plus
  *       part of the second one and then fails on the remaining task group; the job must report
  *       {@code PENDING}, be the single entry of the pending queue, and neither of its sink writers
- *       may ever be opened while it waits;
- *   <li>the two slots of the satisfied pipeline must go back to the pool on every retry cycle. The
- *       test samples the worker's advertised unassigned heap for the whole pending window and
- *       requires it to reach the two-slot level at least once; a job that keeps the partial grant
- *       silently shrinks the pool until the cluster is restarted;
+ *       may ever be opened while it waits. {@code PENDING} alone is only a queue membership flag,
+ *       so every observation window first has to be acknowledged from the coordinator's per-job
+ *       pending diagnostic: it is written after a whole-job pre-apply of that job returned
+ *       unsuccessfully, which is what proves the scheduler reached the boundary at all;
+ *   <li>the slots of the satisfied pipeline must go back to the pool on every retry cycle. Right
+ *       after each acknowledged attempt the worker's live slot pool must be back to its two-slot
+ *       baseline, and the next attempt is only acknowledged once that release was observed, so a
+ *       job that keeps a partial grant silently shrinks the pool until the cluster is restarted;
  *   <li>cancelling the holder must admit the queued job with all four slots, both of its pipelines
  *       must write rows, the job must keep running over a stability window, and no pipeline may be
  *       lost;
@@ -121,8 +125,19 @@ public class MultiPipelineSlotAdmissionIT {
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120;
     private static final long CAPACITY_TIMEOUT_SECONDS = 60;
 
-    /** Long enough to cover several three-second pending-scheduler retry cycles. */
-    private static final long PENDING_WINDOW_SECONDS = 9;
+    /** Bounded wait for one retry cycle of the pending scheduler. */
+    private static final long PENDING_ATTEMPT_TIMEOUT_SECONDS = 60;
+
+    /**
+     * Number of pending-scheduler retry cycles the test acknowledges. Every cycle is one whole-job
+     * pre-apply under the holder's capacity pressure, and every cycle has to return its partial
+     * grant before the next one is accepted, so acknowledging cycles covers several three-second
+     * retries with evidence instead of inferring them from elapsed time.
+     */
+    private static final int ACKNOWLEDGED_ATTEMPTS = 3;
+
+    /** Bounded wait for the pool to be back at its baseline right after an acknowledged attempt. */
+    private static final long SLOT_RELEASE_TIMEOUT_SECONDS = 15;
 
     private static final long STABILITY_WINDOW_SECONDS = 3;
 
@@ -200,47 +215,18 @@ public class MultiPipelineSlotAdmissionIT {
             final long targetJobId = finalTargetJob.getJobId();
             assertJobStatusWithTimeout(targetJob, JobStatus.PENDING);
 
-            long maxUnassignedHeapWhilePending;
-            try (FreeHeapSampler sampler = new FreeHeapSampler(finalNode)) {
-                Awaitility.await()
-                        .during(PENDING_WINDOW_SECONDS, TimeUnit.SECONDS)
-                        .atMost(PENDING_WINDOW_SECONDS + 15, TimeUnit.SECONDS)
-                        .untilAsserted(
-                                () -> {
-                                    Assertions.assertEquals(
-                                            JobStatus.PENDING,
-                                            finalTargetJob.getJobStatus(),
-                                            "A job that cannot resource every pipeline must stay PENDING");
-                                    Assertions.assertEquals(
-                                            0,
-                                            AdmissionProbe.writersOpened(PIPELINE_A_LABEL),
-                                            "A pipeline whose sibling cannot be resourced must not start");
-                                    Assertions.assertEquals(
-                                            0,
-                                            AdmissionProbe.writersOpened(PIPELINE_B_LABEL),
-                                            "A pipeline whose sibling cannot be resourced must not start");
-                                    Assertions.assertEquals(
-                                            1,
-                                            getCoordinatorService(finalNode).getPendingJobCount(),
-                                            "The target must be the single pending job");
-                                    Assertions.assertEquals(
-                                            JobStatus.RUNNING,
-                                            holderJobStatus(finalNode, holderJobId),
-                                            "Waiting for capacity must not disturb the holder");
-                                });
-                maxUnassignedHeapWhilePending = sampler.maxUnassignedHeap();
+            // A PENDING status only says that the job sits in the pending queue; it does not prove
+            // that the scheduler ever evaluated its resources. Every retry cycle is therefore
+            // acknowledged from the coordinator's per-job pending diagnostic, and the partial
+            // grant of the acknowledged attempt has to be back in the pool before the next attempt
+            // is accepted. A scheduler that never reaches the boundary and a grant that is never
+            // returned both fail here instead of hiding behind a queue flag or an earlier sample.
+            for (int attempt = 1; attempt <= ACKNOWLEDGED_ATTEMPTS; attempt++) {
+                awaitAcknowledgedUnderCapacityAttempt(
+                        finalNode, finalTargetJob, targetJobId, holderJobId, attempt);
+                assertAttemptGrantsReturnedToPool(
+                        finalNode, finalTargetJob, holderJobId, maxHeap, slotHeap, attempt);
             }
-
-            // The partially granted slots have to be back in the pool during the retry cycles; a
-            // job that keeps them erodes the fixed pool until the worker is restarted.
-            Assertions.assertTrue(
-                    maxUnassignedHeapWhilePending >= SLOTS_PER_PIPELINE * slotHeap,
-                    "The partially granted slots must return to the pool while the job waits, but the "
-                            + "highest unassigned heap observed was "
-                            + maxUnassignedHeapWhilePending
-                            + " bytes (two slots are "
-                            + (SLOTS_PER_PIPELINE * slotHeap)
-                            + " bytes)");
 
             // Releasing the holder must admit the whole target job, not one pipeline at a time.
             holderJob.cancelJob();
@@ -436,59 +422,151 @@ public class MultiPipelineSlotAdmissionIT {
     }
 
     /**
-     * Samples the worker's advertised unassigned heap while a job is waiting for capacity.
+     * Waits until the pending scheduler has completed {@code expectedAttempts} whole-job resource
+     * pre-applications for the target job that could not resource it.
      *
-     * <p>The pending scheduler retries every three seconds and each retry temporarily obtains the
-     * slots it can get before releasing them. Sampling the maximum, instead of asserting at one
-     * arbitrary instant, observes the release without depending on where in the retry cycle the
-     * test happens to look.
+     * <p>{@link JobStatus#PENDING} is reported by the coordinator as soon as the job is in the
+     * pending queue, before the scheduler evaluates its resources, so it cannot be used as the
+     * acknowledgment of an admission attempt. The coordinator records a {@code
+     * PendingJobDiagnostic} for the job once such an evaluation returned unsuccessfully, together
+     * with the number of evaluated attempts in {@code PendingJobInfo#getCheckTimes()}; both are
+     * only written by the scheduler thread that ran {@code preApplyResources} for this job, which
+     * makes them per-target evidence that the boundary was actually reached.
      */
-    private static final class FreeHeapSampler implements AutoCloseable {
+    private static void awaitAcknowledgedUnderCapacityAttempt(
+            HazelcastInstanceImpl node,
+            ClientJobProxy targetJob,
+            long targetJobId,
+            long holderJobId,
+            int expectedAttempts) {
+        Awaitility.await()
+                .atMost(PENDING_ATTEMPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    JobStatus.PENDING,
+                                    targetJob.getJobStatus(),
+                                    "A job that cannot resource every pipeline must stay PENDING");
+                            Assertions.assertEquals(
+                                    0,
+                                    AdmissionProbe.writersOpened(PIPELINE_A_LABEL),
+                                    "A pipeline whose sibling cannot be resourced must not start");
+                            Assertions.assertEquals(
+                                    0,
+                                    AdmissionProbe.writersOpened(PIPELINE_B_LABEL),
+                                    "A pipeline whose sibling cannot be resourced must not start");
+                            Assertions.assertEquals(
+                                    1,
+                                    getCoordinatorService(node).getPendingJobCount(),
+                                    "The target must be the single pending job");
+                            Assertions.assertEquals(
+                                    JobStatus.RUNNING,
+                                    holderJobStatus(node, holderJobId),
+                                    "Waiting for capacity must not disturb the holder");
 
-        private final AtomicBoolean running = new AtomicBoolean(true);
-        private final AtomicLong maxUnassignedHeap = new AtomicLong(Long.MIN_VALUE);
-        private final Thread sampler;
+                            PendingJobInfo pendingJobInfo =
+                                    getCoordinatorService(node)
+                                            .getPendingJobQueue()
+                                            .getById(targetJobId);
+                            Assertions.assertNotNull(
+                                    pendingJobInfo,
+                                    "The target must be the queued job whose attempts are acknowledged");
+                            Assertions.assertTrue(
+                                    pendingJobInfo.getCheckTimes() >= expectedAttempts,
+                                    "The pending scheduler must have completed "
+                                            + expectedAttempts
+                                            + " resource pre-applies for the target, but it completed "
+                                            + pendingJobInfo.getCheckTimes());
 
-        private FreeHeapSampler(HazelcastInstanceImpl node) {
-            sampler =
-                    new Thread(
-                            () -> {
-                                while (running.get()) {
-                                    try {
-                                        maxUnassignedHeap.accumulateAndGet(
-                                                currentWorkerProfile(node)
-                                                        .getUnassignedResource()
-                                                        .getHeapMemory()
-                                                        .getBytes(),
-                                                Math::max);
-                                    } catch (Throwable ignored) {
-                                        // the cluster is shutting down or the profile is missing
-                                    }
-                                    try {
-                                        Thread.sleep(20);
-                                    } catch (InterruptedException e) {
-                                        Thread.currentThread().interrupt();
-                                        return;
-                                    }
-                                }
-                            },
-                            "slot-admission-free-heap-sampler");
-            sampler.setDaemon(true);
-            sampler.start();
-        }
+                            PendingJobDiagnostic diagnostic = pendingJobInfo.getLastSnapshot();
+                            Assertions.assertNotNull(
+                                    diagnostic,
+                                    "An acknowledged attempt must leave the per-job diagnostic behind");
+                            Assertions.assertEquals(
+                                    targetJobId,
+                                    diagnostic.getJobId(),
+                                    "The acknowledged diagnostic must belong to the target job");
+                            Assertions.assertTrue(
+                                    diagnostic.getLackingTaskGroups() > 0,
+                                    "The acknowledged pre-apply must have been unable to resource the whole job");
+                            Assertions.assertTrue(
+                                    diagnostic.getTotalTaskGroups()
+                                            > FIXED_SLOT_NUM - SLOTS_PER_PIPELINE,
+                                    "The acknowledged pre-apply must have asked for more task groups than the pool could offer while the holder ran, but it asked for "
+                                            + diagnostic.getTotalTaskGroups());
+                            Assertions.assertTrue(
+                                    diagnostic.getBlockingJobIds().contains(holderJobId),
+                                    "The acknowledged attempt must report the holder as the job that owns the missing capacity, but the blocking jobs were "
+                                            + diagnostic.getBlockingJobIds());
+                        });
+    }
 
-        private long maxUnassignedHeap() {
-            return maxUnassignedHeap.get();
-        }
+    /**
+     * Requires that every slot the acknowledged attempt obtained is back in the fixed-slot pool.
+     *
+     * <p>The worker's live slot pool is read instead of the resource manager's registered copy: the
+     * registered copy is refreshed by the worker heartbeat, so right after an attempt it can still
+     * describe the pool as it was before that attempt, which is exactly the stale sample that would
+     * let a grant that is never returned pass unnoticed. Reading the live pool after the
+     * acknowledgment, and requiring it at its baseline, makes the release claim of that single
+     * attempt.
+     */
+    private static void assertAttemptGrantsReturnedToPool(
+            HazelcastInstanceImpl node,
+            ClientJobProxy targetJob,
+            long holderJobId,
+            long maxHeap,
+            long slotHeap,
+            int attempt) {
+        Awaitility.await()
+                .atMost(SLOT_RELEASE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            WorkerProfile profile = liveWorkerProfile(node);
+                            Assertions.assertEquals(
+                                    FIXED_SLOT_NUM - SLOTS_PER_PIPELINE,
+                                    profile.getUnassignedSlots().length,
+                                    "Every slot obtained by acknowledged attempt "
+                                            + attempt
+                                            + " must be back in the fixed-slot pool");
+                            Assertions.assertEquals(
+                                    maxHeap - SLOTS_PER_PIPELINE * slotHeap,
+                                    profile.getUnassignedResource().getHeapMemory().getBytes(),
+                                    "The heap of the slots obtained by acknowledged attempt "
+                                            + attempt
+                                            + " must be back in the pool");
+                            Assertions.assertEquals(
+                                    SLOTS_PER_PIPELINE,
+                                    profile.getAssignedSlots().length,
+                                    "Only the holder may own slots while the target waits");
+                            Assertions.assertTrue(
+                                    Arrays.stream(profile.getAssignedSlots())
+                                            .allMatch(
+                                                    slot ->
+                                                            slot != null
+                                                                    && slot.getOwnerJobID()
+                                                                            == holderJobId),
+                                    "Only the holder may own slots while the target waits");
+                            Assertions.assertEquals(
+                                    0,
+                                    AdmissionProbe.writersOpened(PIPELINE_A_LABEL),
+                                    "A pipeline whose sibling cannot be resourced must not start");
+                            Assertions.assertEquals(
+                                    0,
+                                    AdmissionProbe.writersOpened(PIPELINE_B_LABEL),
+                                    "A pipeline whose sibling cannot be resourced must not start");
+                            Assertions.assertEquals(
+                                    JobStatus.PENDING,
+                                    targetJob.getJobStatus(),
+                                    "The target must still wait for capacity after a released attempt");
+                        });
+    }
 
-        @Override
-        public void close() {
-            running.set(false);
-            try {
-                sampler.join(5000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
+    /** Reads the worker slot pool of this node without going through a heartbeat snapshot. */
+    private static WorkerProfile liveWorkerProfile(HazelcastInstanceImpl node) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        WorkerProfile profile = server.getSlotService().getWorkerProfile();
+        Assertions.assertNotNull(profile, "The worker slot service must report its pool");
+        return profile;
     }
 }
