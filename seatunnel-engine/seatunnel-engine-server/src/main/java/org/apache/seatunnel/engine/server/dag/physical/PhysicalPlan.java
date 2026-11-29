@@ -293,11 +293,11 @@ public class PhysicalPlan {
     }
 
     /**
-     * Retries the reclamation of a pending cancellation whose retained worker execution outlived
+     * Retries the reclamation of a pending cancel or stop whose retained worker execution outlived
      * the first budget.
      *
-     * <p>The cancellation already removed the pending entry from the coordinator, so this plan is
-     * the only owner left for those slots. It therefore keeps the job in {@link
+     * <p>The cancel or stop request already removed the pending entry from the coordinator, so this
+     * plan is the only owner left for those slots. It therefore keeps the job in {@link
      * JobStatus#CANCELING} and re-runs the owned reclamation until the execution is quiescent; only
      * then does the job become terminal. Reporting CANCELED earlier would advertise capacity that
      * user code can still write to.
@@ -405,8 +405,14 @@ public class PhysicalPlan {
 
         if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
             // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
-            // the 'CANCELLED' state because it has not yet started running
-            cancelDeployedTasksOfPendingJob();
+            // the 'CANCELLED' state because it has not yet started running. A retained worker
+            // execution that does not confirm termination keeps its slots, so the stop must stay
+            // owned exactly like the pending cancel path instead of reporting freed capacity.
+            if (!cancelDeployedTasksOfPendingJob()) {
+                updateJobState(JobStatus.CANCELING);
+                schedulePendingCancellationReclaimRetry();
+                return;
+            }
             updateJobState(JobStatus.CANCELED);
             completeJobEndFuture(new JobResult(JobStatus.CANCELED, null));
         } else if (jobStatus == JobStatus.DOING_SAVEPOINT) {
