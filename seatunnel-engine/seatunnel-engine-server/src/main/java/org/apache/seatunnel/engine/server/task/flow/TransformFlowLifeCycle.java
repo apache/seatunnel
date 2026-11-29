@@ -63,6 +63,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -153,6 +154,8 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
     @Override
     public void received(Record<?> record) {
         if (record.getData() instanceof Barrier) {
+            // Rows a batching transform still holds must reach the sink before the barrier.
+            flushTransforms();
             CheckpointBarrier barrier = (CheckpointBarrier) record.getData();
             if (barrier.prepareClose(this.runningTask.getTaskLocation())) {
                 prepareClose = true;
@@ -169,6 +172,8 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
             if (prepareClose) {
                 return;
             }
+            // Held rows carry the schema from before the event, so they leave first.
+            flushTransforms();
             SchemaChangeEvent event = (SchemaChangeEvent) record.getData();
             for (int i = 0; i < transform.size(); i++) {
                 SeaTunnelTransform<T> t = transform.get(i);
@@ -203,6 +208,9 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                 return;
             }
             if (record.getData() instanceof FlushSignal) {
+                // Runs on the thread that delivers the signal (the timer thread when this flow is
+                // chained to the source), like the sink's own timer flush does.
+                flushTransforms();
                 flushErrorHandler();
             }
             collector.collect(record);
@@ -248,10 +256,22 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                                 && outputDataList.size() > 1
                                 && isStainTracePropagateToAllSplits();
                 boolean payloadInherited = false;
+                // When an output still carries this input's payload, the transform keeps row
+                // options, so an output without payload is a row released from an unstained
+                // earlier input rather than a fresh row derived from this input.
+                boolean derivedRowsKeepPayload =
+                        hasTracePayload && anyOutputCarries(outputDataList, inheritedPayload);
                 for (T outputData : outputDataList) {
                     if (hasTracePayload && outputData instanceof SeaTunnelRow) {
                         SeaTunnelRow outputRow = (SeaTunnelRow) outputData;
-                        if (inheritedPayload == null) {
+                        byte[] ownPayload = StainTraceUtils.getPayloadOrNull(outputRow);
+                        if (ownPayload != null && !samePayload(ownPayload, inheritedPayload)) {
+                            // A row released from an earlier input by a batching transform: its
+                            // own trace continues instead of inheriting this input's.
+                            appendTransformOut(outputRow);
+                        } else if (ownPayload == null && derivedRowsKeepPayload) {
+                            // Released from an earlier, unstained input: stays untraced.
+                        } else if (inheritedPayload == null) {
                             StainTraceUtils.removePayload(outputRow);
                         } else if (propagateToAllSplits) {
                             StainTraceUtils.setPayload(outputRow, inheritedPayload);
@@ -289,8 +309,83 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
 
         List<T> dataList = new ArrayList<>();
         dataList.add(inputData);
+        return transformFrom(0, dataList);
+    }
 
+    /**
+     * Emits the rows that batching transforms still hold back, see {@link
+     * SeaTunnelFlatMapTransform#flush()}. The chain is walked in order: rows flushed by a transform
+     * run through the transforms after it before those are flushed themselves, so every held row
+     * leaves the chain exactly once and in input order.
+     */
+    private void flushTransforms() {
         for (int transformIndex = 0; transformIndex < transform.size(); transformIndex++) {
+            SeaTunnelTransform<T> transformer = transform.get(transformIndex);
+            if (!(transformer instanceof SeaTunnelFlatMapTransform)) {
+                continue;
+            }
+            boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
+            long startNs = metricsEnabled ? System.nanoTime() : 0L;
+            List<T> heldRows = ((SeaTunnelFlatMapTransform<T>) transformer).flush();
+            if (heldRows == null || heldRows.isEmpty()) {
+                continue;
+            }
+            List<T> outputDataList = transformFrom(transformIndex + 1, heldRows);
+            if (metricsEnabled) {
+                processNs.inc(System.nanoTime() - startNs);
+            }
+            if (outputDataList.isEmpty()) {
+                continue;
+            }
+            if (metricsEnabled) {
+                recordsOut.inc(outputDataList.size());
+            }
+            for (T outputData : outputDataList) {
+                if (outputData instanceof SeaTunnelRow) {
+                    // Flushed rows keep the trace of the input they came from.
+                    appendTransformOut((SeaTunnelRow) outputData);
+                }
+                collector.collect(new Record<>(outputData));
+            }
+        }
+    }
+
+    private static boolean samePayload(byte[] ownPayload, byte[] inheritedPayload) {
+        return inheritedPayload != null
+                && (ownPayload == inheritedPayload || Arrays.equals(ownPayload, inheritedPayload));
+    }
+
+    private static <T> boolean anyOutputCarries(List<T> outputDataList, byte[] inheritedPayload) {
+        if (inheritedPayload == null) {
+            return false;
+        }
+        for (T outputData : outputDataList) {
+            if (outputData instanceof SeaTunnelRow) {
+                byte[] ownPayload = StainTraceUtils.getPayloadOrNull((SeaTunnelRow) outputData);
+                if (ownPayload != null && samePayload(ownPayload, inheritedPayload)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void appendTransformOut(SeaTunnelRow outputRow) {
+        if (!StainTraceUtils.hasPayload(outputRow)) {
+            return;
+        }
+        StainTraceUtils.appendIfPresent(
+                outputRow,
+                StainTraceStage.TRANSFORM_OUT,
+                runningTask.getTaskID(),
+                System.currentTimeMillis(),
+                getStainTraceMaxEntriesPerTrace(),
+                getStainTraceEntriesTruncatedTotal());
+    }
+
+    private List<T> transformFrom(int startIndex, List<T> inputDataList) {
+        List<T> dataList = inputDataList;
+        for (int transformIndex = startIndex; transformIndex < transform.size(); transformIndex++) {
             SeaTunnelTransform<T> transformer = transform.get(transformIndex);
             List<T> nextInputDataList = new ArrayList<>();
             if (transformer instanceof SeaTunnelFlatMapTransform) {

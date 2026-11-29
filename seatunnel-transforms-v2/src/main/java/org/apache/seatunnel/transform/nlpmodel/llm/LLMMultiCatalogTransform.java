@@ -21,12 +21,17 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
-import org.apache.seatunnel.transform.common.AbstractMultiCatalogMapTransform;
-import org.apache.seatunnel.transform.common.IdentityMapTransform;
+import org.apache.seatunnel.transform.common.AbstractMultiCatalogFlatMapTransform;
+import org.apache.seatunnel.transform.common.IdentityFlatMapTransform;
 
 import java.util.List;
 
-public class LLMMultiCatalogTransform extends AbstractMultiCatalogMapTransform {
+/**
+ * Multi-table wrapper of {@link LLMTransform}. It is a flat-map transform because the per-table
+ * transforms hold rows back until a batch is full and release them from {@code flatMap} or {@code
+ * flush}.
+ */
+public class LLMMultiCatalogTransform extends AbstractMultiCatalogFlatMapTransform {
     public LLMMultiCatalogTransform(List<CatalogTable> inputCatalogTables, ReadonlyConfig config) {
         super(inputCatalogTables, config);
     }
@@ -44,6 +49,6 @@ public class LLMMultiCatalogTransform extends AbstractMultiCatalogMapTransform {
 
     @Override
     protected SeaTunnelTransform<SeaTunnelRow> createIdentityTransform(CatalogTable catalogTable) {
-        return new IdentityMapTransform(catalogTable);
+        return new IdentityFlatMapTransform(catalogTable);
     }
 }

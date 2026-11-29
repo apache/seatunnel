@@ -136,5 +136,116 @@
         "Content-Type": "application/json"
       }
     }
+  },
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/v4/chat/completions",
+      "body": {
+        "type": "REGEX",
+        "regex": "(?s).*Jia Fan.*Hailin Wang.*"
+      }
+    },
+    "httpResponse": {
+      "body": {
+        "id": "chatcmpl-batch",
+        "object": "chat.completion",
+        "created": 1722674828,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "[\"Chinese\", \"Chinese\"]"
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 107,
+          "completion_tokens": 3,
+          "total_tokens": 110
+        }
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      }
+    }
+  },
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/v4/chat/completions",
+      "body": {
+        "type": "REGEX",
+        "regex": "(?s).*Tomas.*Eric.*"
+      }
+    },
+    "httpResponse": {
+      "body": {
+        "id": "chatcmpl-batch",
+        "object": "chat.completion",
+        "created": 1722674828,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "[\"American\", \"American\"]"
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 107,
+          "completion_tokens": 3,
+          "total_tokens": 110
+        }
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      }
+    }
+  },
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/v4/chat/completions",
+      "body": {
+        "type": "REGEX",
+        "regex": "(?s).*Guangdong Liu.*"
+      }
+    },
+    "httpResponse": {
+      "body": {
+        "id": "chatcmpl-batch",
+        "object": "chat.completion",
+        "created": 1722674828,
+        "model": "gpt-4o-mini",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "[\"Chinese\"]"
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 107,
+          "completion_tokens": 3,
+          "total_tokens": 110
+        }
+      },
+      "headers": {
+        "Content-Type": "application/json"
+      }
+    }
   }
 ]

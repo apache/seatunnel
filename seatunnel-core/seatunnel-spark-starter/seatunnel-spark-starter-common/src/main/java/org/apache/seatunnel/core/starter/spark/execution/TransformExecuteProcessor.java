@@ -41,7 +41,7 @@ import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.spark.TaskContext;
-import org.apache.spark.api.java.function.FlatMapFunction;
+import org.apache.spark.api.java.function.MapPartitionsFunction;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Encoder;
 import org.apache.spark.sql.Row;
@@ -50,12 +50,17 @@ import org.apache.spark.util.TaskCompletionListener;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URL;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -180,7 +185,9 @@ public class TransformExecuteProcessor
                                 transform.getProducedCatalogTables().toArray(new CatalogTable[0]));
         Dataset<Row> stream = tableInfo.getDataset();
         Encoder<Row> encoder = SparkRowEncoder.create(outputManager.getTableSchema());
-        return stream.flatMap(
+        // mapPartitions rather than flatMap: the end of a partition is where rows a transform holds
+        // back are flushed, see SeaTunnelFlatMapTransform#flush().
+        return stream.mapPartitions(
                         new TransformMapPartitionsFunction(transform, inputManager, outputManager),
                         encoder)
                 .filter(Objects::nonNull);
@@ -189,11 +196,11 @@ public class TransformExecuteProcessor
     /**
      * Applies a transform and connects its lifecycle to the owning Spark task.
      *
-     * <p>Spark invokes {@link #call(Row)} on the task thread, so the open and listener-registration
-     * flags do not require synchronization. The atomic close guard tolerates repeated or concurrent
-     * task-completion callbacks.
+     * <p>Spark invokes {@link #call(Iterator)} and the returned iterator on the task thread, so the
+     * open and listener-registration flags do not require synchronization. The atomic close guard
+     * tolerates repeated or concurrent task-completion callbacks.
      */
-    static class TransformMapPartitionsFunction implements FlatMapFunction<Row, Row> {
+    static class TransformMapPartitionsFunction implements MapPartitionsFunction<Row, Row> {
         private final SeaTunnelTransform<SeaTunnelRow> transform;
         private final MultiTableManager inputManager;
         private final MultiTableManager outputManager;
@@ -211,29 +218,79 @@ public class TransformExecuteProcessor
         }
 
         @Override
-        public Iterator<Row> call(Row row) throws Exception {
+        public Iterator<Row> call(Iterator<Row> input) {
             if (!opened) {
                 initialize(TaskContext.get());
             }
-            List<Row> rows = new ArrayList<>();
+            return new Iterator<Row>() {
+                private final Deque<Row> ready = new ArrayDeque<>();
+                private boolean flushed;
 
-            SeaTunnelRow seaTunnelRow = inputManager.reconvert((GenericRow) row);
-            if (transform instanceof SeaTunnelFlatMapTransform) {
-                List<SeaTunnelRow> seaTunnelRows =
-                        ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flatMap(seaTunnelRow);
-                if (CollectionUtils.isNotEmpty(seaTunnelRows)) {
-                    for (SeaTunnelRow seaTunnelRowTransform : seaTunnelRows) {
-                        rows.add(outputManager.convert(seaTunnelRowTransform));
+                @Override
+                public boolean hasNext() {
+                    while (ready.isEmpty()) {
+                        if (input.hasNext()) {
+                            transformRow(input.next(), ready);
+                        } else if (!flushed) {
+                            // The partition is exhausted: release the rows the transform held back.
+                            flushed = true;
+                            if (transform instanceof SeaTunnelFlatMapTransform) {
+                                collect(
+                                        ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform)
+                                                .flush(),
+                                        ready);
+                            }
+                        } else {
+                            return false;
+                        }
                     }
+                    return true;
                 }
+
+                @Override
+                public Row next() {
+                    if (!hasNext()) {
+                        throw new NoSuchElementException();
+                    }
+                    return ready.poll();
+                }
+            };
+        }
+
+        private void transformRow(Row row, Deque<Row> ready) {
+            SeaTunnelRow seaTunnelRow;
+            try {
+                seaTunnelRow = inputManager.reconvert((GenericRow) row);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            if (transform instanceof SeaTunnelFlatMapTransform) {
+                collect(
+                        ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flatMap(seaTunnelRow),
+                        ready);
             } else if (transform instanceof SeaTunnelMapTransform) {
                 SeaTunnelRow seaTunnelRowTransform =
                         ((SeaTunnelMapTransform<SeaTunnelRow>) transform).map(seaTunnelRow);
                 if (seaTunnelRowTransform != null) {
-                    rows.add(outputManager.convert(seaTunnelRowTransform));
+                    ready.add(convert(seaTunnelRowTransform));
                 }
             }
-            return rows.iterator();
+        }
+
+        private void collect(List<SeaTunnelRow> seaTunnelRows, Deque<Row> ready) {
+            if (CollectionUtils.isNotEmpty(seaTunnelRows)) {
+                for (SeaTunnelRow seaTunnelRowTransform : seaTunnelRows) {
+                    ready.add(convert(seaTunnelRowTransform));
+                }
+            }
+        }
+
+        private Row convert(SeaTunnelRow seaTunnelRow) {
+            try {
+                return outputManager.convert(seaTunnelRow);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
 
         /**

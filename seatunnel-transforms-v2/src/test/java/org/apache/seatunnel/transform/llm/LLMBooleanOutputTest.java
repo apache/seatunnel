@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.table.factory.TableTransformFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.transform.exception.TransformException;
@@ -60,6 +61,7 @@ import java.io.StringWriter;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -244,9 +246,11 @@ class LLMBooleanOutputTest {
                             return value;
                         }
                     }) {
-                SeaTunnelMapTransform<SeaTunnelRow> restored =
-                        (SeaTunnelMapTransform<SeaTunnelRow>) input.readObject();
+                SeaTunnelFlatMapTransform<SeaTunnelRow> restored =
+                        (SeaTunnelFlatMapTransform<SeaTunnelRow>) input.readObject();
                 Assertions.assertNotNull(transform);
+                // The restored LLM transform keeps both contracts.
+                Assertions.assertTrue(transform instanceof SeaTunnelMapTransform);
                 Assertions.assertEquals(false, mapResponse("[\"unknown\"]", restored).getField(1));
                 Assertions.assertEquals(true, mapResponse("[\"TrUe\"]", restored).getField(1));
                 SeaTunnelRow output = mapResponse("[\"FaLsE\"]", restored);
@@ -283,8 +287,8 @@ class LLMBooleanOutputTest {
                         return value;
                     }
                 }) {
-            SeaTunnelMapTransform<SeaTunnelRow> restored =
-                    (SeaTunnelMapTransform<SeaTunnelRow>) input.readObject();
+            SeaTunnelFlatMapTransform<SeaTunnelRow> restored =
+                    (SeaTunnelFlatMapTransform<SeaTunnelRow>) input.readObject();
             Assertions.assertNotNull(transform);
             if (strict) {
                 Assertions.assertThrows(
@@ -370,7 +374,7 @@ class LLMBooleanOutputTest {
         return mapResponse(content, transform);
     }
 
-    private SeaTunnelRow mapResponse(String content, SeaTunnelMapTransform<SeaTunnelRow> target)
+    private SeaTunnelRow mapResponse(String content, SeaTunnelFlatMapTransform<SeaTunnelRow> target)
             throws IOException {
         ObjectNode response = MAPPER.createObjectNode();
         response.putArray("choices").addObject().putObject("message").put("content", content);
@@ -378,6 +382,9 @@ class LLMBooleanOutputTest {
         SeaTunnelRow input = new SeaTunnelRow(new Object[] {INPUT_VALUE});
         input.setTableId("test.input");
         input.setRowKind(RowKind.UPDATE_AFTER);
-        return target.map(input);
+        // The default batch size is one row, so the row leaves flatMap at once.
+        List<SeaTunnelRow> outputs = target.flatMap(input);
+        Assertions.assertEquals(1, outputs.size());
+        return outputs.get(0);
     }
 }
