@@ -47,6 +47,8 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -104,6 +106,9 @@ public class JobCheckpointIsolationIT {
     private static final Path ARM_MARKER = PROBE_DIR.resolve("arm-faulty-checkpoint");
 
     private static final long JOB_STATE_TIMEOUT_SECONDS = 120L;
+
+    /** Matches the {@code writer=<id>} token the probe records in every event detail. */
+    private static final Pattern WRITER_ID_PATTERN = Pattern.compile("writer=(\\d+)");
 
     @Test
     public void testCheckpointErrorInOneJobDoesNotPerturbAnotherJob() throws Exception {
@@ -247,23 +252,89 @@ public class JobCheckpointIsolationIT {
                     "the neighbour job must still be RUNNING after the faulty job restored");
 
             // 5. Cancelling the faulty job must not stop the neighbour's checkpoint stream either.
-            long neighbourSnapshotsBeforeCancel =
-                    count(neighbourEvents, CheckpointIsolationProbeLog.SNAPSHOT);
+            // The baseline is a fresh observation taken only after the faulty job is CANCELED: a
+            // snapshot recorded before the cancellation cannot prove post-cancellation progress.
             faultyJob.cancelJob();
             awaitJobStatus(faultyJob, JobStatus.CANCELED);
-            awaitEventCount(
-                    NEIGHBOUR_PROBE,
-                    CheckpointIsolationProbeLog.SNAPSHOT,
-                    (int) neighbourSnapshotsBeforeCancel + 1);
+            NeighbourSnapshotCursor cancelBaseline = neighbourCursor(events(NEIGHBOUR_PROBE));
+            Awaitility.await()
+                    .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                List<Event> observed = events(NEIGHBOUR_PROBE);
+                                List<Long> postCancelIds =
+                                        checkpointIdsAfter(observed, cancelBaseline.snapshotCount);
+                                Assertions.assertTrue(
+                                        postCancelIds.size() >= 2,
+                                        "the neighbour job completed only "
+                                                + postCancelIds.size()
+                                                + " checkpoints after the faulty job was CANCELED;"
+                                                + " at least two consecutive post-cancellation"
+                                                + " checkpoints are required, otherwise a single"
+                                                + " checkpoint already in flight would hide a"
+                                                + " scheduler stopped by the cancellation."
+                                                + " Neighbour events: "
+                                                + observed);
+                                Assertions.assertEquals(
+                                        cancelBaseline.lastCheckpointId + 1,
+                                        postCancelIds.get(0).longValue(),
+                                        "the neighbour job's first checkpoint after the faulty"
+                                                + " job was CANCELED must continue its id"
+                                                + " sequence: "
+                                                + postCancelIds);
+                                for (int i = 1; i < postCancelIds.size(); i++) {
+                                    Assertions.assertEquals(
+                                            postCancelIds.get(i - 1) + 1,
+                                            postCancelIds.get(i),
+                                            "the neighbour job's checkpoint id sequence has a gap"
+                                                    + " after the faulty job was CANCELED: "
+                                                    + postCancelIds);
+                                }
+                            });
             Assertions.assertEquals(
                     JobStatus.RUNNING,
                     neighbourJob.getJobStatus(),
                     "cancelling the faulty job must not affect the neighbour job");
 
-            // 6. Both jobs finish their lifecycle cleanly.
+            // The complete neighbour log, re-read after the cancellation phase, must still show a
+            // single writer, no restore and an unbroken checkpoint id sequence.
+            List<Event> neighbourEventsAfterCancel = events(NEIGHBOUR_PROBE);
+            Assertions.assertEquals(
+                    1,
+                    count(neighbourEventsAfterCancel, CheckpointIsolationProbeLog.WRITER),
+                    "the neighbour job's writer must never be re-created by the faulty job's"
+                            + " cancellation: "
+                            + neighbourEventsAfterCancel);
+            Assertions.assertEquals(
+                    0,
+                    count(neighbourEventsAfterCancel, CheckpointIsolationProbeLog.FAIL)
+                            + count(
+                                    neighbourEventsAfterCancel,
+                                    CheckpointIsolationProbeLog.RESTORE),
+                    "the faulty job's cancellation leaked into the neighbour job: "
+                            + neighbourEventsAfterCancel);
+            List<Long> neighbourCheckpointIdsAfterCancel =
+                    checkpointIds(neighbourEventsAfterCancel);
+            Assertions.assertTrue(
+                    neighbourCheckpointIdsAfterCancel.size() >= cancelBaseline.snapshotCount + 2,
+                    "the neighbour job must keep checkpointing after the faulty job was CANCELED: "
+                            + neighbourEventsAfterCancel);
+            for (int i = 1; i < neighbourCheckpointIdsAfterCancel.size(); i++) {
+                Assertions.assertEquals(
+                        neighbourCheckpointIdsAfterCancel.get(i - 1) + 1,
+                        neighbourCheckpointIdsAfterCancel.get(i),
+                        "the neighbour job's checkpoint id sequence has a gap after the faulty job"
+                                + " was CANCELED: "
+                                + neighbourCheckpointIdsAfterCancel);
+            }
+
+            // 6. Both jobs finish their lifecycle cleanly. The faulty job's close must come from
+            // the restored writer: the initial writer's close happened during the injected failure
+            // and cannot prove that the cancellation closed the restored writer.
             neighbourJob.cancelJob();
             awaitJobStatus(neighbourJob, JobStatus.CANCELED);
-            awaitEventCount(FAULTY_PROBE, CheckpointIsolationProbeLog.CLOSE, 1);
+            awaitWriterClose(FAULTY_PROBE, lastWriterId(faultyEvents));
             awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.CLOSE, 1);
         } finally {
             cancelQuietly(faultyJob);
@@ -372,6 +443,77 @@ public class JobCheckpointIsolationIT {
                 .filter(event -> event.is(CheckpointIsolationProbeLog.SNAPSHOT))
                 .map(Event::getCheckpointId)
                 .collect(Collectors.toList());
+    }
+
+    /** Snapshot cursor of a probe file: how many snapshots it holds and its last checkpoint id. */
+    private static final class NeighbourSnapshotCursor {
+
+        private final int snapshotCount;
+        private final long lastCheckpointId;
+
+        private NeighbourSnapshotCursor(int snapshotCount, long lastCheckpointId) {
+            this.snapshotCount = snapshotCount;
+            this.lastCheckpointId = lastCheckpointId;
+        }
+    }
+
+    private static NeighbourSnapshotCursor neighbourCursor(List<Event> events) {
+        List<Long> ids = checkpointIds(events);
+        return new NeighbourSnapshotCursor(
+                ids.size(), ids.isEmpty() ? -1L : ids.get(ids.size() - 1));
+    }
+
+    /** Checkpoint ids of the snapshots recorded after the first {@code firstIndex} snapshots. */
+    private static List<Long> checkpointIdsAfter(List<Event> events, int firstIndex) {
+        List<Long> ids = checkpointIds(events);
+        return ids.subList(Math.min(firstIndex, ids.size()), ids.size());
+    }
+
+    /** Writer identity of the last writer created in the probe log, i.e. the restored writer. */
+    private static long lastWriterId(List<Event> events) {
+        return events.stream()
+                .filter(event -> event.is(CheckpointIsolationProbeLog.WRITER))
+                .mapToLong(JobCheckpointIsolationIT::writerIdentity)
+                .max()
+                .orElseThrow(
+                        () ->
+                                new IllegalStateException(
+                                        "no writer event recorded in the probe log"));
+    }
+
+    private static long writerIdentity(Event event) {
+        Matcher matcher = WRITER_ID_PATTERN.matcher(event.getDetail());
+        if (!matcher.find()) {
+            throw new IllegalStateException("probe event has no writer identity: " + event);
+        }
+        return Long.parseLong(matcher.group(1));
+    }
+
+    /** Waits until the engine closed the writer with the given identity, not just any writer. */
+    private static void awaitWriterClose(Path probeFile, long writerId) {
+        Awaitility.await()
+                .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<Event> observed = events(probeFile);
+                            boolean closed =
+                                    observed.stream()
+                                            .filter(
+                                                    event ->
+                                                            event.is(
+                                                                    CheckpointIsolationProbeLog
+                                                                            .CLOSE))
+                                            .anyMatch(event -> writerIdentity(event) == writerId);
+                            Assertions.assertTrue(
+                                    closed,
+                                    "the restored writer "
+                                            + writerId
+                                            + " of "
+                                            + probeFile
+                                            + " was not closed by the engine: "
+                                            + observed);
+                        });
     }
 
     private static long firstTimestamp(Path probeFile, String type) {

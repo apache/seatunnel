@@ -41,14 +41,30 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
     private final Path probeFile;
     private final Path failMarker;
 
+    /**
+     * Identity of this writer instance inside the probe file ({@code 1} for the initially deployed
+     * writer, {@code 2} for the writer re-created through {@code restoreWriter}, ...). It lets the
+     * test attribute a {@code CLOSE} event to the writer instance that really produced it instead
+     * of accepting a close event left over by an earlier phase.
+     */
+    private final long writerId;
+
     private int rowCount;
     private boolean closed;
 
     public CheckpointIsolationProbeSinkWriter(Path probeFile, Path failMarker) {
         this.probeFile = probeFile;
         this.failMarker = failMarker;
+        this.writerId =
+                CheckpointIsolationProbeLog.read(probeFile).stream()
+                                .filter(event -> event.is(CheckpointIsolationProbeLog.WRITER))
+                                .count()
+                        + 1L;
         CheckpointIsolationProbeLog.append(
-                probeFile, CheckpointIsolationProbeLog.WRITER, -1L, "rows=0");
+                probeFile,
+                CheckpointIsolationProbeLog.WRITER,
+                -1L,
+                "writer=" + writerId + " rows=0");
     }
 
     @Override
@@ -66,13 +82,16 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
     @Override
     public List<Integer> snapshotState(long checkpointId) throws IOException {
         CheckpointIsolationProbeLog.append(
-                probeFile, CheckpointIsolationProbeLog.SNAPSHOT, checkpointId, "rows=" + rowCount);
+                probeFile,
+                CheckpointIsolationProbeLog.SNAPSHOT,
+                checkpointId,
+                "writer=" + writerId + " rows=" + rowCount);
         if (failMarker != null && Files.deleteIfExists(failMarker)) {
             CheckpointIsolationProbeLog.append(
                     probeFile,
                     CheckpointIsolationProbeLog.FAIL,
                     checkpointId,
-                    "injected snapshot failure");
+                    "writer=" + writerId + " injected snapshot failure");
             throw new IOException(
                     "injected checkpoint snapshot failure for checkpoint " + checkpointId);
         }
@@ -99,12 +118,15 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
                 probeFile,
                 CheckpointIsolationProbeLog.RESTORE,
                 -1L,
-                "states=" + states.size() + " rows=" + restoredRowCount);
+                "writer=" + writerId + " states=" + states.size() + " rows=" + restoredRowCount);
         if (restoreGateMillis > 0L) {
             Thread.sleep(restoreGateMillis);
         }
         CheckpointIsolationProbeLog.append(
-                probeFile, CheckpointIsolationProbeLog.RESTORED, -1L, "rows=" + rowCount);
+                probeFile,
+                CheckpointIsolationProbeLog.RESTORED,
+                -1L,
+                "writer=" + writerId + " rows=" + rowCount);
     }
 
     @Override
@@ -114,6 +136,9 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
         }
         closed = true;
         CheckpointIsolationProbeLog.append(
-                probeFile, CheckpointIsolationProbeLog.CLOSE, -1L, "rows=" + rowCount);
+                probeFile,
+                CheckpointIsolationProbeLog.CLOSE,
+                -1L,
+                "writer=" + writerId + " rows=" + rowCount);
     }
 }
