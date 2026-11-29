@@ -27,6 +27,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,9 +38,14 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
@@ -64,6 +70,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * Exercises installed Aha jobs against independent TLS with exact transactional LocalFile rows.
+ * Savepoint storage, committed file prefixes and owned job cleanup are checked separately.
+ */
 @Timeout(value = 8, unit = TimeUnit.MINUTES)
 class AhaIT extends TestSuiteBase {
     private static final String SELECTED = "/aha-selected.conf";
@@ -80,6 +90,8 @@ class AhaIT extends TestSuiteBase {
     private AhaHttpsFixture untrusted;
     private GenericContainer<?> gateway;
     private Engine engine;
+    // The shared fixture cannot be reset after prior job/CLI ownership remains unproved.
+    private Exception unsettledCleanup;
 
     @BeforeAll
     void start() throws Exception {
@@ -111,6 +123,17 @@ class AhaIT extends TestSuiteBase {
         engine.startUp(NETWORK);
     }
 
+    /**
+     * Preserves the previous scenario when cleanup could not settle its actual job or CLI. A failed
+     * test must not let a later method erase evidence by installing another script.
+     */
+    @BeforeEach
+    void requireSettledJobs() throws IOException {
+        if (unsettledCleanup != null) {
+            throw new IOException("prior Aha job or CLI cleanup did not settle", unsettledCleanup);
+        }
+    }
+
     @AfterEach
     void noUnexpectedTargets() {
         assertEquals(0, fixture.invalidRequests());
@@ -119,23 +142,52 @@ class AhaIT extends TestSuiteBase {
 
     @AfterAll
     void stop() throws Exception {
+        Throwable failure = null;
         try {
             if (engine != null) {
                 engine.tearDown();
             }
-        } finally {
-            try {
-                if (gateway != null) {
-                    gateway.stop();
-                }
-            } finally {
-                if (fixture != null) {
-                    fixture.close();
-                }
-                if (untrusted != null) {
-                    untrusted.close();
-                }
+        } catch (Exception | AssertionError error) {
+            failure = error;
+        }
+        try {
+            if (gateway != null) {
+                gateway.stop();
             }
+        } catch (Exception | AssertionError error) {
+            if (failure == null) {
+                failure = error;
+            } else {
+                failure.addSuppressed(error);
+            }
+        }
+        try {
+            if (fixture != null) {
+                fixture.close();
+            }
+        } catch (Exception | AssertionError error) {
+            if (failure == null) {
+                failure = error;
+            } else {
+                failure.addSuppressed(error);
+            }
+        }
+        try {
+            if (untrusted != null) {
+                untrusted.close();
+            }
+        } catch (Exception | AssertionError error) {
+            if (failure == null) {
+                failure = error;
+            } else {
+                failure.addSuppressed(error);
+            }
+        }
+        if (failure instanceof Exception) {
+            throw (Exception) failure;
+        }
+        if (failure != null) {
+            throw (AssertionError) failure;
         }
     }
 
@@ -307,8 +359,7 @@ class AhaIT extends TestSuiteBase {
                         GOALS,
                         (request, attempt) -> {
                             byte[] privateData =
-                                    "provider-private-idea-title"
-                                            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                                    "provider-private-idea-title".getBytes(StandardCharsets.UTF_8);
                             request.sendResponseHeaders(403, privateData.length);
                             request.getResponseBody().write(privateData);
                         }));
@@ -447,6 +498,9 @@ class AhaIT extends TestSuiteBase {
                                         SELECTED,
                                         job,
                                         variables("cancel", "goals", URL, 2, 4194304, 3, 120000)));
+        List<Future<Container.ExecResult>> commands = new ArrayList<>();
+        commands.add(running);
+        Throwable primary = null;
         try {
             awaitHit(GOALS);
             success(engine.cancelJob(job));
@@ -455,10 +509,11 @@ class AhaIT extends TestSuiteBase {
                     .atMost(20, TimeUnit.SECONDS)
                     .until(() -> "CANCELED".equals(engine.getJobStatus(job)));
             assertEquals(1, fixture.hits(GOALS));
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            release.countDown();
-            running.cancel(true);
-            client.shutdownNow();
+            cleanup(release, client, primary, new OwnedJob(job, commands));
         }
     }
 
@@ -491,6 +546,9 @@ class AhaIT extends TestSuiteBase {
         ExecutorService client = Executors.newSingleThreadExecutor();
         Future<Container.ExecResult> running =
                 client.submit(() -> engine.executeJob(RESUME, job, vars));
+        List<Future<Container.ExecResult>> commands = new ArrayList<>();
+        commands.add(running);
+        Throwable primary = null;
         try {
             awaitHit(childTwo);
             long previous = engine.getCompletedCheckpointCount(job);
@@ -501,14 +559,27 @@ class AhaIT extends TestSuiteBase {
             running.get(30, TimeUnit.SECONDS);
             release.countDown();
 
-            failure(
-                    engine.restoreJob(
-                            RESUME,
-                            job,
-                            variables("wrongscope", "goals", URL, 3, 4194304, 3, 120000)),
-                    "incompatible checkpoint parameters");
+            Future<Container.ExecResult> wrong =
+                    client.submit(
+                            () ->
+                                    engine.restoreJob(
+                                            RESUME,
+                                            job,
+                                            variables(
+                                                    "wrongscope",
+                                                    "goals",
+                                                    URL,
+                                                    3,
+                                                    4194304,
+                                                    3,
+                                                    120000)));
+            commands.add(wrong);
+            failure(wrong.get(60, TimeUnit.SECONDS), "incompatible checkpoint parameters");
             assertEquals(1, fixture.hits(childTwo));
-            success(engine.restoreJob(RESUME, job, vars));
+            Future<Container.ExecResult> resumed =
+                    client.submit(() -> engine.restoreJob(RESUME, job, vars));
+            commands.add(resumed);
+            success(resumed.get(60, TimeUnit.SECONDS));
             Map<String, String> expected = new HashMap<>();
             expect(expected, "features", null, "finished");
             expect(expected, "idea_categories", "p1", "a", "b", "c");
@@ -518,10 +589,158 @@ class AhaIT extends TestSuiteBase {
             assertEquals(1, fixture.hits(childOne));
             assertEquals(2, fixture.hits(childTwo));
             assertEquals(1, fixture.hits(childOther));
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            release.countDown();
-            running.cancel(true);
-            client.shutdownNow();
+            cleanup(release, client, primary, new OwnedJob(job, commands));
+        }
+    }
+
+    /**
+     * Uses two independent fresh job/output families, each restoring its own native savepoint once.
+     * Stable prefix recovery and changed-tail rejection never rely on unsupported savepoint
+     * cloning.
+     */
+    @Test
+    void checkpointsDecodedPageRowsAndVerifiesTheWholePageOnRestore() throws Exception {
+        String[] records = new String[40];
+        Map<String, String> expected = new HashMap<>();
+        for (int i = 0; i < records.length; i++) {
+            records[i] =
+                    "{\"id\":\"D"
+                            + i
+                            + "\",\"title\":\"需求🌐-"
+                            + i
+                            + "\",\"nested\":{\"value\":12.34000,\"missing\":null}}";
+            expected.put("goals|null|D" + i, records[i]);
+        }
+        String target = target("/goals", 1, 40);
+        for (boolean changedTail : new boolean[] {false, true}) {
+            String prefix = changedTail ? "decoded-changed" : "decoded-stable";
+            fixture.script(
+                    Collections.singletonMap(target, response("goals", 1, 1, 40, false, records)));
+            String job = jobId();
+            String[] vars = variables(prefix, "goals", URL, 40, 4194304, 3, 15000);
+            ExecutorService client = Executors.newSingleThreadExecutor();
+            List<Future<Container.ExecResult>> commands = new ArrayList<>();
+            Throwable primary = null;
+            try {
+                Future<Container.ExecResult> running =
+                        client.submit(() -> engine.executeJob("/aha-decoded.conf", job, vars));
+                commands.add(running);
+                Awaitility.await()
+                        .atMost(90, TimeUnit.SECONDS)
+                        .until(() -> engine.readRows(prefix).size() >= 2);
+                assertTrue(engine.readRows(prefix).size() < 40);
+                for (int i = 0; i < 2; i++) {
+                    long before = engine.getCompletedCheckpointCount(job);
+                    Awaitility.await()
+                            .atMost(20, TimeUnit.SECONDS)
+                            .until(() -> engine.getCompletedCheckpointCount(job) > before);
+                    assertTrue(engine.readRows(prefix).size() < 40);
+                    assertEquals(1, fixture.hits(target));
+                }
+                success(engine.savepointJob(job));
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        "SAVEPOINT_DONE".equals(engine.getJobStatus(job))
+                                                && engine.hasCompletedSavepoint(job));
+                success(running.get(30, TimeUnit.SECONDS));
+                List<String> savedPrefix = engine.readRows(prefix);
+                assertTrue(savedPrefix.size() >= 2 && savedPrefix.size() < 40);
+                Map<String, String> expectedPrefix = new HashMap<>();
+                for (int i = 0; i < savedPrefix.size(); i++) {
+                    expectedPrefix.put("goals|null|D" + i, records[i]);
+                }
+                rows(prefix, expectedPrefix);
+                assertEquals(1, fixture.hits(target));
+
+                if (changedTail) {
+                    String[] changed = records.clone();
+                    changed[39] = "{\"id\":\"D39\",\"title\":\"changed-unaccepted-tail\"}";
+                    fixture.script(
+                            Collections.singletonMap(
+                                    target, response("goals", 1, 1, 40, false, changed)));
+                }
+                // Native SAVEPOINT restore reuses this job id; each family consumes its state once.
+                Future<Container.ExecResult> restore =
+                        client.submit(() -> engine.restoreJob("/aha-decoded.conf", job, vars));
+                commands.add(restore);
+                if (changedTail) {
+                    failure(restore.get(60, TimeUnit.SECONDS), "checkpointed page changed");
+                    rows(prefix, expectedPrefix);
+                    // script() reset its counter: one new GET plus the one checked before reset.
+                    assertEquals(1, fixture.hits(target));
+                } else {
+                    success(restore.get(120, TimeUnit.SECONDS));
+                    rows(prefix, expected);
+                    assertEquals(2, fixture.hits(target));
+                }
+            } catch (Exception | AssertionError failure) {
+                primary = failure;
+                throw failure;
+            } finally {
+                cleanup(new CountDownLatch(0), client, primary, new OwnedJob(job, commands));
+            }
+        }
+    }
+
+    /**
+     * Releases held peers before stopping every native nonterminal generation and settling its
+     * actual CLI futures; cleanup exceptions are suppressed onto the original test failure.
+     */
+    private void cleanup(
+            CountDownLatch release, ExecutorService client, Throwable primary, OwnedJob... jobs)
+            throws Exception {
+        release.countDown();
+        Exception cleanup = null;
+        for (OwnedJob job : jobs) {
+            try {
+                engine.stopAndSettle(job);
+            } catch (Exception error) {
+                if (cleanup == null) {
+                    cleanup = error;
+                } else {
+                    cleanup.addSuppressed(error);
+                }
+            }
+        }
+        client.shutdownNow();
+        try {
+            if (!client.awaitTermination(5, TimeUnit.SECONDS)) {
+                throw new IOException("Aha test CLI executor did not terminate");
+            }
+        } catch (Exception error) {
+            if (cleanup == null) {
+                cleanup = error;
+            } else {
+                cleanup.addSuppressed(error);
+            }
+        }
+        if (cleanup != null) {
+            unsettledCleanup = cleanup;
+            if (primary != null) {
+                primary.addSuppressed(cleanup);
+            } else {
+                throw cleanup;
+            }
+        }
+    }
+
+    /**
+     * Associates one native job id with all submissions that may still admit its next generation.
+     * No Future is canceled merely to make isDone appear true before remote cleanup completes.
+     */
+    private static final class OwnedJob {
+        private final String id;
+        private final List<Future<Container.ExecResult>> commands;
+
+        private OwnedJob(String id, List<Future<Container.ExecResult>> commands) {
+            this.id = id;
+            this.commands = commands;
         }
     }
 
@@ -668,6 +887,10 @@ class AhaIT extends TestSuiteBase {
         assertFalse(output(result).contains(AhaHttpsFixture.TOKEN));
     }
 
+    /**
+     * Owns the fixture truststore and bounded test-only native control requests without changing
+     * production transport or the shared harness; data checks read committed receipt files only.
+     */
     private static final class Engine extends SeaTunnelContainer {
         private final Path trust;
 
@@ -687,6 +910,150 @@ class AhaIT extends TestSuiteBase {
         @Override
         protected void executeExtraCommands(GenericContainer<?> runtime) {
             runtime.withCopyFileToContainer(MountableFile.forHostPath(trust), TRUST);
+        }
+
+        @Override
+        public String getJobStatus(String id) {
+            try {
+                return control("/job-info/" + id, null).path("jobStatus").asText();
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot read Aha test job status", e);
+            }
+        }
+
+        @Override
+        public long getCompletedCheckpointCount(String id) {
+            try {
+                return control("/jobs/checkpoints/" + id, null)
+                        .path("pipelines")
+                        .path(0)
+                        .path("counts")
+                        .path("completed")
+                        .asLong();
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot read Aha test checkpoint count", e);
+            }
+        }
+
+        private boolean hasCompletedSavepoint(String id) throws IOException {
+            JsonNode overview = control("/jobs/checkpoints/" + id, null);
+            JsonNode savepoint = overview.path("pipelines").path(0).path("latestSavepoint");
+            return id.equals(overview.path("jobId").asText())
+                    && "savepoint".equals(savepoint.path("checkpointType").asText())
+                    && "COMPLETED".equals(savepoint.path("status").asText());
+        }
+
+        /**
+         * Rechecks status through submission settlement, including an initially absent job record.
+         * Failed control I/O is reported and still gives owned CLI invocations a finite join
+         * budget.
+         */
+        private void stopAndSettle(OwnedJob job) throws Exception {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+            Exception failure = null;
+            try {
+                boolean stopped = false;
+                while (true) {
+                    String status = control("/job-info/" + job.id, null).path("jobStatus").asText();
+                    boolean terminal =
+                            Arrays.asList(
+                                            "FAILED",
+                                            "SAVEPOINT_DONE",
+                                            "CANCELED",
+                                            "FINISHED",
+                                            "UNKNOWABLE")
+                                    .contains(status);
+                    boolean settled = job.commands.stream().allMatch(Future::isDone);
+                    if ((terminal || status.isEmpty()) && settled) {
+                        break;
+                    }
+                    if (terminal || status.isEmpty()) {
+                        stopped = false;
+                    } else if (!stopped) {
+                        JsonNode ack =
+                                control(
+                                        "/stop-job",
+                                        "{\"jobId\":\"" + job.id + "\",\"force\":true}");
+                        if (!job.id.equals(ack.path("jobId").asText())) {
+                            throw new IOException("Aha cleanup stop acknowledged a different job");
+                        }
+                        stopped = true;
+                    }
+                    if (deadline - System.nanoTime() <= 0) {
+                        throw new IOException("Aha test job and CLI did not settle");
+                    }
+                    TimeUnit.MILLISECONDS.sleep(200);
+                }
+            } catch (Exception error) {
+                failure = error;
+            }
+            for (Future<Container.ExecResult> command : job.commands) {
+                try {
+                    long remaining = Math.max(1, deadline - System.nanoTime());
+                    command.get(remaining, TimeUnit.NANOSECONDS);
+                } catch (Exception error) {
+                    if (failure == null) {
+                        failure = error;
+                    } else {
+                        failure.addSuppressed(error);
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+
+        /**
+         * Bounds each HTTP connect/read and response body, owning stream close and disconnect.
+         * Per-read limits do not assert a universal total wall-clock bound for progressing input.
+         */
+        private JsonNode control(String path, String body) throws IOException {
+            HttpURLConnection connection =
+                    (HttpURLConnection)
+                            new URL("http", server.getHost(), server.getMappedPort(8080), path)
+                                    .openConnection(Proxy.NO_PROXY);
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(2000);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Connection", "close");
+            try {
+                if (body != null) {
+                    byte[] request = body.getBytes(StandardCharsets.UTF_8);
+                    connection.setRequestMethod("POST");
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    connection.setFixedLengthStreamingMode(request.length);
+                    connection.setDoOutput(true);
+                    try (OutputStream output = connection.getOutputStream()) {
+                        output.write(request);
+                    }
+                }
+                if (connection.getResponseCode() != 200) {
+                    throw new IOException("Aha test control did not return HTTP 200");
+                }
+                try (InputStream input = connection.getInputStream()) {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        if (read > 65536 - bytes.size()) {
+                            throw new IOException("Aha test control response exceeded 64 KiB");
+                        }
+                        bytes.write(buffer, 0, read);
+                    }
+                    JsonNode response = JSON.readTree(bytes.toByteArray());
+                    if (body == null
+                            && (response == null
+                                    || !path.substring(path.lastIndexOf('/') + 1)
+                                            .equals(response.path("jobId").asText()))) {
+                        throw new IOException("Aha test control returned another job");
+                    }
+                    return response;
+                }
+            } finally {
+                connection.disconnect();
+            }
         }
 
         private List<String> readRows(String prefix) throws Exception {

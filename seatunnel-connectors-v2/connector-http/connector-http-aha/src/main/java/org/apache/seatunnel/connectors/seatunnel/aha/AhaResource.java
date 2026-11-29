@@ -27,7 +27,10 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 
-/** Aha v1 paths, bounded page envelope validation, and explicit child-to-parent scope. */
+/**
+ * Defines fixed v1 routes and validates bounded page metadata plus provider record identities.
+ * Child requests use escaped parent IDs; response-supplied links never select an endpoint.
+ */
 enum AhaResource {
     FEATURES("/features", null),
     PRODUCTS("/products", null),
@@ -103,6 +106,10 @@ enum AhaResource {
                 records);
     }
 
+    IOException problem(String detail) {
+        return new IOException("Aha source " + key() + ": " + detail);
+    }
+
     private void requireComplete(JsonNode flag) throws IOException {
         if (flag != null && !flag.isNull() && (!flag.isBoolean() || flag.booleanValue())) {
             throw problem("provider reported a truncated or incomplete response");
@@ -117,10 +124,6 @@ enum AhaResource {
             throw problem("invalid numeric pagination metadata");
         }
         return value.intValue();
-    }
-
-    IOException problem(String detail) {
-        return new IOException("Aha source " + key() + ": " + detail);
     }
 
     private static String encode(String input) {
@@ -142,7 +145,10 @@ enum AhaResource {
         return escaped.toString();
     }
 
-    /** Provider metadata and records from one fully validated HTTP response. */
+    /**
+     * Carries numeric pagination and bounded records from a validated HTTP response. The poller
+     * separately checks traversal history before any output or cursor transition.
+     */
     static final class Page {
         final int index;
         final int totalPages;
@@ -163,7 +169,10 @@ enum AhaResource {
         }
     }
 
-    /** Stable provider identity and unmodified JSON object that can be emitted after validation. */
+    /**
+     * Associates the validated provider ID with its complete native JSON object. Rendering
+     * preserves the original object representation and occurs on the request worker.
+     */
     static final class Record {
         final String id;
         final JsonNode data;

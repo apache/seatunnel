@@ -26,7 +26,10 @@ import java.net.Socket;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Bridges the Docker DNS alias to the test host without terminating fixture TLS. */
+/**
+ * Bridges the Docker tenant alias to the independent host listener without terminating TLS. Both
+ * certificate identity and application response behavior remain owned by the HTTPS fixture.
+ */
 public final class AhaFixtureGateway {
     private AhaFixtureGateway() {}
 

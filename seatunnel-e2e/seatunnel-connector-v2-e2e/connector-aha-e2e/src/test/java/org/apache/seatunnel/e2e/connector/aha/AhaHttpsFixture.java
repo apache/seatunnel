@@ -32,6 +32,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.util.Collections;
@@ -43,7 +44,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 
-/** Independent Aha HTTPS fixture keyed by exact request targets and attempt numbers. */
+/**
+ * Owns independent TLS identities and scripts exact request targets/attempts without production
+ * code. Construction and close retain responsibility for bound listeners and host worker
+ * termination.
+ */
 final class AhaHttpsFixture implements AutoCloseable {
     static final String TENANT = "fixture.aha.io";
     static final String TOKEN = "fixture-only-aha-token";
@@ -61,17 +66,26 @@ final class AhaHttpsFixture implements AutoCloseable {
         managers.init(identity, STORE_PASSWORD.toCharArray());
         SSLContext tls = SSLContext.getInstance("TLS");
         tls.init(managers.getKeyManagers(), null, null);
-        server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.setHttpsConfigurator(new HttpsConfigurator(tls));
-        server.setExecutor(workers);
-        server.createContext("/", this::serve);
-        server.start();
         Certificate cert = identity.getCertificate("fixture");
         KeyStore trust = KeyStore.getInstance("JKS");
         trust.load(null, null);
         trust.setCertificateEntry("fixture", cert);
         try (OutputStream output = Files.newOutputStream(directory.resolve(name + "-trust.jks"))) {
             trust.store(output, STORE_PASSWORD.toCharArray());
+        }
+        server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            server.setHttpsConfigurator(new HttpsConfigurator(tls));
+            server.setExecutor(workers);
+            server.createContext("/", this::serve);
+            server.start();
+        } catch (Exception | AssertionError failure) {
+            try {
+                close();
+            } catch (Exception cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
         }
     }
 
@@ -92,6 +106,42 @@ final class AhaHttpsFixture implements AutoCloseable {
 
     int invalidRequests() {
         return invalid.get();
+    }
+
+    static void status(HttpExchange exchange, int code) throws IOException {
+        exchange.sendResponseHeaders(code, -1);
+    }
+
+    static void json(HttpExchange exchange, String body) throws IOException {
+        send(exchange, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void gzip(HttpExchange exchange, String body) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+            gzip.write(body.getBytes(StandardCharsets.UTF_8));
+        }
+        exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+        send(exchange, bytes.toByteArray());
+    }
+
+    /**
+     * Stops the listener and observes finite host-worker termination after interrupting held peers.
+     * A failure is reported to the owner, which still attempts to close the other fixture
+     * resources.
+     */
+    @Override
+    public void close() throws IOException {
+        server.stop(0);
+        workers.shutdownNow();
+        try {
+            if (!workers.awaitTermination(5, TimeUnit.SECONDS)) {
+                throw new IOException("Aha HTTPS fixture workers did not terminate");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted closing Aha HTTPS fixture", e);
+        }
     }
 
     private void serve(HttpExchange exchange) throws IOException {
@@ -120,23 +170,6 @@ final class AhaHttpsFixture implements AutoCloseable {
         }
     }
 
-    static void status(HttpExchange exchange, int code) throws IOException {
-        exchange.sendResponseHeaders(code, -1);
-    }
-
-    static void json(HttpExchange exchange, String body) throws IOException {
-        send(exchange, body.getBytes(StandardCharsets.UTF_8));
-    }
-
-    static void gzip(HttpExchange exchange, String body) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
-            gzip.write(body.getBytes(StandardCharsets.UTF_8));
-        }
-        exchange.getResponseHeaders().add("Content-Encoding", "gzip");
-        send(exchange, bytes.toByteArray());
-    }
-
     private static void send(HttpExchange exchange, byte[] body) throws IOException {
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.sendResponseHeaders(200, body.length);
@@ -147,8 +180,7 @@ final class AhaHttpsFixture implements AutoCloseable {
         Path key = directory.resolve(name + ".p12");
         Process process =
                 new ProcessBuilder(
-                                java.nio.file.Paths.get(
-                                                System.getProperty("java.home"), "bin", "keytool")
+                                Paths.get(System.getProperty("java.home"), "bin", "keytool")
                                         .toString(),
                                 "-genkeypair",
                                 "-alias",
@@ -186,12 +218,10 @@ final class AhaHttpsFixture implements AutoCloseable {
         return identity;
     }
 
-    @Override
-    public void close() {
-        server.stop(0);
-        workers.shutdownNow();
-    }
-
+    /**
+     * Supplies one independently scripted HTTP response for an exact target and attempt. The
+     * fixture always closes the exchange after this callback, including failed or canceled jobs.
+     */
     @FunctionalInterface
     interface Reply {
         void send(HttpExchange exchange, int attempt) throws IOException;

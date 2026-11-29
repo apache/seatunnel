@@ -23,7 +23,10 @@ import org.apache.seatunnel.api.configuration.Options;
 import java.util.Arrays;
 import java.util.List;
 
-/** Options for reading bounded v1 Aha collections with tenant-scoped authentication. */
+/**
+ * Declares stable account credentials, ordered v1 resources and finite page/request defaults.
+ * Issued bearer tokens are consumed as credentials; renewal stays outside the bounded crawl.
+ */
 public final class AhaSourceOptions {
     public static final Option<String> API_URL =
             Options.key("api_url")

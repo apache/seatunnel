@@ -22,7 +22,10 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import java.io.Serializable;
 import java.util.List;
 
-/** Transfers one complete crawl, including a split returned after coordinator startup. */
+/**
+ * Transfers one complete identity-bound crawl, including splits returned after startup. Assignment
+ * and pending-state snapshots share this monitor until native delivery completes.
+ */
 final class AhaEnumerator implements SourceSplitEnumerator<AhaProgress, AhaEnumerator.State> {
     private final Context<AhaProgress> context;
     private final String fingerprint;
@@ -39,7 +42,7 @@ final class AhaEnumerator implements SourceSplitEnumerator<AhaProgress, AhaEnume
             pending = new AhaProgress(config.fingerprint);
         } else {
             checkFingerprint(saved.fingerprint);
-            pending = saved.pending;
+            pending = saved.pending == null ? null : new AhaProgress(saved.pending);
         }
     }
 
@@ -67,7 +70,7 @@ final class AhaEnumerator implements SourceSplitEnumerator<AhaProgress, AhaEnume
         }
         AhaProgress split = returned.get(0);
         checkFingerprint(split.fingerprint);
-        pending = split;
+        pending = new AhaProgress(split);
         assignIfReady();
     }
 
@@ -86,12 +89,26 @@ final class AhaEnumerator implements SourceSplitEnumerator<AhaProgress, AhaEnume
         assignIfReady();
     }
 
-    /** Persists initial ownership even if no reader has received the split yet. */
+    /**
+     * Copies initial ownership even before a reader has received its split. Assigned progress lives
+     * in the reader snapshot, so it is not duplicated in this state.
+     */
     @Override
     public synchronized State snapshotState(long checkpointId) {
         return new State(fingerprint, pending == null ? null : new AhaProgress(pending));
     }
 
+    /**
+     * No provider commit is deferred to completion: copied reader/enumerator state already owns
+     * progress, so the required callback has no external side effect.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Clears pending ownership only after native split delivery completes under this monitor.
+     * Returned splits can arrive before or after startup and use the same assignment boundary.
+     */
     private void assignIfReady() {
         if (started && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);
@@ -107,7 +124,10 @@ final class AhaEnumerator implements SourceSplitEnumerator<AhaProgress, AhaEnume
         }
     }
 
-    /** Stores either unassigned progress or the marker that the reader owns its checkpoint. */
+    /**
+     * Stores copied unassigned progress or the marker that the reader owns its checkpoint. Private
+     * accepted-page digests are detached from live cursor changes and contain no token.
+     */
     static final class State implements Serializable {
         private static final long serialVersionUID = 1L;
         private final String fingerprint;

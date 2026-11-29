@@ -31,7 +31,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import java.util.Collections;
 import java.util.List;
 
-/** Bounded Aha v1 list source. Uses a uniform JSON envelope across the eight resource types. */
+/**
+ * Exposes a bounded account crawl through one fixed four-string catalog across eight resources.
+ * Private enumerator/reader state retains parent scope and accepted progress without credentials.
+ */
 public final class AhaSource
         implements SeaTunnelSource<SeaTunnelRow, AhaProgress, AhaEnumerator.State> {
     private static final long serialVersionUID = 1L;

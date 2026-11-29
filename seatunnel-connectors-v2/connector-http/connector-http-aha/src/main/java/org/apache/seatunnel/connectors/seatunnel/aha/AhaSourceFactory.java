@@ -41,7 +41,10 @@ import static org.apache.seatunnel.connectors.seatunnel.aha.AhaSourceOptions.REQ
 import static org.apache.seatunnel.connectors.seatunnel.aha.AhaSourceOptions.RESOURCES;
 import static org.apache.seatunnel.connectors.seatunnel.aha.AhaSourceOptions.TOKEN;
 
-/** Exposes Aha source options and installs its factory identity through SeaTunnel SPI. */
+/**
+ * Registers the dedicated table-source SPI and validates its account-scoped option contract.
+ * Catalog and runtime construction remain in AhaSource rather than the shared HTTP connector.
+ */
 @AutoService(Factory.class)
 public final class AhaSourceFactory implements TableSourceFactory {
     @Override

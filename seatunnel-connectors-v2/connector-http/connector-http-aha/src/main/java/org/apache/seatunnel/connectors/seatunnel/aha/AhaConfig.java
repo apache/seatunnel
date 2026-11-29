@@ -46,7 +46,10 @@ import static org.apache.seatunnel.connectors.seatunnel.aha.AhaSourceOptions.REQ
 import static org.apache.seatunnel.connectors.seatunnel.aha.AhaSourceOptions.RESOURCES;
 import static org.apache.seatunnel.connectors.seatunnel.aha.AhaSourceOptions.TOKEN;
 
-/** Validates the exact tenant origin and keeps authorization out of checkpoint fingerprints. */
+/**
+ * Validates the account-specific origin, resource order and finite crawl/request limits. The ASCII
+ * query fingerprint binds recovery identity while permitting credential rotation.
+ */
 final class AhaConfig implements Serializable {
     private static final long serialVersionUID = 1L;
 
@@ -99,6 +102,21 @@ final class AhaConfig implements Serializable {
         fingerprint = digest(origin + "|" + resources + "|" + pageSize);
     }
 
+    static String digest(String value) {
+        try {
+            byte[] bytes =
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(value.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    static IllegalArgumentException invalid(String detail) {
+        return new IllegalArgumentException("Aha source: " + detail);
+    }
+
     private static URI origin(String value) {
         try {
             URI uri = new URI(value);
@@ -126,20 +144,5 @@ final class AhaConfig implements Serializable {
             throw invalid(key.key() + " must be between " + min + " and " + max);
         }
         return value;
-    }
-
-    static String digest(String value) {
-        try {
-            byte[] bytes =
-                    MessageDigest.getInstance("SHA-256")
-                            .digest(value.getBytes(StandardCharsets.UTF_8));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
-    }
-
-    static IllegalArgumentException invalid(String detail) {
-        return new IllegalArgumentException("Aha source: " + detail);
     }
 }

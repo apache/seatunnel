@@ -26,6 +26,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.JsonNodeFa
 
 import org.apache.http.Header;
 import org.apache.http.HttpEntity;
+import org.apache.http.HttpException;
 import org.apache.http.HttpResponse;
 import org.apache.http.client.utils.DateUtils;
 import org.apache.http.config.ConnectionConfig;
@@ -52,7 +53,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
 
-/** Owns each HTTPS request and its deadline without exposing provider data in failures. */
+/**
+ * Owns each raw socket throughout connect, TLS, response parsing and protocol cleanup. Independent
+ * cancellation can abort that socket without forwarding private upstream diagnostics.
+ */
 final class AhaHttps {
     private static final DefaultBHttpClientConnectionFactory CONNECTIONS =
             new DefaultBHttpClientConnectionFactory(
@@ -138,7 +142,7 @@ final class AhaHttps {
                         delay = Math.max(delay, retryDelay(response, status));
                     }
                 }
-            } catch (IOException | org.apache.http.HttpException e) {
+            } catch (IOException | HttpException e) {
                 timeout(endpoint, deadline, config.readTimeout);
                 if (e instanceof AhaFailure) {
                     throw (AhaFailure) e;
@@ -166,6 +170,15 @@ final class AhaHttps {
             }
         }
         throw endpoint.problem("retry limit reached");
+    }
+
+    /**
+     * Aborts the current raw socket without joining the worker or acquiring TLS protocol locks. The
+     * worker keeps raw ownership published while normal TLS cleanup may still be running.
+     */
+    void close() {
+        closed = true;
+        closeSocket(active.getAndSet(null));
     }
 
     private SSLSocket tls(Socket raw) throws IOException {
@@ -269,11 +282,6 @@ final class AhaHttps {
         return (int) Math.min(requested, millis);
     }
 
-    void close() {
-        closed = true;
-        closeSocket(active.getAndSet(null));
-    }
-
     private static void closeSocket(Socket socket) {
         if (socket != null) {
             try {
@@ -284,6 +292,10 @@ final class AhaHttps {
         }
     }
 
+    /**
+     * Carries only connector-owned endpoint diagnostics without an upstream cause or response. Raw
+     * request targets, bearer headers and provider objects remain outside failure messages.
+     */
     private static final class AhaFailure extends IOException {
         private AhaFailure(AhaResource endpoint, String message) {
             this(endpoint.problem(message).getMessage());
@@ -294,8 +306,16 @@ final class AhaHttps {
         }
     }
 
+    /**
+     * Marks a finite response-bound rejection internally so public diagnostics omit raw input. It
+     * has no payload and is translated before crossing the request-worker boundary.
+     */
     private static final class BodyLimit extends IOException {}
 
+    /**
+     * Charges separate wire or decoded bytes before the response limit can be exceeded. Only a
+     * decoded wrapper owns close; the raw socket terminates rejected wire bodies directly.
+     */
     private static final class BoundedInput extends FilterInputStream {
         private final boolean closeDelegate;
         private int remaining;

@@ -39,7 +39,10 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -71,11 +74,8 @@ class AhaCheckpointBoundaryIT {
             restored.run();
             restored.handleSplitRequest(0);
             assertEquals(0, restored.currentUnassignedSplitSize());
-            org.mockito.Mockito.verify(context)
-                    .assignSplit(
-                            org.mockito.ArgumentMatchers.eq(0),
-                            org.mockito.ArgumentMatchers.any(AhaProgress.class));
-            org.mockito.Mockito.verify(context).signalNoMoreSplits(0);
+            verify(context).assignSplit(eq(0), any(AhaProgress.class));
+            verify(context).signalNoMoreSplits(0);
         }
     }
 
@@ -109,7 +109,7 @@ class AhaCheckpointBoundaryIT {
             List<AhaProgress> state = restored.snapshotState(2);
             assertEquals(1, state.size());
             assertTrue(state.get(0).finished);
-            org.mockito.Mockito.verify(reader).signalNoMoreElement();
+            verify(reader).signalNoMoreElement();
         }
     }
 
