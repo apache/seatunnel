@@ -4,6 +4,11 @@
 
 ## dev
 
+### HTTP Source：二进制 POST 请求参数
+
+- 当 `format = binary`、`method = POST` 且 `keep_params_as_form = false` 时，`params` 现在会作为 URL 查询参数发送，与 text/JSON 请求保持一致。此前，设置 `body` 时这些参数会丢失，未设置 `body` 时则会被作为表单字段发送。
+- 如果接口依赖原先的表单提交行为，请显式设置 `keep_params_as_form = true`。配置项名称和默认值均未改变。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

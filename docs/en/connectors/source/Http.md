@@ -224,6 +224,8 @@ sink {
 ```
 
 ### keep_params_as_form
+
+For `POST` requests with `format = binary`, `keep_params_as_form = false` sends `params` in the URL query, whether or not `body` is set. Existing query parameters are preserved and `body` is sent unchanged. Use `keep_params_as_form = true` if the endpoint expects form fields.
 For compatibility with old versions of http.
 When set to true,`<params>` and `<pageing>` will be submitted in the form.
 When set to false，`<params>` will be added to the url path,and `<pageing>` will not be added to the body or form. It will replace placeholders in params and body.

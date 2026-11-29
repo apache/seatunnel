@@ -222,6 +222,8 @@ sink {
 ```
 
 ### keep_params_as_form
+
+对于 `format = binary` 的 `POST` 请求，`keep_params_as_form = false` 会将 `params` 放入 URL 查询参数，无论是否设置 `body`。已有查询参数会保留，`body` 按原内容发送。如果接口需要表单字段，请设置 `keep_params_as_form = true`。
 为了兼容旧版本的 http。
 当设置为 true 时，`<params>` 和 `<pageing>` 将以表单形式提交。
 当设置为 false 时，`<params>` 将添加到 url 路径中，而 `<pageing>` 不会添加到 body 或表单中。它将替换 params 和 body 中的占位符。

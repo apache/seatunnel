@@ -5,6 +5,11 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### HTTP Source: binary POST parameters
+
+- With `format = binary`, `method = POST` and `keep_params_as_form = false`, `params` are now sent as URL query parameters, consistently with text/JSON requests. Previously, they were dropped when `body` was present and sent as form fields when `body` was absent.
+- If an endpoint relies on the previous form submission behavior, explicitly set `keep_params_as_form = true`. No option names or defaults change.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
