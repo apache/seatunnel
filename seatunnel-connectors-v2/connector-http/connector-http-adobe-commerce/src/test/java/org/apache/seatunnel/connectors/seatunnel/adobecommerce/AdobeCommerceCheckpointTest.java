@@ -37,10 +37,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * Checks the public coordinator/reader recovery hooks without opening a provider connection. Early
+ * window fallback, token rotation, incompatible scope and terminal no-request behavior remain
+ * explicit.
+ */
 class AdobeCommerceCheckpointTest {
     private static final Instant START = Instant.parse("2024-01-01T00:00:00Z");
     private static final Instant FIRST_COORDINATOR = Instant.parse("2024-01-02T00:00:01Z");
 
+    /**
+     * An early checkpoint must keep its first coordinator window even before reader assignment.
+     * Rotation preserves that scope, while changing the deployment must reject the same saved
+     * position.
+     */
     @Test
     @SuppressWarnings("unchecked")
     void restoresTheCoordinatorWindowBeforeTheReaderReceivedItsSplit() {
@@ -71,6 +81,10 @@ class AdobeCommerceCheckpointTest {
                 () -> settings("https://other-tenant.example.test", "new-token").verify(early));
     }
 
+    /**
+     * A restored terminal position signals completion without collecting data or requesting a page.
+     * Repeated polls must keep that terminal state and must not signal source completion twice.
+     */
     @Test
     @SuppressWarnings("unchecked")
     void completesRestoredTerminalReaderWithoutRequestingAPage() throws Exception {

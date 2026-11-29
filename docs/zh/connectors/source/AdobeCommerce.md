@@ -1,4 +1,5 @@
-<!-- Licensed to the Apache Software Foundation (ASF) under one or more
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one or more
  contributor license agreements.  See the NOTICE file distributed with
  this work for additional information regarding copyright ownership.
  The ASF licenses this file to You under the Apache License, Version 2.0
@@ -74,7 +75,7 @@ import ChangeLog from '../changelog/connector-http-adobe-commerce.md';
 
 对于分页资源，Source 请求稳定顺序，并按 `total_count` 校验页面条数。满足总数的满页和一致的空页都会结束该资源。遇到重复页、总数与条数矛盾或超过页数上限时报告错误。临时故障在页面时限内重试，并遵守有效的 `Retry-After`。HTTP 重定向会触发错误。
 
-检查点保存资源、页号和已输出的行。恢复部分完成的页面时，Source 重新请求并验证页面后跳过已输出的行。恢复时需使用相同的站点地址、店铺视图、资源顺序、页面大小和时间窗口配置。远端集合可能在扫描期间变化。API 没有跨页快照，记录位置可能移动，也可能出现重复。
+每次响应独立保存其有界解析符号表，每次轮询最多输出一行，让下游限速期间的检查点可以在行间获取锁。检查点保存资源、页号和已输出的行。恢复部分完成的页面时，Source 重新请求并验证页面后跳过已输出的行。整页和身份摘要按精确 UTF-16 代码单元计算，保留已接受的 JSON 转义。恢复时需使用相同的站点地址、店铺视图、资源顺序、页面大小和时间窗口配置。远端集合可能在扫描期间变化。API 没有跨页快照，记录位置可能移动，也可能出现重复。
 
 ## 示例
 

@@ -21,6 +21,10 @@ import org.apache.seatunnel.api.configuration.Options;
 
 import java.util.List;
 
+/**
+ * Declares stable options for a traditional HTTPS deployment and bounded batch retrieval. Response,
+ * request and pagination limits belong to this connector rather than shared HTTP settings.
+ */
 public final class AdobeCommerceSourceOptions {
     public static final Option<String> BASE_URL =
             Options.key("base_url")

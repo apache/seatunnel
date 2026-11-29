@@ -48,13 +48,23 @@ import static org.apache.seatunnel.connectors.seatunnel.adobecommerce.AdobeComme
 import static org.apache.seatunnel.connectors.seatunnel.adobecommerce.AdobeCommerceSourceOptions.STORE_CODE;
 import static org.apache.seatunnel.connectors.seatunnel.adobecommerce.AdobeCommerceSourceOptions.TOKEN;
 
+/**
+ * Validates the traditional HTTPS scan configuration and its credential-independent restore scope.
+ * The coordinator freezes an implicit upper bound once; external token rotation keeps that scope.
+ */
 final class AdobeCommerceSettings implements Serializable {
     private static final long serialVersionUID = 1L;
     final String host;
     final int port;
     final String authority;
     final String prefix;
+    /**
+     * Credential configuration used only for request construction, excluded from the query
+     * signature and checkpoint split so a valid external token can be rotated without changing
+     * restore scope.
+     */
     final String token;
+
     final List<AdobeCommerceResource> resources;
     final Instant start;
     private final Instant explicitEnd;
@@ -122,6 +132,63 @@ final class AdobeCommerceSettings implements Serializable {
         identity = digest().digest(scope.getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Freezes the coordinator-time upper bound before the first assignment when no end was
+     * configured. Even an early checkpoint with no delivered reader split must preserve this
+     * original query window.
+     */
+    AdobeCommerceSplit initial(Instant now) {
+        Instant end =
+                start == null
+                        ? null
+                        : explicitEnd != null ? explicitEnd : now.truncatedTo(ChronoUnit.SECONDS);
+        if (end != null && !end.isAfter(start)) {
+            throw invalid(START_TIME);
+        }
+        return new AdobeCommerceSplit(identity, end);
+    }
+
+    /**
+     * Admits copied checkpoint positions only for this credential-independent query and bounded
+     * shape. Token rotation is permitted, while incompatible scope or invalid partial/terminal
+     * progress fails.
+     */
+    void verify(AdobeCommerceSplit state) {
+        if (state == null
+                || state.version != 1
+                || !MessageDigest.isEqual(identity, state.identity)
+                || (start == null) != (state.end == null)
+                || (state.end != null && !state.end.isAfter(start))
+                || (explicitEnd != null && !explicitEnd.equals(state.end))
+                || state.resource < 0
+                || state.resource > resources.size()
+                || state.page < 1
+                || state.page > maxPages
+                || state.emitted < 0
+                || state.emitted >= AdobeCommerceResource.MAX_UNPAGED_ROWS
+                || (state.emitted == 0 ? state.digest.length != 0 : state.digest.length != 32)
+                || state.history.size() > AdobeCommerceSplit.HISTORY_LIMIT) {
+            throw new IllegalStateException(
+                    "AdobeCommerce checkpoint is incompatible with the scan");
+        }
+        boolean terminal = state.resource == resources.size();
+        boolean paged = !terminal && resources.get(state.resource).paged();
+        if ((paged && state.emitted >= limit)
+                || (!paged && (state.page != 1 || !state.history.isEmpty()))
+                || (terminal && state.emitted != 0)) {
+            throw new IllegalStateException(
+                    "AdobeCommerce checkpoint has an invalid page position");
+        }
+    }
+
+    static MessageDigest digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is unavailable");
+        }
+    }
+
     private static URI deployment(String value) {
         if (value != null && value.length() <= 1024) {
             try {
@@ -162,53 +229,6 @@ final class AdobeCommerceSettings implements Serializable {
             // Match whole-second UTC API timestamps.
         }
         throw invalid(key);
-    }
-
-    AdobeCommerceSplit initial(Instant now) {
-        Instant end =
-                start == null
-                        ? null
-                        : explicitEnd != null ? explicitEnd : now.truncatedTo(ChronoUnit.SECONDS);
-        if (end != null && !end.isAfter(start)) {
-            throw invalid(START_TIME);
-        }
-        return new AdobeCommerceSplit(identity, end);
-    }
-
-    void verify(AdobeCommerceSplit state) {
-        if (state == null
-                || state.version != 1
-                || !MessageDigest.isEqual(identity, state.identity)
-                || (start == null) != (state.end == null)
-                || (state.end != null && !state.end.isAfter(start))
-                || (explicitEnd != null && !explicitEnd.equals(state.end))
-                || state.resource < 0
-                || state.resource > resources.size()
-                || state.page < 1
-                || state.page > maxPages
-                || state.emitted < 0
-                || state.emitted >= AdobeCommerceResource.MAX_UNPAGED_ROWS
-                || (state.emitted == 0 ? state.digest.length != 0 : state.digest.length != 32)
-                || state.history.size() > AdobeCommerceSplit.HISTORY_LIMIT) {
-            throw new IllegalStateException(
-                    "AdobeCommerce checkpoint is incompatible with the scan");
-        }
-        boolean terminal = state.resource == resources.size();
-        boolean paged = !terminal && resources.get(state.resource).paged();
-        if ((paged && state.emitted >= limit)
-                || (!paged && (state.page != 1 || !state.history.isEmpty()))
-                || (terminal && state.emitted != 0)) {
-            throw new IllegalStateException(
-                    "AdobeCommerce checkpoint has an invalid page position");
-        }
-    }
-
-    static MessageDigest digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is unavailable");
-        }
     }
 
     private static int bounded(

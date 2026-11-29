@@ -1,4 +1,5 @@
-<!-- Licensed to the Apache Software Foundation (ASF) under one or more
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one or more
  contributor license agreements.  See the NOTICE file distributed with
  this work for additional information regarding copyright ownership.
  The ASF licenses this file to You under the Apache License, Version 2.0
@@ -74,7 +75,7 @@ The requested time range applies to the dated resources in the table. The date-o
 
 For a paged resource, the source requests stable record ordering and validates page length against `total_count`. A full final page and a consistent empty page end the resource. Repeated page identities, contradictory counts, and the configured page bound cause an error. Transient requests retry within the page budget and honor valid `Retry-After` floors. Redirects are treated as errors.
 
-Checkpoints record the resource, page and emitted row position. Restoring a partial page re-fetches and verifies it before skipping existing rows. Use the same deployment URL, store code, resource order, page size and configured window on restore. A remote collection can change during the scan. The API gives no cross-page snapshot, so shifts and repeated records are possible.
+Each response uses its own bounded parser symbols, and publication yields after each accepted row so downstream throttling can release the checkpoint lock between rows. Checkpoints record the resource, page and emitted row position. Restoring a partial page re-fetches and verifies it before skipping existing rows. Full-page and identity hashes preserve exact UTF-16 units, including accepted JSON escapes. Use the same deployment URL, store code, resource order, page size and configured window on restore. A remote collection can change during the scan. The API gives no cross-page snapshot, so shifts and repeated records are possible.
 
 ## Example
 

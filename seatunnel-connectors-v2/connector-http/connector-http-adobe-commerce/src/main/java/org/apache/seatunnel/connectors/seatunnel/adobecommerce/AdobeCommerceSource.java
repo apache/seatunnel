@@ -37,6 +37,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * Exposes the fixed three-column batch schema and assigns one ordered resource scan to reader zero.
+ * Idle readers finish without requests, while restored reader progress supersedes coordinator
+ * fallback.
+ */
 public final class AdobeCommerceSource
         implements SeaTunnelSource<SeaTunnelRow, AdobeCommerceSplit, AdobeCommerceSplit> {
     private static final long serialVersionUID = 1L;
@@ -82,22 +87,33 @@ public final class AdobeCommerceSource
                         null));
     }
 
-    private static PhysicalColumn requiredString(String name) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, 0, false, null, null);
-    }
-
+    /**
+     * Creates an independent reader using the fixed scan configuration. Only subtask zero opens
+     * provider retrieval; idle subtasks receive completion through the enumerator assignment
+     * contract.
+     */
     @Override
     public SourceReader<SeaTunnelRow, AdobeCommerceSplit> createReader(
             SourceReader.Context context) {
         return new AdobeCommerceReader(settings, context);
     }
 
+    /**
+     * Starts a fresh single scan and freezes its implicit upper time boundary at coordinator
+     * creation. The same copied position is retained as fallback until authoritative reader
+     * progress is restored.
+     */
     @Override
     public SourceSplitEnumerator<AdobeCommerceSplit, AdobeCommerceSplit> createEnumerator(
             SourceSplitEnumerator.Context<AdobeCommerceSplit> context) {
         return new ScanAssignment(context, settings, settings.initial(Instant.now()));
     }
 
+    /**
+     * Restores the original coordinator window after validating scan identity and position bounds.
+     * Synchronous restored reader-split delivery may replace this fallback before normal
+     * assignment.
+     */
     @Override
     public SourceSplitEnumerator<AdobeCommerceSplit, AdobeCommerceSplit> restoreEnumerator(
             SourceSplitEnumerator.Context<AdobeCommerceSplit> context, AdobeCommerceSplit saved) {
@@ -105,14 +121,36 @@ public final class AdobeCommerceSource
         return new ScanAssignment(context, settings, saved);
     }
 
-    /** Keep the original end time even when the earliest checkpoint has no reader state. */
+    private static PhysicalColumn requiredString(String name) {
+        return PhysicalColumn.of(name, BasicType.STRING_TYPE, 0, false, null, null);
+    }
+
+    /**
+     * Owns the initial frozen window and single-reader assignment fallback. Restored reader
+     * progress supersedes that fallback before clean restart assignment; idle readers do not issue
+     * provider GETs.
+     */
     static final class ScanAssignment
             implements SourceSplitEnumerator<AdobeCommerceSplit, AdobeCommerceSplit> {
         private final Context<AdobeCommerceSplit> context;
         private final AdobeCommerceSettings settings;
         private final Set<Integer> idleReaders = new HashSet<>();
+        /**
+         * Original coordinator fallback, replaced by a copied authoritative reader return on
+         * restore. Snapshots preserve this frozen window even before the first assignment reaches
+         * its reader.
+         */
         private AdobeCommerceSplit position;
+        /**
+         * Enumeration must start before any registration callback can assign provider work. This
+         * flag and assignment ownership are guarded by the enumerator context rather than reader
+         * state locks.
+         */
         private boolean started;
+        /**
+         * Tracks successful delivery to reader zero; a validated restored reader position resets it
+         * before reassignment, while idle readers never acquire or alter the provider scan.
+         */
         private boolean assigned;
 
         ScanAssignment(
@@ -135,18 +173,11 @@ public final class AdobeCommerceSource
             }
         }
 
-        private void send(int reader) {
-            if (!started) {
-                return;
-            }
-            if (reader == 0 && !assigned) {
-                context.assignSplit(0, position.copy());
-                assigned = true;
-            } else if (reader != 0 && idleReaders.add(reader)) {
-                context.signalNoMoreSplits(reader);
-            }
-        }
-
+        /**
+         * Accepts the authoritative saved reader position without replacing it with the earlier
+         * fallback. An empty return means assignment was not delivered, so the original coordinator
+         * window remains.
+         */
         @Override
         public void addSplitsBack(List<AdobeCommerceSplit> splits, int reader) {
             synchronized (context) {
@@ -186,6 +217,11 @@ public final class AdobeCommerceSource
             }
         }
 
+        /**
+         * Copies the coordinator fallback rather than sharing mutable scan state with a later
+         * assignment. Reader snapshots separately carry accepted row progress for normal
+         * full-restart handoff.
+         */
         @Override
         public AdobeCommerceSplit snapshotState(long checkpointId) {
             synchronized (context) {
@@ -198,5 +234,21 @@ public final class AdobeCommerceSource
 
         @Override
         public void close() {}
+        /**
+         * Assigns the current copied position only after enumeration starts, once for reader zero.
+         * Idle readers receive their completion signal without opening a provider request or
+         * changing progress.
+         */
+        private void send(int reader) {
+            if (!started) {
+                return;
+            }
+            if (reader == 0 && !assigned) {
+                context.assignSplit(0, position.copy());
+                assigned = true;
+            } else if (reader != 0 && idleReaders.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
+        }
     }
 }

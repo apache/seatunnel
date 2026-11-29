@@ -41,6 +41,10 @@ import static org.apache.seatunnel.connectors.seatunnel.adobecommerce.AdobeComme
 import static org.apache.seatunnel.connectors.seatunnel.adobecommerce.AdobeCommerceSourceOptions.STORE_CODE;
 import static org.apache.seatunnel.connectors.seatunnel.adobecommerce.AdobeCommerceSourceOptions.TOKEN;
 
+/**
+ * Registers the dedicated traditional Commerce batch source and declares its existing option rule.
+ * Factory creation delegates configuration validation without changing shared HTTP or source APIs.
+ */
 @AutoService(Factory.class)
 public final class AdobeCommerceSourceFactory implements TableSourceFactory {
     @Override

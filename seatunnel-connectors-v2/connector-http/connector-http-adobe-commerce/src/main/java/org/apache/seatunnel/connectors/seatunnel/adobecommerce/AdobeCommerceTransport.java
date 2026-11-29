@@ -58,7 +58,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
 
-/** HTTP Core's base connection sends only constructed requests, without a logging wrapper. */
+/**
+ * Owns direct verified TLS requests, finite response admission and one request deadline scheduler.
+ * HTTP Core uses a nonlogging base connection; parser symbols live only for one response at a time.
+ */
 final class AdobeCommerceTransport implements AutoCloseable {
     private static final int MAX_TOKENS = 250000;
     private static final MessageConstraints HEADERS =
@@ -66,8 +69,18 @@ final class AdobeCommerceTransport implements AutoCloseable {
 
     private final AdobeCommerceSettings settings;
     private final ScheduledThreadPoolExecutor aborter;
+    /**
+     * Configuration-only mapper prototype, with interning disabled and native canonicalization
+     * kept. It never consumes input; each decode copies it once so both passes own only
+     * response-local roots.
+     */
     private final ObjectMapper json;
+
     private volatile boolean closed;
+    /**
+     * Raw request socket published under this transport monitor for cancellation. Each watchdog
+     * captures its own socket, so canceling a timer cannot accidentally target a later request.
+     */
     private Socket active;
 
     AdobeCommerceTransport(AdobeCommerceSettings settings) {
@@ -77,6 +90,8 @@ final class AdobeCommerceTransport implements AutoCloseable {
         aborter.setRemoveOnCancelPolicy(true);
         JsonFactory factory =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
+                        .enable(JsonFactory.Feature.CANONICALIZE_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -137,7 +152,33 @@ final class AdobeCommerceTransport implements AutoCloseable {
         }
     }
 
-    /** The whole exchange has an absolute deadline in addition to per-read inactivity. */
+    long needTime(AdobeCommerceResource resource, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("AdobeCommerce request closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw resource.error("page deadline exceeded");
+        }
+        return remaining;
+    }
+
+    /**
+     * Breaks blocking TLS/HTTP reads using the published raw socket without collector/state locks.
+     * The owned deadline scheduler is also stopped, and every later retry observes the closed flag.
+     */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        closeSocket(active);
+        aborter.shutdownNow();
+    }
+
+    /**
+     * Owns one raw socket and a captured watchdog for the complete exchange and decode deadline.
+     * Cancellation closes that same socket; cleanup cancels its timer before a later retry can
+     * proceed.
+     */
     private JsonNode get(AdobeCommerceResource resource, String target, long deadline)
             throws IOException, HttpException, InterruptedException, Temporary {
         Socket raw = new Socket(Proxy.NO_PROXY);
@@ -207,6 +248,11 @@ final class AdobeCommerceTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Bounds decompressed bytes before tree allocation and rejects unsupported content encodings.
+     * An aborted body disconnects its raw socket before stream closure can drain
+     * provider-controlled data.
+     */
     private byte[] body(
             AdobeCommerceResource resource, HttpResponse response, Socket raw, long deadline)
             throws IOException, InterruptedException {
@@ -248,9 +294,16 @@ final class AdobeCommerceTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Uses one fresh factory root for both finite parsing passes of this response only. Byte
+     * parsing retains native BOM/UTF-8 behavior, strict duplicates/trailing input and exact
+     * numbers.
+     */
     private JsonNode decode(AdobeCommerceResource resource, byte[] bytes, long deadline)
             throws IOException, InterruptedException {
-        try (JsonParser parser = json.getFactory().createParser(bytes)) {
+        // Both passes share only this response's symbols; the template never parses input.
+        ObjectMapper response = json.copy();
+        try (JsonParser parser = response.getFactory().createParser(bytes)) {
             int count = 0;
             while (parser.nextToken() != null) {
                 if (++count > MAX_TOKENS) {
@@ -261,7 +314,7 @@ final class AdobeCommerceTransport implements AutoCloseable {
                 }
             }
         }
-        JsonNode root = json.readTree(bytes);
+        JsonNode root = response.readTree(bytes);
         needTime(resource, deadline);
         if (root == null || !(root.isObject() || root.isArray())) {
             throw resource.error("invalid JSON collection response");
@@ -272,17 +325,6 @@ final class AdobeCommerceTransport implements AutoCloseable {
             throw resource.error("provider reported an error response");
         }
         return root;
-    }
-
-    long needTime(AdobeCommerceResource resource, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("AdobeCommerce request closed");
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-            throw resource.error("page deadline exceeded");
-        }
-        return remaining;
     }
 
     private static long minimumWait(HttpResponse response) {
@@ -309,14 +351,6 @@ final class AdobeCommerceTransport implements AutoCloseable {
         return wait;
     }
 
-    /** Break blocking TLS or HTTP reads and reject any retry after cancellation. */
-    @Override
-    public synchronized void close() {
-        closed = true;
-        closeSocket(active);
-        aborter.shutdownNow();
-    }
-
     private static void closeSocket(Socket socket) {
         if (socket != null) {
             try {
@@ -327,6 +361,10 @@ final class AdobeCommerceTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Retains only a safe retry reason and the parsed minimum server wait for a transient attempt.
+     * The response body and original exception never become part of this retry diagnostic.
+     */
     private static final class Temporary extends Exception {
         private static final long serialVersionUID = 1L;
         private final String reason;

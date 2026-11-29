@@ -134,6 +134,10 @@ class Control(Respond):
             with LOCK:
                 MODE = "changed" if path.path == "/changed" else "midpage"
             self.send(200, {"changed": True})
+        elif path.path == "/surrogate-changed":
+            with LOCK:
+                MODE = "surrogate-changed"
+            self.send(200, {"changed": True})
         elif path.path == "/calls":
             with LOCK:
                 snapshot = [event.copy() for event in CALLS]
@@ -179,6 +183,18 @@ class Commerce(Respond):
             self.send(401, {"message": PRIVATE})
         elif mode == "redirect":
             self.send(302, {"message": PRIVATE}, {"Location": "https://redirect.commerce.test:8443/trap"})
+        elif mode == "bad-utf8":
+            # Valid page shape except for one illegal UTF-8 byte inside an otherwise opaque value.
+            self.send(200, b'{"items":[{"entity_id":1,"opaque":"\xff"}],"total_count":1}')
+        elif mode == "nested-bom":
+            row = data(resource, identity, timestamp, 0)
+            row["custom_attributes"] = [{"attribute_code": "opaque", "value": [
+                {"nested_" + "k" * 32768: "Café 雪"}]}]
+            content = {"items": [row], "total_count": 1,
+                       "search_criteria": {"current_page": page, "page_size": size}}
+            # Keep exact decimal text while exercising the original byte parser's BOM detection.
+            text = encode(content).decode("utf-8")
+            self.send(200, b"\xff\xfe" + text.encode("utf-16-le"))
         elif mode == "bad-json":
             self.send(200, b'{"' + PRIVATE.encode() + b'":')
         elif mode == "huge":
@@ -224,6 +240,9 @@ class Commerce(Respond):
                 self.write_list(details)
         elif mode == "shrink":
             self.write_page(details, size, page, 4 if page == 1 else 2)
+        elif mode in ("surrogate-tail", "surrogate-changed"):
+            self.write_page(details, size, page, 100,
+                            surrogate="d800" if mode == "surrogate-tail" else "d801")
         elif mode in ("midpage", "changed"):
             self.write_page(details, size, page, 100, modified=mode == "changed")
         else:
@@ -268,16 +287,23 @@ class Commerce(Respond):
         rows = [data(resource, identity, timestamp, i) for i in range(1 if shape == "object" else 2)]
         self.send(200, rows[0] if shape == "object" else rows)
 
-    def write_page(self, details, size, page, total, indices=None, echo=None, window=False, modified=False):
+    def write_page(self, details, size, page, total, indices=None, echo=None, window=False, modified=False, surrogate=None):
         resource, _, identity, _, timestamp = details
         if indices is None:
             indices = range((page - 1) * size, min(page * size, total))
         rows = [data(resource, identity, timestamp, i, window) for i in indices]
         if modified:
             rows[-1]["description"] = "Changed after checkpoint"
+        if surrogate is not None:
+            # The tail is decoded and hashed but never accepted into PostgreSQL before savepoint.
+            rows[-1]["opaque"] = "FIXTURE_LONE_UNIT"
         content = {"items": rows, "total_count": total,
                    "search_criteria": {"current_page": echo or page, "page_size": size}}
-        self.send(200, gzip.compress(encode(content)), {"Content-Encoding": "gzip"})
+        encoded = encode(content)
+        if surrogate is not None:
+            # Build an ASCII JSON escape, never an illegal Python UTF-8 string encoding.
+            encoded = encoded.replace(b'"FIXTURE_LONE_UNIT"', b'"\\u' + surrogate.encode("ascii") + b'"')
+        self.send(200, gzip.compress(encoded), {"Content-Encoding": "gzip"})
 
     def observed_close(self, start, event):
         with LOCK:

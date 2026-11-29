@@ -35,6 +35,8 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -53,11 +55,21 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -68,7 +80,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Tests the packaged source using a wire-level HTTPS contract and rows committed by Zeta. */
+/**
+ * Exercises the packaged source through native Zeta jobs, verified HTTPS and exact PostgreSQL rows.
+ * Recovery checks distinguish SQL visibility from completed savepoints, and cleanup owns each
+ * submitted execution without changing the shared engine's terminal-pipeline savepoint gate.
+ */
 class AdobeCommerceSourceIT extends TestSuiteBase {
     private static final String HOST = "tenant.commerce.test";
     private static final String URL = "https://" + HOST + ":8443/shop";
@@ -183,9 +199,14 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
     private GenericContainer<?> fixture;
     private PostgreSQLContainer<?> postgres;
     private Engine engine;
+    // One owned execution thread and one bounded REST watchdog, both settled in the class cleanup.
+    private final ExecutorService submissions = Executors.newSingleThreadExecutor();
+    private final ScheduledThreadPoolExecutor restDeadlines = new ScheduledThreadPoolExecutor(1);
+    private final Map<String, OwnedExecution> invocations = new LinkedHashMap<>();
 
     @BeforeAll
     void start() throws Exception {
+        restDeadlines.setRemoveOnCancelPolicy(true);
         generateCertificate();
         Path logging = storage.resolve("log.properties");
         Files.writeString(
@@ -249,6 +270,416 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
         engine.startUp();
     }
 
+    /**
+     * Stops owned jobs before dismantling their engine, then joins both owned executors. Resource
+     * closures all run on failure, with later cleanup errors suppressed onto the original cause.
+     */
+    @AfterAll
+    void stop() throws Exception {
+        try (AutoCloseable closeFixture =
+                        () -> {
+                            if (fixture != null) {
+                                fixture.stop();
+                            }
+                        };
+                AutoCloseable closeDatabase =
+                        () -> {
+                            if (postgres != null) {
+                                postgres.stop();
+                            }
+                        };
+                AutoCloseable closeDeadlines =
+                        () -> {
+                            restDeadlines.shutdownNow();
+                            if (!restDeadlines.awaitTermination(5, TimeUnit.SECONDS)) {
+                                throw new IOException("Commerce REST watchdog did not terminate");
+                            }
+                        };
+                AutoCloseable closeSubmissions =
+                        () -> {
+                            for (Runnable pending : submissions.shutdownNow()) {
+                                if (pending instanceof Future<?>)
+                                    ((Future<?>) pending).cancel(true);
+                            }
+                            if (!submissions.awaitTermination(5, TimeUnit.SECONDS)) {
+                                throw new IOException(
+                                        "Commerce job execution thread did not terminate");
+                            }
+                        };
+                AutoCloseable closeEngine =
+                        () -> {
+                            if (engine != null) {
+                                engine.tearDown();
+                            }
+                        }) {
+            if (!invocations.isEmpty()) {
+                cleanup(invocations.keySet().toArray(new String[0]));
+            }
+        }
+    }
+
+    /**
+     * Checks every installed resource route and exact returned record through PostgreSQL output. A
+     * modest nested-key BOM control preserves native byte-parser compatibility without a heap
+     * probe.
+     */
+    @Test
+    void readsAllTwentyOneResourcesAndPreservesTheirWireData() throws Exception {
+        select("catalog");
+        int before = engine.getServerLogs().length();
+        successful(run(ALL, args(URL, token, 2, 5, 5000, 65536, 100000)));
+        List<String> expectedRows = new ArrayList<>();
+        List<String> expectedRequests = new ArrayList<>();
+        for (int i = 0; i < NAMES.size(); i++) {
+            String resource = NAMES.get(i);
+            int count =
+                    "orders".equals(resource)
+                            ? 3
+                            : "directory_currency".equals(resource)
+                                    ? 1
+                                    : UNPAGED.contains(resource) ? 2 : 4;
+            expectedRows.addAll(expected(resource, 0, count));
+            expectedRequests.add(
+                    API + PATHS.get(i) + ":" + (UNPAGED.contains(resource) ? "" : "1"));
+            if (!UNPAGED.contains(resource)) {
+                expectedRequests.add(API + PATHS.get(i) + ":2");
+            }
+        }
+        assertRows(expectedRows);
+        assertEquals(expectedRequests, requestPositions());
+        for (JsonNode request : calls()) {
+            assertEquals(HOST + ":8443", request.path("host").asText());
+            assertTrue(request.path("authorized").asBoolean());
+            assertTrue(request.path("gzip").asBoolean());
+            if (request.path("query").has(LIMIT)) {
+                assertEquals("2", request.path("query").path(LIMIT).path(0).asText());
+            } else {
+                assertTrue(request.path("query").isEmpty());
+            }
+        }
+        privateFree(engine.getServerLogs().substring(before));
+
+        select("nested-bom");
+        successful(run(ORDERS, args(URL, token, 2, 5, 5000, 262144, 100000)));
+        String normal = row("orders", 0, false);
+        String key = "nested_" + "k".repeat(32768);
+        String compatible =
+                normal.substring(0, normal.length() - 1)
+                        + ",\"custom_attributes\":[{\"attribute_code\":\"opaque\",\"value\":[{\""
+                        + key
+                        + "\":\"Café 雪\"}]}]}";
+        assertRows(Collections.singletonList(compatible));
+    }
+
+    /**
+     * Checks endpoint-specific UTC filters, date-only rounding and strict returned-window
+     * admission. Resources with no date contract remain full scans and preserve their original
+     * returned values.
+     */
+    @Test
+    void usesInclusiveAndExclusiveBoundsOnOnlyTheResourcesWithADateContract() throws Exception {
+        select("window");
+        successful(run(WINDOW, args(URL, token, 2, 5, 5000, 65536, 100000)));
+        List<String> output = new ArrayList<>();
+        for (String resource : NAMES) {
+            if (cursor(resource) != null) {
+                output.add(row(resource, 1, true));
+                output.add(row(resource, 2, true));
+            } else {
+                output.addAll(
+                        expected(
+                                resource,
+                                0,
+                                "directory_currency".equals(resource)
+                                        ? 1
+                                        : UNPAGED.contains(resource) ? 2 : 1));
+            }
+        }
+        assertRows(output);
+        JsonNode observed = calls();
+        assertEquals(21, observed.size());
+        for (int i = 0; i < observed.size(); i++) {
+            String resource = NAMES.get(i);
+            JsonNode query = observed.get(i).path("query");
+            if (cursor(resource) == null) {
+                assertFalse(query.has(STOP));
+            } else {
+                assertEquals(
+                        "sales_rules".equals(resource) ? "2023-07-05" : "2023-07-04 12:00:00",
+                        query.path(STOP).path(0).asText());
+            }
+        }
+        rejected(WINDOW, "bad-window", "outside the UTC scan window", 1, 5, 5000, 65536);
+    }
+
+    /**
+     * Exercises current-total pagination, page echoes, empty/shrinking collections and finite
+     * progress. Literal final rows and request positions distinguish valid completion from skipped
+     * or repeated pages.
+     */
+    @Test
+    void validatesTotalCountPageEchoAndFiniteProgress() throws Exception {
+        rejected(ORDERS, "bad-total", "missing or invalid total_count", 1, 5, 5000, 65536);
+        rejected(ORDERS, "bad-echo", "search_criteria does not match", 1, 5, 5000, 65536);
+        rejected(ORDERS, "short", "page length is inconsistent", 1, 5, 5000, 65536);
+        rejected(ORDERS, "empty-more", "page length is inconsistent", 1, 5, 5000, 65536);
+        rejected(ORDERS, "repeat", "pagination repeated a previous page", 2, 5, 5000, 65536);
+        rejected(ORDERS, "repeat", "max_pages exceeded", 1, 1, 5000, 65536);
+        select("empty");
+        successful(run(ORDERS, args(URL, token, 2, 5, 5000, 65536, 100000)));
+        assertRows(Collections.emptyList());
+        assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
+
+        select("shrink");
+        successful(run(ORDERS, args(URL, token, 2, 5, 5000, 65536, 100000)));
+        assertRows(expected("orders", 0, 2));
+        assertEquals(Arrays.asList(API + "orders:1", API + "orders:2"), requestPositions());
+    }
+
+    /**
+     * Keeps native hostname verification, bearer isolation and safe provider-controlled error
+     * handling. An otherwise-valid malformed-byte response must fail before any row is accepted
+     * into PostgreSQL.
+     */
+    @Test
+    void failsSafelyOnStatusRedirectInvalidBodyAndTlsMismatch() throws Exception {
+        rejected(ORDERS, "unauthorized", "HTTP 401", 1, 5, 4000, 65536);
+        rejected(ORDERS, "forbidden", "HTTP 403", 1, 5, 4000, 65536);
+        rejected(ORDERS, "redirect", "HTTP 302", 1, 5, 4000, 65536);
+        assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
+        rejected(ORDERS, "huge", "response exceeds max_response_bytes", 1, 5, 4000, 2048);
+        rejected(ORDERS, "bad-json", "invalid JSON response", 1, 5, 4000, 65536);
+        rejected(ORDERS, "bad-utf8", "invalid JSON response", 1, 5, 4000, 65536);
+        assertRows(Collections.emptyList());
+        rejected(
+                ORDERS, "provider-error", "provider reported an error response", 1, 5, 4000, 65536);
+
+        select("catalog");
+        int before = engine.getServerLogs().length();
+        failure(
+                run(
+                        ORDERS,
+                        args(
+                                "https://wrong.commerce.test:8443/shop",
+                                token,
+                                2,
+                                5,
+                                4000,
+                                65536,
+                                100000)),
+                before,
+                "TLS peer verification");
+        assertTrue(calls().isEmpty());
+
+        select("catalog");
+        before = engine.getServerLogs().length();
+        String wrongToken = UUID.randomUUID().toString();
+        Container.ExecResult wrong = run(ORDERS, args(URL, wrongToken, 2, 5, 4000, 65536, 100000));
+        failure(wrong, before, "HTTP 403");
+        assertFalse(
+                (engine.getServerLogs().substring(before) + wrong.getStdout() + wrong.getStderr())
+                        .contains(wrongToken));
+        assertFalse(calls().get(0).path("authorized").asBoolean());
+    }
+
+    /**
+     * Verifies server Retry-After floors and finite attempt/page deadlines through observed
+     * requests. Safe diagnostics and exact SQL output remain independent of transient provider
+     * response bodies.
+     */
+    @Test
+    void respectsServerBackoffAndStopsAtTheAttemptAndDeadlineLimits() throws Exception {
+        select("retries");
+        int before = engine.getServerLogs().length();
+        successful(run(ORDERS, args(URL, token, 2, 5, 7000, 65536, 100000)));
+        assertRows(expected("orders", 0, 1));
+        assertEquals(Collections.nCopies(3, API + "orders:1"), requestPositions());
+        JsonNode requests = calls();
+        assertTrue(
+                requests.get(1).path("start_ms").asLong()
+                                - requests.get(0).path("start_ms").asLong()
+                        >= 950);
+        privateFree(engine.getServerLogs().substring(before));
+        rejected(ORDERS, "busy", "HTTP 500 after 3 attempts", 3, 5, 7000, 65536);
+        rejected(
+                ORDERS,
+                "long-retry",
+                "retry wait exceeds the remaining page deadline",
+                1,
+                5,
+                2500,
+                65536);
+    }
+
+    /**
+     * Exercises request deadlines and cancellation while the real HTTPS provider observes closure.
+     * Checkpoint progress during a held request proves retrieval does not own the collector
+     * monitor.
+     */
+    @Test
+    void closesStalledAndTricklingResponsesAndCancelsAnInFlightRequest() throws Exception {
+        rejected(ORDERS, "stall", "page deadline exceeded", 1, 5, 2500, 65536);
+        awaitClose(0, 10000);
+        rejected(ORDERS, "trickle", "page deadline exceeded", 1, 5, 2500, 65536);
+        awaitClose(0, 10000);
+
+        select("cancel");
+        String id = id();
+        Future<Container.ExecResult> active =
+                submit(ORDERS, id, args(URL, token, 2, 5, 60000, 65536, 100000));
+        try (Cleanup cleanup = new Cleanup(id)) {
+            awaitHold(0);
+            awaitNewCheckpoint(id);
+            successful(engine.cancelJob(id));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .until(() -> "CANCELED".equals(engine.getJobStatus(id)));
+            active.get(45, TimeUnit.SECONDS);
+            awaitClose(0, 45000);
+            assertRows(Collections.emptyList());
+        }
+    }
+
+    /**
+     * Preserves the original frozen query boundary through a real completed page savepoint and
+     * restore. Changed scope must fail before a request; stable continuation must keep exact SQL
+     * rows and filters.
+     */
+    @Test
+    void restoresAtACommittedPageWithACoordinatorFrozenTimeWindow() throws Exception {
+        select("boundary");
+        String id = id();
+        String mismatched = id();
+        List<String> options = args(URL, token, 2, 5, 60000, 65536, 100000);
+        Future<Container.ExecResult> active = submit(RECOVERY, id, options);
+        try (Cleanup cleanup = new Cleanup(id, mismatched)) {
+            awaitHold(1);
+            await().atMost(25, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertRows(expected("orders", 0, 2)));
+            awaitNewCheckpoint(id);
+            successful(engine.savepointJob(id));
+            successful(active.get(60, TimeUnit.SECONDS));
+            awaitClose(1, 45000);
+            assertFalse(calls().get(1).path("released").asBoolean());
+            String frozen = calls().get(0).path("query").path(STOP).path(0).asText();
+            assertFalse(frozen.isEmpty());
+
+            int before = engine.getServerLogs().length();
+            failure(
+                    engine.restoreJobWithCheckpoint(
+                            RECOVERY, id, mismatched, args(URL, token, 3, 5, 60000, 65536, 100000)),
+                    before,
+                    "checkpoint is incompatible");
+            assertEquals(2, calls().size());
+
+            control("/release");
+            successful(engine.restoreJob(RECOVERY, id, options.toArray(new String[0])));
+            assertEquals(
+                    Arrays.asList(API + "orders:1", API + "orders:2", API + "orders:2"),
+                    requestPositions());
+            assertRows(expected("orders", 0, 3));
+            for (JsonNode request : calls()) {
+                assertEquals(frozen, request.path("query").path(STOP).path(0).asText());
+            }
+        }
+    }
+
+    /**
+     * Requires later checkpoints during a decoded throttled page, then checks the complete
+     * savepoint path. Normal exact rows remain the positive control; a changed lone-unit tail must
+     * fail before JDBC output.
+     */
+    @Test
+    void verifiesAndResumesARealMidPageCheckpoint() throws Exception {
+        select("midpage");
+        String id = id();
+        String changed = id();
+        List<String> slow = args(URL, token, 100, 2, 60000, 65536, 1);
+        List<String> fast = args(URL, token, 100, 2, 60000, 65536, 100000);
+        Future<Container.ExecResult> active = submit(ORDERS, id, slow);
+        try (Cleanup cleanup = new Cleanup(id, changed)) {
+            await().atMost(20, TimeUnit.SECONDS).until(() -> rows().size() >= 4);
+            long baseline = completedCheckpoints(id);
+            await().atMost(12, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(completedCheckpoints(id) >= baseline + 2);
+                                assertTrue(
+                                        rows().size() < 20,
+                                        "Checkpoint progress missed the partial page");
+                            });
+            successful(engine.savepointJob(id));
+            successful(active.get(60, TimeUnit.SECONDS));
+            int count = rows().size();
+            assertTrue(count > 0 && count < 100, "Savepoint did not capture a partial page");
+            assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
+
+            control("/changed");
+            int before = engine.getServerLogs().length();
+            failure(
+                    engine.restoreJobWithCheckpoint(ORDERS, id, changed, fast),
+                    before,
+                    "checkpointed page changed during recovery");
+            assertEquals(count, rows().size());
+
+            control("/unchanged");
+            successful(engine.restoreJob(ORDERS, id, fast.toArray(new String[0])));
+            assertEquals(Collections.nCopies(3, API + "orders:1"), requestPositions());
+            assertRows(expected("orders", 0, 100));
+        }
+
+        select("surrogate-tail");
+        String opaque = id();
+        String modified = id();
+        Future<Container.ExecResult> opaqueJob = submit(ORDERS, opaque, slow);
+        try (Cleanup cleanup = new Cleanup(opaque, modified)) {
+            await().atMost(20, TimeUnit.SECONDS).until(() -> rows().size() >= 4);
+            successful(engine.savepointJob(opaque));
+            successful(opaqueJob.get(60, TimeUnit.SECONDS));
+            List<String> prefix = rows();
+            assertTrue(!prefix.isEmpty() && prefix.size() < 20);
+            control("/surrogate-changed");
+            int before = engine.getServerLogs().length();
+            failure(
+                    engine.restoreJobWithCheckpoint(ORDERS, opaque, modified, fast),
+                    before,
+                    "checkpointed page changed during recovery");
+            assertEquals(prefix, rows());
+            assertEquals(Collections.nCopies(2, API + "orders:1"), requestPositions());
+        }
+    }
+
+    /**
+     * Preserves the terminal Commerce pipeline beside an explicitly unfinished companion at
+     * savepoint. The shared completed-coordinator savepoint incompatibility stays visible; no
+     * assertion is skipped.
+     */
+    @Test
+    void restoresWithTerminalSourceWithoutIssuingAnotherGet() throws Exception {
+        // This controls only the unfinished companion; the shared completed-pipeline savepoint
+        // rejection remains an external gate and the original successful CLI assertion stays.
+        select("terminal");
+        String id = id();
+        List<String> slow = new ArrayList<>(args(URL, token, 2, 5, 60000, 65536, 24));
+        slow.add("fixture_split_interval=600000");
+        List<String> fast = new ArrayList<>(args(URL, token, 2, 5, 60000, 65536, 100000));
+        fast.add("fixture_split_interval=1");
+        Future<Container.ExecResult> active = submit(TERMINAL, id, slow);
+        try (Cleanup cleanup = new Cleanup(id)) {
+            await().atMost(40, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertRows(expected("orders", 0, 1));
+                                assertEquals("RUNNING", engine.getJobStatus(id));
+                                assertTrue(engine.hasCompletedPipeline(id));
+                            });
+            successful(engine.savepointJob(id));
+            successful(active.get(60, TimeUnit.SECONDS));
+            successful(engine.restoreJob(TERMINAL, id, fast.toArray(new String[0])));
+            assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
+            assertRows(expected("orders", 0, 1));
+        }
+    }
+
     private static void generateCertificate() throws Exception {
         Path storePath = storage.resolve("site.p12");
         String keytool = Paths.get(System.getProperty("java.home"), "bin", "keytool").toString();
@@ -309,304 +740,6 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
                 StandardCharsets.US_ASCII);
     }
 
-    @AfterAll
-    void stop() throws Exception {
-        try {
-            if (engine != null) {
-                engine.tearDown();
-            }
-        } finally {
-            try {
-                if (postgres != null) {
-                    postgres.stop();
-                }
-            } finally {
-                if (fixture != null) {
-                    fixture.stop();
-                }
-            }
-        }
-    }
-
-    @Test
-    void readsAllTwentyOneResourcesAndPreservesTheirWireData() throws Exception {
-        select("catalog");
-        int before = engine.getServerLogs().length();
-        successful(run(ALL, args(URL, token, 2, 5, 5000, 65536, 100000)));
-        List<String> expectedRows = new ArrayList<>();
-        List<String> expectedRequests = new ArrayList<>();
-        for (int i = 0; i < NAMES.size(); i++) {
-            String resource = NAMES.get(i);
-            int count =
-                    "orders".equals(resource)
-                            ? 3
-                            : "directory_currency".equals(resource)
-                                    ? 1
-                                    : UNPAGED.contains(resource) ? 2 : 4;
-            expectedRows.addAll(expected(resource, 0, count));
-            expectedRequests.add(
-                    API + PATHS.get(i) + ":" + (UNPAGED.contains(resource) ? "" : "1"));
-            if (!UNPAGED.contains(resource)) {
-                expectedRequests.add(API + PATHS.get(i) + ":2");
-            }
-        }
-        assertRows(expectedRows);
-        assertEquals(expectedRequests, requestPositions());
-        for (JsonNode request : calls()) {
-            assertEquals(HOST + ":8443", request.path("host").asText());
-            assertTrue(request.path("authorized").asBoolean());
-            assertTrue(request.path("gzip").asBoolean());
-            if (request.path("query").has(LIMIT)) {
-                assertEquals("2", request.path("query").path(LIMIT).path(0).asText());
-            } else {
-                assertTrue(request.path("query").isEmpty());
-            }
-        }
-        privateFree(engine.getServerLogs().substring(before));
-    }
-
-    @Test
-    void usesInclusiveAndExclusiveBoundsOnOnlyTheResourcesWithADateContract() throws Exception {
-        select("window");
-        successful(run(WINDOW, args(URL, token, 2, 5, 5000, 65536, 100000)));
-        List<String> output = new ArrayList<>();
-        for (String resource : NAMES) {
-            if (cursor(resource) != null) {
-                output.add(row(resource, 1, true));
-                output.add(row(resource, 2, true));
-            } else {
-                output.addAll(
-                        expected(
-                                resource,
-                                0,
-                                "directory_currency".equals(resource)
-                                        ? 1
-                                        : UNPAGED.contains(resource) ? 2 : 1));
-            }
-        }
-        assertRows(output);
-        JsonNode observed = calls();
-        assertEquals(21, observed.size());
-        for (int i = 0; i < observed.size(); i++) {
-            String resource = NAMES.get(i);
-            JsonNode query = observed.get(i).path("query");
-            if (cursor(resource) == null) {
-                assertFalse(query.has(STOP));
-            } else {
-                assertEquals(
-                        "sales_rules".equals(resource) ? "2023-07-05" : "2023-07-04 12:00:00",
-                        query.path(STOP).path(0).asText());
-            }
-        }
-        rejected(WINDOW, "bad-window", "outside the UTC scan window", 1, 5, 5000, 65536);
-    }
-
-    @Test
-    void validatesTotalCountPageEchoAndFiniteProgress() throws Exception {
-        rejected(ORDERS, "bad-total", "missing or invalid total_count", 1, 5, 5000, 65536);
-        rejected(ORDERS, "bad-echo", "search_criteria does not match", 1, 5, 5000, 65536);
-        rejected(ORDERS, "short", "page length is inconsistent", 1, 5, 5000, 65536);
-        rejected(ORDERS, "empty-more", "page length is inconsistent", 1, 5, 5000, 65536);
-        rejected(ORDERS, "repeat", "pagination repeated a previous page", 2, 5, 5000, 65536);
-        rejected(ORDERS, "repeat", "max_pages exceeded", 1, 1, 5000, 65536);
-        select("empty");
-        successful(run(ORDERS, args(URL, token, 2, 5, 5000, 65536, 100000)));
-        assertRows(Collections.emptyList());
-        assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
-
-        select("shrink");
-        successful(run(ORDERS, args(URL, token, 2, 5, 5000, 65536, 100000)));
-        assertRows(expected("orders", 0, 2));
-        assertEquals(Arrays.asList(API + "orders:1", API + "orders:2"), requestPositions());
-    }
-
-    @Test
-    void failsSafelyOnStatusRedirectInvalidBodyAndTlsMismatch() throws Exception {
-        rejected(ORDERS, "unauthorized", "HTTP 401", 1, 5, 4000, 65536);
-        rejected(ORDERS, "forbidden", "HTTP 403", 1, 5, 4000, 65536);
-        rejected(ORDERS, "redirect", "HTTP 302", 1, 5, 4000, 65536);
-        assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
-        rejected(ORDERS, "huge", "response exceeds max_response_bytes", 1, 5, 4000, 2048);
-        rejected(ORDERS, "bad-json", "invalid JSON response", 1, 5, 4000, 65536);
-        rejected(
-                ORDERS, "provider-error", "provider reported an error response", 1, 5, 4000, 65536);
-
-        select("catalog");
-        int before = engine.getServerLogs().length();
-        failure(
-                run(
-                        ORDERS,
-                        args(
-                                "https://wrong.commerce.test:8443/shop",
-                                token,
-                                2,
-                                5,
-                                4000,
-                                65536,
-                                100000)),
-                before,
-                "TLS peer verification");
-        assertTrue(calls().isEmpty());
-
-        select("catalog");
-        before = engine.getServerLogs().length();
-        String wrongToken = UUID.randomUUID().toString();
-        Container.ExecResult wrong = run(ORDERS, args(URL, wrongToken, 2, 5, 4000, 65536, 100000));
-        failure(wrong, before, "HTTP 403");
-        assertFalse(
-                (engine.getServerLogs().substring(before) + wrong.getStdout() + wrong.getStderr())
-                        .contains(wrongToken));
-        assertFalse(calls().get(0).path("authorized").asBoolean());
-    }
-
-    @Test
-    void respectsServerBackoffAndStopsAtTheAttemptAndDeadlineLimits() throws Exception {
-        select("retries");
-        int before = engine.getServerLogs().length();
-        successful(run(ORDERS, args(URL, token, 2, 5, 7000, 65536, 100000)));
-        assertRows(expected("orders", 0, 1));
-        assertEquals(Collections.nCopies(3, API + "orders:1"), requestPositions());
-        JsonNode requests = calls();
-        assertTrue(
-                requests.get(1).path("start_ms").asLong()
-                                - requests.get(0).path("start_ms").asLong()
-                        >= 950);
-        privateFree(engine.getServerLogs().substring(before));
-        rejected(ORDERS, "busy", "HTTP 500 after 3 attempts", 3, 5, 7000, 65536);
-        rejected(
-                ORDERS,
-                "long-retry",
-                "retry wait exceeds the remaining page deadline",
-                1,
-                5,
-                2500,
-                65536);
-    }
-
-    @Test
-    void closesStalledAndTricklingResponsesAndCancelsAnInFlightRequest() throws Exception {
-        rejected(ORDERS, "stall", "page deadline exceeded", 1, 5, 2500, 65536);
-        awaitClose(0, 10000);
-        rejected(ORDERS, "trickle", "page deadline exceeded", 1, 5, 2500, 65536);
-        awaitClose(0, 10000);
-
-        select("cancel");
-        String id = id();
-        CompletableFuture<Container.ExecResult> active =
-                submit(ORDERS, id, args(URL, token, 2, 5, 60000, 65536, 100000));
-        try {
-            awaitHold(0);
-            awaitNewCheckpoint(id);
-            successful(engine.cancelJob(id));
-            await().atMost(30, TimeUnit.SECONDS)
-                    .until(() -> "CANCELED".equals(engine.getJobStatus(id)));
-            active.get(45, TimeUnit.SECONDS);
-            awaitClose(0, 45000);
-            assertRows(Collections.emptyList());
-        } finally {
-            cleanup(id);
-        }
-    }
-
-    @Test
-    void restoresAtACommittedPageWithACoordinatorFrozenTimeWindow() throws Exception {
-        select("boundary");
-        String id = id();
-        String mismatched = id();
-        List<String> options = args(URL, token, 2, 5, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> active = submit(RECOVERY, id, options);
-        try {
-            awaitHold(1);
-            await().atMost(25, TimeUnit.SECONDS)
-                    .untilAsserted(() -> assertRows(expected("orders", 0, 2)));
-            awaitNewCheckpoint(id);
-            successful(engine.savepointJob(id));
-            successful(active.get(60, TimeUnit.SECONDS));
-            awaitClose(1, 45000);
-            assertFalse(calls().get(1).path("released").asBoolean());
-            String frozen = calls().get(0).path("query").path(STOP).path(0).asText();
-            assertFalse(frozen.isEmpty());
-
-            int before = engine.getServerLogs().length();
-            failure(
-                    engine.restoreJobWithCheckpoint(
-                            RECOVERY, id, mismatched, args(URL, token, 3, 5, 60000, 65536, 100000)),
-                    before,
-                    "checkpoint is incompatible");
-            assertEquals(2, calls().size());
-
-            control("/release");
-            successful(engine.restoreJob(RECOVERY, id, options.toArray(new String[0])));
-            assertEquals(
-                    Arrays.asList(API + "orders:1", API + "orders:2", API + "orders:2"),
-                    requestPositions());
-            assertRows(expected("orders", 0, 3));
-            for (JsonNode request : calls()) {
-                assertEquals(frozen, request.path("query").path(STOP).path(0).asText());
-            }
-        } finally {
-            cleanup(id, mismatched);
-        }
-    }
-
-    @Test
-    void verifiesAndResumesARealMidPageCheckpoint() throws Exception {
-        select("midpage");
-        String id = id();
-        String changed = id();
-        List<String> slow = args(URL, token, 100, 2, 60000, 65536, 4);
-        List<String> fast = args(URL, token, 100, 2, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> active = submit(ORDERS, id, slow);
-        try {
-            await().atMost(40, TimeUnit.SECONDS).until(() -> rows().size() >= 4);
-            successful(engine.savepointJob(id));
-            successful(active.get(60, TimeUnit.SECONDS));
-            int count = rows().size();
-            assertTrue(count > 0 && count < 100, "Savepoint did not capture a partial page");
-            assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
-
-            control("/changed");
-            int before = engine.getServerLogs().length();
-            failure(
-                    engine.restoreJobWithCheckpoint(ORDERS, id, changed, fast),
-                    before,
-                    "checkpointed page changed during recovery");
-            assertEquals(count, rows().size());
-
-            control("/unchanged");
-            successful(engine.restoreJob(ORDERS, id, fast.toArray(new String[0])));
-            assertEquals(Collections.nCopies(3, API + "orders:1"), requestPositions());
-            assertRows(expected("orders", 0, 100));
-        } finally {
-            cleanup(id, changed);
-        }
-    }
-
-    @Test
-    void restoresWithTerminalSourceWithoutIssuingAnotherGet() throws Exception {
-        select("terminal");
-        String id = id();
-        List<String> slow = args(URL, token, 2, 5, 60000, 65536, 24);
-        List<String> fast = args(URL, token, 2, 5, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> active = submit(TERMINAL, id, slow);
-        try {
-            await().atMost(40, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () -> {
-                                assertRows(expected("orders", 0, 1));
-                                assertEquals("RUNNING", engine.getJobStatus(id));
-                                assertTrue(engine.hasCompletedPipeline(id));
-                            });
-            successful(engine.savepointJob(id));
-            successful(active.get(60, TimeUnit.SECONDS));
-            successful(engine.restoreJob(TERMINAL, id, fast.toArray(new String[0])));
-            assertEquals(Collections.singletonList(API + "orders:1"), requestPositions());
-            assertRows(expected("orders", 0, 1));
-        } finally {
-            cleanup(id);
-        }
-    }
-
     private void rejected(
             String config,
             String mode,
@@ -652,10 +785,9 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
                         });
     }
 
-    private void awaitNewCheckpoint(String id) {
-        long baseline = engine.getCompletedCheckpointCount(id);
-        await().atMost(30, TimeUnit.SECONDS)
-                .until(() -> engine.getCompletedCheckpointCount(id) > baseline);
+    private void awaitNewCheckpoint(String id) throws Exception {
+        long baseline = completedCheckpoints(id);
+        await().atMost(30, TimeUnit.SECONDS).until(() -> completedCheckpoints(id) > baseline);
     }
 
     private static void successful(Container.ExecResult result) {
@@ -670,16 +802,19 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
         return engine.executeJob(config, id(), args.toArray(new String[0]));
     }
 
-    private CompletableFuture<Container.ExecResult> submit(
-            String config, String job, List<String> args) {
-        return CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        return engine.executeJob(config, job, args.toArray(new String[0]));
-                    } catch (Exception ex) {
-                        throw new IllegalStateException("Failed to execute fixture job", ex);
-                    }
-                });
+    /**
+     * Registers ownership before submitting the existing CLI job execution. A separate run-exit
+     * signal distinguishes an unwound invocation from Future.cancel merely marking it done.
+     */
+    private Future<Container.ExecResult> submit(String config, String job, List<String> args) {
+        OwnedExecution execution =
+                new OwnedExecution(
+                        () -> engine.executeJob(config, job, args.toArray(new String[0])));
+        if (invocations.putIfAbsent(job, execution) != null) {
+            throw new IllegalStateException("Duplicate owned Commerce job " + job);
+        }
+        submissions.execute(execution);
+        return execution;
     }
 
     private static List<String> args(
@@ -694,19 +829,179 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
                 "fixture_rate=" + rate);
     }
 
+    /**
+     * Releases HTTP holds and stops every requested job through bounded native REST calls. All jobs
+     * are visited even when one stop fails, and each owned execution is independently joined.
+     */
     private void cleanup(String... jobs) throws Exception {
-        control("/release");
+        Throwable failure = null;
+        try {
+            control("/release");
+        } catch (Exception | AssertionError ex) {
+            failure = ex;
+        }
         for (String job : jobs) {
-            String status = engine.getJobStatus(job);
-            if ("RUNNING".equals(status)
-                    || "PENDING".equals(status)
-                    || "RESTARTING".equals(status)) {
-                engine.cancelJob(job);
+            OwnedExecution execution = invocations.get(job);
+            try (AutoCloseable join = () -> settle(execution)) {
+                awaitTerminal(job, execution);
+            } catch (Exception | AssertionError ex) {
+                if (failure == null) {
+                    failure = ex;
+                } else {
+                    failure.addSuppressed(ex);
+                }
+            }
+        }
+        if (failure instanceof Error) {
+            throw (Error) failure;
+        }
+        if (failure != null) {
+            throw (Exception) failure;
+        }
+    }
+
+    /**
+     * Missing job-info is an initial visibility gap while submission still runs. Require repeated
+     * absence only after that invocation has exited; every nonterminal native state is canceled.
+     */
+    private void awaitTerminal(String job, OwnedExecution execution) throws Exception {
+        List<String> terminal = Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        int absent = 0;
+        boolean stopped = false;
+        while (System.nanoTime() < deadline) {
+            JsonNode info = engineRequest("GET", "/job-info/" + job, null);
+            assertEquals(job, info.path("jobId").asText(), "Mismatched engine status response");
+            String status = info.path("jobStatus").asText();
+            if (terminal.contains(status)) {
+                return;
+            }
+            if (status.isEmpty() || "UNKNOWABLE".equals(status)) {
+                if ((execution == null || execution.exited.getCount() == 0) && ++absent >= 2) {
+                    return;
+                }
+            } else {
+                absent = 0;
+                if (!stopped) {
+                    byte[] body =
+                            JSON.writeValueAsBytes(
+                                    JSON.createObjectNode()
+                                            .put("jobId", job)
+                                            .put("force", true)
+                                            .put("isStopWithSavePoint", false));
+                    JsonNode ack = engineRequest("POST", "/stop-job", body);
+                    assertEquals(
+                            job,
+                            ack.path("jobId").asText(),
+                            "Mismatched force-stop acknowledgement");
+                    stopped = true;
+                }
+            }
+            TimeUnit.MILLISECONDS.sleep(100);
+        }
+        throw new IOException("Commerce job did not reach a terminal state: " + job);
+    }
+
+    /**
+     * Joins the raw invocation and its run-exit signal even after a stop/status failure.
+     * Cancellation is only the unfinished fallback, never evidence that the underlying CLI already
+     * unwound.
+     */
+    private static void settle(OwnedExecution execution) throws Exception {
+        if (execution == null) {
+            return;
+        }
+        try (AutoCloseable exited =
+                () -> {
+                    if (!execution.exited.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("Commerce job invocation did not unwind");
+                    }
+                }) {
+            try {
+                execution.get(10, TimeUnit.SECONDS);
+            } finally {
+                if (!execution.isDone()) {
+                    execution.cancel(true);
+                }
             }
         }
     }
 
+    /**
+     * The engine's native REST request has connect/read timeouts and a captured absolute disconnect
+     * deadline. This bounds cleanup itself instead of hiding an unbounded CLI behind another
+     * Future.
+     */
+    private JsonNode engineRequest(String method, String path, byte[] body) throws Exception {
+        HttpURLConnection client = (HttpURLConnection) engine.endpoint(path).openConnection();
+        client.setConnectTimeout(2000);
+        client.setReadTimeout(2000);
+        client.setInstanceFollowRedirects(false);
+        client.setRequestMethod(method);
+        client.setRequestProperty("Connection", "close");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        ScheduledFuture<?> abort = restDeadlines.schedule(client::disconnect, 2, TimeUnit.SECONDS);
+        try {
+            if (body != null) {
+                client.setDoOutput(true);
+                client.setRequestProperty("Content-Type", "application/json");
+                client.setFixedLengthStreamingMode(body.length);
+                try (OutputStream out = client.getOutputStream()) {
+                    out.write(body);
+                }
+            }
+            int status = client.getResponseCode();
+            if (status != 200) {
+                throw new IOException("Engine REST " + method + " " + path + " HTTP " + status);
+            }
+            try (InputStream input = client.getInputStream()) {
+                try {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[4096];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (System.nanoTime() >= deadline || count > 1048576 - bytes.size()) {
+                            throw new IOException(
+                                    "Engine REST response exceeded its cleanup budget");
+                        }
+                        bytes.write(buffer, 0, count);
+                    }
+                    JsonNode result = JSON.readTree(bytes.toByteArray());
+                    if (result == null || !result.isObject()) {
+                        throw new IOException("Engine REST returned an invalid cleanup response");
+                    }
+                    return result;
+                } catch (Exception ex) {
+                    client.disconnect();
+                    throw ex;
+                }
+            }
+        } finally {
+            client.disconnect();
+            abort.cancel(false);
+        }
+    }
+
+    /**
+     * Reads the same first-pipeline completed counter as the existing native helper, through the
+     * bounded REST transport so checkpoint assertions cannot hang inside an Awaitility predicate.
+     */
+    private long completedCheckpoints(String job) throws Exception {
+        return engineRequest("GET", "/jobs/checkpoints/" + job, null)
+                .path("pipelines")
+                .path(0)
+                .path("counts")
+                .path("completed")
+                .asLong();
+    }
+
     private void select(String mode) throws Exception {
+        // A canceled Future is not proof of CLI exit; never reset fixtures under an old invocation.
+        for (OwnedExecution execution : invocations.values()) {
+            if (execution.exited.getCount() != 0) {
+                throw new IllegalStateException("A prior Commerce job invocation is still active");
+            }
+        }
         control("/select?mode=" + mode);
         try (Connection db = connection();
                 Statement query = db.createStatement()) {
@@ -849,6 +1144,57 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
         return "\"" + value + "\"";
     }
 
+    /**
+     * Resource wrapper used by the existing scenarios so assertion failures retain stop/join errors
+     * as suppressed exceptions rather than being replaced by a finally-block cleanup exception.
+     */
+    private final class Cleanup implements AutoCloseable {
+        private final String[] jobs;
+
+        private Cleanup(String... jobs) {
+            this.jobs = jobs.clone();
+        }
+
+        @Override
+        public void close() throws Exception {
+            cleanup(jobs);
+        }
+    }
+
+    /**
+     * Raw submitted execution with a separate run-exit signal. A canceled task that never started
+     * is settled immediately; cancellation during a running invocation waits for its finally exit.
+     */
+    private static final class OwnedExecution extends FutureTask<Container.ExecResult> {
+        private final AtomicBoolean started = new AtomicBoolean();
+        private final CountDownLatch exited = new CountDownLatch(1);
+
+        private OwnedExecution(Callable<Container.ExecResult> task) {
+            super(task);
+        }
+
+        @Override
+        public void run() {
+            started.set(true);
+            try {
+                super.run();
+            } finally {
+                exited.countDown();
+            }
+        }
+
+        @Override
+        protected void done() {
+            if (!started.get()) {
+                exited.countDown();
+            }
+        }
+    }
+
+    /**
+     * Exposes the native checkpoint overview and REST origin for this test's owned engine only. It
+     * adds no shared engine behavior and preserves the completed-pipeline capability assertion.
+     */
     private static class Engine extends SeaTunnelContainer {
         boolean hasCompletedPipeline(String job) throws Exception {
             URL overview =
@@ -864,6 +1210,10 @@ class AdobeCommerceSourceIT extends TestSuiteBase {
                 }
             }
             return false;
+        }
+
+        private URL endpoint(String path) throws Exception {
+            return new URL("http", server.getHost(), server.getMappedPort(8080), path);
         }
     }
 }

@@ -35,6 +35,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
+/**
+ * Defines traditional REST resource routes, response shapes, stable identities and date contracts.
+ * Paged counts describe the current response and do not establish a cross-page provider snapshot.
+ */
 enum AdobeCommerceResource {
     CARTS("carts/search", "id", "entity_id", "updated_at"),
     ORDERS("orders", "entity_id", "entity_id", "updated_at"),
@@ -99,6 +103,10 @@ enum AdobeCommerceResource {
         return shape == Shape.PAGED;
     }
 
+    /**
+     * Builds the fixed resource route and resource-specific search criteria from a copied position.
+     * Date-only rule bounds round to midnight dates; full-scan resources receive no date filter.
+     */
     String target(AdobeCommerceSettings settings, AdobeCommerceSplit state) {
         String path = settings.prefix + "/" + route;
         if (!paged()) {
@@ -116,6 +124,109 @@ enum AdobeCommerceResource {
             filter(query, 1, "lt", bound(state.end));
         }
         return path + "?" + query;
+    }
+
+    /**
+     * Admits the declared singleton, array or paged shape before the reader publishes any row.
+     * Unpaged arrays have their own existing row cap rather than using the requested paged limit.
+     */
+    List<JsonNode> records(JsonNode root, int pageSize) {
+        if (shape == Shape.OBJECT) {
+            if (!root.isObject()) {
+                throw error("invalid singleton response");
+            }
+            return Collections.singletonList(root);
+        }
+        JsonNode array = paged() ? root.get("items") : root;
+        if (array == null
+                || !array.isArray()
+                || array.size() > (paged() ? pageSize : MAX_UNPAGED_ROWS)) {
+            throw error("invalid or oversized resource array");
+        }
+        List<JsonNode> records = new ArrayList<>(array.size());
+        array.forEach(records::add);
+        return records;
+    }
+
+    /**
+     * Derives the stable API identity, retaining source-code plus SKU for inventory source items.
+     * Opaque scalar identities remain exact strings and are validated before page duplicate checks.
+     */
+    String id(JsonNode row) {
+        String first = idValue(row, idField);
+        return this == INVENTORY_SOURCE_ITEMS
+                ? JsonNodeFactory.instance
+                        .arrayNode()
+                        .add(first)
+                        .add(idValue(row, "sku"))
+                        .toString()
+                : first;
+    }
+
+    /**
+     * Checks returned dated records against the frozen inclusive/exclusive UTC interval. Full scans
+     * and resources with no date contract preserve their returned null or absent dates.
+     */
+    void verifyWindow(JsonNode row, Instant start, Instant end) {
+        if (start == null || cursor == null) {
+            return;
+        }
+        JsonNode node = row.get(cursor);
+        if (node == null || !node.isTextual()) {
+            throw error("missing resource cursor in a bounded scan");
+        }
+        Instant time;
+        try {
+            String text = node.textValue();
+            time =
+                    this == SALES_RULES
+                            ? LocalDate.parse(text).atStartOfDay().toInstant(ZoneOffset.UTC)
+                            : text.endsWith("Z")
+                                    ? Instant.parse(text)
+                                    : LocalDateTime.parse(text, DATETIME).toInstant(ZoneOffset.UTC);
+        } catch (DateTimeException ex) {
+            throw error("invalid resource cursor value");
+        }
+        if (time.isBefore(start) || !time.isBefore(end)) {
+            throw error("provider returned a record outside the UTC scan window");
+        }
+    }
+
+    /**
+     * Validates count and optional search echo against this request before deciding whether to
+     * advance. The current total can shrink between pages and does not promise a stable provider
+     * snapshot.
+     */
+    boolean hasNext(JsonNode root, int page, int count, AdobeCommerceSettings settings) {
+        if (!paged()) {
+            return false;
+        }
+        long total = unsigned(root.path("total_count"));
+        if (total < 0) {
+            throw error("missing or invalid total_count");
+        }
+        JsonNode echo = root.get("search_criteria");
+        if (echo != null
+                && (!echo.isObject()
+                        || (echo.has("current_page") && unsigned(echo.get("current_page")) != page)
+                        || (echo.has("page_size")
+                                && unsigned(echo.get("page_size")) != settings.limit))) {
+            throw error("search_criteria does not match the requested page");
+        }
+        long offset = (long) (page - 1) * settings.limit;
+        long expected = Math.max(0L, Math.min(settings.limit, total - offset));
+        if (count != expected) {
+            throw error("page length is inconsistent with total_count");
+        }
+        boolean more = offset + settings.limit < total;
+        if (more && page >= settings.maxPages) {
+            throw error("max_pages exceeded");
+        }
+        return more;
+    }
+
+    Failure error(String reason) {
+        return new Failure("AdobeCommerce " + label() + " " + reason);
     }
 
     private static void append(StringBuilder query, String name, String value) {
@@ -155,35 +266,6 @@ enum AdobeCommerceResource {
         return date.toString();
     }
 
-    List<JsonNode> records(JsonNode root, int pageSize) {
-        if (shape == Shape.OBJECT) {
-            if (!root.isObject()) {
-                throw error("invalid singleton response");
-            }
-            return Collections.singletonList(root);
-        }
-        JsonNode array = paged() ? root.get("items") : root;
-        if (array == null
-                || !array.isArray()
-                || array.size() > (paged() ? pageSize : MAX_UNPAGED_ROWS)) {
-            throw error("invalid or oversized resource array");
-        }
-        List<JsonNode> records = new ArrayList<>(array.size());
-        array.forEach(records::add);
-        return records;
-    }
-
-    String id(JsonNode row) {
-        String first = idValue(row, idField);
-        return this == INVENTORY_SOURCE_ITEMS
-                ? JsonNodeFactory.instance
-                        .arrayNode()
-                        .add(first)
-                        .add(idValue(row, "sku"))
-                        .toString()
-                : first;
-    }
-
     private String idValue(JsonNode row, String field) {
         JsonNode node = row.get(field);
         if (node == null || !(node.isTextual() || node.isIntegralNumber())) {
@@ -194,59 +276,6 @@ enum AdobeCommerceResource {
             throw error("invalid resource identity");
         }
         return value;
-    }
-
-    void verifyWindow(JsonNode row, Instant start, Instant end) {
-        if (start == null || cursor == null) {
-            return;
-        }
-        JsonNode node = row.get(cursor);
-        if (node == null || !node.isTextual()) {
-            throw error("missing resource cursor in a bounded scan");
-        }
-        Instant time;
-        try {
-            String text = node.textValue();
-            time =
-                    this == SALES_RULES
-                            ? LocalDate.parse(text).atStartOfDay().toInstant(ZoneOffset.UTC)
-                            : text.endsWith("Z")
-                                    ? Instant.parse(text)
-                                    : LocalDateTime.parse(text, DATETIME).toInstant(ZoneOffset.UTC);
-        } catch (DateTimeException ex) {
-            throw error("invalid resource cursor value");
-        }
-        if (time.isBefore(start) || !time.isBefore(end)) {
-            throw error("provider returned a record outside the UTC scan window");
-        }
-    }
-
-    boolean hasNext(JsonNode root, int page, int count, AdobeCommerceSettings settings) {
-        if (!paged()) {
-            return false;
-        }
-        long total = unsigned(root.path("total_count"));
-        if (total < 0) {
-            throw error("missing or invalid total_count");
-        }
-        JsonNode echo = root.get("search_criteria");
-        if (echo != null
-                && (!echo.isObject()
-                        || (echo.has("current_page") && unsigned(echo.get("current_page")) != page)
-                        || (echo.has("page_size")
-                                && unsigned(echo.get("page_size")) != settings.limit))) {
-            throw error("search_criteria does not match the requested page");
-        }
-        long offset = (long) (page - 1) * settings.limit;
-        long expected = Math.max(0L, Math.min(settings.limit, total - offset));
-        if (count != expected) {
-            throw error("page length is inconsistent with total_count");
-        }
-        boolean more = offset + settings.limit < total;
-        if (more && page >= settings.maxPages) {
-            throw error("max_pages exceeded");
-        }
-        return more;
     }
 
     private static long unsigned(JsonNode node) {
@@ -263,10 +292,11 @@ enum AdobeCommerceResource {
         return -1;
     }
 
-    Failure error(String reason) {
-        return new Failure("AdobeCommerce " + label() + " " + reason);
-    }
-
+    /**
+     * Carries a connector-owned bounded diagnostic without a provider body or original exception.
+     * Callers use fixed reasons and resource labels rather than untrusted HTTP or JSON error
+     * details.
+     */
     static final class Failure extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
@@ -275,6 +305,10 @@ enum AdobeCommerceResource {
         }
     }
 
+    /**
+     * Distinguishes the three native response contracts used by the fixed resource declarations.
+     * Only paged collections use search criteria and current-total continuation validation.
+     */
     private enum Shape {
         PAGED,
         ARRAY,
