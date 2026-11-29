@@ -119,6 +119,12 @@ Kerberos 认证的 principal。
 
 Kerberos 认证的 keytab 文件路径。
 
+### Iceberg v3 行级血缘
+
+批处理作业读取包含 Avro 或 Parquet 数据文件的格式版本 3 表时，请让连接器推断 schema，然后在 `query` 的查询列中显式选择 `_row_id` 和 `_last_updated_sequence_number`。例如，`select id, _row_id, _last_updated_sequence_number from table`。如果启用此投影时读取到 ORC 文件，作业会报不支持该操作的错误。
+
+两列均为 `BIGINT`。行 ID 在文件重写后仍可标识同一行，序列号表示该行最后一次变更时的序列号。升级到 v3 之前创建的快照可能返回空行 ID。默认读取和 `select * from table` 返回表的数据列。
+
 ## 任务示例
 
 ### 简单

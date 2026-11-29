@@ -24,7 +24,9 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.data.IcebergInternalRec
 import org.apache.seatunnel.connectors.seatunnel.iceberg.data.IcebergRecordProjection;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.HadoopStreamFileIO;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.SchemaUtils;
 
+import org.apache.avro.io.Decoder;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.FileFormat;
 import org.apache.iceberg.FileScanTask;
@@ -32,6 +34,7 @@ import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.StructLike;
 import org.apache.iceberg.avro.Avro;
+import org.apache.iceberg.avro.AvroSchemaUtil;
 import org.apache.iceberg.data.BaseDeleteLoader;
 import org.apache.iceberg.data.DeleteFilter;
 import org.apache.iceberg.data.DeleteLoader;
@@ -39,6 +42,7 @@ import org.apache.iceberg.data.GenericDeleteFilter;
 import org.apache.iceberg.data.IdentityPartitionConverters;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.data.avro.DataReader;
+import org.apache.iceberg.data.avro.PlannedDataReader;
 import org.apache.iceberg.data.orc.GenericOrcReader;
 import org.apache.iceberg.expressions.Evaluator;
 import org.apache.iceberg.expressions.Expression;
@@ -47,6 +51,7 @@ import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.mapping.MappingUtil;
 import org.apache.iceberg.orc.ORC;
 import org.apache.iceberg.parquet.Parquet;
 import org.apache.iceberg.types.Type;
@@ -64,7 +69,9 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.apache.iceberg.data.parquet.GenericParquetReaders.buildReader;
 
@@ -189,19 +196,43 @@ public class IcebergFileScanTaskReader implements Closeable {
             throw new IcebergConnectorException(
                     CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION, "Cannot read data task.");
         }
+        FileFormat format = task.file().format();
         InputFile input =
-                parquetInputFile(
-                        task.file().format(), fileIO.newInputFile(task.file().path().toString()));
+                parquetInputFile(format, fileIO.newInputFile(task.file().path().toString()));
         Map<Integer, ?> partition =
                 PartitionUtil.constantsMap(task, IcebergFileScanTaskReader::convertConstant);
-        return readFile(
-                task.file().format(),
-                input,
-                fileProjection,
-                partition,
-                task.start(),
-                task.length(),
-                task.residual());
+        int sequenceFieldId = MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.fieldId();
+        boolean projectsSequence = fileProjection.findField(sequenceFieldId) != null;
+        Long dataSequence = task.file().dataSequenceNumber();
+        if (projectsSequence) {
+            // Iceberg 1.10 supplies the file sequence; lineage inherits the data sequence.
+            Map<Integer, Object> lineageConstants = new HashMap<>(partition);
+            lineageConstants.put(sequenceFieldId, dataSequence);
+            partition = lineageConstants;
+        }
+        CloseableIterable<Record> records =
+                readFile(
+                        format,
+                        input,
+                        fileProjection,
+                        partition,
+                        task.start(),
+                        task.length(),
+                        task.residual());
+        if (projectsSequence
+                && format == FileFormat.PARQUET
+                && task.file().firstRowId() == null
+                && dataSequence != null) {
+            // Pre-v3 snapshots have no row IDs but still inherit a data sequence.
+            return CloseableIterable.transform(
+                    records,
+                    record -> {
+                        record.setField(
+                                MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.name(), dataSequence);
+                        return record;
+                    });
+        }
+        return records;
     }
 
     private CloseableIterable<Record> readFile(
@@ -215,13 +246,16 @@ public class IcebergFileScanTaskReader implements Closeable {
         switch (format) {
             case AVRO:
                 Avro.ReadBuilder avro =
-                        Avro.read(input)
-                                .project(fileProjection)
-                                .createReaderFunc(
-                                        avroSchema ->
-                                                DataReader.create(
-                                                        fileProjection, avroSchema, partition))
-                                .split(start, length);
+                        Avro.read(input).project(fileProjection).split(start, length);
+                if (SchemaUtils.projectsRowLineage(fileProjection)) {
+                    // The resolving reader uses stored lineage values before file-level defaults.
+                    avro.withNameMapping(MappingUtil.create(tableSchema))
+                            .createResolvingReader(
+                                    schema -> new AvroLineageReader(schema, partition));
+                } else {
+                    avro.createReaderFunc(
+                            schema -> DataReader.create(fileProjection, schema, partition));
+                }
                 if (reuseContainers) {
                     avro.reuseContainers();
                 }
@@ -241,6 +275,11 @@ public class IcebergFileScanTaskReader implements Closeable {
                 }
                 return parquet.build();
             case ORC:
+                if (SchemaUtils.projectsRowLineage(fileProjection)) {
+                    throw new IcebergConnectorException(
+                            CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                            "Iceberg row lineage projection is unavailable for ORC data files");
+                }
                 Schema projectionWithoutConstantAndMetadataFields =
                         TypeUtil.selectNot(
                                 fileProjection,
@@ -260,6 +299,59 @@ public class IcebergFileScanTaskReader implements Closeable {
                 throw new IcebergConnectorException(
                         CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
                         String.format("Cannot read %s file: %s", format.name(), input.location()));
+        }
+    }
+
+    private static class AvroLineageReader extends PlannedDataReader<Record> {
+        private final boolean projectsRowId;
+        private final Long firstRowId;
+        private boolean inheritsRowId;
+        private Supplier<Long> startPosition;
+        private long nextRowPosition;
+
+        AvroLineageReader(Schema projection, Map<Integer, ?> constants) {
+            super(projection, constants);
+            int rowIdField = MetadataColumns.ROW_ID.fieldId();
+            projectsRowId = projection.findField(rowIdField) != null;
+            firstRowId = (Long) constants.get(rowIdField);
+        }
+
+        @Override
+        public void setSchema(org.apache.avro.Schema writerSchema) {
+            super.setSchema(writerSchema);
+            inheritsRowId =
+                    projectsRowId
+                            && firstRowId != null
+                            && writerSchema.getFields().stream()
+                                    .noneMatch(
+                                            field ->
+                                                    AvroSchemaUtil.hasFieldId(field)
+                                                            && AvroSchemaUtil.getFieldId(field)
+                                                                    == MetadataColumns.ROW_ID
+                                                                            .fieldId());
+        }
+
+        @Override
+        public void setRowPositionSupplier(Supplier<Long> supplier) {
+            startPosition = supplier;
+        }
+
+        @Override
+        public Record read(Record reuse, Decoder decoder) throws IOException {
+            if (startPosition != null) {
+                // Resolving a split position can read the file. Wait until Avro owns the stream.
+                super.setRowPositionSupplier(startPosition);
+                if (inheritsRowId) {
+                    nextRowPosition = startPosition.get();
+                }
+                startPosition = null;
+            }
+            Record record = super.read(reuse, decoder);
+            if (inheritsRowId) {
+                // Iceberg 1.10 returns the first row ID unchanged for absent Avro fields.
+                record.setField(MetadataColumns.ROW_ID.name(), firstRowId + nextRowPosition++);
+            }
+            return record;
         }
     }
 

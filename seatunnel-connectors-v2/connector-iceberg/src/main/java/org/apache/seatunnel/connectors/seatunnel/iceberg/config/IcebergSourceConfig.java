@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.iceberg.config;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 
 import lombok.Getter;
@@ -35,9 +36,11 @@ public class IcebergSourceConfig extends IcebergCommonConfig {
 
     private long incrementScanInterval;
     private List<SourceTableConfig> tableList;
+    private final boolean explicitSchema;
 
     public IcebergSourceConfig(ReadonlyConfig readonlyConfig) {
         super(readonlyConfig);
+        this.explicitSchema = readonlyConfig.get(ConnectorCommonOptions.SCHEMA) != null;
         this.incrementScanInterval =
                 readonlyConfig.get(IcebergSourceOptions.KEY_INCREMENT_SCAN_INTERVAL);
         if (this.getTable() != null) {

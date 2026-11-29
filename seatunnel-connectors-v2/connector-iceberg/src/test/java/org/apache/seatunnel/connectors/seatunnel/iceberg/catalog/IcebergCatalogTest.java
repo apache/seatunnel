@@ -30,6 +30,16 @@ import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCatalogType;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
+
+import org.apache.iceberg.MetadataColumns;
+import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
+import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -43,6 +53,7 @@ import org.junit.jupiter.api.condition.OS;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.apache.seatunnel.api.table.type.BasicType.STRING_TYPE;
@@ -159,6 +170,89 @@ class IcebergCatalogTest {
     void dropTable() {
         icebergCatalog.dropTable(tablePath, false);
         Assertions.assertFalse(icebergCatalog.tableExists(tablePath));
+    }
+
+    @Test
+    void exposesOnlyExplicitlySelectedV3RowLineageColumns() throws Exception {
+        Schema icebergSchema =
+                new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
+        Namespace namespace = Namespace.of("lineage");
+        try (InMemoryCatalog catalog = new InMemoryCatalog()) {
+            catalog.initialize("lineage", Map.of("warehouse", "memory://iceberg-lineage-tests"));
+            catalog.createNamespace(namespace);
+            Table v3 =
+                    catalog.createTable(
+                            org.apache.iceberg.catalog.TableIdentifier.of(namespace, "events"),
+                            icebergSchema,
+                            PartitionSpec.unpartitioned(),
+                            Map.of("format-version", "3"));
+            Table v2 =
+                    catalog.createTable(
+                            org.apache.iceberg.catalog.TableIdentifier.of(namespace, "legacy"),
+                            icebergSchema,
+                            PartitionSpec.unpartitioned(),
+                            Map.of("format-version", "2"));
+
+            Assertions.assertArrayEquals(
+                    new String[] {"id"}, sourceSchema(v3, "select * from table").getFieldNames());
+            Assertions.assertArrayEquals(
+                    new String[] {"id"}, sourceSchema(v2, null).getFieldNames());
+            TableSchema projected =
+                    sourceSchema(v3, "select _last_updated_sequence_number from table");
+            Assertions.assertArrayEquals(
+                    new String[] {"_last_updated_sequence_number"}, projected.getFieldNames());
+            Assertions.assertEquals(
+                    BasicType.LONG_TYPE, projected.getColumns().get(0).getDataType());
+            Assertions.assertEquals(
+                    MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.isOptional(),
+                    projected.getColumns().get(0).isNullable());
+            Assertions.assertThrows(
+                    IcebergConnectorException.class,
+                    () -> sourceSchema(v2, "select _row_id from table"));
+
+            IcebergCatalog multiTableCatalog =
+                    new IcebergCatalog(
+                            CATALOG_NAME,
+                            ReadonlyConfig.fromMap(
+                                    Map.of(
+                                            IcebergCommonOptions.KEY_NAMESPACE.key(),
+                                            "lineage",
+                                            IcebergSourceOptions.KEY_TABLE_LIST.key(),
+                                            List.of(
+                                                    Map.of(
+                                                            "table",
+                                                            "events",
+                                                            "query",
+                                                            "select id, _row_id from table"),
+                                                    Map.of(
+                                                            "table",
+                                                            "other.events",
+                                                            "query",
+                                                            "select id, _last_updated_sequence_number from table")))));
+            Assertions.assertArrayEquals(
+                    new String[] {"id", "_row_id"},
+                    multiTableCatalog
+                            .toCatalogTable(v3, TablePath.of("lineage", "events"))
+                            .getTableSchema()
+                            .getFieldNames());
+            Assertions.assertArrayEquals(
+                    new String[] {"id", "_last_updated_sequence_number"},
+                    multiTableCatalog
+                            .toCatalogTable(v3, TablePath.of("other", "events"))
+                            .getTableSchema()
+                            .getFieldNames());
+        }
+    }
+
+    private TableSchema sourceSchema(Table table, String query) {
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.KEY_TABLE.key(), "events");
+        if (query != null) {
+            config.put(IcebergSourceOptions.QUERY.key(), query);
+        }
+        return new IcebergCatalog(CATALOG_NAME, ReadonlyConfig.fromMap(config))
+                .toCatalogTable(table, TablePath.of("lineage", "events"))
+                .getTableSchema();
     }
 
     CatalogTable buildAllTypesTable(TableIdentifier tableIdentifier) {
