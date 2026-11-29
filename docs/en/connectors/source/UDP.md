@@ -33,7 +33,7 @@ Each port has one reader. Set the source parallelism from 1 to the number of por
 | `separator` | String | No | Empty | Literal delimiter of up to 64 UTF-8 bytes for `TEXT` and `BINARY`. |
 | `max_datagram_bytes` | Integer | No | `65507` | Accepted payload size in bytes. Range 1–65,527. The IP stack may impose a lower limit. |
 | `receive_buffer_bytes` | Integer | No | `262144` | Requested OS receive buffer for each socket, in bytes. Range 1,024–16,777,216. The OS may cap or adjust it. |
-| `max_datagrams_per_poll` | Integer | No | `32` | Datagrams processed per reader per poll. Range 1–128. |
+| `max_datagrams_per_poll` | Integer | No | `32` | Upper bound on datagrams processed per reader per poll. Range 1–128. A poll returns after accepting one row. |
 | `max_records_per_datagram` | Integer | No | `256` | Decoded rows allowed from one accepted datagram. Range 1–1,024. |
 | `idle_timeout_ms` | Integer | No | `0` | Time without a datagram before a port closes and finishes. Range 0–86,400,000 ms. Zero listens continuously. BATCH requires a positive value. |
 | `on_malformed` | String | No | `DROP` | `DROP` discards malformed, oversized or over-expanded datagrams. `FAIL` fails the job. |
@@ -56,7 +56,11 @@ The inactivity interval is not a total run deadline. Every received datagram, in
 
 UDP provides best-effort delivery without acknowledgements. Packets may arrive out of order, be duplicated upstream, or be dropped. When downstream blocks, incoming packets wait in the OS receive buffer. The OS drops packets if it runs out of space. Source counters `udpMalformedDatagrams` and `udpOversizedDatagrams` report locally rejected packets. They cannot count packets the OS dropped before delivery. A discarded datagram emits no partial records.
 
-A checkpoint saves port ownership and whether each listener has finished. It carries neither incoming packets nor replay offsets. After restore, live ports bind again with a fresh inactivity interval. Finished ports stay closed. Keep the configured port list fixed when restoring. The source emits a datagram at most once per reception and cannot suppress duplicates presented by the sender or network.
+A complete datagram is validated before its first row is emitted. Each poll accepts at most one row, allowing checkpoint handoff between rows even when downstream row throttling is enabled. Each listener retains at most one validated packet until its remaining rows are accepted; it does not receive another packet on that port during this time. The existing byte and record limits bound each retained packet, with at most 64 configured listeners.
+
+A checkpoint saves port ownership, terminal flags and any unfinished packet's exact bytes, sender metadata and first unaccepted record index. These bounded packet bytes are part of checkpoint storage. Restore validates the saved packet again and emits only its remaining rows with the original `record_index` and sender/listener fields. Changing the format or separator, or lowering admission limits below an unfinished saved packet, fails explicitly before output rather than dropping or reinterpreting its tail. Keep the configured port list fixed. Live ports bind again with a fresh inactivity interval; finished ports stay closed. A listener with a pending tail does not finish until that tail drains.
+
+This is the new connector's unreleased state shape, not a migration path for earlier development snapshots. A packet absent from the selected checkpoint cannot be recovered from its sender. Rows accepted after that checkpoint may repeat on recovery, and upstream/network duplicates are still possible. Checkpoint cooperation does not add reliable UDP delivery or a source-only exactly-once guarantee.
 
 ## Example
 

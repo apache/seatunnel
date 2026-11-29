@@ -388,6 +388,124 @@ class UdpSourceIT extends TestSuiteBase {
                                 "after-restore")));
     }
 
+    /**
+     * Checkpoints two partially accepted packets and restores only their unaccepted tails. The
+     * sender transmits each packet once; committed LocalFile records retain original provenance.
+     */
+    @Test
+    void checkpointsTwoPartialPacketsAndRestoresTheirTailsWithoutResending() throws Exception {
+        String config = "/udp_throttled_to_localfile.conf";
+        String originalId = id();
+        List<String> variables =
+                Arrays.asList(
+                        "mode=BATCH",
+                        "parallelism=1",
+                        "listen_ports='[" + FIRST + "," + SECOND + "]'",
+                        "wire.format=TEXT",
+                        "wire.separator='|'",
+                        "max.datagram=1024",
+                        "max.records=64",
+                        "idle.timeout=15000",
+                        "malformed=FAIL",
+                        "output.path=" + originalId);
+        List<String> firstValues = new ArrayList<>();
+        List<String> secondValues = new ArrayList<>();
+        for (int index = 0; index < 25; index++) {
+            firstValues.add("first-packet-" + index);
+            secondValues.add("second-packet-" + index);
+        }
+        Job original = null;
+        Job restored = null;
+        try {
+            Job first =
+                    new Job(
+                            originalId,
+                            originalId,
+                            engine.getServerLogs().length(),
+                            variables,
+                            jobs.submit(
+                                    () ->
+                                            engine.executeJob(
+                                                    config,
+                                                    originalId,
+                                                    variables.toArray(new String[0]))));
+            original = first;
+            awaitListener(first, FIRST);
+            awaitListener(first, SECOND);
+            send(SENDER_A, FIRST, utf8(String.join("|", firstValues)));
+            send(SENDER_B, SECOND, utf8(String.join("|", secondValues)));
+            Awaitility.await()
+                    .atMost(15, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                List<JsonNode> rows = receipts(first.output);
+                                assertTrue(
+                                        assertPacketPrefix(rows, FIRST, SENDER_A, firstValues) > 0);
+                                assertTrue(
+                                        assertPacketPrefix(rows, SECOND, SENDER_B, secondValues)
+                                                > 0);
+                                assertTrue(rows.size() < 20);
+                            });
+            long baseline = engine.getCompletedCheckpointCount(first.id);
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(
+                                        engine.getCompletedCheckpointCount(first.id)
+                                                >= baseline + 2);
+                                assertEquals("RUNNING", engine.getJobStatus(first.id));
+                                List<JsonNode> rows = receipts(first.output);
+                                assertTrue(
+                                        assertPacketPrefix(rows, FIRST, SENDER_A, firstValues) > 0);
+                                assertTrue(
+                                        assertPacketPrefix(rows, SECOND, SENDER_B, secondValues)
+                                                > 0);
+                                assertTrue(rows.size() < 20);
+                            });
+            Container.ExecResult savepoint = engine.savepointJob(first.id);
+            assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> assertEquals("SAVEPOINT_DONE", engine.getJobStatus(first.id)));
+            Container.ExecResult stopped = first.result.get(30, TimeUnit.SECONDS);
+            assertEquals(0, stopped.getExitCode(), stopped.getStderr());
+            List<JsonNode> prefix = receipts(first.output);
+            int firstCount = assertPacketPrefix(prefix, FIRST, SENDER_A, firstValues);
+            int secondCount = assertPacketPrefix(prefix, SECOND, SENDER_B, secondValues);
+            assertTrue(firstCount > 0 && firstCount < 25);
+            assertTrue(secondCount > 0 && secondCount < 25);
+            assertEquals(firstCount + secondCount, prefix.size());
+            Job resumed =
+                    new Job(
+                            originalId,
+                            first.output,
+                            engine.getServerLogs().length(),
+                            variables,
+                            jobs.submit(
+                                    () ->
+                                            engine.restoreJob(
+                                                    config,
+                                                    originalId,
+                                                    variables.toArray(new String[0]))));
+            restored = resumed;
+            awaitListener(resumed, FIRST);
+            awaitListener(resumed, SECOND);
+            // No send follows restoration: both remaining tails must come from the saved splits.
+            List<JsonNode> complete = finish(resumed);
+            assertEquals(50, complete.size());
+            assertEquals(25, assertPacketPrefix(complete, FIRST, SENDER_A, firstValues));
+            assertEquals(25, assertPacketPrefix(complete, SECOND, SENDER_B, secondValues));
+        } finally {
+            try {
+                stopPartialPacketJob(restored);
+            } finally {
+                stopPartialPacketJob(original);
+            }
+        }
+    }
+
     private Job start(
             String format,
             String separator,
@@ -490,6 +608,60 @@ class UdpSourceIT extends TestSuiteBase {
             }
         }
         return rows;
+    }
+
+    /*
+     * Filesystem enumeration need not match checkpoint order. Original per-packet indices identify
+     * the exact committed prefix and detect duplicates, gaps, renumbering and lost provenance.
+     */
+    private static int assertPacketPrefix(
+            List<JsonNode> rows, int listener, int sender, List<String> expected) {
+        List<JsonNode> packet =
+                rows.stream()
+                        .filter(row -> row.path("listen_port").asInt() == listener)
+                        .sorted(Comparator.comparingInt(row -> row.path("record_index").asInt()))
+                        .collect(Collectors.toList());
+        assertTrue(packet.size() <= expected.size());
+        for (int index = 0; index < packet.size(); index++) {
+            assertEquals(expected.get(index), packet.get(index).path("payload").textValue());
+            assertMetadata(packet.get(index), sender, listener, index);
+        }
+        return packet.size();
+    }
+
+    private void stopPartialPacketJob(Job job) throws Exception {
+        if (job == null) {
+            return;
+        }
+        Exception stopFailure = null;
+        try {
+            List<String> terminal =
+                    Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE");
+            if (!terminal.contains(engine.getJobStatus(job.id))) {
+                engine.stopJob(job.id);
+                Awaitility.await()
+                        .atMost(15, TimeUnit.SECONDS)
+                        .until(() -> terminal.contains(engine.getJobStatus(job.id)));
+            }
+        } catch (Exception failure) {
+            stopFailure = failure;
+            throw failure;
+        } finally {
+            try {
+                // Terminal engine status precedes the owned CLI invocation returning.
+                job.result.get(20, TimeUnit.SECONDS);
+            } catch (Exception joinFailure) {
+                if (stopFailure != null) {
+                    stopFailure.addSuppressed(joinFailure);
+                } else {
+                    throw joinFailure;
+                }
+            } finally {
+                if (!job.result.isDone()) {
+                    job.result.cancel(true);
+                }
+            }
+        }
     }
 
     private static List<String> texts(List<JsonNode> rows) {

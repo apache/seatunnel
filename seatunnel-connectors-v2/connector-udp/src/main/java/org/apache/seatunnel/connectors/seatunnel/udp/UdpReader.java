@@ -45,8 +45,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.apache.seatunnel.connectors.seatunnel.udp.UdpPacketFormat.InvalidDatagram;
 
 /**
- * Owns nonblocking listeners with a single reusable packet buffer. Backpressure is confined to the
- * kernel's bounded receive queue, so no receiver thread can outlive the reader.
+ * Owns nonblocking listeners and at most one validated packet tail per port. Polling accepts one
+ * row before checkpoint handoff; no receiver thread or unbounded packet queue is introduced.
  */
 @Slf4j
 final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
@@ -87,8 +87,8 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
     public void open() {}
 
     /**
-     * Binds assigned ports and processes at most a configured number of datagrams. Nonblocking
-     * receive returns immediately on an idle listener, leaving the engine free to checkpoint.
+     * Validates whole datagrams before output, then accepts at most one row before returning to
+     * checkpoint handoff. A pending tail prevents another receive on that same listener.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws IOException {
@@ -109,11 +109,21 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
                         count < config.maxPoll && idle < active.size() && !cancelled.get(); ) {
                     nextChannel %= active.size();
                     Listener listener = active.get(nextChannel++);
-                    if (listener.finished || !receive(listener, output)) {
+                    if (listener.finished) {
                         idle++;
-                    } else {
+                        continue;
+                    }
+                    if (listener.packet == null) {
+                        if (!receive(listener)) {
+                            idle++;
+                            continue;
+                        }
                         count++;
                         idle = 0;
+                    }
+                    if (listener.packet != null) {
+                        emit(listener, output);
+                        return;
                     }
                 }
             }
@@ -137,17 +147,42 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
     public List<UdpSplit> snapshotState(long checkpointId) {
         Map<Integer, UdpSplit> state = new LinkedHashMap<>();
         for (Listener listener : listeners.values()) {
-            state.put(listener.port, new UdpSplit(listener.port, listener.finished, expectedPorts));
+            state.put(
+                    listener.port,
+                    new UdpSplit(
+                            listener.port,
+                            listener.finished,
+                            expectedPorts,
+                            listener.packet == null ? null : listener.packet.snapshot()));
         }
         for (UdpSplit split : additions) {
-            state.merge(split.port, split, (first, second) -> first.finished ? first : second);
+            state.merge(split.port, split.copy(), UdpSplit::merge);
         }
         return new ArrayList<>(state.values());
     }
 
+    /**
+     * Listener ownership and pending tails are captured by snapshotState. UDP has no upstream
+     * acknowledgement, so checkpoint completion neither advances nor discards a packet cursor.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     @Override
     public void addSplits(List<UdpSplit> splits) {
-        additions.addAll(splits);
+        if (splits.size() > config.ports.size()) {
+            throw UdpConfig.invalid("checkpoint contains too many listener assignments");
+        }
+        for (UdpSplit split : splits) {
+            split.verify();
+            if (!config.ports.contains(split.port) || split.readerPortCount == 0) {
+                throw UdpConfig.invalid("checkpoint contains an invalid listener assignment");
+            }
+            if (split.pending != null) {
+                split.pending.verify(config);
+            }
+            additions.add(split.copy());
+        }
     }
 
     @Override
@@ -179,13 +214,27 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
     private void acceptAssignments() throws IOException {
         UdpSplit split;
         while (!cancelled.get() && (split = additions.poll()) != null) {
+            if (expectedPorts != 0 && expectedPorts != split.readerPortCount) {
+                throw UdpConfig.invalid("checkpoint listener ownership count changed");
+            }
             expectedPorts = split.readerPortCount;
             Listener previous = listeners.get(split.port);
             if (previous == null) {
                 Listener listener = new Listener(split, split.finished ? null : listen(split.port));
                 listeners.put(split.port, listener);
-            } else if (split.finished && !previous.finished) {
-                finish(previous);
+            } else {
+                UdpSplit current =
+                        new UdpSplit(
+                                previous.port,
+                                previous.finished,
+                                expectedPorts,
+                                previous.packet == null ? null : previous.packet.snapshot());
+                UdpSplit merged = UdpSplit.merge(current, split);
+                if (merged.finished && !previous.finished) {
+                    finish(previous);
+                } else if (previous.packet == null && merged.pending != null) {
+                    previous.packet = new Packet(merged.pending, null);
+                }
             }
         }
     }
@@ -227,7 +276,7 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
         }
     }
 
-    private boolean receive(Listener listener, Collector<SeaTunnelRow> output) throws IOException {
+    private boolean receive(Listener listener) throws IOException {
         buffer.clear();
         InetSocketAddress sender;
         try {
@@ -254,35 +303,76 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
             reject(listener.port, "payload exceeds max_datagram_bytes");
         } else {
             buffer.flip();
-            emit(listener.port, sender, output);
+            byte[] datagram = new byte[buffer.remaining()];
+            buffer.get(datagram);
+            List<Object[]> values;
+            try {
+                values =
+                        config.format.decode(
+                                ByteBuffer.wrap(datagram),
+                                config.separator,
+                                separatorPrefix,
+                                config.maxRecords);
+            } catch (InvalidDatagram e) {
+                malformed.inc();
+                reject(listener.port, e.getMessage());
+                return true;
+            }
+            if (!values.isEmpty()) {
+                listener.packet =
+                        new Packet(
+                                new UdpSplit.Pending(
+                                        datagram,
+                                        config.format,
+                                        config.separator,
+                                        sender.getAddress().getHostAddress(),
+                                        sender.getPort(),
+                                        values.size(),
+                                        0),
+                                values);
+            }
         }
         return true;
     }
 
-    private void emit(int port, InetSocketAddress sender, Collector<SeaTunnelRow> output)
-            throws IOException {
-        List<Object[]> values;
-        try {
-            values =
-                    config.format.decode(
-                            buffer, config.separator, separatorPrefix, config.maxRecords);
-        } catch (InvalidDatagram e) {
-            malformed.inc();
-            reject(port, e.getMessage());
+    /*
+     * Restored bytes are revalidated completely before skipping the accepted prefix. The cursor
+     * changes only after collect returns, under the same monitor used to deep-copy snapshots.
+     */
+    private void emit(Listener listener, Collector<SeaTunnelRow> output) throws IOException {
+        Packet packet = listener.packet;
+        if (packet.values == null) {
+            packet.saved.verify(config);
+            try {
+                packet.values =
+                        config.format.decode(
+                                ByteBuffer.wrap(packet.saved.datagram).asReadOnlyBuffer(),
+                                config.separator,
+                                separatorPrefix,
+                                config.maxRecords);
+            } catch (InvalidDatagram e) {
+                throw new IOException("UDP checkpoint packet is not valid for restoration");
+            }
+            if (packet.values.size() != packet.saved.recordCount) {
+                throw new IOException("UDP checkpoint packet record count changed");
+            }
+        }
+        if (cancelled.get()) {
             return;
         }
-        String host = sender.getAddress().getHostAddress();
-        for (int index = 0; index < values.size() && !cancelled.get(); index++) {
-            Object[] payload = values.get(index);
-            int size = payload.length;
-            Object[] fields = Arrays.copyOf(payload, size + 4);
-            fields[size] = host;
-            fields[size + 1] = sender.getPort();
-            fields[size + 2] = port;
-            fields[size + 3] = index;
-            SeaTunnelRow row = new SeaTunnelRow(fields);
-            row.setTableId(tableId);
-            output.collect(row);
+        Object[] payload = packet.values.get(packet.next);
+        int size = payload.length;
+        Object[] fields = Arrays.copyOf(payload, size + 4);
+        fields[size] = packet.saved.senderHost;
+        fields[size + 1] = packet.saved.senderPort;
+        fields[size + 2] = listener.port;
+        fields[size + 3] = packet.next;
+        SeaTunnelRow row = new SeaTunnelRow(fields);
+        row.setTableId(tableId);
+        output.collect(row);
+        packet.next++;
+        if (packet.next == packet.saved.recordCount) {
+            listener.packet = null;
         }
     }
 
@@ -293,6 +383,9 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
     }
 
     private void finish(Listener listener) {
+        if (listener.packet != null) {
+            throw UdpConfig.invalid("cannot finish a listener with an unaccepted packet tail");
+        }
         listener.finished = true;
         channels.remove(listener.port, listener.channel);
         closeChannel(listener.channel);
@@ -332,11 +425,40 @@ final class UdpReader implements SourceReader<SeaTunnelRow, UdpSplit> {
         final DatagramChannel channel;
         boolean finished;
         long lastReceived = System.nanoTime();
+        Packet packet;
 
         Listener(UdpSplit split, DatagramChannel channel) {
             this.port = split.port;
             this.channel = channel;
             this.finished = split.finished;
+            this.packet = split.pending == null ? null : new Packet(split.pending.copy(), null);
+        }
+    }
+
+    /**
+     * Retains one bounded raw packet and its poll-thread-owned decoded cursor. Checkpoints copy
+     * only the raw bytes, provenance and accepted index, never this mutable decoded cache.
+     */
+    private static final class Packet {
+        final UdpSplit.Pending saved;
+        List<Object[]> values;
+        int next;
+
+        Packet(UdpSplit.Pending saved, List<Object[]> values) {
+            this.saved = saved;
+            this.values = values;
+            this.next = saved.nextRecordIndex;
+        }
+
+        UdpSplit.Pending snapshot() {
+            return new UdpSplit.Pending(
+                    saved.datagram,
+                    saved.format,
+                    saved.separator,
+                    saved.senderHost,
+                    saved.senderPort,
+                    saved.recordCount,
+                    next);
         }
     }
 }

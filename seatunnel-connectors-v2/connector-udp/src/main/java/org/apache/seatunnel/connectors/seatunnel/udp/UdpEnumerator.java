@@ -55,7 +55,16 @@ final class UdpEnumerator implements SourceSplitEnumerator<UdpSplit, UdpEnumerat
             if (!ports.equals(state.ports)) {
                 throw UdpConfig.invalid("ports cannot change during checkpoint restore");
             }
-            state.pending.forEach(split -> pending.put(split.port, split));
+            if (state.pending == null || state.pending.size() > ports.size()) {
+                throw UdpConfig.invalid("checkpoint contains invalid pending listeners");
+            }
+            for (UdpSplit split : state.pending) {
+                if (split == null || !ports.contains(split.port)) {
+                    throw UdpConfig.invalid("checkpoint contains a port absent from this source");
+                }
+                split.verify();
+                pending.merge(split.port, split.copy(), UdpSplit::merge);
+            }
         }
     }
 
@@ -74,19 +83,27 @@ final class UdpEnumerator implements SourceSplitEnumerator<UdpSplit, UdpEnumerat
     }
 
     /**
-     * Merge restored reader ownership without discarding a previously terminal port. Reader states
+     * Restores authoritative reader progress over an earlier coordinator-owned fallback. A reader
+     * barrier can follow assignment after the coordinator snapshot, so its packet, cursor or
+     * terminal flag may legitimately differ from that fallback.
      *
-     * <p>can arrive after coordinator startup, so completion signalling waits for all expected
-     * ports.
+     * <p>Validate the whole returned batch before publication. Empty returns leave undelivered
+     * fallbacks intact; late returns still participate in assignment and completion accounting.
      */
     @Override
     public synchronized void addSplitsBack(List<UdpSplit> splits, int subtaskId) {
+        if (splits.size() > ports.size()) {
+            throw UdpConfig.invalid("checkpoint contains too many returned listeners");
+        }
+        Map<Integer, UdpSplit> returned = new LinkedHashMap<>();
         for (UdpSplit split : splits) {
-            if (!ports.contains(split.port)) {
+            if (split == null || !ports.contains(split.port)) {
                 throw UdpConfig.invalid("checkpoint contains a port absent from this source");
             }
-            pending.merge(split.port, split, (first, second) -> first.finished ? first : second);
+            split.verify();
+            returned.merge(split.port, split.copy(), UdpSplit::merge);
         }
+        pending.putAll(returned);
         if (running) {
             assignRegisteredReaders();
         }
@@ -120,6 +137,13 @@ final class UdpEnumerator implements SourceSplitEnumerator<UdpSplit, UdpEnumerat
         return new State(new ArrayList<>(ports), new ArrayList<>(pending.values()));
     }
 
+    /**
+     * Pending split ownership is fully captured by snapshotState; completing a checkpoint has no
+     * upstream acknowledgement or checkpoint-gated resource to release.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void assignRegisteredReaders() {
         for (int reader : context.registeredReaders()) {
             assign(reader);
@@ -134,7 +158,8 @@ final class UdpEnumerator implements SourceSplitEnumerator<UdpSplit, UdpEnumerat
             int port = ports.get(index);
             UdpSplit split = pending.get(port);
             if (split != null) {
-                assignment.add(new UdpSplit(port, split.finished, expected));
+                // Ownership counts may change; the saved datagram and accepted index may not.
+                assignment.add(split.forReader(expected));
             }
         }
         if (!assignment.isEmpty()) {
@@ -160,17 +185,20 @@ final class UdpEnumerator implements SourceSplitEnumerator<UdpSplit, UdpEnumerat
      * Stores the configured port identities and coordinator-owned pending assignments for
      * restoration.
      *
-     * <p>Assigned listeners are checkpointed by readers; this state contains no packets or replay
-     * offset.
+     * <p>Returned reader tails remain intact until reassignment. Only bounded immutable packet
+     * snapshots are retained; live channels and decoded row caches never enter this state.
      */
     static final class State implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
         private final List<Integer> ports;
         private final List<UdpSplit> pending;
 
         private State(List<Integer> ports, List<UdpSplit> pending) {
-            this.ports = ports;
-            this.pending = pending;
+            this.ports = new ArrayList<>(ports);
+            this.pending = new ArrayList<>();
+            for (UdpSplit split : pending) {
+                this.pending.add(split.copy());
+            }
         }
     }
 }
