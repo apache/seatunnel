@@ -45,8 +45,15 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -76,9 +83,10 @@ import java.util.stream.Collectors;
  *   <li>{@code latestCompleted} still points at the newest checkpoint even though older entries
  *       were evicted, and the cumulative counters stay larger than the window, i.e. eviction trims
  *       the display history only;
- *   <li>the history/status filters read the same bounded window, and the per-pipeline windows do
- *       not share one bucket: the job-wide history is {@code 2 * window} entries, and so is the
- *       aggregate retained-history count;
+ *   <li>the history/status filters read the same bounded window and stay consistent with the live
+ *       state even while checkpoints keep completing, and the per-pipeline windows do not share one
+ *       bucket: the job-wide history is {@code 2 * window} entries, and so is the aggregate
+ *       retained-history count;
  *   <li>the job stays {@link JobStatus#RUNNING} and the monitor keeps no checkpoint marked
  *       in-progress once a checkpoint completed, and it still cancels cleanly.
  * </ol>
@@ -137,6 +145,9 @@ public class CheckpointHistoryWindowIT {
 
     private static final long STARTUP_TIMEOUT_SECONDS = 120L;
     private static final long STATE_TIMEOUT_SECONDS = 120L;
+
+    /** Deadline for the synchronous cancel request in cleanup, so teardown cannot hang on it. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
 
     /** How long the test keeps sampling the live window before the final assertions. */
     private static final int WINDOW_SAMPLES = 8;
@@ -270,8 +281,11 @@ public class CheckpointHistoryWindowIT {
                             });
 
             // ---- Phase 4: the retained entries are the newest ones, and the evicted ones are
-            // really the oldest. Counters and latestCompleted live outside the window.
+            // really the oldest. Counters and latestCompleted live outside the window. Everything
+            // compared in this phase comes from one overview snapshot, so it is internally
+            // consistent even though the 300 ms scheduler keeps advancing the shared state.
             CheckpointOverview overview = requireOverview(checkpointMonitor, jobId);
+            Map<Integer, Long> snapshotLatest = new HashMap<>();
             for (int pipelineId : PIPELINE_IDS) {
                 PipelineCheckpointOverview pipeline = requirePipeline(overview, pipelineId);
                 List<CheckpointHistoryEntry> history = new ArrayList<>(pipeline.getHistory());
@@ -281,6 +295,7 @@ public class CheckpointHistoryWindowIT {
                         "the window must be full once it has rolled: " + describe(history));
 
                 long latestId = pipeline.getLatestCompleted().getCheckpointId();
+                snapshotLatest.put(pipelineId, latestId);
                 Assertions.assertEquals(
                         latestId,
                         history.get(0).getCheckpointInfo().getCheckpointId(),
@@ -322,24 +337,140 @@ public class CheckpointHistoryWindowIT {
                         pipeline.getCounts().getCompleted() > HISTORY_WINDOW,
                         "the completed counter must not be capped by the window: "
                                 + pipeline.getCounts());
-                // The query filters must read the same bounded window, not a separate unbounded
-                // copy of it.
+                // The FAILED filter checked below only sees the bounded window, so an earlier
+                // failure would already have been evicted from it. The cumulative counter is the
+                // only state that still knows about it, and it is what pins the healthy-run
+                // premise of that filter.
+                Assertions.assertEquals(
+                        0L,
+                        pipeline.getCounts().getFailed(),
+                        "a healthy run must not count failed checkpoints: " + pipeline.getCounts());
+            }
+
+            // ---- Phase 5: the history query reads the store independently of the overview
+            // snapshot above, and the scheduler keeps running, so a checkpoint that completes
+            // between the two reads legitimately makes the query newer than the snapshot. Each
+            // query is therefore validated on its own, and the version it reports is bracketed by
+            // a snapshot read before and one read after it instead of being forced back to the
+            // older value.
+            for (int pipelineId : PIPELINE_IDS) {
+                long snapshotId = snapshotLatest.get(pipelineId);
+
                 List<CheckpointHistoryEntry> limited =
                         checkpointMonitor.getHistory(
                                 jobId, pipelineId, 1, CheckpointStatus.COMPLETED);
                 Assertions.assertEquals(1, limited.size(), "limit must apply inside the window");
+                assertQueryEntry(jobId, pipelineId, limited.get(0), CheckpointStatus.COMPLETED);
+                long newestId = limited.get(0).getCheckpointInfo().getCheckpointId();
+                Assertions.assertTrue(
+                        newestId >= snapshotId,
+                        "the history query must not return a version older than the overview"
+                                + " snapshot read before it: "
+                                + newestId
+                                + " < "
+                                + snapshotId);
+
+                // The limit is applied to the bounded window in newest-first order, not to an
+                // arbitrary or oldest-first slice of it.
+                List<CheckpointHistoryEntry> retained =
+                        checkpointMonitor.getHistory(
+                                jobId, pipelineId, 100, CheckpointStatus.COMPLETED);
                 Assertions.assertEquals(
-                        latestId,
-                        limited.get(0).getCheckpointInfo().getCheckpointId(),
-                        "the history query must return the newest completed checkpoint first");
+                        HISTORY_WINDOW,
+                        retained.size(),
+                        "the completed filter must read the bounded window: " + describe(retained));
+                for (CheckpointHistoryEntry entry : retained) {
+                    assertQueryEntry(jobId, pipelineId, entry, CheckpointStatus.COMPLETED);
+                }
+                for (int index = 1; index < retained.size(); index++) {
+                    Assertions.assertTrue(
+                            retained.get(index - 1).getCheckpointInfo().getCheckpointId()
+                                    > retained.get(index).getCheckpointInfo().getCheckpointId(),
+                            "the history query must return the newest checkpoint first: "
+                                    + describe(retained));
+                }
                 Assertions.assertTrue(
                         checkpointMonitor
                                 .getHistory(jobId, pipelineId, 100, CheckpointStatus.FAILED)
                                 .isEmpty(),
-                        "a healthy run must not report failed checkpoints");
+                        "a healthy run must not report failed checkpoints in the retained window");
+
+                // Bound the version from above with a snapshot taken after the queries: it can
+                // only be newer than the query. Together with the lower bound above this pins the
+                // exact latest checkpoint whenever no checkpoint completed between the two
+                // snapshots, without ever requiring a frozen engine.
+                long afterId =
+                        requirePipeline(requireOverview(checkpointMonitor, jobId), pipelineId)
+                                .getLatestCompleted()
+                                .getCheckpointId();
+                Assertions.assertTrue(
+                        newestId <= afterId,
+                        "the history query must not return a version newer than the overview"
+                                + " snapshot read after it: "
+                                + newestId
+                                + " > "
+                                + afterId);
             }
 
-            // ---- Phase 5: the window is per pipeline, not one shared bucket for the job. A
+            // ---- Phase 6: a checkpoint completing between the snapshot and the query is the case
+            // that would previously fail. Advance both pipelines on purpose and re-validate the
+            // query: it must follow the newer version instead of being pinned to the snapshot.
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(100L, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                CheckpointOverview advanced =
+                                        requireOverview(checkpointMonitor, jobId);
+                                for (int pipelineId : PIPELINE_IDS) {
+                                    long advancedId =
+                                            requirePipeline(advanced, pipelineId)
+                                                    .getLatestCompleted()
+                                                    .getCheckpointId();
+                                    Assertions.assertTrue(
+                                            advancedId > snapshotLatest.get(pipelineId),
+                                            "pipeline "
+                                                    + pipelineId
+                                                    + " must complete at least one checkpoint after"
+                                                    + " the snapshot, but stayed at "
+                                                    + snapshotLatest.get(pipelineId));
+                                }
+                            });
+
+            for (int pipelineId : PIPELINE_IDS) {
+                long beforeQueryId =
+                        requirePipeline(requireOverview(checkpointMonitor, jobId), pipelineId)
+                                .getLatestCompleted()
+                                .getCheckpointId();
+                List<CheckpointHistoryEntry> afterAdvance =
+                        checkpointMonitor.getHistory(
+                                jobId, pipelineId, 1, CheckpointStatus.COMPLETED);
+                Assertions.assertEquals(
+                        1, afterAdvance.size(), "limit must apply after a checkpoint advance");
+                assertQueryEntry(
+                        jobId, pipelineId, afterAdvance.get(0), CheckpointStatus.COMPLETED);
+                long queriedId = afterAdvance.get(0).getCheckpointInfo().getCheckpointId();
+                long afterQueryId =
+                        requirePipeline(requireOverview(checkpointMonitor, jobId), pipelineId)
+                                .getLatestCompleted()
+                                .getCheckpointId();
+                Assertions.assertTrue(
+                        queriedId >= beforeQueryId && queriedId <= afterQueryId,
+                        "the history query must stay inside the versions observed around it: ["
+                                + beforeQueryId
+                                + ", "
+                                + afterQueryId
+                                + "] but returned "
+                                + queriedId);
+                Assertions.assertTrue(
+                        queriedId > snapshotLatest.get(pipelineId),
+                        "a legitimate checkpoint advance must not fail the query: "
+                                + queriedId
+                                + " must be newer than the pinned snapshot "
+                                + snapshotLatest.get(pipelineId));
+            }
+
+            // ---- Phase 7: the window is per pipeline, not one shared bucket for the job. A
             // shared window would retain only HISTORY_WINDOW entries for the whole job and evict
             // one pipeline's history while the other keeps checkpointing.
             Assertions.assertEquals(
@@ -366,12 +497,17 @@ public class CheckpointHistoryWindowIT {
             job.cancelJob();
             awaitJobStatus(job, JobStatus.CANCELED, STATE_TIMEOUT_SECONDS);
         } finally {
+            // Each cleanup step is independently owned and best effort: a hanging cancel request
+            // or a failing client close must not skip the member shutdown below.
             cancelQuietly(job);
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
+            try {
+                if (engineClient != null) {
+                    engineClient.close();
+                }
+            } finally {
+                if (node != null) {
+                    node.shutdown();
+                }
             }
         }
     }
@@ -392,6 +528,24 @@ public class CheckpointHistoryWindowIT {
         PipelineCheckpointOverview pipeline = overview.getPipelines().get(pipelineId);
         Assertions.assertNotNull(pipeline, "missing overview for pipeline " + pipelineId);
         return pipeline;
+    }
+
+    private static void assertQueryEntry(
+            long jobId, int pipelineId, CheckpointHistoryEntry entry, CheckpointStatus status) {
+        Assertions.assertEquals(
+                jobId,
+                entry.getJobId(),
+                "a history query must only return this job's entries: " + entry);
+        Assertions.assertEquals(
+                pipelineId,
+                entry.getPipelineId(),
+                "a history query filtered by pipeline must only return that pipeline's entries: "
+                        + entry);
+        Assertions.assertEquals(
+                status,
+                entry.getCheckpointInfo().getStatus(),
+                "a history query filtered by status must only return entries in that status: "
+                        + entry);
     }
 
     private static String describe(List<CheckpointHistoryEntry> history) {
@@ -424,10 +578,36 @@ public class CheckpointHistoryWindowIT {
         if (job == null) {
             return;
         }
+        // cancelJob() joins a cluster future without a client-side deadline, so the request is
+        // observed on a test-owned daemon thread with a bounded wait instead of blocking teardown.
+        ExecutorService canceller =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(runnable, "checkpoint-history-window-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
         try {
-            job.cancelJob();
-        } catch (Throwable ignored) {
-            log.warn("Ignore failure while cancelling the test job during cleanup", ignored);
+            Future<?> cancellation = canceller.submit(job::cancelJob);
+            try {
+                cancellation.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                cancellation.cancel(true);
+                log.warn(
+                        "The cancel request of the test job did not return within {} s, continuing"
+                                + " with the remaining cleanup",
+                        CANCEL_TIMEOUT_SECONDS);
+            } catch (ExecutionException failure) {
+                log.warn(
+                        "Ignore failure while cancelling the test job during cleanup",
+                        failure.getCause());
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while cancelling the test job during cleanup", interrupted);
+        } finally {
+            canceller.shutdownNow();
         }
     }
 }
