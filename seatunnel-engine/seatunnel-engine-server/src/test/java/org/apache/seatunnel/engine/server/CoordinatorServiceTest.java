@@ -1576,11 +1576,21 @@ public class CoordinatorServiceTest {
             CoordinatorService.admissionPauseGate =
                     pausedJobId -> {
                         admissionParked.countDown();
-                        try {
-                            Assertions.assertTrue(
-                                    resumeAdmission.await(60, TimeUnit.SECONDS),
-                                    "the test must resume the pinned admission");
-                        } catch (InterruptedException e) {
+                        // clearCoordinatorService() interrupts this executor through shutdownNow().
+                        // Keep the admission pinned across that interrupt so the stale cleanup runs
+                        // after the successor restored the job, not during the step-down.
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                Assertions.assertTrue(
+                                        resumeAdmission.await(60, TimeUnit.SECONDS),
+                                        "the test must resume the pinned admission");
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
                             Thread.currentThread().interrupt();
                         }
                     };

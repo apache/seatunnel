@@ -212,9 +212,16 @@ public class CoordinatorService {
      * Message used for the RPC future of a submission that this coordinator generation will not
      * complete, either because the coordinator stepped down before publishing the job or because it
      * stepped down afterwards.
+     *
+     * <p>Once the admission persisted its {@link JobInfo}, the step-down deliberately keeps that
+     * record and the next active master can still restore and run the job, so the message must not
+     * claim the submission definitely failed and must name the job id for log correlation.
      */
-    private static final String SUBMISSION_NOT_COMPLETED_MESSAGE =
-            "The coordinator service is no longer active; the job submission was not completed.";
+    private static String submissionNotCompletedMessage(long jobId) {
+        return String.format(
+                "The coordinator service stepped down while submitting job %s; the job may still be restored by the next active master, check its status before submitting again.",
+                jobId);
+    }
 
     /**
      * Generation of this coordinator's ownership of the active-master role, incremented when the
@@ -229,6 +236,17 @@ public class CoordinatorService {
      * exactly what the next active master restores the job from.
      */
     private final AtomicLong coordinatorGeneration = new AtomicLong();
+
+    /**
+     * Guards the generation bump against the admission rollback decision.
+     *
+     * <p>{@code clearCoordinatorService()} holds the coordinator monitor while it waits up to 20
+     * seconds for the executor to terminate. An admission task that lost ownership also runs on
+     * that executor and takes this dedicated lock only around its generation re-check and the
+     * durable-record removal, so it cannot be delayed by that wait while the either/or guarantee
+     * with the bump is preserved.
+     */
+    private final Object coordinatorGenerationLock = new Object();
 
     /**
      * Test-only gate invoked after the "job already known" check and before the job id is claimed
@@ -1383,17 +1401,17 @@ public class CoordinatorService {
         // released: a task that has not published its JobMaster yet must not publish it into the
         // queue of the next generation, and a task that published it already must keep the
         // persisted JobInfo instead of rolling it back (see submitJob).
-        coordinatorGeneration.incrementAndGet();
+        synchronized (coordinatorGenerationLock) {
+            coordinatorGeneration.incrementAndGet();
+        }
         // Fail the submissions this generation accepted but did not finish admitting yet, so their
         // callers stop waiting on a future this generation will never complete. This is a
         // response-only failure: it does not cancel the admission task, which may still be
         // executing, and it does not by itself decide whether the admission is rolled back.
-        submittingJobFutures
-                .values()
-                .forEach(
-                        future ->
-                                future.completeExceptionally(
-                                        new JobException(SUBMISSION_NOT_COMPLETED_MESSAGE)));
+        submittingJobFutures.forEach(
+                (jobId, future) ->
+                        future.completeExceptionally(
+                                new JobException(submissionNotCompletedMessage(jobId))));
         submittingJobFutures.clear();
         pendingJobQueue.release();
         // interrupt all JobMaster
@@ -1626,13 +1644,13 @@ public class CoordinatorService {
                                 if (admissionGeneration != coordinatorGeneration.get()) {
                                     // The generation that claimed this job id stepped down while
                                     // the JobMaster was being initialized. Publishing here would
-                                    // add
-                                    // a JobMaster to a queue that belongs to another generation,
-                                    // next to the one its restore creates for the same job id, so
-                                    // the submission is reported as not completed instead and its
-                                    // durable JobInfo is rolled back below.
+                                    // add a JobMaster to a queue that belongs to another
+                                    // generation, next to the one its restore creates for the same
+                                    // job id. The caller is told the outcome is undetermined; the
+                                    // durable JobInfo is kept below so the next active master can
+                                    // still restore the job.
                                     jobSubmitFuture.completeExceptionally(
-                                            new JobException(SUBMISSION_NOT_COMPLETED_MESSAGE));
+                                            new JobException(submissionNotCompletedMessage(jobId)));
                                 } else {
                                     pendingJobQueue.put(pendingJobInfo);
                                     admitted = true;
@@ -1692,11 +1710,13 @@ public class CoordinatorService {
                                 // initialized, the next active master can already restore that
                                 // record. Removing it from a stale generation would delete the
                                 // recovery point of a job the successor is driving. Re-check the
-                                // generation under the step-down monitor, so either this
+                                // generation under the dedicated generation lock, so either this
                                 // generation still owns the admission and nothing was published,
-                                // or ownership moved and the durable record is kept.
+                                // or ownership moved and the durable record is kept. The lock is
+                                // deliberately not the coordinator monitor: the step-down holds
+                                // that monitor while it waits for this executor to terminate.
                                 boolean ownershipLost;
-                                synchronized (this) {
+                                synchronized (coordinatorGenerationLock) {
                                     ownershipLost =
                                             admissionGeneration != coordinatorGeneration.get();
                                     if (submittedJobInfo != null && !ownershipLost) {
