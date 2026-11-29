@@ -24,9 +24,11 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
+import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
@@ -34,6 +36,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -43,10 +46,12 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -57,11 +62,20 @@ import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Runs real-engine jobs against a standalone Solr core and checks captured plus persisted records.
@@ -79,6 +93,29 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
 
     private GenericContainer<?> solr;
     private GenericContainer<?> proxy;
+    // Native invocation startup supplies this master; each active owner freezes its own reference.
+    private GenericContainer<?> currentMaster;
+    // Failed settlement remains sticky before another method may reset proxy/core evidence.
+    private Throwable unresolvedCleanup;
+
+    /**
+     * Captures the actual injected engine without changing its configuration or selection. This
+     * callback also runs for other engines; only the existing Zeta-active methods use the endpoint.
+     */
+    @TestContainerExtension
+    private final ContainerExtendedFactory captureMaster = master -> currentMaster = master;
+
+    /**
+     * Keeps failed owner settlement visible before another invocation can reset captured requests
+     * or mutate the shared Solr core. Native per-invocation engine teardown remains independent.
+     */
+    @BeforeEach
+    void requireSettledOwners() {
+        if (unresolvedCleanup != null) {
+            throw new IllegalStateException(
+                    "Prior Solr active test cleanup was not proved", unresolvedCleanup);
+        }
+    }
 
     /* Fixture setup owns the core/proxy resources and the isolated, deliberately untrusted TLS key. */
     @BeforeAll
@@ -488,13 +525,13 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
                                 row("INSERT", "cancel-later", "never sent")),
                         "BATCH");
         String id = jobId();
-        ExecutorService jobs = Executors.newSingleThreadExecutor();
-        try {
+        try (AutoCloseable removeConfig = () -> Files.deleteIfExists(cfg);
+                ActiveJobs jobs = new ActiveJobs(true, id)) {
             Future<Container.ExecResult> running =
-                    jobs.submit(() -> container.executeJob(resourceName(cfg), id));
+                    jobs.submit(id, () -> container.executeJob(resourceName(cfg), id));
             Awaitility.await().atMost(90, TimeUnit.SECONDS).until(() -> updates().size() == 1);
-            succeeds(container.cancelJob(id));
-            awaitStatus(container, id, "CANCELED");
+            succeeds(jobs.control(id, () -> container.cancelJob(id)));
+            jobs.awaitStatus(id, "CANCELED");
             running.get(60, TimeUnit.SECONDS);
             Awaitility.await()
                     .atMost(15, TimeUnit.SECONDS)
@@ -503,14 +540,6 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
             Assertions.assertEquals(1, updates().size());
             Assertions.assertNull(document("cancel-first"));
             Assertions.assertNull(document("cancel-later"));
-        } finally {
-            try {
-                release();
-                cancelIfRunning(container, id);
-            } finally {
-                jobs.shutdownNow();
-                Files.deleteIfExists(cfg);
-            }
         }
     }
 
@@ -529,25 +558,26 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
                         "STREAMING\n  checkpoint.interval = 1000");
         String oldId = jobId();
         String newId = jobId();
-        ExecutorService jobs = Executors.newSingleThreadExecutor();
-        try {
+        try (AutoCloseable removeConfig = () -> Files.deleteIfExists(cfg);
+                ActiveJobs jobs = new ActiveJobs(true, oldId, newId)) {
             Future<Container.ExecResult> running =
-                    jobs.submit(() -> container.executeJob(resourceName(cfg), oldId));
+                    jobs.submit(oldId, () -> container.executeJob(resourceName(cfg), oldId));
             Awaitility.await().atMost(90, TimeUnit.SECONDS).until(() -> updates().size() == 2);
             Assertions.assertTrue(updates().get(1).has("commit"));
-            long heldBaseline = container.getCompletedCheckpointCount(oldId);
+            long heldBaseline = jobs.completedCheckpoints(oldId);
             release();
             Awaitility.await()
                     .atMost(60, TimeUnit.SECONDS)
-                    .until(() -> container.getCompletedCheckpointCount(oldId) > heldBaseline);
+                    .until(() -> jobs.completedCheckpoints(oldId) > heldBaseline);
             Assertions.assertEquals(
                     "acknowledged", document("checkpoint").path("title_s").asText());
-            succeeds(container.savepointJob(oldId));
-            awaitStatus(container, oldId, "SAVEPOINT_DONE");
+            succeeds(jobs.control(oldId, () -> container.savepointJob(oldId)));
+            jobs.awaitStatus(oldId, "SAVEPOINT_DONE");
             succeeds(running.get(60, TimeUnit.SECONDS));
 
             Future<Container.ExecResult> restored =
                     jobs.submit(
+                            newId,
                             () ->
                                     container.restoreJobWithCheckpoint(
                                             resourceName(cfg), oldId, newId));
@@ -555,22 +585,13 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
                     .atMost(90, TimeUnit.SECONDS)
                     .until(
                             () ->
-                                    "RUNNING".equals(container.getJobStatus(newId))
-                                            && container.getCompletedCheckpointCount(newId) > 0);
+                                    "RUNNING".equals(jobs.status(newId))
+                                            && jobs.completedCheckpoints(newId) > 0);
             Assertions.assertEquals(2, updates().size());
-            succeeds(container.cancelJob(newId));
-            awaitStatus(container, newId, "CANCELED");
+            succeeds(jobs.control(newId, () -> container.cancelJob(newId)));
+            jobs.awaitStatus(newId, "CANCELED");
             restored.get(60, TimeUnit.SECONDS);
             Assertions.assertEquals(2, updates().size());
-        } finally {
-            try {
-                release();
-                cancelIfRunning(container, oldId);
-                cancelIfRunning(container, newId);
-            } finally {
-                jobs.shutdownNow();
-                Files.deleteIfExists(cfg);
-            }
         }
     }
 
@@ -588,25 +609,18 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
                         rows(row("INSERT", "timer", "visible")),
                         "STREAMING\n  checkpoint.interval = 120000\n  sink.flush.interval = 200");
         String id = jobId();
-        ExecutorService jobs = Executors.newSingleThreadExecutor();
-        try {
+        try (AutoCloseable removeConfig = () -> Files.deleteIfExists(cfg);
+                ActiveJobs jobs = new ActiveJobs(false, id)) {
             Future<Container.ExecResult> running =
-                    jobs.submit(() -> container.executeJob(resourceName(cfg), id));
+                    jobs.submit(id, () -> container.executeJob(resourceName(cfg), id));
             Awaitility.await().atMost(90, TimeUnit.SECONDS).until(() -> document("timer") != null);
-            Assertions.assertEquals(0L, container.getCompletedCheckpointCount(id));
+            Assertions.assertEquals(0L, jobs.completedCheckpoints(id));
             Assertions.assertEquals("visible", document("timer").path("title_s").asText());
-            succeeds(container.cancelJob(id));
-            awaitStatus(container, id, "CANCELED");
+            succeeds(jobs.control(id, () -> container.cancelJob(id)));
+            jobs.awaitStatus(id, "CANCELED");
             running.get(60, TimeUnit.SECONDS);
             Assertions.assertEquals(2, updates().size());
             Assertions.assertTrue(updates().get(1).has("commit"));
-        } finally {
-            try {
-                cancelIfRunning(container, id);
-            } finally {
-                jobs.shutdownNow();
-                Files.deleteIfExists(cfg);
-            }
         }
     }
 
@@ -909,19 +923,6 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
         return Long.toString(JobIdGenerator.newJobId());
     }
 
-    private static void awaitStatus(TestContainer container, String id, String expected) {
-        Awaitility.await()
-                .atMost(60, TimeUnit.SECONDS)
-                .until(() -> expected.equals(container.getJobStatus(id)));
-    }
-
-    private static void cancelIfRunning(TestContainer container, String id) throws Exception {
-        String status = container.getJobStatus(id);
-        if ("RUNNING".equals(status) || "SCHEDULED".equals(status)) {
-            container.cancelJob(id);
-        }
-    }
-
     private Container.ExecResult run(
             TestContainer container, ObjectNode sink, ObjectNode fields, ArrayNode rows)
             throws Exception {
@@ -1070,6 +1071,354 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
             }
         } finally {
             connection.disconnect();
+        }
+    }
+
+    /**
+     * Owns only one Zeta active scenario's native commands and its captured engine endpoint. The
+     * injected framework still stops each non-shared engine after the invocation; this scope joins
+     * the host tasks before its fixture evidence may be replaced.
+     */
+    private final class ActiveJobs implements AutoCloseable {
+        // Bound once so a later injected invocation cannot substitute its restarted engine.
+        private final GenericContainer<?> master;
+        private final String[] ids;
+        private final boolean releasePeer;
+        // Running executions and controls coexist; close must join this owned host pool.
+        private final ExecutorService executor = Executors.newFixedThreadPool(3);
+        // Each captured client owns a disconnect task until its response/finally completes.
+        private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
+        // Retains every raw command, including controls, for unconditional result/exit joins.
+        private final List<Invocation> commands = new ArrayList<>();
+        // Only actual job executions belong here; a completed control cannot settle a live job.
+        private final Map<String, Invocation> executions = new LinkedHashMap<>();
+
+        private ActiveJobs(boolean releasePeer, String... ids) throws IOException {
+            this.master = currentMaster;
+            this.ids = ids.clone();
+            this.releasePeer = releasePeer;
+            deadlines.setRemoveOnCancelPolicy(true);
+            if (master == null) {
+                IOException failure = new IOException("Solr active test has no captured engine");
+                unresolvedCleanup = failure;
+                throw failure;
+            }
+        }
+
+        /**
+         * Attempts each job, command result and executor even after an earlier cleanup failure. TWR
+         * keeps any scenario Exception/AssertionError primary and suppresses this failure.
+         */
+        @Override
+        public void close() throws Exception {
+            Throwable failure = null;
+            if (releasePeer) {
+                try {
+                    release();
+                } catch (Exception | AssertionError ex) {
+                    failure = append(failure, ex);
+                }
+            }
+            for (String id : ids) {
+                try (AutoCloseable join = () -> settleCommands(id)) {
+                    awaitTerminal(id);
+                } catch (Exception | AssertionError ex) {
+                    failure = append(failure, ex);
+                }
+            }
+            try {
+                for (Runnable pending : executor.shutdownNow()) {
+                    if (pending instanceof Future<?>) ((Future<?>) pending).cancel(true);
+                }
+                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    throw new IOException("Solr active command executor did not terminate");
+                }
+            } catch (Exception | AssertionError ex) {
+                failure = append(failure, ex);
+            }
+            try {
+                deadlines.shutdownNow();
+                if (!deadlines.awaitTermination(5, TimeUnit.SECONDS)) {
+                    throw new IOException("Solr active REST watchdog did not terminate");
+                }
+            } catch (Exception | AssertionError ex) {
+                failure = append(failure, ex);
+            }
+            if (failure != null) unresolvedCleanup = failure;
+            // Restore only a suppressed signal, after every remaining cleanup attempt and join.
+            if (!(failure instanceof InterruptedException) && hasSuppressedInterrupt(failure)) {
+                Thread.currentThread().interrupt();
+            }
+            rethrow(failure);
+        }
+
+        /**
+         * Registers a raw execution before scheduling, separately from its later control commands.
+         * The existing callers still use their original Future.get observation windows.
+         */
+        private Future<Container.ExecResult> submit(
+                String id, Callable<Container.ExecResult> task) {
+            return schedule(id, true, task);
+        }
+
+        /**
+         * Bounds formerly synchronous cancel/savepoint CLI calls while preserving their actual
+         * native result assertions and retaining the callable for unconditional cleanup.
+         */
+        private Container.ExecResult control(String id, Callable<Container.ExecResult> task)
+                throws Exception {
+            try {
+                return schedule(id, false, task).get(30, TimeUnit.SECONDS);
+            } catch (ExecutionException ex) {
+                Throwable cause = ex.getCause();
+                unresolvedCleanup = cause;
+                if (cause instanceof AssertionError) throw (AssertionError) cause;
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw ex;
+            } catch (Exception | AssertionError ex) {
+                unresolvedCleanup = ex;
+                throw ex;
+            }
+        }
+
+        /**
+         * Publishes raw ownership before the executor can enter a native call. Controls are
+         * retained separately from execution identity, and rejected submission cannot leave an
+         * unowned task.
+         */
+        private Invocation schedule(
+                String id, boolean execution, Callable<Container.ExecResult> task) {
+            Invocation command = new Invocation(id, task);
+            commands.add(command);
+            try {
+                if (execution && executions.putIfAbsent(id, command) != null) {
+                    throw new IllegalStateException("Duplicate Solr active execution " + id);
+                }
+                executor.execute(command);
+                return command;
+            } catch (RuntimeException | AssertionError ex) {
+                command.cancel(false);
+                unresolvedCleanup = ex;
+                throw ex;
+            }
+        }
+
+        private void awaitStatus(String id, String expected) {
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> expected.equals(status(id)));
+        }
+
+        private String status(String id) throws Exception {
+            JsonNode value = info(id).get("jobStatus");
+            return value == null ? null : value.asText();
+        }
+
+        /**
+         * Reads the same native first-pipeline completed count with bounded, identity-checked I/O.
+         * This observation does not substitute a terminal ACK for stored checkpoint durability.
+         */
+        private long completedCheckpoints(String id) throws Exception {
+            JsonNode response = request("GET", "/jobs/checkpoints/" + id, null);
+            Assertions.assertEquals(id, response.path("jobId").asText());
+            JsonNode count = response.path("pipelines").path(0).path("counts").path("completed");
+            return count.isNumber() ? count.longValue() : 0L;
+        }
+
+        /**
+         * Checks the native response identity before interpreting status. A jobId-only object is
+         * retained for the initial admission gap rather than being mistaken for a terminal job.
+         */
+        private JsonNode info(String id) throws Exception {
+            JsonNode response = request("GET", "/job-info/" + id, null);
+            Assertions.assertEquals(id, response.path("jobId").asText());
+            return response;
+        }
+
+        /**
+         * Tracks actual invocation exit through initial jobId-only publication and native states.
+         * Every nonterminal state is stopped; a stop ACK alone never settles the invocation.
+         */
+        private void awaitTerminal(String id) throws Exception {
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+            int absent = 0;
+            boolean stopped = false;
+            while (System.nanoTime() < limit) {
+                String state = info(id).path("jobStatus").asText();
+                Invocation execution = executions.get(id);
+                boolean exited = execution == null || execution.exited.getCount() == 0;
+                if (Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE")
+                        .contains(state)) {
+                    if (exited) return;
+                    absent = 0;
+                    stopped = false;
+                } else if (state.isEmpty() || "UNKNOWABLE".equals(state)) {
+                    if (exited && ++absent >= 2) return;
+                    if (!exited) absent = 0;
+                    stopped = false;
+                } else {
+                    absent = 0;
+                    if (!stopped) {
+                        byte[] body =
+                                JSON.writeValueAsBytes(
+                                        JSON.createObjectNode()
+                                                .put("jobId", id)
+                                                .put("force", true)
+                                                .put("isStopWithSavePoint", false));
+                        JsonNode ack = request("POST", "/stop-job", body);
+                        Assertions.assertEquals(id, ack.path("jobId").asText());
+                        stopped = true;
+                    }
+                }
+                TimeUnit.MILLISECONDS.sleep(100);
+            }
+            throw new IOException("Solr active job did not settle: " + id);
+        }
+
+        /**
+         * Joins all execution and control results independently. Cancellation is only a fallback;
+         * the raw callable's finally latch remains required even after Future cancellation.
+         */
+        private void settleCommands(String id) throws Exception {
+            Throwable failure = null;
+            for (Invocation command : commands) {
+                if (!id.equals(command.id)) continue;
+                try (AutoCloseable exited =
+                        () -> {
+                            if (!command.exited.await(5, TimeUnit.SECONDS)) {
+                                throw new IOException("Solr active command did not unwind");
+                            }
+                        }) {
+                    try {
+                        command.get(10, TimeUnit.SECONDS);
+                    } finally {
+                        if (!command.isDone()) command.cancel(true);
+                    }
+                } catch (Exception | AssertionError ex) {
+                    failure = append(failure, ex);
+                }
+            }
+            rethrow(failure);
+        }
+
+        /**
+         * Uses only the actual captured master with finite I/O, response admission and a captured
+         * disconnect watchdog. No global proxy settings or shared engine implementation changes.
+         */
+        private JsonNode request(String method, String path, byte[] body) throws Exception {
+            URL endpoint = new URL("http", master.getHost(), master.getMappedPort(8080), path);
+            HttpURLConnection client = (HttpURLConnection) endpoint.openConnection(Proxy.NO_PROXY);
+            client.setConnectTimeout(2000);
+            client.setReadTimeout(2000);
+            client.setInstanceFollowRedirects(false);
+            client.setRequestMethod(method);
+            client.setRequestProperty("Connection", "close");
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            ScheduledFuture<?> abort = deadlines.schedule(client::disconnect, 2, TimeUnit.SECONDS);
+            try {
+                if (body != null) {
+                    client.setDoOutput(true);
+                    client.setRequestProperty("Content-Type", "application/json");
+                    client.setFixedLengthStreamingMode(body.length);
+                    try (OutputStream output = client.getOutputStream()) {
+                        output.write(body);
+                    }
+                }
+                if (client.getResponseCode() != 200) {
+                    throw new IOException("Solr engine observation returned non-200");
+                }
+                try (InputStream input = client.getInputStream()) {
+                    try {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        byte[] buffer = new byte[4096];
+                        int count;
+                        while ((count = input.read(buffer)) != -1) {
+                            if (System.nanoTime() >= limit || count > 65536 - bytes.size()) {
+                                throw new IOException(
+                                        "Solr engine observation exceeded its budget");
+                            }
+                            bytes.write(buffer, 0, count);
+                        }
+                        JsonNode value = JSON.readTree(bytes.toByteArray());
+                        if (System.nanoTime() >= limit || value == null || !value.isObject()) {
+                            throw new IOException("Invalid Solr engine observation");
+                        }
+                        return value;
+                    } catch (Exception ex) {
+                        client.disconnect();
+                        throw ex;
+                    }
+                }
+            } finally {
+                client.disconnect();
+                abort.cancel(false);
+            }
+        }
+
+        private Throwable append(Throwable primary, Throwable next) {
+            if (primary == null) return next;
+            primary.addSuppressed(next);
+            return primary;
+        }
+
+        /**
+         * Finds only suppressed cleanup interrupts, never a background command's exception cause.
+         * The caller restores the signal after all cleanup when a different failure stays primary.
+         */
+        private boolean hasSuppressedInterrupt(Throwable failure) {
+            if (failure == null) return false;
+            for (Throwable suppressed : failure.getSuppressed()) {
+                if (suppressed instanceof InterruptedException
+                        || hasSuppressedInterrupt(suppressed)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void rethrow(Throwable failure) throws Exception {
+            if (failure instanceof AssertionError) throw (AssertionError) failure;
+            if (failure != null) throw (Exception) failure;
+        }
+    }
+
+    /**
+     * Separates a raw callable's actual unwind from FutureTask result/cancellation publication. A
+     * task canceled before run cannot invoke the engine; a running task must exit its finally.
+     */
+    private static final class Invocation extends FutureTask<Container.ExecResult> {
+        private final String id;
+        // A never-started cancellation is distinct from interruption of an entered native call.
+        private final AtomicBoolean started = new AtomicBoolean();
+        // Only raw run-finally (or proved pre-run cancellation) signals actual invocation exit.
+        private final CountDownLatch exited = new CountDownLatch(1);
+
+        private Invocation(String id, Callable<Container.ExecResult> task) {
+            super(task);
+            this.id = id;
+        }
+
+        /**
+         * Publishes actual callable unwind independently of FutureTask completion. Interrupting a
+         * result wait or canceling the Future does not replace this finally signal.
+         */
+        @Override
+        public void run() {
+            started.set(true);
+            try {
+                super.run();
+            } finally {
+                exited.countDown();
+            }
+        }
+
+        /**
+         * A pre-run cancellation settles a callable that cannot enter the native engine. Once run
+         * has started, only that invocation's finally is allowed to signal actual exit.
+         */
+        @Override
+        protected void done() {
+            if (!started.get()) exited.countDown();
         }
     }
 }
