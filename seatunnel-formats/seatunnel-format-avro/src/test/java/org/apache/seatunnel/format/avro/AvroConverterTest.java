@@ -28,7 +28,13 @@ import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.format.avro.exception.SeaTunnelAvroFormatException;
 
+import org.apache.avro.LogicalTypes;
+import org.apache.avro.Schema;
+import org.apache.avro.SchemaBuilder;
+import org.apache.avro.generic.GenericData;
+import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.io.BinaryDecoder;
 import org.apache.avro.io.BinaryEncoder;
@@ -48,12 +54,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.stream.Stream;
 
 class AvroConverterTest {
@@ -65,6 +77,183 @@ class AvroConverterTest {
     private static final byte[] FIRST_PAYLOAD = sequentialPayload(64, 1);
     private static final byte[] SAME_LENGTH_PAYLOAD = sequentialPayload(64, 101);
     private static final byte[] SHORTER_PAYLOAD = new byte[] {101, 102, 103};
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MILLIS", "MICROS"})
+    void readsInstantTimestampsWithFullPrecision(ChronoUnit unit) throws IOException {
+        Schema timestamp =
+                (unit == ChronoUnit.MILLIS
+                                ? LogicalTypes.timestampMillis()
+                                : LogicalTypes.timestampMicros())
+                        .addToSchema(Schema.create(Schema.Type.LONG));
+        Schema schema =
+                SchemaBuilder.record("event")
+                        .fields()
+                        .name("ts")
+                        .type(nullable(timestamp))
+                        .noDefault()
+                        .name("as_long")
+                        .type(timestamp)
+                        .noDefault()
+                        .name("local_ts")
+                        .type(
+                                LogicalTypes.localTimestampMillis()
+                                        .addToSchema(Schema.create(Schema.Type.LONG)))
+                        .noDefault()
+                        .endRecord();
+        var type =
+                new SeaTunnelRowType(
+                        new String[] {"ts", "as_long", "local_ts"},
+                        new SeaTunnelDataType<?>[] {
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            BasicType.LONG_TYPE,
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE
+                        });
+        var converter = new AvroToRowConverter(type, schema.toString());
+        var record = new GenericData.Record(schema);
+        record.put("local_ts", 123L);
+
+        long[] boundaries = {Long.MIN_VALUE, -1, 0, 1, 1_700_000_000_123_456L, Long.MAX_VALUE};
+        var random = new Random(9785L);
+        for (int i = 0; i < boundaries.length + 128; i++) {
+            long value = i < boundaries.length ? boundaries[i] : random.nextLong();
+            record.put("ts", value);
+            record.put("as_long", value);
+            SeaTunnelRow output = converter.converter(readRecord(converter, record), type);
+            Assertions.assertEquals(
+                    Instant.EPOCH.plus(value, unit).atOffset(ZoneOffset.UTC), output.getField(0));
+            Assertions.assertEquals(value, output.getField(1));
+            Assertions.assertEquals(
+                    LocalDateTime.of(1970, 1, 1, 0, 0, 0, 123_000_000), output.getField(2));
+        }
+
+        record.put("ts", null);
+        Assertions.assertNull(converter.converter(readRecord(converter, record), type).getField(0));
+    }
+
+    @Test
+    void usesWriterSchemasForNestedInstantTimestamps() throws IOException {
+        Schema millis = LogicalTypes.timestampMillis().addToSchema(Schema.create(Schema.Type.LONG));
+        Schema micros = LogicalTypes.timestampMicros().addToSchema(Schema.create(Schema.Type.LONG));
+        Schema child =
+                SchemaBuilder.record("child")
+                        .fields()
+                        .name("ts")
+                        .type(millis)
+                        .noDefault()
+                        .endRecord();
+        Schema schema =
+                SchemaBuilder.record("nested_event")
+                        .fields()
+                        .name("row")
+                        .type(nullable(child))
+                        .noDefault()
+                        .name("array")
+                        .type(nullable(Schema.createArray(nullable(micros))))
+                        .noDefault()
+                        .name("map")
+                        .type(nullable(Schema.createMap(nullable(millis))))
+                        .noDefault()
+                        .endRecord();
+        var timestampType = LocalTimeType.OFFSET_DATE_TIME_TYPE;
+        var type =
+                new SeaTunnelRowType(
+                        new String[] {"row", "array", "map"},
+                        new SeaTunnelDataType<?>[] {
+                            new SeaTunnelRowType(
+                                    new String[] {"ts"},
+                                    new SeaTunnelDataType<?>[] {timestampType}),
+                            new ArrayType<>(OffsetDateTime[].class, timestampType),
+                            new MapType<>(BasicType.STRING_TYPE, timestampType)
+                        });
+        var nested = new GenericData.Record(child);
+        nested.put("ts", -1L);
+        var record = new GenericData.Record(schema);
+        record.put("row", nested);
+        record.put("array", Arrays.asList(1L, null));
+        record.put("map", Collections.singletonMap("seen", 1L));
+
+        var converter = new AvroToRowConverter(type, schema.toString());
+        SeaTunnelRow output = converter.converter(readRecord(converter, record), type);
+        Assertions.assertEquals(
+                OffsetDateTime.parse("1969-12-31T23:59:59.999Z"),
+                ((SeaTunnelRow) output.getField(0)).getField(0));
+        Assertions.assertArrayEquals(
+                new OffsetDateTime[] {OffsetDateTime.parse("1970-01-01T00:00:00.000001Z"), null},
+                (OffsetDateTime[]) output.getField(1));
+        Assertions.assertEquals(
+                Map.of("seen", OffsetDateTime.parse("1970-01-01T00:00:00.001Z")),
+                output.getField(2));
+    }
+
+    @Test
+    void preservesCustomConversionOfExistingArrayTypes() {
+        Schema schema =
+                SchemaBuilder.record("event")
+                        .fields()
+                        .name("values")
+                        .type(nullable(Schema.createArray(Schema.create(Schema.Type.INT))))
+                        .noDefault()
+                        .endRecord();
+        var type =
+                new SeaTunnelRowType(
+                        new String[] {"values"},
+                        new SeaTunnelDataType<?>[] {ArrayType.INT_ARRAY_TYPE});
+        var converter =
+                new AvroToRowConverter(type, schema.toString()) {
+                    @Override
+                    protected Object convertArray(
+                            List<Object> values, SeaTunnelDataType<?> elementType) {
+                        return new Integer[] {42};
+                    }
+                };
+        var record = new GenericData.Record(schema);
+        record.put("values", List.of(1));
+
+        Assertions.assertArrayEquals(
+                new Integer[] {42}, (Integer[]) converter.converter(record, type).getField(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"long", "local-timestamp-millis"})
+    void doesNotGuessTheInstantOfAnUnannotatedOrLocalValue(String writerType) throws IOException {
+        Schema field = Schema.create(Schema.Type.LONG);
+        if (!writerType.equals("long")) {
+            LogicalTypes.localTimestampMillis().addToSchema(field);
+        }
+        Schema schema =
+                SchemaBuilder.record("event")
+                        .fields()
+                        .name("ts")
+                        .type(field)
+                        .noDefault()
+                        .endRecord();
+        var type =
+                new SeaTunnelRowType(
+                        new String[] {"ts"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.OFFSET_DATE_TIME_TYPE});
+        var converter = new AvroToRowConverter(type, schema.toString());
+        var record = new GenericData.Record(schema);
+        record.put("ts", 123L);
+        GenericRecord decoded = readRecord(converter, record);
+        Assertions.assertThrows(
+                SeaTunnelAvroFormatException.class, () -> converter.converter(decoded, type));
+    }
+
+    private static Schema nullable(Schema schema) {
+        return Schema.createUnion(Schema.create(Schema.Type.NULL), schema);
+    }
+
+    private static GenericRecord readRecord(AvroToRowConverter converter, GenericRecord record)
+            throws IOException {
+        var buffer = new ByteArrayOutputStream();
+        var encoder = EncoderFactory.get().binaryEncoder(buffer, null);
+        new GenericDatumWriter<>(record.getSchema()).write(record, encoder);
+        encoder.flush();
+        return converter
+                .getReader()
+                .read(null, DecoderFactory.get().binaryDecoder(buffer.toByteArray(), null));
+    }
 
     private static byte[] sequentialPayload(int length, int firstValue) {
         byte[] payload = new byte[length];
