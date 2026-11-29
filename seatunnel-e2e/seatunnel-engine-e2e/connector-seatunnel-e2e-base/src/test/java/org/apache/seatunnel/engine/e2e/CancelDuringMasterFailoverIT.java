@@ -285,10 +285,12 @@ public class CancelDuringMasterFailoverIT {
     }
 
     /**
-     * Submits a streaming job, starts a real client cancel, and terminates the active master the
-     * instant the job's own persisted state is observed as CANCELING. If the cancel wins the race
-     * and completes first, the attempt is thrown away (gate released, job terminal) and retried,
-     * because only a kill that provably landed inside the cancellation window is meaningful here.
+     * Submits a streaming job, starts a real client cancel, and terminates the active master only
+     * once the job's persisted state is CANCELING and the matched sink writer is observed parked
+     * inside {@code close()}. The live hold is kept until the promoted master has taken the job
+     * over. If the cancel wins the race and completes first, the attempt is thrown away (gate
+     * released, job terminal) and retried, because only a kill that provably landed inside the
+     * cancellation window is meaningful here.
      *
      * @return the job id of the attempt whose master was killed mid-cancel
      */
@@ -341,25 +343,36 @@ public class CancelDuringMasterFailoverIT {
                 cancelObservers.add(cancelObserver);
 
                 CoordinatorService activeCoordinatorService = getCoordinatorService(activeMaster);
+                // CANCELING alone does not prove that this attempt's cancellation is still in
+                // flight: the request may finish before the master is killed. The live held-writer
+                // count is the observable that the matched sink writer is parked inside close(),
+                // so only kill the master once both are visible together.
                 boolean observedCanceling = false;
+                boolean observedHeldWriter = false;
                 long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
                 while (System.currentTimeMillis() < deadline) {
                     JobStatus status = activeCoordinatorService.getJobStatus(jobId);
                     if (JobStatus.CANCELING.equals(status)) {
                         observedCanceling = true;
-                        break;
+                        if (FinalCheckpointCloseHoldGate.holdingWriters(holdKey) > 0) {
+                            observedHeldWriter = true;
+                            break;
+                        }
                     }
                     if (status != null && status.isEndState()) {
                         break;
                     }
-                    Thread.yield();
+                    Thread.sleep(10L);
                 }
 
-                if (!observedCanceling) {
+                if (!observedHeldWriter) {
                     log.info(
-                            "Cancel attempt {} lost the race before the master could be killed, "
+                            "Cancel attempt {} did not observe CANCELING together with a held "
+                                    + "writer (canceling observed: {}, holding writers: {}); "
                                     + "retrying",
-                            attempt);
+                            attempt,
+                            observedCanceling,
+                            FinalCheckpointCloseHoldGate.holdingWriters(holdKey));
                     // Release the held writer so the attempt can reach its terminal state and
                     // free the worker slots before the next attempt submits a new job. The
                     // finally block unregisters the key once the attempt is abandoned.
