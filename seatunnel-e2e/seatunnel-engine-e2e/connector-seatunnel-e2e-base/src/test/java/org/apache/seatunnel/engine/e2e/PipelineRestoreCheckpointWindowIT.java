@@ -26,13 +26,17 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.e2e.restorewindow.RestoreWindowGate;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -43,8 +47,12 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.spi.impl.NodeEngine;
 
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -91,8 +99,11 @@ import java.util.stream.Collectors;
  *
  * <p>The fixture is one streaming {@code FakeSource -> RestoreWindowTest} pipeline with a
  * checkpoint interval of 5 s. The sink injects one row failure after a completed checkpoint, parks
- * the restored writer inside {@code restoreWriter}, and records its writer state. The test samples
- * the checkpoint monitor for a full trigger period while the writer is parked, then releases it.
+ * the restored writer inside {@code restoreWriter}, and records its writer state. Once the restore
+ * is acknowledged the test captures the checkpoint the restore continued from, the cumulative
+ * trigger/failure baselines and the checkpoint-id cursor, samples the checkpoint monitor for a full
+ * trigger period while the writer is parked, then releases it and requires the next checkpoint to
+ * continue from that cursor.
  */
 public class PipelineRestoreCheckpointWindowIT {
 
@@ -120,6 +131,7 @@ public class PipelineRestoreCheckpointWindowIT {
                 .getCheckpointConfig()
                 .setCheckpointTimeout(TimeUnit.SECONDS.toMillis(60));
 
+        ExecutorService cancellation = cancellationExecutor();
         HazelcastInstanceImpl node = null;
         SeaTunnelClient engineClient = null;
         try {
@@ -150,17 +162,12 @@ public class PipelineRestoreCheckpointWindowIT {
                                     Assertions.assertEquals(
                                             JobStatus.RUNNING, clientJobProxy.getJobStatus()));
 
-            // Let the regular checkpoint chain prove it is live, then pick a boundary with no
-            // checkpoint in flight so the injected failure cannot race an already-created one.
-            PipelineCheckpointOverview pipeline =
-                    awaitCleanCheckpointBoundary(monitor, jobId, gate, 2L);
-            long boundaryCheckpointId = pipeline.getLatestCompleted().getCheckpointId();
-            long triggeredAtBoundary = pipeline.getCounts().getTriggered();
-            String durableState = gate.snapshotState(boundaryCheckpointId);
-            Assertions.assertNotNull(
-                    durableState,
-                    "the boundary checkpoint must have produced a writer state, checkpoints="
-                            + gate.snapshotStates());
+            // Arm exactly one row failure once a completed checkpoint has recorded its writer
+            // state, so the restore that follows continues from real writer state. The checkpoint
+            // observed here is deliberately not used as the assertion baseline: a periodic
+            // checkpoint may legitimately start or complete before the worker consumes the
+            // failure, and the baseline is captured after the restore is acknowledged instead.
+            armFailureAfterCompletedCheckpoint(monitor, jobId, gate, 2L);
 
             boolean restoreEntered = false;
             long restoreDeadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
@@ -185,6 +192,42 @@ public class PipelineRestoreCheckpointWindowIT {
             Assertions.assertEquals(
                     1, gate.injectedFailures(), "exactly one row failure may be injected");
 
+            // The restore is now acknowledged: the restored writer is parked inside restoreWriter,
+            // so no checkpoint can complete until the test releases it, and the coordinator has
+            // already reset its in-progress metadata. This is the only stable place to capture the
+            // checkpoint the restore actually continued from, together with the counters and the
+            // checkpoint-id cursor of that boundary.
+            Map.Entry<Integer, PipelineCheckpointOverview> heldPipeline =
+                    singlePipeline(monitor, jobId);
+            Assertions.assertNotNull(heldPipeline, "the checkpoint overview must exist");
+            PipelineCheckpointOverview held = heldPipeline.getValue();
+            Assertions.assertNotNull(
+                    held.getLatestCompleted(),
+                    "a pipeline restore can only continue from a completed checkpoint, overview="
+                            + held);
+            Assertions.assertTrue(
+                    held.getInProgress().isEmpty(),
+                    "the restore must have reset the in-progress checkpoint metadata: "
+                            + held.getInProgress());
+
+            long restoreBaselineId = held.getLatestCompleted().getCheckpointId();
+            long triggeredAtHold = held.getCounts().getTriggered();
+            long failedAtHold = held.getCounts().getFailed();
+            // The id cursor is the actual next allocation. It also covers a checkpoint that was
+            // triggered and then aborted before this window: a RESET abort consumes an id without
+            // leaving a completed or failed history entry.
+            long nextCheckpointId = checkpointIdCursor(node, jobId, heldPipeline.getKey());
+
+            String durableState = gate.snapshotState(restoreBaselineId);
+            Assertions.assertNotNull(
+                    durableState,
+                    "the restore baseline checkpoint must have produced a writer state, checkpoints="
+                            + gate.snapshotStates());
+            Assertions.assertEquals(
+                    durableState,
+                    gate.restoredState(),
+                    "the restored writer must receive the state of the last completed checkpoint");
+
             // Hold the restored task group across a full trigger period. Any periodic trigger
             // that slipped into the restore window would allocate a checkpoint id here, which the
             // trigger counter and the post-restore id-continuity assertion below would expose.
@@ -197,89 +240,118 @@ public class PipelineRestoreCheckpointWindowIT {
                         clientJobProxy.getJobStatus(),
                         "a skipped periodic trigger must not fail the restoring job");
                 Assertions.assertEquals(
-                        triggeredAtBoundary,
+                        triggeredAtHold,
                         current.getCounts().getTriggered(),
                         "a periodic checkpoint was triggered while the pipeline was restoring; "
                                 + "checkpoint ids: "
                                 + checkpointIds(current));
+                Assertions.assertEquals(
+                        failedAtHold,
+                        current.getCounts().getFailed(),
+                        "a checkpoint failed while the pipeline was restoring: " + current);
                 Assertions.assertTrue(
                         current.getInProgress().isEmpty(),
                         "a checkpoint was left in progress while the pipeline was restoring: "
                                 + current.getInProgress());
                 Assertions.assertTrue(
-                        checkpointIds(current).stream().noneMatch(id -> id > boundaryCheckpointId),
-                        "a checkpoint newer than the boundary checkpoint appeared while the "
+                        checkpointIds(current).stream().noneMatch(id -> id > restoreBaselineId),
+                        "a checkpoint newer than the restore baseline appeared while the "
                                 + "pipeline was restoring: "
                                 + checkpointIds(current));
                 Thread.sleep(50L);
             }
 
-            Assertions.assertEquals(
-                    durableState,
-                    gate.restoredState(),
-                    "the restored writer must receive the state of the last completed checkpoint");
-
             gate.releaseRestore();
 
-            CheckpointInfo next =
-                    awaitFirstCheckpointAfter(monitor, jobId, boundaryCheckpointId, 60);
+            // Observe the first checkpoint event after the boundary and the counts of that same
+            // observation, so a later legitimate checkpoint cannot be mistaken for the first one.
+            PipelineCheckpointOverview afterRestore =
+                    awaitCheckpointEventAfter(monitor, jobId, restoreBaselineId, 60);
+            List<CheckpointInfo> postRestore =
+                    checkpointEventsAfter(afterRestore, restoreBaselineId);
+            Assertions.assertFalse(
+                    postRestore.isEmpty(),
+                    "the restored pipeline must complete another checkpoint, overview="
+                            + afterRestore);
+            CheckpointInfo firstAfterRestore = postRestore.get(0);
             Assertions.assertEquals(
-                    boundaryCheckpointId + 1,
-                    next.getCheckpointId(),
+                    nextCheckpointId,
+                    firstAfterRestore.getCheckpointId(),
                     "the restore must neither consume nor skip a checkpoint id, history="
-                            + checkpointIds(pipeline(monitor, jobId)));
-            PipelineCheckpointOverview afterRestore = pipeline(monitor, jobId);
+                            + checkpointIds(afterRestore));
+            Assertions.assertTrue(
+                    postRestore.stream()
+                            .allMatch(info -> CheckpointStatus.COMPLETED == info.getStatus()),
+                    "no checkpoint may fail across the restore, history=" + postRestore);
             Assertions.assertEquals(
-                    triggeredAtBoundary + 1,
-                    afterRestore.getCounts().getTriggered(),
-                    "exactly one checkpoint may be created after the restore");
-            Assertions.assertEquals(
-                    0,
+                    failedAtHold,
                     afterRestore.getCounts().getFailed(),
-                    "no checkpoint may fail across the restore");
+                    "no checkpoint may fail across the restore, counts="
+                            + afterRestore.getCounts());
             Assertions.assertEquals(
                     1,
                     afterRestore.getCounts().getRestored(),
                     "the pipeline must have restored exactly once");
 
             long restoredRows = parseRows(durableState);
-            long rowsAtNextCheckpoint = parseRows(gate.snapshotState(next.getCheckpointId()));
+            String nextState = gate.snapshotState(firstAfterRestore.getCheckpointId());
+            Assertions.assertNotNull(
+                    nextState,
+                    "the first checkpoint after the restore must have produced a writer state, "
+                            + "checkpoints="
+                            + gate.snapshotStates());
             Assertions.assertTrue(
-                    rowsAtNextCheckpoint > restoredRows,
+                    parseRows(nextState) > restoredRows,
                     "the first checkpoint after the restore must include the restored rows and "
                             + "the rows written after the restore, restored="
                             + durableState
                             + ", next="
-                            + gate.snapshotState(next.getCheckpointId()));
+                            + nextState);
 
-            CompletableFuture<JobStatus> completion =
-                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobComplete);
-            clientJobProxy.cancelJob();
+            Future<JobStatus> completion = cancellation.submit(clientJobProxy::waitForJobComplete);
+            Future<?> cancelRequest = cancellation.submit(clientJobProxy::cancelJob);
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
-                                Assertions.assertTrue(completion.isDone());
+                                Assertions.assertTrue(
+                                        completion.isDone(),
+                                        "the job must finish after cancelJob, status="
+                                                + clientJobProxy.getJobStatus());
                                 Assertions.assertEquals(JobStatus.CANCELED, completion.get());
                             });
+            // Surface a failed cancellation request instead of leaving it unobserved.
+            cancelRequest.get(30, TimeUnit.SECONDS);
         } finally {
+            cancellation.shutdownNow();
             gate.disarmWriteFailure();
             gate.releaseRestore();
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
+            try {
+                if (engineClient != null) {
+                    engineClient.close();
+                }
+            } finally {
+                try {
+                    if (node != null) {
+                        node.shutdown();
+                    }
+                } finally {
+                    // Do not retain the owned gate state beyond this test.
+                    RestoreWindowGate.reset(HOLD_KEY);
+                }
             }
         }
     }
 
     /**
-     * Waits for a completed checkpoint with id at least {@code minimumId} and no checkpoint in
-     * flight, arms the injected failure inside that clean boundary, and re-checks the boundary once
-     * more so an unlucky trigger cannot race the arming.
+     * Arms the single injected row failure once a completed checkpoint has recorded its writer
+     * state, so the restore that follows continues from real writer state.
+     *
+     * <p>Arming happens exactly once and this method does not retry: the restore-entry latch is
+     * one-shot, so re-arming after the armed failure was consumed would inject a second failure
+     * into the already restored pipeline instead of resetting the boundary.
      */
-    private static PipelineCheckpointOverview awaitCleanCheckpointBoundary(
+    private static void armFailureAfterCompletedCheckpoint(
             CheckpointMonitorService monitor,
             long jobId,
             RestoreWindowGate.Window gate,
@@ -289,42 +361,34 @@ public class PipelineRestoreCheckpointWindowIT {
         while (System.currentTimeMillis() < deadline) {
             PipelineCheckpointOverview current = pipeline(monitor, jobId);
             if (current != null
-                    && current.getInProgress().isEmpty()
                     && current.getLatestCompleted() != null
                     && current.getLatestCompleted().getCheckpointId() >= minimumId) {
-                long boundaryId = current.getLatestCompleted().getCheckpointId();
-                if (gate.snapshotState(boundaryId) == null) {
-                    // The overview is updated slightly before the task-side snapshot is recorded.
-                    Thread.sleep(20L);
-                    continue;
+                long completedId = current.getLatestCompleted().getCheckpointId();
+                if (gate.snapshotState(completedId) != null) {
+                    gate.armNextWriteFailure();
+                    return;
                 }
-                gate.armNextWriteFailure();
-                PipelineCheckpointOverview recheck = pipeline(monitor, jobId);
-                if (recheck != null
-                        && recheck.getInProgress().isEmpty()
-                        && recheck.getLatestCompleted().getCheckpointId() == boundaryId) {
-                    return current;
-                }
-                gate.disarmWriteFailure();
             }
-            Thread.sleep(50L);
+            // The overview is updated slightly before the task-side snapshot is recorded.
+            Thread.sleep(20L);
         }
         throw new AssertionError(
-                "no clean completed checkpoint boundary appeared within 60s, overview="
+                "no completed checkpoint with a recorded writer state appeared within 60s, overview="
                         + pipeline(monitor, jobId));
     }
 
-    /** Waits for the first checkpoint that completes after the given boundary. */
-    private static CheckpointInfo awaitFirstCheckpointAfter(
+    /**
+     * Waits until the checkpoint monitor records an event after the given boundary and returns the
+     * overview of that same observation, so its counts belong to the phase whose first
+     * post-boundary event was observed.
+     */
+    private static PipelineCheckpointOverview awaitCheckpointEventAfter(
             CheckpointMonitorService monitor, long jobId, long boundaryId, long timeoutSeconds) {
         long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
         while (System.currentTimeMillis() < deadline) {
             PipelineCheckpointOverview current = pipeline(monitor, jobId);
-            if (current != null && current.getLatestCompleted() != null) {
-                CheckpointInfo latest = current.getLatestCompleted();
-                if (latest.getCheckpointId() > boundaryId) {
-                    return latest;
-                }
+            if (current != null && !checkpointEventsAfter(current, boundaryId).isEmpty()) {
+                return current;
             }
             try {
                 Thread.sleep(50L);
@@ -341,13 +405,52 @@ public class PipelineRestoreCheckpointWindowIT {
                         + pipeline(monitor, jobId));
     }
 
+    /**
+     * Returns the recorded checkpoint events newer than {@code boundaryId}, ordered oldest first.
+     * The history also retains failed checkpoints, so the first entry is the first event after the
+     * boundary rather than merely the latest completion.
+     */
+    private static List<CheckpointInfo> checkpointEventsAfter(
+            PipelineCheckpointOverview pipeline, long boundaryId) {
+        if (pipeline == null) {
+            return Collections.emptyList();
+        }
+        return pipeline.getHistory().stream()
+                .map(CheckpointHistoryEntry::getCheckpointInfo)
+                .filter(info -> info.getCheckpointId() > boundaryId)
+                .sorted(Comparator.comparingLong(CheckpointInfo::getCheckpointId))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Reads the pipeline's checkpoint-id cursor, i.e. the id the next trigger would allocate. The
+     * monitor's cumulative trigger counter cannot serve as the continuation baseline because a
+     * trigger aborted by the coordinator reset consumes an id without leaving a monitor event.
+     */
+    private static long checkpointIdCursor(HazelcastInstanceImpl node, long jobId, int pipelineId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+        Assertions.assertNotNull(jobMaster, "the job master must exist while the job is running");
+        CheckpointCoordinator coordinator =
+                jobMaster.getCheckpointManager().getCheckpointCoordinator(pipelineId);
+        Assertions.assertNotNull(coordinator, "the checkpoint coordinator must exist");
+        return coordinator.getCheckpointIdCounter().get();
+    }
+
     private static PipelineCheckpointOverview pipeline(
+            CheckpointMonitorService monitor, long jobId) {
+        Map.Entry<Integer, PipelineCheckpointOverview> entry = singlePipeline(monitor, jobId);
+        return entry == null ? null : entry.getValue();
+    }
+
+    /** Returns the single pipeline of the job with its pipeline id, or null when absent. */
+    private static Map.Entry<Integer, PipelineCheckpointOverview> singlePipeline(
             CheckpointMonitorService monitor, long jobId) {
         CheckpointOverview overview = monitor.getOverview(jobId).orElse(null);
         if (overview == null || overview.getPipelines().isEmpty()) {
             return null;
         }
-        return overview.getPipelines().values().iterator().next();
+        return overview.getPipelines().entrySet().iterator().next();
     }
 
     private static List<Long> checkpointIds(PipelineCheckpointOverview pipeline) {
@@ -370,5 +473,19 @@ public class PipelineRestoreCheckpointWindowIT {
         NodeEngine nodeEngine = node.node.getNodeEngine();
         SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
         return server.getCheckpointMonitorService();
+    }
+
+    /**
+     * Executor owned by the test so the cancellation request and the completion wait are observed
+     * through test-owned daemon threads instead of the common pool.
+     */
+    private static ExecutorService cancellationExecutor() {
+        return Executors.newFixedThreadPool(
+                2,
+                runnable -> {
+                    Thread thread = new Thread(runnable, "restore-window-cancellation");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 }
