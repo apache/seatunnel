@@ -29,10 +29,15 @@ import java.io.IOException;
  * <p>The slow pace keeps the sink written-row metric growing by a handful of rows per second, so a
  * test can observe whether the metric of a restored pipeline starts over or continues from the
  * counts of the failed attempt.
+ *
+ * <p>The writer of the restored attempt additionally holds its progress before the write that
+ * follows {@link RestoreMetricsProbe#PARK_AFTER_ROWS} successful writes, so the test can read the
+ * restored attempt's metrics while the attempt is still at a known small row count.
  */
 public class RestoreMetricsProbeSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
 
     private final RestoreMetricsProbe.SinkState state;
+    private final int writerOrdinal;
     private final int failAfterRows;
     private final long writeIntervalMs;
 
@@ -41,9 +46,9 @@ public class RestoreMetricsProbeSinkWriter extends AbstractSinkWriter<SeaTunnelR
     public RestoreMetricsProbeSinkWriter(ReadonlyConfig config) {
         String label = config.get(RestoreMetricsProbeSinkFactory.SINK_LABEL);
         this.state = RestoreMetricsProbe.of(label);
+        this.writerOrdinal = this.state.writerOpened();
         this.failAfterRows = config.get(RestoreMetricsProbeSinkFactory.FAIL_AFTER_ROWS);
         this.writeIntervalMs = config.get(RestoreMetricsProbeSinkFactory.WRITE_INTERVAL_MS);
-        this.state.writerOpened();
     }
 
     @Override
@@ -55,6 +60,14 @@ public class RestoreMetricsProbeSinkWriter extends AbstractSinkWriter<SeaTunnelR
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while pacing the probe sink", e);
             }
+        }
+        if (writerOrdinal == RestoreMetricsProbe.RESTORED_WRITER_ORDINAL
+                && rowsWrittenByThisWriter == RestoreMetricsProbe.PARK_AFTER_ROWS) {
+            // Hold the restored attempt before this row is written. The park happens here, after
+            // the engine created the writer and its metrics context, so it cannot prevent the
+            // metrics from being initialised; it only stops the row counter from running away
+            // before the test has read the low-value phase of the new attempt.
+            state.parkRestoredWriter(rowsWrittenByThisWriter);
         }
         rowsWrittenByThisWriter++;
         if (failAfterRows > 0

@@ -57,9 +57,14 @@ import java.util.concurrent.TimeUnit;
  * started. That is silently wrong - the job itself stays {@code RUNNING}, every request succeeds,
  * and only the numbers are inflated - so it cannot be caught from the job status.
  *
- * <p>The test makes the failure and the observation deterministic: the probe sink fails once after
- * a fixed number of rows and then paces every later write, so the written-row metric of the
- * restored attempt can be sampled while it is still small.
+ * <p>The test owns the observation of the restored attempt instead of racing its progress: the
+ * probe sink fails once after a fixed number of rows, and the writer of the replacement attempt
+ * parks itself after a known small number of rows, before its next successful write. The test waits
+ * for that gate acknowledgment, keeps the writer parked while it reads the written-row metric until
+ * an actual low measurement settles, and only then releases the same writer and requires it to
+ * progress past the failed attempt's rows. The engine documents that a best-effort metrics cleanup
+ * can leave a millisecond-scale stale report, which is why the low measurement is read under the
+ * held precondition rather than from the first response.
  */
 @Slf4j
 public class RestoreMetricsResetIT {
@@ -70,7 +75,19 @@ public class RestoreMetricsResetIT {
     private static final String SINK_LABEL = "restore_metrics_probe";
     private static final int FAIL_AFTER_ROWS = 20;
     private static final long SAMPLE_INTERVAL_MS = 50L;
-    private static final long OBSERVATION_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(3);
+
+    /** Upper bound for the engine to deploy the replacement writer and reach its gate. */
+    private static final long GATE_ACK_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
+
+    /**
+     * Upper bound for the metrics of the restored attempt to settle to a low measurement while its
+     * writer is held. The window is well inside the fixture's checkpoint timeout, so holding the
+     * writer cannot fail the pipeline.
+     */
+    private static final long GATE_SETTLE_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(30);
+
+    /** Upper bound for the released writer to make progress past the failed attempt's rows. */
+    private static final long PROGRESS_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
@@ -95,6 +112,10 @@ public class RestoreMetricsResetIT {
 
     @AfterEach
     void tearDown() {
+        // Release the observation gate first: a parked writer keeps the restored task from making
+        // progress, and cancelling a job that cannot progress would only turn its own cleanup into
+        // a timeout.
+        RestoreMetricsProbe.of(SINK_LABEL).releaseRestoredWriter();
         try {
             if (jobProxy != null && !jobProxy.getJobStatus().isEndState()) {
                 engineClient.getJobClient().cancelJob(jobProxy.getJobId());
@@ -129,25 +150,75 @@ public class RestoreMetricsResetIT {
                                         probe.failedAttemptCount(),
                                         "The probe sink must have failed the first attempt once"));
 
-        // The first attempt failed; the engine now restores the pipeline. Sample the
-        // written-row metric of the restored attempt from the moment its sink writer is
-        // deployed until it has grown past the failure point.
+        // The first attempt failed; the engine now restores the pipeline. The replacement writer
+        // parks before its next successful write, so the restored attempt stays at a known small
+        // row count until the test releases it.
         List<Long> samples = new ArrayList<>();
         long minWrittenAfterRestore = Long.MAX_VALUE;
         long maxWrittenAfterRestore = -1L;
-        long deadline = System.currentTimeMillis() + OBSERVATION_TIMEOUT_MS;
-        while (System.currentTimeMillis() < deadline) {
-            if (probe.writerOpenCount() >= 2) {
-                long writtenRows = readSinkWriteCount();
-                if (writtenRows >= 0) {
-                    samples.add(writtenRows);
-                    minWrittenAfterRestore = Math.min(minWrittenAfterRestore, writtenRows);
-                    maxWrittenAfterRestore = Math.max(maxWrittenAfterRestore, writtenRows);
-                    if (minWrittenAfterRestore <= FAIL_AFTER_ROWS / 2
-                            && maxWrittenAfterRestore > FAIL_AFTER_ROWS) {
-                        break;
+        long maxWrittenAfterRelease = -1L;
+        boolean parked = false;
+        boolean lowMeasurementObserved = false;
+        try {
+            parked = probe.awaitRestoredWriterParked(GATE_ACK_TIMEOUT_MS);
+            if (parked) {
+                // The engine may still answer with the failed attempt's counters for a short while
+                // after the best-effort cleanup. Keep the writer parked and wait until the job
+                // reports an actual low measurement of the new attempt.
+                long settleDeadline = System.currentTimeMillis() + GATE_SETTLE_TIMEOUT_MS;
+                while (System.currentTimeMillis() < settleDeadline) {
+                    long writtenRows = readSinkWriteCount();
+                    if (writtenRows >= 0) {
+                        samples.add(writtenRows);
+                        minWrittenAfterRestore = Math.min(minWrittenAfterRestore, writtenRows);
+                        maxWrittenAfterRestore = Math.max(maxWrittenAfterRestore, writtenRows);
+                        if (writtenRows <= FAIL_AFTER_ROWS / 2) {
+                            lowMeasurementObserved = true;
+                            break;
+                        }
                     }
+                    Thread.sleep(SAMPLE_INTERVAL_MS);
                 }
+            }
+        } finally {
+            // Release the gate on every path, including a failed settle: the restored attempt must
+            // be free to make progress, otherwise the job cannot be cancelled cleanly.
+            probe.releaseRestoredWriter();
+        }
+
+        Assertions.assertTrue(
+                parked,
+                String.format(
+                        "The probe sink must have parked the writer of the restored attempt, but "
+                                + "only %s sink writer(s) were deployed and no writer reached the "
+                                + "gate within %s ms",
+                        probe.writerOpenCount(), GATE_ACK_TIMEOUT_MS));
+        Assertions.assertTrue(
+                lowMeasurementObserved,
+                String.format(
+                        "The metrics of the restored pipeline must report a low written-row count "
+                                + "while the replacement writer is held at %s rows, but no value "
+                                + "at or below %s was observed within %s ms of the gate "
+                                + "acknowledgment. The lowest value seen was %s (the failed "
+                                + "attempt wrote %s rows before failing). Samples: %s",
+                        probe.restoredWriterHeldRows(),
+                        FAIL_AFTER_ROWS / 2,
+                        GATE_SETTLE_TIMEOUT_MS,
+                        minWrittenAfterRestore,
+                        FAIL_AFTER_ROWS,
+                        describe(samples)));
+
+        // The same writer was released above; its progress must now walk past the rows the failed
+        // attempt wrote, so the low sample cannot come from a pipeline that stopped writing.
+        long progressDeadline = System.currentTimeMillis() + PROGRESS_TIMEOUT_MS;
+        while (System.currentTimeMillis() < progressDeadline
+                && maxWrittenAfterRelease <= FAIL_AFTER_ROWS) {
+            long writtenRows = readSinkWriteCount();
+            if (writtenRows >= 0) {
+                samples.add(writtenRows);
+                minWrittenAfterRestore = Math.min(minWrittenAfterRestore, writtenRows);
+                maxWrittenAfterRestore = Math.max(maxWrittenAfterRestore, writtenRows);
+                maxWrittenAfterRelease = Math.max(maxWrittenAfterRelease, writtenRows);
             }
             Thread.sleep(SAMPLE_INTERVAL_MS);
         }
@@ -167,15 +238,22 @@ public class RestoreMetricsResetIT {
                 String.format(
                         "The metrics of the restored pipeline must start from the new attempt, but "
                                 + "the lowest written-row count observed after the restore was %s "
-                                + "(the failed attempt wrote %s rows before failing). "
+                                + "(the failed attempt wrote %s rows before failing, and the "
+                                + "replacement writer was held at %s rows for up to %s ms). "
                                 + "Samples: %s",
-                        minWrittenAfterRestore, FAIL_AFTER_ROWS, describe(samples)));
+                        minWrittenAfterRestore,
+                        FAIL_AFTER_ROWS,
+                        probe.restoredWriterHeldRows(),
+                        GATE_SETTLE_TIMEOUT_MS,
+                        describe(samples)));
         Assertions.assertTrue(
-                maxWrittenAfterRestore > FAIL_AFTER_ROWS,
+                maxWrittenAfterRelease > FAIL_AFTER_ROWS,
                 String.format(
-                        "The restored pipeline must make progress past the failed attempt's rows, "
-                                + "but the highest written-row count observed was %s. Samples: %s",
-                        maxWrittenAfterRestore, describe(samples)));
+                        "The restored pipeline must make progress past the failed attempt's rows "
+                                + "after the observation gate was released, but the highest "
+                                + "written-row count observed after the release was %s (the whole "
+                                + "trajectory is %s). Samples: %s",
+                        maxWrittenAfterRelease, maxWrittenAfterRestore, describe(samples)));
     }
 
     private ClientJobProxy submitJob() throws Exception {
