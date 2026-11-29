@@ -67,6 +67,37 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: An endpoint that rejected the old body with an error now accepts it. A receiver written for the old body, which decodes each element as a JSON string, now receives objects and has to be changed.
   - **Migration Guide**: No configuration change is needed. If a receiver decodes each array element from a string, change it to use the element directly.
 
+### Cassandra: a NULL cell stays NULL
+
+- **Affected jobs**: jobs that read NULL cells with the Cassandra source or write NULL values with
+  the Cassandra sink.
+- **Behavior change**: the source used to read a NULL `tinyint`, `smallint`, `int`, `bigint`,
+  `float`, `double` or `boolean` as `0` or `false`, and a NULL `list`, `set` or `map` as empty. A
+  NULL `decimal`, `varint`, `uuid`, `timeuuid`, `inet` or `blob` failed the job. The source now emits
+  NULL for all of them. The sink now writes a NULL value as NULL, which replaces any value the target
+  row already has in that column. It used to fail the job for most types and to write a NULL `inet` as
+  `127.0.0.1`. A NULL in a primary key column now fails the job with the table and column name. For a
+  `text`, `ascii`, `time` or `date` key this replaces a job that succeeded while losing rows. To do
+  this, the sink reads the primary key of the target table from the driver schema metadata when it
+  starts, and fails if it cannot read it.
+- **Migration**: no configuration change is required. Transforms, sinks and queries that relied on
+  `0`, `false` or an empty collection for a NULL cell must handle NULL, and a target column declared
+  `NOT NULL` will now reject these rows. Filter out rows with a NULL key before the Cassandra sink.
+
+### Cassandra sink: a row that cannot be written fails the job
+
+- **Affected jobs**: jobs with the Cassandra sink, with either value of `async_write`.
+- **Behavior change**: with `async_write = true`, the default, a write that Cassandra rejected or
+  that timed out was only logged, and the job finished without the row. With `async_write = false`,
+  the rows buffered for the next batch were sent only after the next checkpoint had completed, so a
+  failure there made the job restore from that checkpoint and skip those rows. Now the sink writes
+  the buffered rows and waits for the writes in flight at every checkpoint, after `batch_size` rows
+  and when it closes, and a row that cannot be written fails the job with error `CASSANDRA-07`,
+  the table name and the error of Cassandra.
+- **Migration**: no configuration change is required. A job that finished while losing rows now
+  fails; fix the rows or the table that Cassandra rejects, for example values above its mutation
+  size limit. A restored job may write the rows since the last checkpoint again.
+
 ### Doris source: `case_sensitive = false` now lowercases a single-table `database`/`table`
 
 - **Behavior change: a single-table Doris source configured with `case_sensitive = false` resolves the `database` and `table` names in lowercase**
@@ -110,6 +141,25 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Migration**: no configuration or checkpoint-format migration is required. Affected jobs may
   restart instead of retrying a batch locally or continuing after a row error. Auto-commit connections,
   jobs without checkpointing, and XA writers retain their existing behavior.
+
+### JDBC Sink: row-level errors route only the failing rows of a batch
+
+- **Affected jobs**: non-XA JDBC sinks with `sink_error_handler` (or the global `error_handler`) and a
+  manual-commit connection (`auto_commit = false`, or Oracle, which always uses manual commit), when
+  the JDBC driver supports savepoints or checkpointing is disabled.
+- **Behavior change**: when a batch fails with a row-level error (SQLState class `22` or `23`), the
+  sink rolls the batch back and writes its rows again one by one. Only the rows that fail on their own
+  reach the error handler; the other rows of the batch are written to the target table. Previously
+  every row of the failed batch was handed to the error handler and none of them was written. With
+  checkpointing, a rollback to the latest savepoint now succeeds after two or more flushed batches;
+  previously it could fail with "no such savepoint" (for example in SQLite and PostgreSQL), and the
+  row error failed the job. In a multi-table sink, the tables that share a connection now also share
+  this savepoint, so a row error is still handled after another table moved the savepoint or
+  committed the transaction, and the rollback no longer discards a batch that another table flushed.
+- **Migration**: no configuration change is required. Error tables and logs now hold only the failing
+  rows, so a process that backfilled the valid rows of a failed batch from the error table no longer
+  needs to. Auto-commit connections, drivers without savepoint support while checkpointing is enabled,
+  single-row batches, and jobs without an error handler keep their existing behavior.
 
 ### GraphQL connector: a response with GraphQL errors fails the job
 
@@ -445,6 +495,26 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     API v1 is genuinely required, set `rest-api.enabled: true` in a custom ConfigMap
     (`existingConfigMap`) and restrict the member port (5801) with a `NetworkPolicy`. Restart the pods
     after upgrading so the new configuration is applied.
+
+### Job Event HTTP Reporting
+
+- **Behavior change: HTTP redirects are not followed**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: Redirect responses are treated as unsuccessful deliveries instead of forwarding
+    the request to another endpoint. This prevents configured headers from being forwarded and
+    prevents redirects from changing the event POST into a GET.
+  - **Migration Guide**: Configure the final event-report URL directly, using an endpoint that
+    accepts the POST and returns a successful 2xx response. Configuration keys are unchanged.
+
+- **Behavior change: HTTPS event reporting requires TLS 1.2 or newer**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: The upgraded HTTP client keeps its stronger default TLS policy, offering
+    TLS 1.2 and TLS 1.3 instead of the previous client's TLS 1.0/1.1 compatibility. Endpoints
+    that only support TLS 1.0 or TLS 1.1 can no longer receive HTTPS event reports. Plain HTTP
+    endpoints are unaffected by this TLS change.
+  - **Migration Guide**: Upgrade the HTTPS collector or gateway to support TLS 1.2 or TLS 1.3
+    with a protocol and cipher suite supported by the SeaTunnel JVM. Do not rely on legacy
+    TLS fallback; configuration keys are unchanged.
 
 ### JsonPath Transform
 
