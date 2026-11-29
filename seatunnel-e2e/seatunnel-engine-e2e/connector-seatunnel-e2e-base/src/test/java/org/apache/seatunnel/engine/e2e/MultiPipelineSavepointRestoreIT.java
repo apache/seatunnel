@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.e2e.snapshotdelay.SnapshotDelayProbe;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -88,7 +89,20 @@ import java.util.stream.Collectors;
 public class MultiPipelineSavepointRestoreIT {
 
     private static final String CONF_FILE = "stream_fake_two_pipeline_savepoint.conf";
+
+    /**
+     * Fixture of the divergent-rate case: pipeline 1's sink holds every checkpoint barrier for 1.2s
+     * while pipeline 2's holds it for 0.3s, so the two pipelines reach different checkpoint ids
+     * before the savepoint.
+     */
+    private static final String DIVERGENT_CONF_FILE = "multi_pipeline_savepoint_divergent_ids.conf";
+
     private static final String JOB_NAME = "MultiPipelineSavepointRestoreIT";
+
+    /** Record keys of the two test sinks in {@link #DIVERGENT_CONF_FILE}. */
+    private static final String SLOW_PIPELINE_RECORD_KEY = "slow_pipeline";
+
+    private static final String FAST_PIPELINE_RECORD_KEY = "fast_pipeline";
 
     /** Two source/sink pairs in {@link #CONF_FILE} produce pipeline ids 1 and 2. */
     private static final Set<Integer> EXPECTED_PIPELINE_IDS =
@@ -225,6 +239,252 @@ public class MultiPipelineSavepointRestoreIT {
                 }
             }
         }
+    }
+
+    /**
+     * Guards the sharper multi-pipeline case in which the pipelines do not checkpoint in lockstep.
+     *
+     * <p>{@link #testSavepointIsPersistedPerPipelineAndRestoredForBothPipelines()} proves that both
+     * pipelines get a savepoint and continue past it, but both pipelines run at the same checkpoint
+     * cadence there, so their ids stay aligned and a job-wide id counter would still satisfy the
+     * "greater than the savepoint" assertion. Here the first pipeline's test sink holds every
+     * barrier for {@code 1200ms} and the second for {@code 300ms}, so the pipelines provably reach
+     * different checkpoint ids before the savepoint. The restored pipeline must then continue from
+     * <b>its own</b> savepoint id {@code + 1}; a job-wide counter, a job-wide savepoint selection
+     * or the sibling's id would produce a different first id while still leaving the job RUNNING
+     * and checkpointing.
+     *
+     * <p>The first post-restore id of each pipeline is read from {@link SnapshotDelayProbe}, which
+     * records every checkpoint barrier that reached that pipeline's sink. The engine's client
+     * checkpoint-history protocol cannot serve the query on current {@code dev} (issue #13504), and
+     * sampling the latest completed id could already have advanced by one.
+     */
+    @Test
+    public void testDivergentCheckpointIdsKeepPerPipelineCountersOnRestore() throws Exception {
+        SnapshotDelayProbe.reset();
+        String testClusterName =
+                "MultiPipelineSavepointRestoreIT_divergent_" + System.currentTimeMillis();
+        HazelcastInstanceImpl node1 = null;
+        HazelcastInstanceImpl node2 = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy restoredJob = null;
+
+        SeaTunnelConfig clusterConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        clusterConfig
+                .getHazelcastConfig()
+                .setClusterName(TestUtils.getClusterName(testClusterName));
+        clusterConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        clusterConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        clusterConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(8);
+        // The test polls stored checkpoints while both pipelines keep checkpointing; keep retention
+        // far above what this run can produce so a retention delete cannot race the listing.
+        clusterConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .getStorage()
+                .setMaxRetainedCheckpoints(500);
+
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+
+        try {
+            node1 = SeaTunnelServerStarter.createHazelcastInstance(clusterConfig);
+            node2 = SeaTunnelServerStarter.createHazelcastInstance(clusterConfig);
+            awaitClusterSize(node1, 2);
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            engineClient = new SeaTunnelClient(clientConfig);
+            JobClient jobClient = engineClient.getJobClient();
+            String confPath = TestUtils.getResource(DIVERGENT_CONF_FILE);
+
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(JOB_NAME + "_divergent");
+            ClientJobProxy originalJob =
+                    engineClient
+                            .createExecutionContext(confPath, jobConfig, clusterConfig)
+                            .execute();
+            long jobId = originalJob.getJobId();
+            awaitJobStatus(originalJob, JobStatus.RUNNING);
+
+            Map<Integer, Long> latestIdsBeforeSavepoint =
+                    awaitDivergentCheckpointIds(jobClient, jobId);
+            log.info(
+                    "Job {}: divergent checkpoint ids before the savepoint: {}",
+                    jobId,
+                    latestIdsBeforeSavepoint);
+
+            awaitSavepoint(engineClient, jobId);
+            awaitJobStatus(originalJob, JobStatus.SAVEPOINT_DONE);
+
+            Map<Integer, JobPipelineCheckpointData> savepoints =
+                    awaitCheckpoints(
+                            jobClient,
+                            jobId,
+                            RestoreMode.SAVEPOINT,
+                            latestIdsBeforeSavepoint,
+                            CheckpointType.SAVEPOINT_TYPE,
+                            "savepoints after the divergent stop-with-savepoint");
+            Map<Integer, Long> savepointIds = toCheckpointIds(savepoints);
+
+            long slowSavepointId = savepointIds.get(1);
+            long fastSavepointId = savepointIds.get(2);
+            Assertions.assertTrue(
+                    fastSavepointId - slowSavepointId >= 2,
+                    "The fixture must make the pipelines save at clearly different ids, but"
+                            + " pipeline 1 saved at "
+                            + slowSavepointId
+                            + " and pipeline 2 at "
+                            + fastSavepointId);
+            Assertions.assertTrue(
+                    SnapshotDelayProbe.ids(SLOW_PIPELINE_RECORD_KEY).contains(slowSavepointId),
+                    "The slow pipeline's sink never received its savepoint barrier "
+                            + slowSavepointId
+                            + "; recorded ids: "
+                            + SnapshotDelayProbe.ids(SLOW_PIPELINE_RECORD_KEY));
+            Assertions.assertTrue(
+                    SnapshotDelayProbe.ids(FAST_PIPELINE_RECORD_KEY).contains(fastSavepointId),
+                    "The fast pipeline's sink never received its savepoint barrier "
+                            + fastSavepointId
+                            + "; recorded ids: "
+                            + SnapshotDelayProbe.ids(FAST_PIPELINE_RECORD_KEY));
+
+            JobConfig restoreJobConfig = new JobConfig();
+            restoreJobConfig.setName(JOB_NAME + "_divergent_restore");
+            restoredJob =
+                    engineClient
+                            .restoreExecutionContext(
+                                    confPath, restoreJobConfig, clusterConfig, jobId)
+                            .execute();
+            Assertions.assertEquals(jobId, restoredJob.getJobId());
+            awaitJobStatus(restoredJob, JobStatus.RUNNING);
+
+            // Wait until both pipelines completed a checkpoint above their own savepoint, then read
+            // the first barrier each sink actually received above that savepoint.
+            awaitCheckpoints(
+                    jobClient,
+                    jobId,
+                    RestoreMode.CHECKPOINT,
+                    savepointIds,
+                    CheckpointType.CHECKPOINT_TYPE,
+                    "periodic checkpoints after the divergent restore");
+            long slowFirstAfterRestore =
+                    firstBarrierAfter(slowSavepointId, SLOW_PIPELINE_RECORD_KEY);
+            long fastFirstAfterRestore =
+                    firstBarrierAfter(fastSavepointId, FAST_PIPELINE_RECORD_KEY);
+            log.info(
+                    "Job {}: first checkpoint ids after the restore, slow={}, fast={}",
+                    jobId,
+                    slowFirstAfterRestore,
+                    fastFirstAfterRestore);
+
+            Assertions.assertEquals(
+                    slowSavepointId + 1,
+                    slowFirstAfterRestore,
+                    "The slow pipeline must continue its own checkpoint-id sequence from its savepoint ("
+                            + slowSavepointId
+                            + "), not from the sibling's savepoint ("
+                            + fastSavepointId
+                            + ") or from a job-wide counter");
+            Assertions.assertEquals(
+                    fastSavepointId + 1,
+                    fastFirstAfterRestore,
+                    "The fast pipeline must continue its own checkpoint-id sequence from its savepoint ("
+                            + fastSavepointId
+                            + ")");
+            Assertions.assertTrue(
+                    slowFirstAfterRestore < fastSavepointId,
+                    "The slow pipeline's first restored checkpoint id "
+                            + slowFirstAfterRestore
+                            + " must still be lower than the sibling's savepoint id "
+                            + fastSavepointId
+                            + ": a job-wide counter would have moved it past the sibling");
+            Assertions.assertEquals(
+                    JobStatus.RUNNING,
+                    restoredJob.getJobStatus(),
+                    "The restored multi-pipeline job must stay RUNNING while both pipelines checkpoint");
+
+            engineClient.cancelJob(jobId);
+            awaitJobStatus(restoredJob, JobStatus.CANCELED);
+            restoredJob = null;
+        } finally {
+            try {
+                cancelRestoredJobQuietly(restoredJob);
+            } finally {
+                try {
+                    if (engineClient != null) {
+                        engineClient.close();
+                    }
+                } finally {
+                    try {
+                        if (node1 != null) {
+                            node1.shutdown();
+                        }
+                    } finally {
+                        if (node2 != null) {
+                            node2.shutdown();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Waits until both pipelines have completed checkpoints and their latest ids differ by at least
+     * three, which makes the per-pipeline savepoint binding observable.
+     */
+    private static Map<Integer, Long> awaitDivergentCheckpointIds(JobClient jobClient, long jobId) {
+        AtomicReference<Map<Integer, Long>> observed = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Map<Integer, Long> ids =
+                                    toCheckpointIds(
+                                            indexByPipeline(
+                                                    jobClient.getCheckpointData(
+                                                            jobId, RestoreMode.CHECKPOINT)));
+                            Assertions.assertEquals(
+                                    EXPECTED_PIPELINE_IDS,
+                                    ids.keySet(),
+                                    "Both pipelines must have a completed checkpoint before the"
+                                            + " savepoint, got "
+                                            + ids);
+                            long slowId = ids.get(1);
+                            long fastId = ids.get(2);
+                            Assertions.assertTrue(
+                                    slowId >= 2,
+                                    "The slow pipeline must have completed at least two"
+                                            + " checkpoints, got "
+                                            + slowId);
+                            Assertions.assertTrue(
+                                    fastId - slowId >= 3,
+                                    "The fast pipeline must be clearly ahead of the slow one, got"
+                                            + " slow="
+                                            + slowId
+                                            + ", fast="
+                                            + fastId);
+                            observed.set(ids);
+                        });
+        return observed.get();
+    }
+
+    /**
+     * Smallest checkpoint barrier recorded by the sink bound to {@code recordKey} above {@code
+     * checkpointId}, asserting that one exists.
+     */
+    private static long firstBarrierAfter(long checkpointId, String recordKey) {
+        Long first = SnapshotDelayProbe.firstAfter(recordKey, checkpointId);
+        Assertions.assertNotNull(
+                first,
+                "Pipeline sink "
+                        + recordKey
+                        + " received no barrier above savepoint "
+                        + checkpointId
+                        + "; recorded ids: "
+                        + SnapshotDelayProbe.ids(recordKey));
+        return first;
     }
 
     /**
