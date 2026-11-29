@@ -78,22 +78,23 @@ import java.util.stream.Collectors;
  *
  * <p><b>Why this is a boundary with real regression risk.</b> Both gates live in the same "is this
  * checkpoint allowed to run now" block, and the min-pause is an operator-visible storage-protection
- * knob that can legitimately be minutes long. If a future change hoists either gate above the
- * {@code notFinalCheckpoint()} guard, every {@code seatunnel.sh --savepoint}/{@code stop -s} call
- * silently blocks for the remainder of the pacing window while the client waits in {@code
+ * knob that can legitimately be minutes long. The explicit savepoint path ({@code startSavepoint})
+ * does not pass through {@code tryTriggerPendingCheckpoint}. The regression this test guards is a
+ * later change that adds the pacing gates to the explicit path, or reroutes explicit savepoints
+ * through periodic admission: every {@code seatunnel.sh --savepoint}/{@code stop -s} call would
+ * then silently block for the remainder of the pacing window while the client waits in {@code
  * DOING_SAVEPOINT}; no task fails and the savepoint itself is still correct, so nothing but a
  * timing assertion on a savepoint taken inside a deliberately oversized min-pause window catches
  * it. Conversely, if the min-pause stops being applied to periodic checkpoints, the job turns a
  * long pause into a checkpoint storm against its storage.
  *
- * <p><b>Why the existing coverage does not reach it.</b> {@code CheckpointMinPauseIT} pins the
- * periodic side of the knob (spacing between regular checkpoints) but never creates a savepoint.
- * {@code CheckpointCoordinatorTest#testCheckpointMinPause} only asserts that a fabricated
- * coordinator reschedules a periodic trigger. {@code SavepointRestoreIT}, {@code
- * CheckpointRestoreWithStopIT} and {@code MultiPipelineSavepointRestoreIT} take savepoints with
- * default pacing, so an inherited wait would be below their timeouts and invisible. {@code
- * CheckpointEnableIT} only toggles whether periodic checkpoints exist. No test combines an
- * oversized {@code min-pause} with a savepoint request.
+ * <p><b>Why the existing coverage does not reach it.</b> {@code
+ * CheckpointCoordinatorTest#testCheckpointMinPause} only asserts that a fabricated coordinator
+ * reschedules a periodic trigger. {@code SavepointRestoreIT}, {@code CheckpointRestoreWithStopIT}
+ * and {@code MultiPipelineSavepointRestoreIT} take savepoints with default pacing, so an inherited
+ * wait would be below their timeouts and invisible. {@code CheckpointEnableIT} only toggles whether
+ * periodic checkpoints exist. No test combines an oversized {@code min-pause} with a savepoint
+ * request.
  *
  * <p>FakeSource is unbounded in STREAMING mode and the Console sink discards the rows, so this test
  * exercises only the engine's checkpoint/savepoint scheduler; no transform, SQL, connector or
