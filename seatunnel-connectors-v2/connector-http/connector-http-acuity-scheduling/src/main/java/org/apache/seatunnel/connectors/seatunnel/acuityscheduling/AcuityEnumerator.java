@@ -22,11 +22,17 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import java.io.Serializable;
 import java.util.List;
 
-/** Assigns one bounded crawl and accepts the reader's exact split on recovery. */
+/**
+ * Assigns one bounded crawl at parallelism one. Synchronous assignment clears coordinator ownership
+ * only after delivery, while restored reader progress can return before or after enumeration
+ * starts.
+ */
 final class AcuityEnumerator
         implements SourceSplitEnumerator<AcuityProgress, AcuityEnumerator.State> {
     private final Context<AcuityProgress> context;
     private final String fingerprint;
+    // Coordinator ownership ends only after synchronous split delivery; assigned snapshots then
+    // belong to the reader. Returned progress is accepted regardless of run/register ordering.
     private AcuityProgress pending;
     private boolean running;
 
@@ -94,6 +100,13 @@ final class AcuityEnumerator
     public synchronized State snapshotState(long checkpointId) {
         return new State(fingerprint, pending == null ? null : new AcuityProgress(pending));
     }
+
+    /**
+     * Snapshots already own copied query progress; completion has no external acknowledgement or
+     * connector-retained state to release.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
 
     private void assign() {
         if (running && pending != null && context.registeredReaders().contains(0)) {

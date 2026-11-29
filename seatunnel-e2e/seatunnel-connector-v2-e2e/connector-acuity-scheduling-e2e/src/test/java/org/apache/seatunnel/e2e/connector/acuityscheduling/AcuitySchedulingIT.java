@@ -38,8 +38,14 @@ import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.math.BigDecimal;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -70,7 +76,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Checks real Zeta execution against an independent Acuity HTTPS peer and persisted JSON rows. */
+/**
+ * Exercises the installed Acuity source through real Zeta jobs and an independent HTTPS peer.
+ * Persisted transactional LocalFile rows, native checkpoint/savepoint state and request history
+ * form separate oracles.
+ */
 @DisabledOnContainer(
         value = {},
         type = {EngineType.SPARK, EngineType.FLINK})
@@ -82,6 +92,7 @@ class AcuitySchedulingIT extends TestSuiteBase {
     private static final String LIST = "/acuity_list_to_localfile.conf";
     private static final String RESUME = "/acuity_resume_to_localfile.conf";
     private static final String SAVEPOINT = "/acuity_savepoint_to_localfile.conf";
+    private static final String PREFIX = "/acuity_prefix_to_localfile.conf";
     private static final String TRUST = "/tmp/acuity-e2e-trust.jks";
     private static final String BASE = "/api/v1/";
     private static final String DAY_ONE = "2024-03-09";
@@ -186,7 +197,9 @@ class AcuitySchedulingIT extends TestSuiteBase {
         assertRow(appointments.get("42"), canceled, DAY_TWO, DAY_TWO);
         assertRow(only(resources, "calendars"), calendar, null, null);
         assertRow(only(resources, "clients"), client, null, null);
-        assertTrue(only(resources, "clients").path("record_id").asText().startsWith("email:"));
+        assertEquals(
+                "row:4_0noR_2blZj6oORC7vunYsAq1Ckr7cIb4e2bZ06iJo",
+                only(resources, "clients").path("record_id").asText());
         assertRow(only(resources, "appointment-types"), type, null, null);
         assertRow(only(resources, "blocks"), block, DAY_ONE, DAY_THREE);
         assertRow(only(resources, "labels"), label, null, null);
@@ -424,7 +437,9 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                 assertEquals(second, request.target);
                                 if (secondAttempts.incrementAndGet() == 1) {
                                     nextRequest.countDown();
-                                    release.await(35, TimeUnit.SECONDS);
+                                    assertTrue(
+                                            release.await(240, TimeUnit.SECONDS),
+                                            "Recovery peer guard expired before explicit cleanup");
                                 } else {
                                     respond(exchange, 200, array(record(102)));
                                 }
@@ -440,17 +455,21 @@ class AcuitySchedulingIT extends TestSuiteBase {
                         null,
                         1,
                         100,
-                        65000,
+                        180000,
                         4194304,
                         20000,
                         3);
+        Throwable primary = null;
         try {
             awaitHeldCheckpoint(original, nextRequest, "101");
             engine.stopJob(original.id);
             awaitStatus(original.id, "CANCELED");
             original.result.get(30, TimeUnit.SECONDS);
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            release.countDown();
+            finishHeld(original, release, primary);
         }
 
         String restored = nextId();
@@ -487,7 +506,9 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                 assertEquals(next, request.target);
                                 if (attempts.incrementAndGet() == 1) {
                                     nextRequest.countDown();
-                                    release.await(35, TimeUnit.SECONDS);
+                                    assertTrue(
+                                            release.await(240, TimeUnit.SECONDS),
+                                            "Recovery peer guard expired before explicit cleanup");
                                 } else {
                                     respond(exchange, 200, array(record(301)));
                                 }
@@ -495,16 +516,20 @@ class AcuitySchedulingIT extends TestSuiteBase {
                         });
         Job original =
                 start(
-                        SAVEPOINT, trusted, null, DAY_TWO, DAY_TWO, null, 1, 100, 65000, 4194304,
+                        SAVEPOINT, trusted, null, DAY_TWO, DAY_TWO, null, 1, 100, 180000, 4194304,
                         20000, 3);
+        Throwable primary = null;
         try {
             awaitHeldCheckpoint(original, nextRequest, "300");
             Container.ExecResult savepoint = engine.savepointJob(original.id);
             assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
             awaitStatus(original.id, "SAVEPOINT_DONE");
             assertEquals(0, original.result.get(30, TimeUnit.SECONDS).getExitCode());
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            release.countDown();
+            finishHeld(original, release, primary);
         }
         Future<Container.ExecResult> result =
                 jobs.submit(
@@ -523,6 +548,232 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                 result));
         assertEquals(Arrays.asList("300", "301"), ids(rows));
         assertEquals(Arrays.asList(first, next, next), targets(fixture));
+    }
+
+    /**
+     * A decoded, throttled list must yield to real checkpoints and resume only after its saved
+     * prefix. Shared email identities and a changed unaccepted tail exercise the same real path.
+     */
+    @Test
+    void checkpointsDecodedClientsAndVerifiesTheWholeResponseBeforeResume() throws Exception {
+        List<String> clients = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            String name = i == 0 ? "Alex" : i == 1 ? "Sam" : "Client" + i;
+            clients.add(
+                    "{\"firstName\":\""
+                            + name
+                            + "\",\"lastName\":\"Family\",\"email\":\"family@example.invalid\"}");
+        }
+        StringBuilder extension = new StringBuilder("extension-");
+        for (int i = 0; i < 4096; i++) {
+            extension.append('x');
+        }
+        String third = clients.get(2);
+        clients.set(2, third.substring(0, third.length() - 1) + ",\"" + extension + "\":\"雪 🦊\"}");
+        String response = "[" + String.join(",", clients) + "]";
+        AcuityHttpsFixture.Scenario fixture =
+                trusted.select(
+                        (request, exchange, index) -> {
+                            assertEquals(BASE + "clients", request.target);
+                            // The same native contents use different accepted byte encodings across
+                            // restore.
+                            byte[] bytes =
+                                    response.getBytes(
+                                            index == 0
+                                                    ? StandardCharsets.UTF_16BE
+                                                    : StandardCharsets.UTF_8);
+                            byte[] bom =
+                                    index == 0
+                                            ? new byte[] {(byte) 0xfe, (byte) 0xff}
+                                            : new byte[] {(byte) 0xef, (byte) 0xbb, (byte) 0xbf};
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(200, bytes.length + bom.length);
+                            exchange.getResponseBody().write(bom);
+                            exchange.getResponseBody().write(bytes);
+                        });
+        Job original =
+                start(
+                        PREFIX, trusted, "clients", null, null, null, 1, 100, 15000, 4194304, 20000,
+                        3);
+        Throwable primary = null;
+        List<JsonNode> prefix;
+        try {
+            Awaitility.await()
+                    .atMost(50, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertEquals(1, fixture.requests().size());
+                                assertTrue(engine.getCompletedCheckpointCount(original.id) > 0);
+                                assertFalse(receipts(original.output).isEmpty());
+                            });
+            long baseline = engine.getCompletedCheckpointCount(original.id);
+            Awaitility.await()
+                    .atMost(15, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(
+                                        engine.getCompletedCheckpointCount(original.id)
+                                                >= baseline + 2);
+                                int accepted = receipts(original.output).size();
+                                assertTrue(accepted > 0 && accepted < clients.size());
+                                assertEquals(1, fixture.requests().size());
+                            });
+            Container.ExecResult saved = engine.savepointJob(original.id);
+            assertEquals(0, saved.getExitCode(), saved.getStderr());
+            awaitStatus(original.id, "SAVEPOINT_DONE");
+            assertEquals(0, original.result.get(30, TimeUnit.SECONDS).getExitCode());
+            prefix = receipts(original.output);
+            assertTrue(prefix.size() > 0 && prefix.size() < clients.size());
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            finishHeld(original, new CountDownLatch(0), primary);
+        }
+        String restoredId = nextId();
+        Future<Container.ExecResult> restored =
+                jobs.submit(
+                        () ->
+                                engine.restoreFromSavepoint(
+                                        PREFIX, original.id, restoredId, original.variables));
+        Job resume =
+                new Job(
+                        restoredId,
+                        original.output,
+                        original.variables,
+                        engine.getServerLogs().length(),
+                        restored);
+        List<JsonNode> complete;
+        primary = null;
+        try {
+            complete = completed(resume);
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            finishHeld(resume, new CountDownLatch(0), primary);
+        }
+        assertEquals(20, complete.size());
+        assertEquals(
+                20,
+                complete.stream().map(row -> row.path("record_id").asText()).distinct().count());
+        assertEquals(
+                clients.stream()
+                        .map(
+                                value -> {
+                                    try {
+                                        return JSON.readTree(value);
+                                    } catch (IOException e) {
+                                        throw new IllegalStateException(e);
+                                    }
+                                })
+                        .collect(Collectors.toSet()),
+                complete.stream()
+                        .map(
+                                row -> {
+                                    try {
+                                        return payload(row);
+                                    } catch (IOException e) {
+                                        throw new IllegalStateException(e);
+                                    }
+                                })
+                        .collect(Collectors.toSet()));
+        assertTrue(complete.containsAll(prefix));
+        // Independent fixed vectors for the exact fixture literals; no production digest call.
+        Map<String, JsonNode> byName = new HashMap<>();
+        for (JsonNode row : complete) {
+            byName.put(payload(row).path("firstName").asText(), row);
+        }
+        assertEquals(
+                "row:KlEqQM9mEAD8D_e3fxy9Q1PHXSIDcJufAT6YhdyoAvQ",
+                byName.get("Alex").path("record_id").asText());
+        assertEquals(
+                "row:L0IR3vJDYdn9xRd2dt4T5i5uXI11dT_XkABXyuLLlSc",
+                byName.get("Sam").path("record_id").asText());
+        assertEquals(Arrays.asList(BASE + "clients", BASE + "clients"), targets(fixture));
+
+        // Mutate only the unaccepted last slot of the SAME selected savepoint. Digest validation
+        // must fail before skipping/output; a check of the accepted prefix alone would miss this.
+        List<String> changed = new ArrayList<>(clients);
+        changed.set(19, changed.get(19).replace("Client19", "Changed19"));
+        String changedResponse = "[" + String.join(",", changed) + "]";
+        AcuityHttpsFixture.Scenario mutation =
+                trusted.select(
+                        (request, exchange, index) -> {
+                            assertEquals(BASE + "clients", request.target);
+                            respond(exchange, 200, changedResponse);
+                        });
+        String changedId = nextId();
+        int offset = engine.getServerLogs().length();
+        Future<Container.ExecResult> changedJob =
+                jobs.submit(
+                        () ->
+                                engine.restoreFromSavepoint(
+                                        PREFIX, original.id, changedId, original.variables));
+        Job rejected = new Job(changedId, original.output, original.variables, offset, changedJob);
+        primary = null;
+        try {
+            failed(rejected, "checkpointed response changed before resume");
+            assertEquals(
+                    complete.stream()
+                            .collect(Collectors.groupingBy(row -> row, Collectors.counting())),
+                    receipts(original.output).stream()
+                            .collect(Collectors.groupingBy(row -> row, Collectors.counting())));
+            assertEquals(Arrays.asList(BASE + "clients"), targets(mutation));
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            finishHeld(rejected, new CountDownLatch(0), primary);
+        }
+
+        // This fresh response otherwise satisfies every structural requirement. A replacement
+        // UTF-8 Reader would accept it, so shape/hash errors cannot mask a weakened byte parser.
+        ByteArrayOutputStream malformed = new ByteArrayOutputStream();
+        malformed.write("[{\"id\":1,\"unknown\":\"".getBytes(StandardCharsets.US_ASCII));
+        malformed.write(0xff);
+        malformed.write("\"}]".getBytes(StandardCharsets.US_ASCII));
+        byte[] badBytes = malformed.toByteArray();
+        AcuityHttpsFixture.Scenario invalid =
+                trusted.select(
+                        (request, exchange, index) -> {
+                            assertEquals(BASE + "clients", request.target);
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(200, badBytes.length);
+                            exchange.getResponseBody().write(badBytes);
+                        });
+        Job invalidJob = startList("clients", 100, 4194304, 9000, 3);
+        primary = null;
+        try {
+            failed(invalidJob, "invalid, incomplete or oversized JSON body");
+            assertTrue(receipts(invalidJob.output).isEmpty());
+            assertEquals(Arrays.asList(BASE + "clients"), targets(invalid));
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            finishHeld(invalidJob, new CountDownLatch(0), primary);
+        }
+    }
+
+    /**
+     * Ends a held attempt before another fixture scenario can be installed. Preserve the primary
+     * assertion/CLI error and suppress cleanup errors rather than replacing its diagnostic.
+     */
+    private void finishHeld(Job job, CountDownLatch release, Throwable primary) throws Exception {
+        try {
+            if (!job.result.isDone()) {
+                engine.stopForCleanup(job.id);
+            }
+            job.result.get(45, TimeUnit.SECONDS);
+        } catch (Exception cleanup) {
+            if (primary == null) {
+                throw cleanup;
+            }
+            primary.addSuppressed(cleanup);
+        } finally {
+            release.countDown();
+        }
     }
 
     private void awaitHeldCheckpoint(Job job, CountDownLatch held, String priorId)
@@ -700,7 +951,10 @@ class AcuitySchedulingIT extends TestSuiteBase {
         return Long.toString(ThreadLocalRandom.current().nextLong(1L, Long.MAX_VALUE));
     }
 
-    /** Captures a job's independent output directory and server-log interval. */
+    /**
+     * Owns one submitted CLI future, output directory and server-log interval. Recovery may share
+     * an output directory while retaining distinct job IDs and individually joined attempts.
+     */
     private static final class Job {
         final String id;
         final String output;
@@ -722,7 +976,11 @@ class AcuitySchedulingIT extends TestSuiteBase {
         }
     }
 
-    /** Installs a trust store containing only the fixture's trusted certificate. */
+    /**
+     * Installs only the trusted fixture certificate in the worker JVM trust store. Test-only native
+     * restore/stop adapters preserve selected savepoints and own cancellation I/O without changing
+     * production TLS.
+     */
     private static final class RuntimeEngine extends SeaTunnelContainer {
         private final Path trust;
 
@@ -746,6 +1004,70 @@ class AcuitySchedulingIT extends TestSuiteBase {
 
         Container.ExecResult command(String... command) throws IOException, InterruptedException {
             return server.execInContainer(command);
+        }
+
+        /**
+         * Reuses the native savepoint CLI with an independent job ID, retaining the original
+         * selected savepoint for the unchanged-response and changed-tail restore controls.
+         */
+        Container.ExecResult restoreFromSavepoint(
+                String config, String sourceId, String restoredId, List<String> variables)
+                throws IOException, InterruptedException {
+            return restoreJob(server, config, sourceId, restoredId, variables, getRestoreCommand());
+        }
+
+        /**
+         * Sends the native force-stop request with owned finite I/O instead of abandoning a Future
+         * around the harness's unbounded default HTTP client. Response details stay test-private.
+         */
+        void stopForCleanup(String id) throws IOException {
+            HttpURLConnection connection =
+                    (HttpURLConnection)
+                            new URL(
+                                            "http",
+                                            server.getHost(),
+                                            server.getMappedPort(8080),
+                                            "/stop-job")
+                                    .openConnection(Proxy.NO_PROXY);
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(2000);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("Connection", "close");
+            connection.setRequestProperty("Content-Type", "application/json");
+            byte[] request =
+                    ("{\"jobId\":\"" + id + "\",\"force\":true}").getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(request.length);
+            connection.setDoOutput(true);
+            try {
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(request);
+                }
+                int status = connection.getResponseCode();
+                try (InputStream input =
+                        status == 200 ? connection.getInputStream() : connection.getErrorStream()) {
+                    if (input == null) {
+                        throw new IOException("Cleanup stop returned no body");
+                    }
+                    ByteArrayOutputStream body = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        if (read > 65536 - body.size()) {
+                            throw new IOException("Cleanup stop response exceeded 64 KiB");
+                        }
+                        body.write(buffer, 0, read);
+                    }
+                    if (status != 200
+                            || !id.equals(
+                                    JSON.readTree(body.toByteArray()).path("jobId").asText())) {
+                        throw new IOException("Cleanup stop did not acknowledge the job");
+                    }
+                }
+            } finally {
+                connection.disconnect();
+            }
         }
     }
 }

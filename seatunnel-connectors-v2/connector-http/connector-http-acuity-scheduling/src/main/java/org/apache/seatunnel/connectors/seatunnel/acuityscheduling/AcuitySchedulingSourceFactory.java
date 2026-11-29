@@ -49,7 +49,10 @@ import static org.apache.seatunnel.connectors.seatunnel.acuityscheduling.AcuityS
 import static org.apache.seatunnel.connectors.seatunnel.acuityscheduling.AcuitySchedulingSourceOptions.USERNAME;
 import static org.apache.seatunnel.connectors.seatunnel.acuityscheduling.AcuitySchedulingSourceOptions.WINDOW_DAYS;
 
-/** Registers the Acuity Scheduling source and validates its connection and traversal options. */
+/**
+ * Registers only the dedicated Acuity source factory and its complete option rule. Configuration
+ * validation happens before runtime reader creation; no shared HTTP connector behavior is changed.
+ */
 @AutoService(Factory.class)
 public final class AcuitySchedulingSourceFactory implements TableSourceFactory {
     @Override

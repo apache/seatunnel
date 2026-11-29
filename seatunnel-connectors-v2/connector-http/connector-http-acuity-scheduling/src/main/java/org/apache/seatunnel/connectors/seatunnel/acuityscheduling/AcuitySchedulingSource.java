@@ -31,7 +31,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import java.util.Collections;
 import java.util.List;
 
-/** Reads the Acuity API as a bounded snapshot of independently requested lists and date windows. */
+/**
+ * Exposes the fixed five-column catalog for a bounded, parallelism-one Acuity crawl. Query windows
+ * are independent provider reads, not a cross-resource snapshot or a provider modification cursor.
+ */
 public final class AcuitySchedulingSource
         implements SeaTunnelSource<SeaTunnelRow, AcuityProgress, AcuityEnumerator.State> {
     private static final long serialVersionUID = 1L;

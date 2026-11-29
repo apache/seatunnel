@@ -57,7 +57,11 @@ import static org.apache.seatunnel.connectors.seatunnel.acuityscheduling.AcuityS
 import static org.apache.seatunnel.connectors.seatunnel.acuityscheduling.AcuitySchedulingSourceOptions.USERNAME;
 import static org.apache.seatunnel.connectors.seatunnel.acuityscheduling.AcuitySchedulingSourceOptions.WINDOW_DAYS;
 
-/** Holds the query scope and credentials. Only a credential-free query fingerprint enters state. */
+/**
+ * Validates the account, traversal scope and finite request limits before source execution. Only
+ * the credential-free query fingerprint enters checkpoint state; the Basic value stays in reader
+ * configuration.
+ */
 final class AcuityConfig implements Serializable {
     private static final long serialVersionUID = 1L;
 
@@ -77,6 +81,7 @@ final class AcuityConfig implements Serializable {
     final int readTimeout;
     final int totalTimeout;
     final int maxAttempts;
+    // Binds restored work to the account and ordered query scope; excludes the rotatable API key.
     final String fingerprint;
 
     AcuityConfig(ReadonlyConfig input) {
@@ -176,6 +181,21 @@ final class AcuityConfig implements Serializable {
         return result;
     }
 
+    static String digest(String value) {
+        try {
+            byte[] sha =
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(value.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(sha);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    static IllegalArgumentException invalid(String reason) {
+        return new IllegalArgumentException("Acuity Scheduling source: " + reason);
+    }
+
     private static LocalDate date(String value, Option<String> key) {
         if (value == null) {
             return null;
@@ -224,20 +244,5 @@ final class AcuityConfig implements Serializable {
             throw invalid(key.key() + " must be between " + low + " and " + high);
         }
         return value;
-    }
-
-    static String digest(String value) {
-        try {
-            byte[] sha =
-                    MessageDigest.getInstance("SHA-256")
-                            .digest(value.getBytes(StandardCharsets.UTF_8));
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(sha);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
-    }
-
-    static IllegalArgumentException invalid(String reason) {
-        return new IllegalArgumentException("Acuity Scheduling source: " + reason);
     }
 }

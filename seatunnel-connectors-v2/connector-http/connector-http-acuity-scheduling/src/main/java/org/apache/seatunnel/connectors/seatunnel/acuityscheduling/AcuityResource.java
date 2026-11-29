@@ -20,9 +20,18 @@ package org.apache.seatunnel.connectors.seatunnel.acuityscheduling;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
-/** Seven list endpoints and their documented query shapes. */
+/**
+ * Defines the seven fixed API paths and their dated/full-list query shapes. Provider IDs are
+ * retained; id-less client identities describe rendered content rather than an email-address
+ * entity.
+ */
 enum AcuityResource {
     APPOINTMENTS("appointments", true),
     CALENDARS("calendars", false),
@@ -73,7 +82,11 @@ enum AcuityResource {
         return target.toString();
     }
 
-    String identity(JsonNode object) throws IOException {
+    /**
+     * Preserves provider IDs. Id-less clients use content identity because different profiles may
+     * share an email; the synthetic fingerprint changes when their rendered content changes.
+     */
+    String identity(JsonNode object, String rendered) throws IOException {
         if (!object.isObject()) {
             throw failure("expected a response array of JSON objects");
         }
@@ -84,16 +97,45 @@ enum AcuityResource {
             return id.asText();
         }
         if (this == CLIENTS && (id == null || id.isNull())) {
-            JsonNode email = object.get("email");
-            if (email != null && email.isTextual() && !email.textValue().trim().isEmpty()) {
-                return "email:" + AcuityConfig.digest(email.textValue());
-            }
-            return "row:" + AcuityConfig.digest(object.toString());
+            return "row:"
+                    + Base64.getUrlEncoder()
+                            .withoutPadding()
+                            .encodeToString(responseDigest(Collections.singletonList(rendered)));
         }
         throw failure("missing or invalid provider record ID");
     }
 
     IOException failure(String reason) {
         return new IOException("Acuity Scheduling source " + name + ": " + reason);
+    }
+
+    /**
+     * Frames every rendered object by count and UTF-16 length, then hashes exact char units.
+     * Charset encoders may replace unpaired surrogates, so they cannot verify distinct accepted
+     * contents.
+     */
+    static byte[] responseDigest(List<String> records) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            updateLength(digest, records.size());
+            for (String record : records) {
+                updateLength(digest, record.length());
+                for (int i = 0; i < record.length(); i++) {
+                    char unit = record.charAt(i);
+                    digest.update((byte) (unit >>> 8));
+                    digest.update((byte) unit);
+                }
+            }
+            return digest.digest();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static void updateLength(MessageDigest digest, int value) {
+        digest.update((byte) (value >>> 24));
+        digest.update((byte) (value >>> 16));
+        digest.update((byte) (value >>> 8));
+        digest.update((byte) value);
     }
 }

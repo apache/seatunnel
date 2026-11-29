@@ -45,7 +45,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 
-/** Real HTTPS mock service that independently verifies Basic authentication and request scope. */
+/**
+ * Serves independent HTTPS response scripts after verifying Basic credentials and request scope.
+ * Each selected scenario owns its history, and fixture close interrupts and joins its connection
+ * workers.
+ */
 final class AcuityHttpsFixture implements AutoCloseable {
     static final String HOST = "host.testcontainers.internal";
     static final String PASSWORD = "fixture-only+:/=key";
@@ -83,6 +87,31 @@ final class AcuityHttpsFixture implements AutoCloseable {
         return scenario;
     }
 
+    static void respond(HttpExchange exchange, int code, String json) throws IOException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(code, bytes.length);
+        exchange.getResponseBody().write(bytes);
+    }
+
+    static void gzip(HttpExchange exchange, String json) throws IOException {
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        try (GZIPOutputStream encoded = new GZIPOutputStream(wire)) {
+            encoded.write(json.getBytes(StandardCharsets.UTF_8));
+        }
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+        exchange.sendResponseHeaders(200, 0);
+        exchange.getResponseBody().write(wire.toByteArray());
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+        server.stop(0);
+        connections.shutdownNow();
+        Assertions.assertTrue(connections.awaitTermination(15, TimeUnit.SECONDS));
+    }
+
     private String authority() {
         return HOST + ":" + server.getAddress().getPort();
     }
@@ -117,31 +146,6 @@ final class AcuityHttpsFixture implements AutoCloseable {
         } finally {
             exchange.close();
         }
-    }
-
-    static void respond(HttpExchange exchange, int code, String json) throws IOException {
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(code, bytes.length);
-        exchange.getResponseBody().write(bytes);
-    }
-
-    static void gzip(HttpExchange exchange, String json) throws IOException {
-        ByteArrayOutputStream wire = new ByteArrayOutputStream();
-        try (GZIPOutputStream encoded = new GZIPOutputStream(wire)) {
-            encoded.write(json.getBytes(StandardCharsets.UTF_8));
-        }
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.getResponseHeaders().set("Content-Encoding", "gzip");
-        exchange.sendResponseHeaders(200, 0);
-        exchange.getResponseBody().write(wire.toByteArray());
-    }
-
-    @Override
-    public void close() throws InterruptedException {
-        server.stop(0);
-        connections.shutdownNow();
-        Assertions.assertTrue(connections.awaitTermination(15, TimeUnit.SECONDS));
     }
 
     private static KeyStore store(Path path) throws Exception {
@@ -186,14 +190,22 @@ final class AcuityHttpsFixture implements AutoCloseable {
         return store;
     }
 
-    /** A response script sees the verified target and exact request sequence. */
+    /**
+     * Defines a fixture response after independent credential/target verification. Scripts can hold
+     * a real connection to exercise cancellation, but their lifetime remains owned by the enclosing
+     * test.
+     */
     @FunctionalInterface
     interface Action {
         void respond(Request request, HttpExchange exchange, int index)
                 throws IOException, InterruptedException;
     }
 
-    /** Timestamped path emitted after successful independent Basic verification. */
+    /**
+     * Captures the verified path and monotonic arrival time of an actual HTTPS request. Retry
+     * timing assertions use these observations rather than duplicating the connector backoff
+     * algorithm.
+     */
     static final class Request {
         final String target;
         final long arrival;
@@ -204,7 +216,11 @@ final class AcuityHttpsFixture implements AutoCloseable {
         }
     }
 
-    /** Per-test script and request history, isolated across job attempts. */
+    /**
+     * Owns one test-selected response script and its synchronized request history. Fixture
+     * assertion failures are preserved for the test thread instead of disappearing on an HTTPS
+     * worker.
+     */
     static final class Scenario {
         final Action action;
         final List<String> failures = new CopyOnWriteArrayList<>();

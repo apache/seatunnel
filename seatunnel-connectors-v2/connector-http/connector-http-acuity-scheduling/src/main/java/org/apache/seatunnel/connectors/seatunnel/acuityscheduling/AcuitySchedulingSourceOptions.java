@@ -23,7 +23,11 @@ import org.apache.seatunnel.api.configuration.Options;
 import java.util.Arrays;
 import java.util.List;
 
-/** Options for bounded Acuity resource and civil-date crawls. */
+/**
+ * Declares defaults and user-visible bounds for the dedicated Acuity crawl. Civil-date controls
+ * describe scheduled dates, while response/request limits are validated by AcuityConfig before
+ * execution.
+ */
 public final class AcuitySchedulingSourceOptions {
     public static final Option<String> API_URL =
             Options.key("api_url")

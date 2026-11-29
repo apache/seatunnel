@@ -25,17 +25,27 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
-/** Checkpointed resource and next civil-date window. The split holds no credentials or records. */
+/**
+ * Carries checkpointed query ownership and an accepted-response prefix. The state contains frozen
+ * dates and a fixed-size verification digest, never credentials or provider records.
+ */
 final class AcuityProgress implements SourceSplit {
     private static final long serialVersionUID = 1L;
 
     final String fingerprint;
+    // Resolved once by the enumerator; restore must not reinterpret "today" at a later attempt.
     final LocalDate end;
     int resourceIndex;
     int completedRequests;
     LocalDate nextWindowStart;
     boolean finished;
+    // The head is the unfinished query. Snapshot copies the deque of immutable date windows.
     private final Deque<Window> windows = new ArrayDeque<>();
+
+    // A completed checkpoint owns this accepted prefix of the still-unfinished response. Digest
+    // covers the entire ordered response, including its unaccepted suffix, before restore skips.
+    int acceptedRows;
+    byte[] responseDigest;
 
     AcuityProgress(String fingerprint, LocalDate start, LocalDate end) {
         this.fingerprint = fingerprint;
@@ -49,6 +59,16 @@ final class AcuityProgress implements SourceSplit {
         completedRequests = source.completedRequests;
         finished = source.finished;
         windows.addAll(source.windows);
+        acceptedRows = source.acceptedRows;
+        if ((finished && acceptedRows > 0)
+                || acceptedRows < 0
+                || acceptedRows > 50000
+                || (acceptedRows == 0 && source.responseDigest != null)
+                || (acceptedRows > 0
+                        && (source.responseDigest == null || source.responseDigest.length != 32))) {
+            throw AcuityConfig.invalid("invalid response-prefix checkpoint");
+        }
+        responseDigest = source.responseDigest == null ? null : source.responseDigest.clone();
     }
 
     @Override
@@ -56,6 +76,10 @@ final class AcuityProgress implements SourceSplit {
         return "acuity-resource-crawl";
     }
 
+    /**
+     * Materializes the next initial interval only when subdivided work is exhausted. Moving the
+     * future-window boundary leaves the unfinished head present in checkpoint state.
+     */
     Window nextWindow(int days) {
         if (windows.isEmpty() && !nextWindowStart.isAfter(end)) {
             LocalDate to = nextWindowStart.plusDays(days - 1L);
@@ -84,13 +108,19 @@ final class AcuityProgress implements SourceSplit {
         windows.removeFirst();
     }
 
+    /**
+     * Resets only the lower query boundary for the next resource; the upper date remains frozen.
+     */
     void nextResource(AcuityConfig config) {
         finished = ++resourceIndex == config.resources.size();
         windows.clear();
         nextWindowStart = config.start;
     }
 
-    /** Civil calendar dates use inclusive bounds and do not depend on the length of a DST day. */
+    /**
+     * Represents an immutable inclusive civil-date interval. Deque snapshots can share these
+     * instances because subdivision replaces whole windows and never mutates their dates.
+     */
     static final class Window implements Serializable {
         private static final long serialVersionUID = 1L;
 

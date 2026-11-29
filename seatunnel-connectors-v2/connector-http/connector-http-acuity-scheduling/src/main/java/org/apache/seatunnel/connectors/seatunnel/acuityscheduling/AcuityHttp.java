@@ -65,9 +65,13 @@ import java.util.zip.GZIPInputStream;
  * active socket and can close it from a different thread.
  */
 final class AcuityHttp implements AutoCloseable {
-    private static final ObjectMapper JSON =
+    // This is settings only: copying once per response gives that parser private symbol roots.
+    // Native byte canonicalization stays enabled, while INTERN must not retain names globally.
+    private static final ObjectMapper JSON_SETTINGS =
             new ObjectMapper(
                             JsonFactory.builder()
+                                    .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
+                                    .enable(JsonFactory.Feature.CANONICALIZE_FIELD_NAMES)
                                     .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                                     .disable(StreamReadFeature.AUTO_CLOSE_SOURCE)
                                     .streamReadConstraints(
@@ -97,7 +101,10 @@ final class AcuityHttp implements AutoCloseable {
         this.config = config;
     }
 
-    /** The same absolute monotonic deadline covers all HTTP retries and Retry-After waits. */
+    /**
+     * Uses one absolute monotonic deadline for every HTTP attempt and Retry-After wait. The reader
+     * independently aborts the owned socket if this worker has not completed within that budget.
+     */
     JsonNode list(AcuityResource resource, String target, long deadline) throws IOException {
         for (int attempt = 1; attempt <= config.maxAttempts; attempt++) {
             Attempt result = execute(resource, target, deadline);
@@ -121,6 +128,20 @@ final class AcuityHttp implements AutoCloseable {
             }
         }
         throw resource.failure("request attempt limit reached");
+    }
+
+    @Override
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            Socket active = socket.getAndSet(null);
+            if (active != null) {
+                try {
+                    active.close();
+                } catch (IOException ignored) {
+                    // The request's resource scope also closes the socket.
+                }
+            }
+        }
     }
 
     private Attempt execute(AcuityResource resource, String target, long deadline)
@@ -227,11 +248,12 @@ final class AcuityHttp implements AutoCloseable {
      */
     private JsonNode readRecords(AcuityResource resource, InputStream input) throws IOException {
         int max = resource.dated ? config.dateLimit : config.maxRows;
-        try (JsonParser parser = JSON.getFactory().createParser(input)) {
+        ObjectMapper json = JSON_SETTINGS.copy();
+        try (JsonParser parser = json.getFactory().createParser(input)) {
             if (parser.nextToken() != JsonToken.START_ARRAY) {
                 throw safe(resource, "expected a JSON list response");
             }
-            ArrayNode records = JSON.createArrayNode();
+            ArrayNode records = json.createArrayNode();
             while (parser.nextToken() != JsonToken.END_ARRAY) {
                 if (parser.currentToken() != JsonToken.START_OBJECT) {
                     throw safe(resource, "expected a response array of JSON objects");
@@ -243,7 +265,7 @@ final class AcuityHttp implements AutoCloseable {
                                     ? "response exceeded the requested max_date_results"
                                     : "list exceeds max_records_per_response");
                 }
-                JsonNode record = JSON.readTree(parser);
+                JsonNode record = json.readTree(parser);
                 records.add(record);
             }
             if (parser.nextToken() != null) {
@@ -301,25 +323,15 @@ final class AcuityHttp implements AutoCloseable {
                                 TimeUnit.NANOSECONDS.toMillis(remaining(resource, deadline))));
     }
 
-    @Override
-    public void close() {
-        if (closed.compareAndSet(false, true)) {
-            Socket active = socket.getAndSet(null);
-            if (active != null) {
-                try {
-                    active.close();
-                } catch (IOException ignored) {
-                    // The request's resource scope also closes the socket.
-                }
-            }
-        }
-    }
-
     private static HttpFailure safe(AcuityResource resource, String message) {
         return new HttpFailure("Acuity Scheduling source " + resource.name + ": " + message);
     }
 
-    /** Distinguishes diagnostic-safe parser or policy errors from raw transport exceptions. */
+    /**
+     * Marks errors whose messages are already safe for connector diagnostics. Raw transport/parser
+     * failures are replaced at the boundary so credentials, targets and provider bodies are not
+     * retained as causes.
+     */
     private static final class HttpFailure extends IOException {
         private static final long serialVersionUID = 1L;
 
@@ -328,7 +340,10 @@ final class AcuityHttp implements AutoCloseable {
         }
     }
 
-    /** Captures successful JSON or safe retry metadata without exposing error bodies. */
+    /**
+     * Carries either a validated successful response or status/retry metadata between attempt
+     * policy and transport. Error bodies are not retained or used to derive diagnostics.
+     */
     private static final class Attempt {
         final int status;
         final JsonNode json;
@@ -341,7 +356,10 @@ final class AcuityHttp implements AutoCloseable {
         }
     }
 
-    /** Enforces a byte budget while shielding the socket from draining on stream close. */
+    /**
+     * Charges each read against its wire or decoded byte budget. Closing this view deliberately
+     * does not drain the entity: the owning transport closes the raw socket instead.
+     */
     private static final class LimitedStream extends FilterInputStream {
         private int remaining;
 

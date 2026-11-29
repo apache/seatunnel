@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -37,7 +38,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Advances resource or window state only after all selected rows reach the collector. */
+/**
+ * Emits one validated row per poll and checkpoints the accepted prefix of an unfinished query.
+ * Resource/window advancement follows its final successful collect; restore verifies the whole
+ * response before skipping.
+ */
 final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
     private final AcuityConfig config;
     private final Context context;
@@ -59,6 +64,9 @@ final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
     private AcuityProgress.Window inFlightWindow;
     private long deadline;
     private boolean signaled;
+    // Prepared rows are poller-owned. Only the durable prefix enters checkpoint state; restore
+    // verifies the entire response before skipping the rows already accepted by that checkpoint.
+    private PreparedResponse prepared;
     private volatile Future<JsonNode> inFlight;
 
     AcuityReader(AcuityConfig config, Context context, String tableId) {
@@ -72,11 +80,15 @@ final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
     public void open() {}
 
     /**
-     * Never waits on network I/O while holding the barrier lock. A pending request's window remains
-     * the next window in checkpoint state until its rows are emitted.
+     * Waits for network and prepares complete responses outside the barrier monitor. Each return
+     * after a successful collect reaches the engine's handoff before another row can be emitted.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> collector) throws Exception {
+        if (closed.get()) {
+            return;
+        }
+        Future<JsonNode> pending;
         synchronized (collector.getCheckpointLock()) {
             if (closed.get()) {
                 return;
@@ -98,18 +110,55 @@ final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
                 }
                 return;
             }
-            Future<JsonNode> pending = inFlight;
+            if (prepared != null) {
+                emit(collector);
+                return;
+            }
+            pending = inFlight;
             if (pending == null) {
                 launch();
-            } else if (pending.isDone()) {
-                JsonNode body = result(pending);
-                if (!closed.get()) {
-                    apply(body, collector);
+                return;
+            }
+            if (!pending.isDone()) {
+                if (deadline - System.nanoTime() <= 0) {
+                    close();
+                    throw inFlightResource.failure("request deadline exceeded");
                 }
-                inFlight = null;
-            } else if (deadline - System.nanoTime() <= 0) {
-                close();
-                throw inFlightResource.failure("request deadline exceeded");
+                return;
+            }
+        }
+        JsonNode body = result(pending);
+        if (closed.get()) {
+            return;
+        }
+        PreparedResponse response = prepare(body);
+        synchronized (collector.getCheckpointLock()) {
+            if (closed.get()) {
+                return;
+            }
+            // Verification precedes even empty/saturated transitions: remote mutation must never
+            // erase an accepted prefix, silently resplit it, or emit a changed unaccepted tail.
+            if (progress.acceptedRows > 0
+                    && (response.saturated
+                            || progress.acceptedRows >= response.rows.size()
+                            || !Arrays.equals(progress.responseDigest, response.digest))) {
+                throw inFlightResource.failure("checkpointed response changed before resume");
+            }
+            inFlight = null;
+            if (response.saturated) {
+                if (inFlightWindow.singleDay()) {
+                    throw inFlightResource.failure(
+                            "single-day window "
+                                    + inFlightWindow.start
+                                    + " reached max_date_results and may be truncated");
+                }
+                progress.subdivide();
+                progress.completedRequests++;
+            } else if (response.rows.isEmpty()) {
+                completeResponse();
+            } else {
+                prepared = response;
+                emit(collector);
             }
         }
     }
@@ -133,7 +182,11 @@ final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
     @Override
     public void handleNoMoreSplits() {}
 
-    /** Cancellation is sticky, including calls arriving before the request worker starts. */
+    /**
+     * Aborts without acquiring the collector monitor. Cancellation is sticky even before the
+     * request worker starts, and raw-socket ownership remains with the transport through TLS
+     * cleanup.
+     */
     @Override
     public void cancel() {
         close();
@@ -150,6 +203,13 @@ final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
             worker.shutdownNow();
         }
     }
+
+    /**
+     * Snapshots already own copied query progress; completion has no external acknowledgement or
+     * connector-retained state to release.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
 
     private void launch() throws IOException {
         AcuityResource resource = config.resources.get(progress.resourceIndex);
@@ -194,48 +254,80 @@ final class AcuityReader implements SourceReader<SeaTunnelRow, AcuityProgress> {
         return null;
     }
 
-    private void apply(JsonNode body, Collector<SeaTunnelRow> collector) throws IOException {
-        AcuityResource resource = inFlightResource;
-        AcuityProgress.Window window = inFlightWindow;
-        if (window != null && body.size() >= config.dateLimit) {
-            if (window.singleDay()) {
-                throw resource.failure(
-                        "single-day window "
-                                + window.start
-                                + " reached max_date_results and may be truncated");
-            }
-            progress.subdivide();
-            progress.completedRequests++;
-            return;
+    /**
+     * Validates and renders a whole accepted response before output. Saturated probes with no
+     * accepted prefix retain their original no-identity-validation/no-output behavior.
+     */
+    private PreparedResponse prepare(JsonNode body) throws IOException {
+        boolean saturated = inFlightWindow != null && body.size() >= config.dateLimit;
+        if (saturated && progress.acceptedRows == 0) {
+            return new PreparedResponse(Collections.emptyList(), null, true);
         }
-        // Validate the entire payload before the checkpoint lock permits another snapshot.
         List<SeaTunnelRow> rows = new ArrayList<>();
-        String from = window == null ? null : window.start.toString();
-        String to = window == null ? null : window.end.toString();
+        List<String> rendered = new ArrayList<>();
+        String from = inFlightWindow == null ? null : inFlightWindow.start.toString();
+        String to = inFlightWindow == null ? null : inFlightWindow.end.toString();
         for (JsonNode object : body) {
+            if (closed.get()) {
+                throw inFlightResource.failure("request canceled");
+            }
+            String data = object.toString();
             SeaTunnelRow row =
                     new SeaTunnelRow(
                             new Object[] {
-                                resource.name,
-                                resource.identity(object),
+                                inFlightResource.name,
+                                inFlightResource.identity(object, data),
                                 from,
                                 to,
-                                object.toString()
+                                data
                             });
             row.setTableId(tableId);
             rows.add(row);
+            rendered.add(data);
         }
-        for (SeaTunnelRow row : rows) {
-            if (closed.get()) {
-                return;
-            }
-            collector.collect(row);
+        return new PreparedResponse(rows, AcuityResource.responseDigest(rendered), saturated);
+    }
+
+    /**
+     * Collect and prefix advancement share the snapshot monitor. The final row commits the next
+     * query and clears its prefix atomically, so a completed checkpoint never replays that prefix.
+     */
+    private void emit(Collector<SeaTunnelRow> collector) {
+        int index = progress.acceptedRows;
+        collector.collect(prepared.rows.get(index));
+        progress.acceptedRows = index + 1;
+        if (progress.acceptedRows == prepared.rows.size()) {
+            completeResponse();
+            prepared = null;
+        } else if (index == 0) {
+            progress.responseDigest = prepared.digest.clone();
         }
-        if (window == null) {
+    }
+
+    private void completeResponse() {
+        if (inFlightWindow == null) {
             progress.nextResource(config);
         } else {
             progress.completeWindow();
         }
         progress.completedRequests++;
+        progress.acceptedRows = 0;
+        progress.responseDigest = null;
+    }
+
+    /**
+     * Poller-owned complete response. Rendered rows and the whole-response digest are prepared
+     * outside the checkpoint lock; durable state contains only an index and a copied digest.
+     */
+    private static final class PreparedResponse {
+        final List<SeaTunnelRow> rows;
+        final byte[] digest;
+        final boolean saturated;
+
+        PreparedResponse(List<SeaTunnelRow> rows, byte[] digest, boolean saturated) {
+            this.rows = rows;
+            this.digest = digest;
+            this.saturated = saturated;
+        }
     }
 }
