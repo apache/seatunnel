@@ -22,7 +22,11 @@ import java.io.Serializable;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
-/** Position of a parent collection and its current child, with no stored row bodies. */
+/**
+ * Stores a root collection and its current child position without retaining record bodies. Copied
+ * digests and cursors preserve the exact accepted boundary, including frozen windows and terminal
+ * recovery.
+ */
 final class AircallSplit implements SourceSplit {
     private static final long serialVersionUID = 1L;
     private static final int MAX_WINDOWS = 100000;
@@ -43,6 +47,11 @@ final class AircallSplit implements SourceSplit {
         this.end = end;
     }
 
+    /**
+     * Detaches every mutable cursor, digest and history collection from later reader progress. The
+     * fixed identity and cutoff remain the same scan boundary; no row data or transport resource is
+     * retained.
+     */
     AircallSplit copy() {
         AircallSplit copy = new AircallSplit(identity, end);
         copy.group = group;
@@ -56,6 +65,11 @@ final class AircallSplit implements SourceSplit {
         return copy;
     }
 
+    /**
+     * Resets parent and child positions together before opening the next selected root. The
+     * terminal group has an empty position so recovery can finish without issuing another provider
+     * request.
+     */
     void nextGroup(AircallConfig config) {
         group++;
         from = 0;
@@ -69,13 +83,11 @@ final class AircallSplit implements SourceSplit {
         }
     }
 
-    private void openWindow(AircallConfig config, AircallResource resource, long lower) {
-        from = lower;
-        until = Math.min(end, lower + config.window(resource));
-        chargeWindow(resource);
-    }
-
-    /** The current window is still uncommitted. Narrow it before yielding a row. */
+    /**
+     * Narrows only an uncommitted root query when the native result ceiling is detected. Previously
+     * accepted rows or parent ownership prohibit restarting a smaller window, avoiding silent
+     * source loss.
+     */
     void narrow(AircallConfig config, AircallResource resource) {
         if (root.page != 1 || root.index != 0 || parentCommitted || !resource.splittable()) {
             throw resource.failure(
@@ -94,12 +106,10 @@ final class AircallSplit implements SourceSplit {
         }
     }
 
-    private void chargeWindow(AircallResource resource) {
-        if (++windows > MAX_WINDOWS) {
-            throw resource.failure("window limit exceeded");
-        }
-    }
-
+    /**
+     * Commits the completed root page into its native continuation, next time window or next group.
+     * The reader invokes this after publication under its collector and progress monitors.
+     */
     void nextRootPage(AircallConfig config, AircallResource resource, AircallPage page) {
         resetParent();
         if (page.more) {
@@ -112,12 +122,22 @@ final class AircallSplit implements SourceSplit {
         }
     }
 
+    /**
+     * Clears the child traversal when a parent or root boundary is advanced. The reader changes
+     * this together with root progress, so a checkpoint cannot bind a new parent to an old child
+     * cursor.
+     */
     void resetParent() {
         parentCommitted = false;
         childIndex = 0;
         child = new Cursor();
     }
 
+    /**
+     * Rejects inconsistent restored windows, terminal markers and child ownership before
+     * assignment. Existing native page limits remain the admission contract rather than a new
+     * arbitrary restore restriction.
+     */
     void validate(AircallConfig config) {
         boolean terminal = group == config.groups.size();
         int children = terminal ? 0 : config.groups.get(group).children.size();
@@ -147,6 +167,23 @@ final class AircallSplit implements SourceSplit {
         return "aircall-account-scan";
     }
 
+    private void openWindow(AircallConfig config, AircallResource resource, long lower) {
+        from = lower;
+        until = Math.min(end, lower + config.window(resource));
+        chargeWindow(resource);
+    }
+
+    private void chargeWindow(AircallResource resource) {
+        if (++windows > MAX_WINDOWS) {
+            throw resource.failure("window limit exceeded");
+        }
+    }
+
+    /**
+     * Stores a bounded native page position and its complete-page digest while a prefix is
+     * accepted. Copies own their arrays/history, and advancing a page clears the old prefix rather
+     * than replaying it.
+     */
     static final class Cursor implements Serializable {
         private static final long serialVersionUID = 1L;
         private static final int HISTORY_LIMIT = 256;
@@ -156,6 +193,11 @@ final class AircallSplit implements SourceSplit {
         byte[] digest = new byte[0];
         final Deque<String> recentlySeen = new ArrayDeque<>();
 
+        /**
+         * Copies digest bytes and bounded history into a detached native page position. Future row
+         * acceptance and continuation changes cannot mutate the checkpoint snapshot held by the
+         * engine.
+         */
         Cursor copy() {
             Cursor copy = new Cursor();
             copy.page = page;
@@ -166,6 +208,11 @@ final class AircallSplit implements SourceSplit {
             return copy;
         }
 
+        /**
+         * Advances to the returned native continuation after the complete page is accepted. It
+         * resets the prefix digest and remembers bounded page/token fingerprints so a later
+         * repeated continuation fails explicitly.
+         */
         void advance(AircallPage pageResult) {
             page++;
             token = pageResult.continuation;
@@ -186,6 +233,10 @@ final class AircallSplit implements SourceSplit {
             }
         }
 
+        /**
+         * Admits only a bounded existing native page/token/prefix position. A saved committed
+         * parent also requires its full root-page digest even when that parent occupies index zero.
+         */
         private void validate(AircallConfig config, boolean committedParent) {
             if (page < 1
                     || page > config.maxPages

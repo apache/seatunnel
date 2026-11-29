@@ -35,9 +35,12 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,11 +58,22 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -70,7 +84,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Runs the packaged source on Zeta against an independent HTTPS API and real JDBC sink. */
+/**
+ * Runs the packaged source on Zeta against independent HTTPS responses and JDBC output. Visible SQL
+ * rows, native completed checkpoints and actual savepoints remain distinct acceptance observations.
+ */
 class AircallSourceIT extends TestSuiteBase {
     private static final String HOST = "tenant.aircall.test";
     private static final String ORIGIN = "https://" + HOST + ":8443";
@@ -95,9 +112,16 @@ class AircallSourceIT extends TestSuiteBase {
     private GenericContainer<?> fixture;
     private PostgreSQLContainer<?> postgres;
     private Engine engine;
+    private final ExecutorService submissions = Executors.newFixedThreadPool(3);
+    private final ScheduledThreadPoolExecutor restDeadlines = new ScheduledThreadPoolExecutor(1);
+    private final Map<String, OwnedExecution> invocations = new LinkedHashMap<>();
+    private final List<OwnedExecution> commands = new ArrayList<>();
+    // A later fixture reset must not erase failed remote-settlement evidence after host CLI exit.
+    private Throwable unresolvedCleanup;
 
     @BeforeAll
     void startFixtures() throws Exception {
+        restDeadlines.setRemoveOnCancelPolicy(true);
         generateCertificate();
         Path loggers = temporary.resolve("http-debug.properties");
         Files.writeString(
@@ -165,80 +189,43 @@ class AircallSourceIT extends TestSuiteBase {
         engine.startUp();
     }
 
-    private static void generateCertificate() throws Exception {
-        Path store = temporary.resolve("tls.p12");
-        Process process =
-                new ProcessBuilder(
-                                Paths.get(System.getProperty("java.home"), "bin", "keytool")
-                                        .toString(),
-                                "-genkeypair",
-                                "-noprompt",
-                                "-alias",
-                                "provider",
-                                "-keyalg",
-                                "RSA",
-                                "-keysize",
-                                "2048",
-                                "-validity",
-                                "2",
-                                "-dname",
-                                "CN=" + HOST,
-                                "-ext",
-                                "SAN=dns:" + HOST + ",dns:redirect.aircall.test",
-                                "-storetype",
-                                "PKCS12",
-                                "-keystore",
-                                store.toString(),
-                                "-storepass",
-                                TRUST_PASSWORD)
-                        .redirectErrorStream(true)
-                        .redirectOutput(temporary.resolve("keytool.log").toFile())
-                        .start();
-        if (!process.waitFor(30, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            throw new IllegalStateException("Fixture certificate command timed out");
-        }
-        assertEquals(0, process.exitValue());
-        KeyStore keys = KeyStore.getInstance("PKCS12");
-        try (InputStream source = Files.newInputStream(store)) {
-            keys.load(source, TRUST_PASSWORD.toCharArray());
-        }
-        Certificate server = keys.getCertificate("provider");
-        pem("CERTIFICATE", server.getEncoded(), temporary.resolve("provider.crt"));
-        pem(
-                "PRIVATE KEY",
-                keys.getKey("provider", TRUST_PASSWORD.toCharArray()).getEncoded(),
-                temporary.resolve("provider.key"));
-        KeyStore trust = KeyStore.getInstance("JKS");
-        trust.load(null, null);
-        trust.setCertificateEntry("provider", server);
-        try (OutputStream sink = Files.newOutputStream(temporary.resolve("trust.jks"))) {
-            trust.store(sink, TRUST_PASSWORD.toCharArray());
-        }
-    }
-
-    private static void pem(String type, byte[] bytes, Path target) throws Exception {
-        String data = Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(bytes);
-        Files.writeString(
-                target, "-----BEGIN " + type + "-----\n" + data + "\n-----END " + type + "-----\n");
-    }
-
+    /**
+     * Stops tracked jobs before tearing down the owning engine, then joins submission and deadline
+     * executors. All native resource closers still run on failure and retain later errors as
+     * suppressed causes.
+     */
     @AfterAll
     void shutdownFixtures() throws Exception {
-        try {
-            if (engine != null) {
-                engine.tearDown();
-            }
-        } finally {
-            try {
-                if (fixture != null) {
-                    fixture.stop();
-                }
-            } finally {
-                if (postgres != null) {
-                    postgres.stop();
-                }
-            }
+        try (AutoCloseable closeDatabase =
+                        () -> {
+                            if (postgres != null) postgres.stop();
+                        };
+                AutoCloseable closeFixture =
+                        () -> {
+                            if (fixture != null) fixture.stop();
+                        };
+                AutoCloseable closeDeadlines =
+                        () -> {
+                            restDeadlines.shutdownNow();
+                            if (!restDeadlines.awaitTermination(5, TimeUnit.SECONDS)) {
+                                throw new IOException("Aircall REST watchdog did not terminate");
+                            }
+                        };
+                AutoCloseable closeSubmissions =
+                        () -> {
+                            for (Runnable pending : submissions.shutdownNow()) {
+                                if (pending instanceof Future<?>)
+                                    ((Future<?>) pending).cancel(true);
+                            }
+                            if (!submissions.awaitTermination(5, TimeUnit.SECONDS)) {
+                                throw new IOException("Aircall execution thread did not terminate");
+                            }
+                        };
+                AutoCloseable closeEngine =
+                        () -> {
+                            if (engine != null) engine.tearDown();
+                        }) {
+            if (!invocations.isEmpty()) cleanup(invocations.keySet().toArray(new String[0]));
         }
     }
 
@@ -310,6 +297,7 @@ class AircallSourceIT extends TestSuiteBase {
             assertTrue(request.path("gzip").asBoolean());
             assertEquals(HOST + ":8443", request.path("host").asText());
             long started = request.path("start_ms").asLong();
+            // Peer arrival is a retained smoke assumption, not a pre-connect attempt timestamp.
             if (prior != 0) {
                 assertTrue(started - prior >= 430, "Request pacing violated");
             }
@@ -336,6 +324,19 @@ class AircallSourceIT extends TestSuiteBase {
         assertTrue(valuesFor("/v1/campaign_outcomes", "cursor").contains("opaque+/=value"));
         assertEquals(Arrays.asList("", "10"), valuesFor("/v1/numbers/301/templates", "token"));
         privateLogs(engine.getServerLogs().substring(mark));
+
+        select("compatibility");
+        success(run(CALLS, defaults()));
+        StringBuilder longKey = new StringBuilder("extension-");
+        for (int i = 0; i < 4096; i++) longKey.append('x');
+        String expected = call(101, START);
+        expected =
+                expected.substring(0, expected.length() - 1)
+                        + ",\"extension\":{\""
+                        + longKey
+                        + "\":\"雪 🦊\"}}";
+        assertRows(Collections.singletonList(expected));
+        assertEquals(Collections.singletonList("/v1/calls"), paths());
     }
 
     @Test
@@ -421,6 +422,27 @@ class AircallSourceIT extends TestSuiteBase {
 
         rejected(TRANSCRIPTS, "ai-forbidden", "call_transcriptions HTTP 403", 2, 6000, 65536);
         rejected(TRANSCRIPTS, "ai-unknown", "call_transcriptions HTTP 404", 2, 6000, 65536);
+
+        select("user-numbers");
+        success(run(CALLS, userNumberArguments()));
+        assertRows(
+                Arrays.asList(
+                        childRow("user_numbers", 621, 401, null),
+                        childRow("user_numbers", 623, 401, null),
+                        childRow("user_numbers", 624, 401, null),
+                        childRow("user_numbers", 622, 402, null)));
+        assertEquals(
+                Arrays.asList(
+                        "/v1/users",
+                        "/v2/users/401/numbers",
+                        "/v2/users/401/numbers",
+                        "/v2/users/402/numbers"),
+                paths());
+        assertEquals(Arrays.asList("1", "2"), valuesFor("/v2/users/401/numbers", "page"));
+        assertEquals(Collections.singletonList("1"), valuesFor("/v2/users/402/numbers", "page"));
+        assertEquals(Arrays.asList("asc", "asc"), valuesFor("/v2/users/401/numbers", "order"));
+        assertEquals(Collections.singletonList("asc"), valuesFor("/v2/users/402/numbers", "order"));
+        for (JsonNode request : calls()) assertTrue(request.path("auth").asBoolean());
     }
 
     @Test
@@ -451,6 +473,17 @@ class AircallSourceIT extends TestSuiteBase {
                 6000,
                 65536);
         rejected(CAMPAIGNS, "cursor-cycle", "pagination cursor repeated", 2, 6000, 65536);
+
+        for (String mode : Arrays.asList("user-numbers-v1-link", "user-numbers-parent-link")) {
+            select(mode);
+            int mark = engine.getServerLogs().length();
+            failure(
+                    run(CALLS, userNumberArguments()),
+                    mark,
+                    "continuation violates the configured HTTPS origin or path");
+            assertEquals(Arrays.asList("/v1/users", "/v2/users/401/numbers"), paths());
+            assertRows(Collections.emptyList());
+        }
     }
 
     @Test
@@ -459,6 +492,7 @@ class AircallSourceIT extends TestSuiteBase {
         rejected(CALLS, "redirect", "HTTP 302", 1, 4000, 65536);
         assertEquals(Collections.singletonList("/v1/calls"), paths());
         rejected(CALLS, "bad-json", "invalid JSON response", 1, 4000, 65536);
+        rejected(CALLS, "bad-utf8", "invalid JSON response", 1, 4000, 65536);
         rejected(CALLS, "huge", "response exceeds max_response_bytes", 1, 4000, 2048);
 
         select("catalog");
@@ -522,23 +556,21 @@ class AircallSourceIT extends TestSuiteBase {
 
         select("cancel");
         String job = nextJob();
-        CompletableFuture<Container.ExecResult> running =
+        Future<Container.ExecResult> running =
                 submit(
                         CALLS,
                         job,
                         arguments(
                                 ORIGIN, password, START, START + 4, 0, 2, 5, 60000, 65536, 100000));
-        try {
+        try (Cleanup cleanup = new Cleanup(job)) {
             awaitHold(0);
             awaitCheckpoint(job);
-            success(engine.cancelJob(job));
+            success(invoke(job, false, () -> engine.cancelJob(job), 30));
             await().atMost(30, TimeUnit.SECONDS)
                     .until(() -> "CANCELED".equals(engine.getJobStatus(job)));
             running.get(45, TimeUnit.SECONDS);
             awaitClose(0, 45000);
             assertRows(Collections.emptyList());
-        } finally {
-            cleanup(job);
         }
     }
 
@@ -547,37 +579,84 @@ class AircallSourceIT extends TestSuiteBase {
         select("hold-offset");
         String job = nextJob();
         String mismatch = nextJob();
+        String accountMismatch = nextJob();
         List<String> settings =
                 arguments(ORIGIN, password, START, START + 4, 0, 2, 5, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> running = submit(CALLS, job, settings);
-        try {
+        Future<Container.ExecResult> running = submit(CALLS, job, settings);
+        try (Cleanup cleanup = new Cleanup(job, mismatch, accountMismatch)) {
             awaitHold(1);
             await().atMost(25, TimeUnit.SECONDS)
                     .untilAsserted(() -> assertRows(callRows(101, 103)));
             awaitCheckpoint(job);
-            success(engine.savepointJob(job));
+            success(invoke(job, false, () -> engine.savepointJob(job), 30));
             success(running.get(60, TimeUnit.SECONDS));
             awaitClose(1, 45000);
 
             int mark = engine.getServerLogs().length();
             failure(
-                    engine.restoreJobWithCheckpoint(
-                            CALLS,
-                            job,
+                    invoke(
                             mismatch,
-                            arguments(
-                                    ORIGIN, password, START, START + 4, 0, 3, 5, 60000, 65536,
-                                    100000)),
+                            true,
+                            () ->
+                                    engine.restoreJobWithCheckpoint(
+                                            CALLS,
+                                            job,
+                                            mismatch,
+                                            arguments(
+                                                    ORIGIN, password, START, START + 4, 0, 3, 5,
+                                                    60000, 65536, 100000)),
+                            120),
+                    mark,
+                    "Aircall checkpoint is incompatible");
+            assertEquals(2, calls().size());
+            List<String> otherAccount =
+                    settings.stream()
+                            .map(
+                                    value ->
+                                            value.startsWith("fixture_user=")
+                                                    ? "fixture_user=" + username + "-other"
+                                                    : value.startsWith("fixture_password=")
+                                                            ? "fixture_password="
+                                                                    + password
+                                                                    + "-other"
+                                                            : value)
+                            .collect(Collectors.toList());
+            mark = engine.getServerLogs().length();
+            failure(
+                    invoke(
+                            accountMismatch,
+                            true,
+                            () ->
+                                    engine.restoreJobWithCheckpoint(
+                                            CALLS, job, accountMismatch, otherAccount),
+                            120),
                     mark,
                     "Aircall checkpoint is incompatible");
             assertEquals(2, calls().size());
             control("/release");
-            success(engine.restoreJob(CALLS, job, settings.toArray(new String[0])));
+            success(
+                    invoke(
+                            job,
+                            true,
+                            () -> engine.restoreJob(CALLS, job, settings.toArray(new String[0])),
+                            120));
             assertRows(callRows(101, 104));
             assertEquals(Arrays.asList("1", "2", "2"), valuesFor("/v1/calls", "page"));
-        } finally {
-            cleanup(job, mismatch);
         }
+        select("other-account");
+        List<String> otherAccount =
+                settings.stream()
+                        .map(
+                                value ->
+                                        value.startsWith("fixture_user=")
+                                                ? "fixture_user=" + username + "-other"
+                                                : value.startsWith("fixture_password=")
+                                                        ? "fixture_password=" + password + "-other"
+                                                        : value)
+                        .collect(Collectors.toList());
+        success(run(CALLS, otherAccount));
+        assertRows(callRows(101, 103));
+        assertTrue(calls().get(0).path("auth").asBoolean());
     }
 
     @Test
@@ -586,17 +665,24 @@ class AircallSourceIT extends TestSuiteBase {
         String job = nextJob();
         List<String> settings =
                 arguments(ORIGIN, password, START, START + 4, 0, 2, 5, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> running = submit(TRANSCRIPTS, job, settings);
-        try {
+        Future<Container.ExecResult> running = submit(TRANSCRIPTS, job, settings);
+        try (Cleanup cleanup = new Cleanup(job)) {
             awaitHold(1);
             assertRows(Collections.emptyList());
             awaitCheckpoint(job);
-            success(engine.savepointJob(job));
+            success(invoke(job, false, () -> engine.savepointJob(job), 30));
             success(running.get(60, TimeUnit.SECONDS));
             awaitClose(1, 45000);
             assertFalse(calls().get(1).path("released").asBoolean());
             control("/release");
-            success(engine.restoreJob(TRANSCRIPTS, job, settings.toArray(new String[0])));
+            success(
+                    invoke(
+                            job,
+                            true,
+                            () ->
+                                    engine.restoreJob(
+                                            TRANSCRIPTS, job, settings.toArray(new String[0])),
+                            120));
             assertRows(
                     Arrays.asList(
                             childRow("call_transcriptions", 701, 101, START),
@@ -609,33 +695,84 @@ class AircallSourceIT extends TestSuiteBase {
                             "/v1/calls/101/transcription",
                             "/v1/calls/102/transcription"),
                     paths());
-        } finally {
-            cleanup(job);
         }
     }
 
+    /**
+     * Requires later ordinary checkpoints while a decoded page remains partial, then restores each
+     * true savepoint once. The normal50-row control is independent of the fresh changed-
+     * unaccepted-tail family.
+     */
     @Test
     void restoresWithinTheSamePageWithoutDuplicatingRows() throws Exception {
         select("long-page");
         String job = nextJob();
         List<String> slow =
-                arguments(ORIGIN, password, START, START + 60, 0, 50, 5, 60000, 65536, 2);
+                arguments(ORIGIN, password, START, START + 60, 0, 50, 5, 60000, 65536, 1);
         List<String> fast =
                 arguments(ORIGIN, password, START, START + 60, 0, 50, 5, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> running = submit(CALLS, job, slow);
-        try {
+        Future<Container.ExecResult> running = submit(CALLS, job, slow);
+        try (Cleanup cleanup = new Cleanup(job)) {
             await().atMost(40, TimeUnit.SECONDS).until(() -> rows().size() >= 4);
-            success(engine.savepointJob(job));
+            long baseline = completedCheckpoints(job);
+            await().atMost(12, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(completedCheckpoints(job) >= baseline + 2);
+                                assertTrue(
+                                        rows().size() < 20,
+                                        "Checkpoint progress missed the partial page");
+                            });
+            success(invoke(job, false, () -> engine.savepointJob(job), 30));
+            awaitSavepointDone(job);
             success(running.get(60, TimeUnit.SECONDS));
             int committed = rows().size();
             assertTrue(
                     committed > 0 && committed < 50,
                     "Savepoint did not cut inside a response page");
-            success(engine.restoreJob(CALLS, job, fast.toArray(new String[0])));
+            success(
+                    invoke(
+                            job,
+                            true,
+                            () -> engine.restoreJob(CALLS, job, fast.toArray(new String[0])),
+                            120));
             assertRows(callRows(101, 151));
             assertEquals(Arrays.asList("1", "1"), valuesFor("/v1/calls", "page"));
-        } finally {
-            cleanup(job);
+        }
+
+        // This family owns a fresh true SAVEPOINT and restores that same ID exactly once.
+        select("surrogate-tail");
+        String opaque = nextJob();
+        Future<Container.ExecResult> opaqueRun = submit(CALLS, opaque, slow);
+        try (Cleanup cleanup = new Cleanup(opaque)) {
+            await().atMost(20, TimeUnit.SECONDS).until(() -> rows().size() >= 4);
+            long baseline = completedCheckpoints(opaque);
+            await().atMost(12, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertTrue(completedCheckpoints(opaque) >= baseline + 2);
+                                assertTrue(
+                                        rows().size() < 20,
+                                        "Checkpoint progress missed the opaque partial page");
+                            });
+            success(invoke(opaque, false, () -> engine.savepointJob(opaque), 30));
+            awaitSavepointDone(opaque);
+            success(opaqueRun.get(60, TimeUnit.SECONDS));
+            List<String> prefix = rows();
+            assertTrue(!prefix.isEmpty() && prefix.size() < 20);
+            assertEquals(Collections.singletonList("1"), valuesFor("/v1/calls", "page"));
+            control("/surrogate-changed");
+            int mark = engine.getServerLogs().length();
+            failure(
+                    invoke(
+                            opaque,
+                            true,
+                            () -> engine.restoreJob(CALLS, opaque, fast.toArray(new String[0])),
+                            120),
+                    mark,
+                    "saved page changed while resuming");
+            assertEquals(prefix, rows());
+            assertEquals(Arrays.asList("1", "1"), valuesFor("/v1/calls", "page"));
         }
     }
 
@@ -647,8 +784,8 @@ class AircallSourceIT extends TestSuiteBase {
                 arguments(ORIGIN, password, START, START + 4, 0, 2, 5, 60000, 65536, 24);
         List<String> fast =
                 arguments(ORIGIN, password, START, START + 4, 0, 2, 5, 60000, 65536, 100000);
-        CompletableFuture<Container.ExecResult> running = submit(TERMINAL, job, slow);
-        try {
+        Future<Container.ExecResult> running = submit(TERMINAL, job, slow);
+        try (Cleanup cleanup = new Cleanup(job)) {
             await().atMost(40, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
@@ -656,18 +793,93 @@ class AircallSourceIT extends TestSuiteBase {
                                 assertEquals("RUNNING", engine.getJobStatus(job));
                                 assertTrue(engine.completedPipeline(job));
                             });
-            success(engine.savepointJob(job));
+            success(invoke(job, false, () -> engine.savepointJob(job), 30));
             success(running.get(60, TimeUnit.SECONDS));
-            success(engine.restoreJob(TERMINAL, job, fast.toArray(new String[0])));
+            success(
+                    invoke(
+                            job,
+                            true,
+                            () -> engine.restoreJob(TERMINAL, job, fast.toArray(new String[0])),
+                            120));
             assertEquals(Collections.singletonList("/v1/company"), paths());
             assertRows(Collections.singletonList(row("company", 200)));
-        } finally {
-            cleanup(job);
         }
+    }
+
+    private static void generateCertificate() throws Exception {
+        Path store = temporary.resolve("tls.p12");
+        Process process =
+                new ProcessBuilder(
+                                Paths.get(System.getProperty("java.home"), "bin", "keytool")
+                                        .toString(),
+                                "-genkeypair",
+                                "-noprompt",
+                                "-alias",
+                                "provider",
+                                "-keyalg",
+                                "RSA",
+                                "-keysize",
+                                "2048",
+                                "-validity",
+                                "2",
+                                "-dname",
+                                "CN=" + HOST,
+                                "-ext",
+                                "SAN=dns:" + HOST + ",dns:redirect.aircall.test",
+                                "-storetype",
+                                "PKCS12",
+                                "-keystore",
+                                store.toString(),
+                                "-storepass",
+                                TRUST_PASSWORD)
+                        .redirectErrorStream(true)
+                        .redirectOutput(temporary.resolve("keytool.log").toFile())
+                        .start();
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IllegalStateException("Fixture certificate command timed out");
+        }
+        assertEquals(0, process.exitValue());
+        KeyStore keys = KeyStore.getInstance("PKCS12");
+        try (InputStream source = Files.newInputStream(store)) {
+            keys.load(source, TRUST_PASSWORD.toCharArray());
+        }
+        Certificate server = keys.getCertificate("provider");
+        pem("CERTIFICATE", server.getEncoded(), temporary.resolve("provider.crt"));
+        pem(
+                "PRIVATE KEY",
+                keys.getKey("provider", TRUST_PASSWORD.toCharArray()).getEncoded(),
+                temporary.resolve("provider.key"));
+        KeyStore trust = KeyStore.getInstance("JKS");
+        trust.load(null, null);
+        trust.setCertificateEntry("provider", server);
+        try (OutputStream sink = Files.newOutputStream(temporary.resolve("trust.jks"))) {
+            trust.store(sink, TRUST_PASSWORD.toCharArray());
+        }
+    }
+
+    private static void pem(String type, byte[] bytes, Path target) throws Exception {
+        String data = Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(bytes);
+        Files.writeString(
+                target, "-----BEGIN " + type + "-----\n" + data + "\n-----END " + type + "-----\n");
     }
 
     private List<String> defaults() {
         return arguments(ORIGIN, password, START, START + 4, 0, 2, 5, 8000, 65536, 100000);
+    }
+
+    /**
+     * Reuses the existing packaged calls fixture with only the selected resource changed. Hidden V1
+     * user discovery and the V2 child route therefore run through the real source traversal.
+     */
+    private List<String> userNumberArguments() {
+        return defaults().stream()
+                .map(
+                        value ->
+                                value.startsWith("fixture_resource=")
+                                        ? "fixture_resource=user_numbers"
+                                        : value)
+                .collect(Collectors.toList());
     }
 
     private List<String> arguments(
@@ -692,7 +904,8 @@ class AircallSourceIT extends TestSuiteBase {
                 "fixture_max_pages=" + pages,
                 "fixture_deadline=" + deadline,
                 "fixture_bytes=" + bytes,
-                "fixture_rate=" + rate);
+                "fixture_rate=" + rate,
+                "fixture_resource=calls");
     }
 
     private void rejected(
@@ -737,24 +950,81 @@ class AircallSourceIT extends TestSuiteBase {
         assertEquals(0, result.getExitCode());
     }
 
+    /**
+     * Owns the generated job before its native synchronous call can admit work. Cleanup observes
+     * that exact generation even when the result wait fails before the caller receives a result.
+     */
     private Container.ExecResult run(String config, List<String> args) throws Exception {
-        return engine.executeJob(config, nextJob(), args.toArray(new String[0]));
+        String job = nextJob();
+        try (Cleanup cleanup = new Cleanup(false, job)) {
+            return invoke(
+                    job,
+                    true,
+                    () -> engine.executeJob(config, job, args.toArray(new String[0])),
+                    120);
+        }
     }
 
     private static String nextJob() {
         return Long.toString(IDS.incrementAndGet());
     }
 
-    private CompletableFuture<Container.ExecResult> submit(
-            String config, String job, List<String> args) {
-        return CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        return engine.executeJob(config, job, args.toArray(new String[0]));
-                    } catch (Exception error) {
-                        throw new IllegalStateException("Fixture engine command failed", error);
-                    }
-                });
+    /**
+     * Registers each execution generation before scheduling. Existing asynchronous callers retain
+     * their raw Future and original observation windows, independently of cleanup's exit latch.
+     */
+    private Future<Container.ExecResult> submit(String config, String job, List<String> args)
+            throws Exception {
+        return schedule(
+                job, true, () -> engine.executeJob(config, job, args.toArray(new String[0])));
+    }
+
+    /**
+     * Bounds formerly synchronous native CLI calls without replacing their result assertions. A
+     * failed result wait remains sticky even when cleanup later observes an old terminal state.
+     */
+    private Container.ExecResult invoke(
+            String job, boolean generation, Callable<Container.ExecResult> task, long seconds)
+            throws Exception {
+        try {
+            return schedule(job, generation, task).get(seconds, TimeUnit.SECONDS);
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            unresolvedCleanup = cause;
+            if (cause instanceof AssertionError) throw (AssertionError) cause;
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw ex;
+        } catch (Exception | AssertionError ex) {
+            unresolvedCleanup = ex;
+            throw ex;
+        }
+    }
+
+    /**
+     * Keeps controls alongside every retained generation, while only execute/restore replaces the
+     * latest job owner. A completed result is not enough to replace an invocation still unwinding.
+     */
+    private OwnedExecution schedule(
+            String job, boolean generation, Callable<Container.ExecResult> task) throws Exception {
+        try {
+            OwnedExecution previous = invocations.get(job);
+            if (generation && previous != null && !previous.exited.await(5, TimeUnit.SECONDS)) {
+                throw new IOException("Prior Aircall generation did not unwind: " + job);
+            }
+            OwnedExecution execution = new OwnedExecution(job, task);
+            commands.add(execution);
+            if (generation) invocations.put(job, execution);
+            try {
+                submissions.execute(execution);
+            } catch (RuntimeException ex) {
+                execution.cancel(false);
+                throw ex;
+            }
+            return execution;
+        } catch (Exception | AssertionError ex) {
+            unresolvedCleanup = ex;
+            throw ex;
+        }
     }
 
     private void awaitHold(int index) {
@@ -773,25 +1043,227 @@ class AircallSourceIT extends TestSuiteBase {
                         });
     }
 
-    private void awaitCheckpoint(String job) {
-        long previous = engine.getCompletedCheckpointCount(job);
-        await().atMost(30, TimeUnit.SECONDS)
-                .until(() -> engine.getCompletedCheckpointCount(job) > previous);
+    private void awaitCheckpoint(String job) throws Exception {
+        long previous = completedCheckpoints(job);
+        await().atMost(30, TimeUnit.SECONDS).until(() -> completedCheckpoints(job) > previous);
     }
 
+    /**
+     * Visits every owned job even after release, status or assertion failure. Each invocation is
+     * joined independently, and later cleanup errors retain their cause/suppressed provenance.
+     */
     private void cleanup(String... jobs) throws Exception {
-        control("/release");
+        cleanup(true, jobs);
+    }
+
+    /**
+     * A normally returned synchronous run must leave the peer's independent EOF oracle intact.
+     * Active scopes, failed result waits and unfinished commands still release the peer first;
+     * result completion is separate from the actual-exit latch required during settlement.
+     */
+    private void cleanup(boolean releasePeer, String... jobs) throws Exception {
+        boolean release = releasePeer || unresolvedCleanup != null;
+        for (OwnedExecution command : commands) {
+            if (Arrays.asList(jobs).contains(command.job) && !command.isDone()) release = true;
+        }
+        Throwable failure = null;
+        if (release) {
+            try {
+                control("/release");
+            } catch (Exception | AssertionError ex) {
+                failure = ex;
+            }
+        }
         for (String job : jobs) {
-            String status = engine.getJobStatus(job);
-            if ("RUNNING".equals(status)
-                    || "PENDING".equals(status)
-                    || "RESTARTING".equals(status)) {
-                engine.cancelJob(job);
+            OwnedExecution execution = invocations.get(job);
+            try (AutoCloseable join = () -> settleCommands(job)) {
+                awaitTerminal(job, execution);
+            } catch (Exception | AssertionError ex) {
+                if (failure == null) failure = ex;
+                else failure.addSuppressed(ex);
+            }
+        }
+        if (failure != null) unresolvedCleanup = failure;
+        if (failure instanceof Error) throw (Error) failure;
+        if (failure != null) throw (Exception) failure;
+    }
+
+    /**
+     * Native job-info can temporarily contain only its job ID during submission. Missing state is
+     * accepted twice only after invocation exit; every concrete nonterminal state is force-stopped.
+     */
+    private void awaitTerminal(String job, OwnedExecution execution) throws Exception {
+        List<String> terminal = Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        int absent = 0;
+        boolean stopped = false;
+        while (System.nanoTime() < deadline) {
+            JsonNode info = engineRequest("GET", "/job-info/" + job, null);
+            assertEquals(job, info.path("jobId").asText(), "Mismatched Aircall job status");
+            String status = info.path("jobStatus").asText();
+            boolean exited = execution == null || execution.exited.getCount() == 0;
+            if (terminal.contains(status)) {
+                if (exited) return;
+                // An old terminal generation cannot settle a still-admitting same-ID invocation.
+                absent = 0;
+                stopped = false;
+            } else if (status.isEmpty() || "UNKNOWABLE".equals(status)) {
+                if (exited && ++absent >= 2) return;
+                if (!exited) absent = 0;
+                stopped = false;
+            } else {
+                absent = 0;
+                if (!stopped) {
+                    byte[] body =
+                            JSON.writeValueAsBytes(
+                                    JSON.createObjectNode()
+                                            .put("jobId", job)
+                                            .put("force", true)
+                                            .put("isStopWithSavePoint", false));
+                    JsonNode ack = engineRequest("POST", "/stop-job", body);
+                    assertEquals(job, ack.path("jobId").asText(), "Mismatched Aircall force-stop");
+                    stopped = true;
+                }
+            }
+            TimeUnit.MILLISECONDS.sleep(100);
+        }
+        throw new IOException("Aircall job did not reach a terminal state: " + job);
+    }
+
+    /**
+     * Settles every command associated with this job, including old generations and controls. One
+     * failed result or exit join must not prevent attempts to join the other owned commands.
+     */
+    private void settleCommands(String job) throws Exception {
+        Throwable failure = null;
+        for (OwnedExecution command : commands) {
+            if (!job.equals(command.job)) continue;
+            try {
+                settle(command);
+            } catch (Exception | AssertionError ex) {
+                if (failure == null) failure = ex;
+                else failure.addSuppressed(ex);
+            }
+        }
+        if (failure != null) unresolvedCleanup = failure;
+        if (failure instanceof Error) throw (Error) failure;
+        if (failure != null) throw (Exception) failure;
+    }
+
+    /**
+     * A Future result alone is insufficient after cancel: wait independently for run-finally exit.
+     * Stop/status failures still reach this bounded join, with cancellation only an unfinished
+     * fallback.
+     */
+    private static void settle(OwnedExecution execution) throws Exception {
+        if (execution == null) return;
+        try (AutoCloseable exited =
+                () -> {
+                    if (!execution.exited.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("Aircall invocation did not unwind");
+                    }
+                }) {
+            try {
+                execution.get(10, TimeUnit.SECONDS);
+            } finally {
+                if (!execution.isDone()) execution.cancel(true);
             }
         }
     }
 
+    /**
+     * Uses the owning engine's REST origin with finite I/O, a captured disconnect watchdog and a
+     * response cap. Native business CLI commands use separate owned invocations; this endpoint
+     * never substitutes a status acknowledgment for an actual CLI exit.
+     */
+    private JsonNode engineRequest(String method, String path, byte[] body) throws Exception {
+        HttpURLConnection client =
+                (HttpURLConnection) engine.endpoint(path).openConnection(Proxy.NO_PROXY);
+        client.setConnectTimeout(2000);
+        client.setReadTimeout(2000);
+        client.setInstanceFollowRedirects(false);
+        client.setRequestMethod(method);
+        client.setRequestProperty("Connection", "close");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        ScheduledFuture<?> abort = restDeadlines.schedule(client::disconnect, 2, TimeUnit.SECONDS);
+        try {
+            if (body != null) {
+                client.setDoOutput(true);
+                client.setRequestProperty("Content-Type", "application/json");
+                client.setFixedLengthStreamingMode(body.length);
+                try (OutputStream out = client.getOutputStream()) {
+                    out.write(body);
+                }
+            }
+            int status = client.getResponseCode();
+            if (status != 200) throw new IOException("Aircall engine REST HTTP " + status);
+            try (InputStream input = client.getInputStream()) {
+                try {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[4096];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (System.nanoTime() >= deadline || count > 1048576 - bytes.size()) {
+                            throw new IOException("Aircall engine REST exceeded cleanup budget");
+                        }
+                        bytes.write(buffer, 0, count);
+                    }
+                    JsonNode result = JSON.readTree(bytes.toByteArray());
+                    if (System.nanoTime() >= deadline || result == null || !result.isObject()) {
+                        throw new IOException(
+                                "Aircall engine REST returned an invalid cleanup response");
+                    }
+                    return result;
+                } catch (Exception ex) {
+                    client.disconnect();
+                    throw ex;
+                }
+            }
+        } finally {
+            client.disconnect();
+            abort.cancel(false);
+        }
+    }
+
+    /**
+     * Reads the native first-pipeline completed count through the owned finite transport. A count
+     * is progress evidence; it is not a claim that a completed-point was stored as a savepoint.
+     */
+    private long completedCheckpoints(String job) throws Exception {
+        JsonNode overview = engineRequest("GET", "/jobs/checkpoints/" + job, null);
+        if (!job.equals(overview.path("jobId").asText())) {
+            throw new IOException("Aircall checkpoint overview belongs to a different job");
+        }
+        return overview.path("pipelines").path(0).path("counts").path("completed").asLong();
+    }
+
+    /**
+     * Waits for the native post-savepoint terminal status after a successful CLI response. The
+     * asynchronous job-state publication must identify this exact family before its one restore.
+     */
+    private void awaitSavepointDone(String job) throws Exception {
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            JsonNode info = engineRequest("GET", "/job-info/" + job, null);
+                            assertEquals(job, info.path("jobId").asText());
+                            assertEquals("SAVEPOINT_DONE", info.path("jobStatus").asText());
+                        });
+    }
+
     private void select(String mode) throws Exception {
+        if (unresolvedCleanup != null) {
+            throw new IllegalStateException(
+                    "Prior Aircall cleanup did not prove remote settlement", unresolvedCleanup);
+        }
+        for (OwnedExecution execution : commands) {
+            if (execution.exited.getCount() != 0) {
+                IllegalStateException failure =
+                        new IllegalStateException("A prior Aircall invocation is still active");
+                unresolvedCleanup = failure;
+                throw failure;
+            }
+        }
         control("/select?mode=" + mode);
         try (Connection sql = sql();
                 Statement statement = sql.createStatement()) {
@@ -931,6 +1403,73 @@ class AircallSourceIT extends TestSuiteBase {
                 + result.append('}');
     }
 
+    /**
+     * Scenario scopes use TWR so an assertion retains stop/join errors as suppressed failures. This
+     * wrapper owns only the requested jobs and never creates a second execution.
+     */
+    private final class Cleanup implements AutoCloseable {
+        private final boolean releasePeer;
+        private final String[] jobs;
+
+        private Cleanup(String... jobs) {
+            this(true, jobs);
+        }
+
+        private Cleanup(boolean releasePeer, String... jobs) {
+            this.releasePeer = releasePeer;
+            this.jobs = jobs.clone();
+        }
+        /**
+         * Runs cleanup as a resource close so Java retains any existing scenario failure as the
+         * primary exception and attaches the owned stop/join failure instead of replacing it.
+         */
+        @Override
+        public void close() throws Exception {
+            cleanup(releasePeer, jobs);
+        }
+    }
+
+    /**
+     * Tracks raw callable exit separately from Future cancellation. A canceled task that never
+     * entered run cannot call the native engine; a running task must reach its finally signal.
+     */
+    private static final class OwnedExecution extends FutureTask<Container.ExecResult> {
+        private final String job;
+        private final AtomicBoolean started = new AtomicBoolean();
+        private final CountDownLatch exited = new CountDownLatch(1);
+
+        private OwnedExecution(String job, Callable<Container.ExecResult> task) {
+            super(task);
+            this.job = job;
+        }
+        /**
+         * Marks entry before the native FutureTask guard and signals actual callable unwind in
+         * finally. A racing pre-run cancellation prevents the native callable from being invoked.
+         */
+        @Override
+        public void run() {
+            started.set(true);
+            try {
+                super.run();
+            } finally {
+                exited.countDown();
+            }
+        }
+        /**
+         * Settles a task canceled before run without pretending that a running callable exited.
+         * Native FutureTask state prevents that canceled task from invoking its callable later.
+         */
+        @Override
+        protected void done() {
+            if (!started.get()) exited.countDown();
+        }
+    }
+
+    /**
+     * Exposes only the owned engine origin and the existing terminal-pipeline observation. A
+     * completed-point is an acknowledged terminal event, not proof of savepoint storage or a
+     * shared-engine gate fix.
+     */
     private static class Engine extends SeaTunnelContainer {
         boolean completedPipeline(String job) throws Exception {
             URL rest =
@@ -946,6 +1485,10 @@ class AircallSourceIT extends TestSuiteBase {
                 }
             }
             return false;
+        }
+
+        private URL endpoint(String path) throws Exception {
+            return new URL("http", server.getHost(), server.getMappedPort(8080), path);
         }
     }
 }

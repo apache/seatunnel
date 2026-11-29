@@ -32,6 +32,9 @@ PRIVATE = "sensitive-provider-fixture-content"
 AUTH = "Basic " + base64.b64encode(
     (os.environ["FIXTURE_USER"] + ":" + os.environ["FIXTURE_PASSWORD"]).encode("ascii")
 ).decode("ascii")
+OTHER_AUTH = "Basic " + base64.b64encode(
+    (os.environ["FIXTURE_USER"] + "-other:" + os.environ["FIXTURE_PASSWORD"] + "-other").encode("ascii")
+).decode("ascii")
 ROOTS = {
     "calls": ("calls", "calls", "page", 101),
     "company": ("company", "company", "object", 200),
@@ -129,6 +132,10 @@ class Control(Handler):
         elif route.path == "/release":
             GATE.set()
             self.send(200, {})
+        elif route.path == "/surrogate-changed":
+            with LOCK:
+                MODE = "surrogate-changed"
+            self.send(200, {})
         else:
             self.send(404, {})
 
@@ -148,6 +155,9 @@ class Provider(Handler):
             REQUESTS.append(call)
             number = len(REQUESTS)
             mode = MODE
+            if mode in ("hold-offset", "other-account") and self.headers.get_all("Authorization") == [OTHER_AUTH]:
+                auth = True
+                call["auth"] = True
         if request.path == "/trap":
             self.send(200, {"followed": True})
             return
@@ -162,7 +172,15 @@ class Provider(Handler):
             parts = route.split("/", 2)
             if len(parts) == 3 and parts[1].isdigit():
                 parent = int(parts[1])
-                resource = CHILDREN.get((parts[0], parts[2]))
+                child = CHILDREN.get((parts[0], parts[2]))
+                if child is not None and child[0] != "user_numbers":
+                    resource = child
+        # Only the documented user-number child uses V2; never accept its invented V1 route.
+        if resource is None and request.path.startswith("/v2/"):
+            parts = request.path.removeprefix("/v2/").split("/", 2)
+            if len(parts) == 3 and parts[0] == "users" and parts[1].isdigit() and parts[2] == "numbers":
+                parent = int(parts[1])
+                resource = CHILDREN[("users", "numbers")]
         if resource is None:
             self.send(404, {"message": PRIVATE})
             return
@@ -179,6 +197,39 @@ class Provider(Handler):
             return
         if mode == "redirect":
             self.send(302, {"message": PRIVATE}, {"Location": "https://redirect.aircall.test:8443/trap"})
+            return
+        if mode in ("compatibility", "bad-utf8"):
+            row = obj("calls", 101)
+            if mode == "compatibility":
+                row["extension"] = {"extension-" + "x" * 4096: "雪 🦊"}
+            else:
+                row["name"] = "INVALID_UTF8_MARKER"
+            body = encode({"calls": [row], "meta": {"count": 1, "total": 1,
+                          "current_page": 1, "per_page": int(values["per_page"]), "next_page_link": None}})
+            if mode == "compatibility":
+                body = b"\xff\xfe" + body.decode("utf-8").encode("utf-16le")
+            else:
+                body = body.replace(b'"INVALID_UTF8_MARKER"', b'"\xff"')
+            self.send(200, body)
+            return
+        if mode in ("surrogate-tail", "surrogate-changed"):
+            rows = [obj("calls", i) for i in range(101, 151)]
+            rows[-1]["name"] = "SURROGATE_TAIL_MARKER"
+            body = encode({"calls": rows, "meta": {"count": 50, "total": 50,
+                          "current_page": 1, "per_page": 50, "next_page_link": None}})
+            unit = b'"\\ud800"' if mode == "surrogate-tail" else b'"\\ud801"'
+            body = body.replace(b'"SURROGATE_TAIL_MARKER"', unit)
+            self.send(200, gzip.compress(body), {"Content-Encoding": "gzip"})
+            return
+        if mode in ("user-numbers", "user-numbers-v1-link", "user-numbers-parent-link") and name == "user_numbers":
+            all_rows = [obj(name, item) for item in (621, 623, 624)] if parent == 401 else [obj(name, 622)]
+            size, page = int(values["per_page"]), int(values["page"])
+            rows = all_rows[(page - 1) * size:page * size]
+            next_link = None
+            if parent == 401 and page == 1 and mode != "user-numbers":
+                path = "/v1/users/401/numbers" if mode == "user-numbers-v1-link" else "/v2/users/402/numbers"
+                next_link = self.link(path, {**values, "page": 2})
+            self.numbered(request.path, values, key, rows, len(all_rows), next_link=next_link)
             return
         if mode == "bad-json":
             self.send(200, b'{"' + PRIVATE.encode() + b'":')
@@ -267,8 +318,10 @@ class Provider(Handler):
             expected.add("token")
         if resource in ("calls", "contacts", "conversations"):
             expected |= {"from", "to", "order"}
-        if resource in ("users", "user_availability", "numbers", "conversation_engagements"):
+        if resource in ("users", "user_availability", "numbers", "conversation_engagements", "user_numbers"):
             expected.add("order")
+        if resource == "user_numbers" and query.get("order") != "asc":
+            return False
         if resource == "calls":
             expected.add("fetch_call_timeline")
             if query.get("fetch_call_timeline") != "true":

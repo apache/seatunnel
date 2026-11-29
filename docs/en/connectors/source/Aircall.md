@@ -23,7 +23,7 @@ Install `connector-http-aircall` and configure a batch job with `Aircall`. Suppl
 
 ## Resources
 
-| Resource | GET route under `/v1` | Selection |
+| Resource | GET route under `/v1` unless shown | Selection |
 | --- | --- | --- |
 | `calls` | `/calls` | Standard |
 | `company` | `/company` | Standard |
@@ -41,7 +41,7 @@ Install `connector-http-aircall` and configure a batch job with `Aircall`. Suppl
 | `trackers` | `/trackers` | Standard |
 | `sms_templates` | `/sms/templates` | Standard |
 | `whatsapp_templates` | `/numbers/{id}/templates` | Standard |
-| `user_numbers` | `/users/{id}/numbers` | Standard |
+| `user_numbers` | `/v2/users/{id}/numbers` | Standard |
 | `dialer_campaigns` | `/users/{id}/dialer_campaign` | Standard |
 | `dialer_campaign_phone_numbers` | `/users/{id}/dialer_campaign/phone_numbers` | Standard |
 | `call_transcriptions` | `/calls/{id}/transcription` | AI opt-in |
@@ -50,6 +50,8 @@ Install `connector-http-aircall` and configure a batch job with `Aircall`. Suppl
 | `call_summaries` | `/calls/{id}/summary` | AI opt-in |
 | `call_action_items` | `/calls/{id}/action_items` | AI opt-in |
 | `call_playbook_results` | `/calls/{id}/playbook_result` | AI opt-in |
+
+`user_numbers` uses the [documented V2 child route](https://developers.aircall.io/api-references#list-all-numbers-for-a-user-v2) with `order=asc`, discovering its numeric User IDs through the existing V1 user listing. All other routes retain their listed version.
 
 With no explicit resource list, the scan includes all 19 standard resources. Set `include_conversation_intelligence = true` to also enable the six AI resources. Selected endpoints require the corresponding Aircall permissions and plan. Playbook results require AI Assist Pro. Choose `resources` to limit a job to endpoints enrolled in your account. The scan discovers the necessary calls, numbers, users or conversations when their child resources are selected. A provider response identifying an unavailable asset, inactive dialer campaign or unconfigured WhatsApp line can end that particular child request. Authentication and plan permission errors fail the scan. [Aircall API reference](https://developers.aircall.io/api-references) · [Playbook results](https://developer.aircall.io/docs/ai-playbook-results)
 
@@ -61,7 +63,7 @@ Rows contain `resource STRING`, `id STRING`, nullable `parent_id STRING`, nullab
 | --- | --- | --- | --- |
 | `username` | String | Required | API ID |
 | `password` | String | Required | API token |
-| `base_url` | String | `https://api.aircall.io` | HTTPS origin before `/v1` |
+| `base_url` | String | `https://api.aircall.io` | HTTPS origin before the versioned route |
 | `resources` | List of strings | All enabled | Unique resource names for the job |
 | `include_conversation_intelligence` | Boolean | `false` | Enable the optional AI resources |
 | `start_time` | String | Resource-specific | UTC history lower bound at whole-second precision |
@@ -85,7 +87,9 @@ Calls default to a 365-day history plus overlap. The provider's list API exposes
 
 The connector validates numbered continuation links, and uses scoped campaign cursors and WhatsApp tokens. It subdivides a date-filterable query before its result ceiling could truncate data. If a single second or a route without a supported time filter can exceed 10,000 entries, the job fails. Retries follow valid vendor reset and retry headers within the deadline. The company quota is shared with other users of the API. [Aircall pagination limit](https://support.aircall.io/en-gb/articles/34702023578397) · [Aircall API reference](https://developers.aircall.io/api-references)
 
-A checkpoint preserves the cutoff, current parent and child positions, and digests for partially emitted pages. Restore with the same origin, resource selection, query windows, and page sizes. The source validates saved pages before skipping previous rows. Collection changes can affect later results, and the lookback may revisit records from a previous job. The API does not provide a cross-page snapshot.
+A checkpoint preserves the cutoff, current parent and child positions, and digests for partially emitted pages. Restore requires the same origin, resource selection, query windows, page sizes and exact API ID/token pair. Any changed credentials, including a rotation for the same company, require a fresh scan; the connector does not verify a stable company identifier. The checkpoint contains a credential-bound digest, not the credential values. The source validates the complete saved page before skipping previous rows, including the unaccepted tail. Content and sorted identities use length-framed exact UTF-16 code units, without replacement encoding. Collection changes can affect later results, and the lookback may revisit records from a previous job. The API does not provide a cross-page snapshot.
+
+Complete fetch/validation runs outside publication locks. Each poll accepts at most one row, allowing native checkpoint handoff between rows even when the decoded page is throttled. One downstream collect may still block, so this is not an unconditional checkpoint latency guarantee. Incoming field-name tables belong to one response, share the same normal preflight/tree owner, and do not intern provider names globally; error responses use the same ownership boundary.
 
 ## Example
 

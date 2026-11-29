@@ -36,6 +36,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+/**
+ * Validates immutable request settings and the final credential-bound scan identity. Checkpoints
+ * contain the identity digest, never the Basic header; changed credentials require a fresh scan.
+ */
 final class AircallConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     static final long DAY = 86400;
@@ -61,6 +65,8 @@ final class AircallConfig implements Serializable {
     final int timeout;
     final int deadline;
     final int maxBytes;
+    // Final unreleased scope binds the full credential pair; any credential change needs a fresh
+    // scan.
     private final byte[] identity;
 
     AircallConfig(ReadonlyConfig config) {
@@ -136,7 +142,92 @@ final class AircallConfig implements Serializable {
                         + pageSize
                         + ":"
                         + smsLimit;
-        identity = digest().digest(scope.getBytes(StandardCharsets.UTF_8));
+        MessageDigest scoped = digest();
+        scoped.update(scope.getBytes(StandardCharsets.UTF_8));
+        scoped.update((byte) 0);
+        scoped.update(digest().digest(authorization.getBytes(StandardCharsets.US_ASCII)));
+        identity = scoped.digest();
+    }
+
+    /**
+     * Freezes the coordinator cutoff once and starts the first resource group. Restored scans use
+     * their saved cutoff instead of sampling a new wall-clock value or silently changing historical
+     * window ownership.
+     */
+    AircallSplit start(Instant wallClock) {
+        long frozen = configuredEnd == null ? wallClock.getEpochSecond() : configuredEnd;
+        if (frozen <= EARLIEST
+                || frozen > LATEST
+                || (configuredStart != null && configuredStart >= frozen)) {
+            throw invalid(AircallSourceOptions.END_TIME);
+        }
+        AircallSplit state = new AircallSplit(identity, frozen);
+        state.nextGroup(this);
+        return state;
+    }
+
+    /**
+     * Calculates the configured history lower bound and resource-specific overlap. Calls are
+     * acquired by creation time and filtered separately by their event time; contacts do not
+     * inherit call lookback.
+     */
+    long first(AircallResource root, long end) {
+        long nominal =
+                configuredStart != null
+                        ? configuredStart
+                        : root == AircallResource.CALLS ? end - 365 * DAY : EARLIEST;
+        return Math.max(
+                EARLIEST, nominal - ((root == AircallResource.CONTACTS) ? 0 : lookback * DAY));
+    }
+
+    /**
+     * Returns the admitted initial partition width for a date-filterable root. Saturation may
+     * narrow that width later, but no already accepted page can be discarded to restart a smaller
+     * partition.
+     */
+    long window(AircallResource root) {
+        switch (root) {
+            case CALLS:
+                return callDays * DAY;
+            case CONTACTS:
+                return contactDays * DAY;
+            case CONVERSATIONS:
+                return conversationDays * DAY;
+            case NUMBERS:
+            case USERS:
+            case USER_AVAILABILITY:
+                return 30 * DAY;
+            default:
+                throw new IllegalArgumentException("Aircall resource has no time window");
+        }
+    }
+
+    /**
+     * Checks the final credential/query identity before accepting saved progress, then validates
+     * cursor/window boundaries. Changed credentials, including same-company rotation, require an
+     * independent fresh scan.
+     */
+    void validate(AircallSplit saved) {
+        if (saved == null
+                || saved.version != 1
+                || !MessageDigest.isEqual(identity, saved.identity)
+                || saved.end <= EARLIEST
+                || saved.end > LATEST
+                || (configuredEnd != null && saved.end != configuredEnd)
+                || (configuredStart != null && saved.end <= configuredStart)
+                || saved.group < 0
+                || saved.group > groups.size()) {
+            throw new IllegalStateException("Aircall checkpoint is incompatible with this scan");
+        }
+        saved.validate(this);
+    }
+
+    static MessageDigest digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable");
+        }
     }
 
     private static Set<AircallResource> selection(List<String> choices, boolean intelligence) {
@@ -162,59 +253,6 @@ final class AircallConfig implements Serializable {
         return out;
     }
 
-    AircallSplit start(Instant wallClock) {
-        long frozen = configuredEnd == null ? wallClock.getEpochSecond() : configuredEnd;
-        if (frozen <= EARLIEST
-                || frozen > LATEST
-                || (configuredStart != null && configuredStart >= frozen)) {
-            throw invalid(AircallSourceOptions.END_TIME);
-        }
-        AircallSplit state = new AircallSplit(identity, frozen);
-        state.nextGroup(this);
-        return state;
-    }
-
-    long first(AircallResource root, long end) {
-        long nominal =
-                configuredStart != null
-                        ? configuredStart
-                        : root == AircallResource.CALLS ? end - 365 * DAY : EARLIEST;
-        return Math.max(
-                EARLIEST, nominal - ((root == AircallResource.CONTACTS) ? 0 : lookback * DAY));
-    }
-
-    long window(AircallResource root) {
-        switch (root) {
-            case CALLS:
-                return callDays * DAY;
-            case CONTACTS:
-                return contactDays * DAY;
-            case CONVERSATIONS:
-                return conversationDays * DAY;
-            case NUMBERS:
-            case USERS:
-            case USER_AVAILABILITY:
-                return 30 * DAY;
-            default:
-                throw new IllegalArgumentException("Aircall resource has no time window");
-        }
-    }
-
-    void validate(AircallSplit saved) {
-        if (saved == null
-                || saved.version != 1
-                || !MessageDigest.isEqual(identity, saved.identity)
-                || saved.end <= EARLIEST
-                || saved.end > LATEST
-                || (configuredEnd != null && saved.end != configuredEnd)
-                || (configuredStart != null && saved.end <= configuredStart)
-                || saved.group < 0
-                || saved.group > groups.size()) {
-            throw new IllegalStateException("Aircall checkpoint is incompatible with this scan");
-        }
-        saved.validate(this);
-    }
-
     private static URI origin(String content) {
         if (content != null && content.length() <= 512) {
             try {
@@ -235,14 +273,6 @@ final class AircallConfig implements Serializable {
             }
         }
         throw invalid(AircallSourceOptions.BASE_URL);
-    }
-
-    static MessageDigest digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IllegalStateException("SHA-256 unavailable");
-        }
     }
 
     private static String credential(ReadonlyConfig config, Option<String> option) {
@@ -283,6 +313,11 @@ final class AircallConfig implements Serializable {
         return new IllegalArgumentException("Invalid Aircall option " + option.key());
     }
 
+    /**
+     * Describes one root collection and its selected children in stable resource order. Hidden
+     * roots still supply parent discovery without becoming output records or a second independently
+     * committed scan.
+     */
     static final class Group implements Serializable {
         private static final long serialVersionUID = 1L;
         final AircallResource root;

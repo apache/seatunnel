@@ -31,8 +31,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 
+/**
+ * Holds a fully validated parent or child response before publication. Ordered content and sorted
+ * identities use lossless framed code units so restore checks the complete page before skipping its
+ * prefix.
+ */
 final class AircallPage {
     final List<Row> rows;
+    // Complete raw-record identity, including filtered rows and the not-yet-accepted suffix.
     final byte[] digest;
     final String fingerprint;
     final boolean more;
@@ -65,6 +71,11 @@ final class AircallPage {
         return new AircallPage(Collections.emptyList(), new byte[0], null, false, null, false);
     }
 
+    /**
+     * Validates native metadata and every raw record before accepting a page or saved prefix. The
+     * content digest includes locally filtered records and unaccepted suffixes; output visibility
+     * is not modified here.
+     */
     static AircallPage parse(
             AircallConfig config,
             AircallResource resource,
@@ -160,6 +171,7 @@ final class AircallPage {
         Set<String> orderedIds = new TreeSet<>();
         List<Row> rows = new ArrayList<>(records.size());
         MessageDigest body = AircallConfig.digest();
+        digestCount(body, records.size());
         for (JsonNode item : records) {
             transport.remaining(resource, deadline);
             String id = resource.identity(item);
@@ -181,6 +193,7 @@ final class AircallPage {
             throw resource.failure("saved page changed while resuming");
         }
         MessageDigest ids = AircallConfig.digest();
+        digestCount(ids, orderedIds.size());
         for (String id : orderedIds) {
             digestPart(ids, id);
         }
@@ -191,7 +204,15 @@ final class AircallPage {
         if (fingerprint != null && cursor.recentlySeen.contains(fingerprint)) {
             throw resource.failure("pagination repeated a prior result page");
         }
+        // Final rendering/hashing also belongs to the acquisition budget before successful handoff.
+        transport.remaining(resource, deadline);
         return new AircallPage(rows, digest, fingerprint, more, token, false);
+    }
+
+    static String cursorFingerprint(String token) {
+        MessageDigest digest = AircallConfig.digest();
+        digestPart(digest, token);
+        return "c:" + Base64.getEncoder().encodeToString(digest.digest());
     }
 
     private static void verifyLink(
@@ -265,19 +286,36 @@ final class AircallPage {
         return value.textValue();
     }
 
-    static String cursorFingerprint(String token) {
-        MessageDigest digest = AircallConfig.digest();
-        digestPart(digest, token);
-        return "c:" + Base64.getEncoder().encodeToString(digest.digest());
-    }
-
+    /**
+     * Hashes the exact rendered String length and UTF-16 code units without a replacement charset
+     * encoder. Lone units therefore remain distinct for both opaque record content and sorted
+     * record identities.
+     */
     private static void digestPart(MessageDigest digest, String value) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        digest.update(Integer.toString(bytes.length).getBytes(StandardCharsets.US_ASCII));
-        digest.update((byte) ':');
-        digest.update(bytes);
+        digestCount(digest, value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char unit = value.charAt(i);
+            digest.update((byte) (unit >>> 8));
+            digest.update((byte) unit);
+        }
     }
 
+    /**
+     * Frames a nonnegative collection count or String length in four fixed bytes. This keeps
+     * boundaries independent of delimiters and of the character units present in opaque records.
+     */
+    private static void digestCount(MessageDigest digest, int count) {
+        digest.update((byte) (count >>> 24));
+        digest.update((byte) (count >>> 16));
+        digest.update((byte) (count >>> 8));
+        digest.update((byte) count);
+    }
+
+    /**
+     * Keeps the native record identity, optional event time and complete rendered JSON together.
+     * These values are prepared off-lock and become visible only when the reader accepts the
+     * corresponding position.
+     */
     static final class Row {
         final String id;
         final Long eventEpoch;

@@ -60,12 +60,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
 
-/** One bounded direct HTTPS connection per attempt without wire or header loggers. */
+/**
+ * Owns one bounded direct HTTPS attempt at a time without wire or header loggers. Parsing roots
+ * belong to one response, while pacing, cancellation and socket deadlines belong to this reader
+ * transport.
+ */
 final class AircallHttpTransport implements AutoCloseable {
     private static final MessageConstraints HEADERS =
             MessageConstraints.custom().setMaxLineLength(16384).setMaxHeaderCount(64).build();
     private static final int MAX_JSON_TOKENS = 250000;
     private final AircallConfig config;
+    // Configuration-only prototype: neither successful nor error bytes are parsed through its
+    // roots.
     private final ObjectMapper json;
     private final ScheduledThreadPoolExecutor timeouts;
     private volatile boolean closed;
@@ -77,6 +83,8 @@ final class AircallHttpTransport implements AutoCloseable {
         this.config = config;
         JsonFactory factory =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
+                        .enable(JsonFactory.Feature.CANONICALIZE_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -95,6 +103,11 @@ final class AircallHttpTransport implements AutoCloseable {
         timeouts.setRemoveOnCancelPolicy(true);
     }
 
+    /**
+     * Acquires and validates one native page within the shared absolute deadline. Retries and
+     * request-start pacing are owned here; downstream collection and row throttle are outside this
+     * acquisition budget.
+     */
     AircallPage page(
             AircallResource resource,
             AircallResource.Request request,
@@ -153,6 +166,45 @@ final class AircallHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Checks sticky transport closure, thread interruption and the absolute acquisition budget.
+     * Callers use the remaining duration for work owned by the request rather than charging
+     * downstream publication time.
+     */
+    long remaining(AircallResource resource, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Aircall request closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw resource.failure("page deadline exceeded");
+        }
+        return remaining;
+    }
+
+    static Thread daemon(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    /**
+     * Makes transport cancellation sticky, closes the currently published socket and stops owned
+     * deadlines. A captured old timeout can only close its own socket, never a later attempt or
+     * unrelated connection.
+     */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        quietClose(connected);
+        timeouts.shutdownNow();
+    }
+
+    /**
+     * Publishes the raw socket before connect and arms a watchdog captured to that socket. All
+     * exits close the owned connection; redirects and raw provider diagnostics never escape through
+     * this boundary.
+     */
     private Answer execute(AircallResource resource, AircallResource.Request request, long deadline)
             throws IOException, HttpException, InterruptedException, Backoff {
         Socket raw = new Socket(Proxy.NO_PROXY);
@@ -231,13 +283,19 @@ final class AircallHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Parses only the small admitted error envelope with response-owned symbol roots. Malformed
+     * errors cannot become recognized absence, and the shared acquisition deadline remains
+     * authoritative on failure.
+     */
     private JsonNode exceptionBody(
             AircallResource resource, HttpResponse response, Socket raw, long deadline)
             throws InterruptedException {
         try {
             byte[] bytes =
                     entity(resource, response, raw, Math.min(65536, config.maxBytes), deadline);
-            JsonNode error = json.readTree(bytes);
+            ObjectMapper responseJson = json.copy();
+            JsonNode error = responseJson.readTree(bytes);
             return error == null ? MissingNode.getInstance() : error;
         } catch (AircallResource.Failure | IOException ignored) {
             remaining(resource, deadline);
@@ -297,9 +355,15 @@ final class AircallHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Uses exactly one response mapper for the full token preflight and tree pass. The prototype
+     * never parses input; native byte encoding, duplicate/trailing checks, constraints and numeric
+     * precision remain enabled.
+     */
     private JsonNode decode(AircallResource resource, byte[] bytes, long deadline)
             throws IOException, InterruptedException {
-        try (JsonParser parser = json.getFactory().createParser(bytes)) {
+        ObjectMapper responseJson = json.copy();
+        try (JsonParser parser = responseJson.getFactory().createParser(bytes)) {
             int count = 0;
             while (parser.nextToken() != null) {
                 if (++count > MAX_JSON_TOKENS) {
@@ -310,7 +374,7 @@ final class AircallHttpTransport implements AutoCloseable {
                 }
             }
         }
-        JsonNode root = json.readTree(bytes);
+        JsonNode root = responseJson.readTree(bytes);
         remaining(resource, deadline);
         if (root == null || !root.isObject() || root.hasNonNull("error")) {
             throw resource.failure("invalid collection response");
@@ -375,30 +439,6 @@ final class AircallHttpTransport implements AutoCloseable {
         }
     }
 
-    long remaining(AircallResource resource, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("Aircall request closed");
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-            throw resource.failure("page deadline exceeded");
-        }
-        return remaining;
-    }
-
-    static Thread daemon(Runnable task, String name) {
-        Thread thread = new Thread(task, name);
-        thread.setDaemon(true);
-        return thread;
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        quietClose(connected);
-        timeouts.shutdownNow();
-    }
-
     private static void quietClose(Socket socket) {
         if (socket != null) {
             try {
@@ -409,6 +449,11 @@ final class AircallHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Carries the validated response or the explicit native result-ceiling signal. Known absent
+     * children are distinct from truncated collections so the reader never converts saturation into
+     * successful EOF.
+     */
     private static final class Answer {
         private final JsonNode payload;
         private final boolean mayBeTruncated;
@@ -419,6 +464,11 @@ final class AircallHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Carries a sanitized retry reason and server-imposed minimum delay. It intentionally excludes
+     * raw provider headers and bodies while preserving the shared absolute page acquisition
+     * deadline.
+     */
     private static final class Backoff extends Exception {
         private static final long serialVersionUID = 1L;
         private final String reason;

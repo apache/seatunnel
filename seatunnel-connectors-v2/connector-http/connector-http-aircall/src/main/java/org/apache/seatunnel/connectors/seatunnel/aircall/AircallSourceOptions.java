@@ -22,6 +22,11 @@ import org.apache.seatunnel.api.configuration.Options;
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * Declares the public Aircall admission and acquisition settings used by the factory and source.
+ * Query options retain their existing defaults; credentials also bind the final unreleased recovery
+ * identity.
+ */
 public final class AircallSourceOptions {
     public static final Option<String> USERNAME =
             Options.key("username")

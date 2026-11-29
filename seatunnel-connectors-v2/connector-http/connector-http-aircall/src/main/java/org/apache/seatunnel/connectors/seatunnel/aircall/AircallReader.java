@@ -31,8 +31,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+/**
+ * Owns the single account traversal and its asynchronous page acquisition. Publication accepts at
+ * most one row per poll and advances copied parent/child progress only after the downstream
+ * collector returns.
+ */
 final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
-    private static final int EMIT_PER_POLL = 16;
+    private static final int EMIT_PER_POLL = 1;
     private final Context context;
     private final AircallConfig config;
     private final Object checkpoint = new Object();
@@ -54,6 +59,10 @@ final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
         this.config = config;
     }
 
+    /**
+     * Creates request resources only for the assigned active reader and only while not canceled.
+     * Other subtasks remain idle until the enumerator tells them that no source split is available.
+     */
     @Override
     public void open() {
         synchronized (lifecycle) {
@@ -67,7 +76,9 @@ final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
     }
 
     /**
-     * Hold at most one root page and one child page while fetching a single request asynchronously.
+     * Holds at most one root page and one child page while fetching one response off-lock. At most
+     * one row is collected under collector then progress locks; checkpoint injectors can run
+     * between successful polls.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
@@ -113,6 +124,79 @@ final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
         }
     }
 
+    /**
+     * Copies the current accepted parent/child position under the progress monitor. Arrays and
+     * history are detached from future publication; checkpoint state contains no credentials or
+     * fetched row bodies.
+     */
+    @Override
+    public List<AircallSplit> snapshotState(long checkpointId) {
+        synchronized (checkpoint) {
+            return position == null
+                    ? Collections.emptyList()
+                    : Collections.singletonList(position.copy());
+        }
+    }
+
+    /**
+     * Admits exactly one copied account scan for reader zero before work begins. Scope and all
+     * restored cursor boundaries are checked before any request, so invalid state cannot partially
+     * replace active progress.
+     */
+    @Override
+    public void addSplits(List<AircallSplit> splits) {
+        synchronized (checkpoint) {
+            if (position != null || splits.size() != 1 || context.getIndexOfSubtask() != 0) {
+                throw new IllegalStateException("Invalid Aircall reader assignment");
+            }
+            AircallSplit incoming = splits.get(0);
+            config.validate(incoming);
+            position = incoming.copy();
+        }
+    }
+
+    @Override
+    public void handleNoMoreSplits() {
+        synchronized (checkpoint) {
+            idle = true;
+        }
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Cancels acquisition without waiting for the publication monitor or a downstream collect.
+     * Closing the socket, pending Future and private executor is sticky and does not advance
+     * unaccepted source state.
+     */
+    @Override
+    public void cancel() {
+        synchronized (lifecycle) {
+            closed = true;
+            if (transport != null) {
+                transport.close();
+            }
+            Future<AircallPage> task = pending;
+            if (task != null) {
+                task.cancel(true);
+            }
+            if (requests != null) {
+                requests.shutdownNow();
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        cancel();
+    }
+
+    /**
+     * Submits one copied position to the owned worker and waits only briefly per poll. Cancellation
+     * remains sticky, and deadline failure closes request resources without moving the accepted row
+     * position.
+     */
     private AircallPage fetch(AircallResource resource, String parentId, boolean child)
             throws Exception {
         Future<AircallPage> request = pending;
@@ -161,6 +245,11 @@ final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
         }
     }
 
+    /**
+     * Runs under collector then progress locks after complete page validation. An exported root
+     * commits only after collect returns; discovery-only roots still own their child traversal
+     * before advancing.
+     */
     private void collect(Collector<SeaTunnelRow> output, AircallConfig.Group group) {
         if (parentPage.saturated) {
             position.narrow(config, group.root);
@@ -198,6 +287,11 @@ final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
         }
     }
 
+    /**
+     * Accepts at most one child row with the parent already committed, under both publication
+     * locks. The child cursor advances after collection and clears only when its complete page or
+     * resource has finished.
+     */
     private void collectChild(
             Collector<SeaTunnelRow> output, AircallResource resource, AircallPage.Row parent) {
         if (childPage.saturated) {
@@ -254,58 +348,5 @@ final class AircallReader implements SourceReader<SeaTunnelRow, AircallSplit> {
                         new Object[] {resource.label(), row.id, parentId, callStarted, row.record});
         value.setTableId(TablePath.DEFAULT.getFullName());
         output.collect(value);
-    }
-
-    @Override
-    public List<AircallSplit> snapshotState(long checkpointId) {
-        synchronized (checkpoint) {
-            return position == null
-                    ? Collections.emptyList()
-                    : Collections.singletonList(position.copy());
-        }
-    }
-
-    @Override
-    public void addSplits(List<AircallSplit> splits) {
-        synchronized (checkpoint) {
-            if (position != null || splits.size() != 1 || context.getIndexOfSubtask() != 0) {
-                throw new IllegalStateException("Invalid Aircall reader assignment");
-            }
-            AircallSplit incoming = splits.get(0);
-            config.validate(incoming);
-            position = incoming.copy();
-        }
-    }
-
-    @Override
-    public void handleNoMoreSplits() {
-        synchronized (checkpoint) {
-            idle = true;
-        }
-    }
-
-    @Override
-    public void notifyCheckpointComplete(long checkpointId) {}
-
-    @Override
-    public void cancel() {
-        synchronized (lifecycle) {
-            closed = true;
-            if (transport != null) {
-                transport.close();
-            }
-            Future<AircallPage> task = pending;
-            if (task != null) {
-                task.cancel(true);
-            }
-            if (requests != null) {
-                requests.shutdownNow();
-            }
-        }
-    }
-
-    @Override
-    public void close() {
-        cancel();
     }
 }

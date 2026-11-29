@@ -30,6 +30,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+/**
+ * Defines the native route, envelope, pagination and identity contract for each selected resource.
+ * Parent discovery remains independent of root output selection and returned asset URLs are never
+ * fetched.
+ */
 enum AircallResource {
     CALLS("calls", "calls", Kind.PAGE),
     COMPANY("company", "company", Kind.OBJECT),
@@ -96,9 +101,14 @@ enum AircallResource {
         return this == SMS_TEMPLATES ? config.smsLimit : config.pageSize;
     }
 
+    /**
+     * Builds only the resource-specific native query for this copied position. Fractional
+     * conversation boundaries and call creation filters retain their separate semantics, including
+     * hidden parent discovery.
+     */
     Request request(
             AircallConfig config, AircallSplit state, String parentId, AircallSplit.Cursor cursor) {
-        String target = "/v1/" + route;
+        String target = (this == USER_NUMBERS ? "/v2/" : "/v1/") + route;
         if (parent != null) {
             if (parentId == null || !parentId.matches("[1-9][0-9]{0,63}")) {
                 throw failure("invalid parent identity");
@@ -128,7 +138,8 @@ enum AircallResource {
         if (this == USERS
                 || this == NUMBERS
                 || this == USER_AVAILABILITY
-                || this == CONVERSATION_ENGAGEMENTS) {
+                || this == CONVERSATION_ENGAGEMENTS
+                || this == USER_NUMBERS) {
             query.put("order", "asc");
         }
         if (this == CALLS) {
@@ -139,6 +150,11 @@ enum AircallResource {
         return new Request(target, query);
     }
 
+    /**
+     * Admits the native envelope and existing row-count limit before row conversion. Opaque nested
+     * fields remain part of each full output record rather than being projected away to hide parser
+     * allocation risk.
+     */
     List<JsonNode> records(JsonNode root, AircallConfig config) {
         if (!root.isObject()) {
             throw failure("expected a JSON response object");
@@ -214,6 +230,11 @@ enum AircallResource {
         throw failure("missing timestamp");
     }
 
+    /**
+     * Recognizes only the existing endpoint-specific unavailable-child responses. Other
+     * authorization, plan or unknown errors remain failures rather than silently turning a selected
+     * collection into empty output.
+     */
     boolean knownAbsent(int status, JsonNode error) {
         if (this == WHATSAPP_TEMPLATES && status == 403 && error.isObject()) {
             String detail =
@@ -252,6 +273,11 @@ enum AircallResource {
         return new Failure("Aircall " + label() + " " + detail);
     }
 
+    /**
+     * Selects the native response and continuation contract rather than inferring one from response
+     * shape. Numbered, campaign and WhatsApp pages therefore keep their distinct validation and
+     * advance rules.
+     */
     enum Kind {
         PAGE,
         CURSOR,
@@ -260,6 +286,11 @@ enum AircallResource {
         OBJECT
     }
 
+    /**
+     * Keeps a locally constructed route and query together for the configured HTTPS origin.
+     * Provider continuation links may be verified against this request but never replace its
+     * admitted destination.
+     */
     static final class Request {
         final String path;
         final Map<String, String> params;
@@ -285,6 +316,11 @@ enum AircallResource {
         }
     }
 
+    /**
+     * Reports resource-scoped sanitized failures without retaining a provider exception cause.
+     * Messages deliberately exclude credentials, raw records, response headers and untrusted
+     * request targets.
+     */
     static final class Failure extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 

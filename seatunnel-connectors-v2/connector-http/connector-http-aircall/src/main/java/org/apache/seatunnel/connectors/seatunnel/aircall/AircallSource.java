@@ -37,6 +37,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * Exposes the fixed five-column bounded Aircall export through the source SPI. One coordinator-
+ * frozen account scan belongs to reader zero, with complete native parent/child progress retained
+ * for recovery.
+ */
 public final class AircallSource
         implements SeaTunnelSource<SeaTunnelRow, AircallSplit, AircallSplit> {
     private static final long serialVersionUID = 1L;
@@ -117,7 +122,11 @@ public final class AircallSource
         return new Enumerator(context, config, checkpoint);
     }
 
-    /** Preserve the coordinator's frozen cutoff when restoring a pre-assignment checkpoint. */
+    /**
+     * Preserves the coordinator cutoff before assignment and accepts authoritative returned reader
+     * progress. All state is copied under the context monitor; additional readers are completed
+     * without API work.
+     */
     static final class Enumerator implements SourceSplitEnumerator<AircallSplit, AircallSplit> {
         private final Context<AircallSplit> context;
         private final AircallConfig config;
@@ -135,23 +144,16 @@ public final class AircallSource
         @Override
         public void open() {}
 
+        /**
+         * Enables assignment under the shared enumerator context and dispatches already registered
+         * readers. Pre-assignment state retains its original cutoff until authoritative reader
+         * state is returned on recovery.
+         */
         @Override
         public void run() {
             synchronized (context) {
                 running = true;
                 context.registeredReaders().forEach(this::dispatch);
-            }
-        }
-
-        private void dispatch(int reader) {
-            if (!running) {
-                return;
-            }
-            if (reader == 0 && !assigned) {
-                context.assignSplit(0, latest.copy());
-                assigned = true;
-            } else if (reader != 0 && inactive.add(reader)) {
-                context.signalNoMoreSplits(reader);
             }
         }
 
@@ -162,6 +164,11 @@ public final class AircallSource
             }
         }
 
+        /**
+         * Validates a single authoritative reader-zero return before copying it into coordinator
+         * state. An empty return preserves the fallback cutoff; a recovered split is reassigned
+         * through the existing context.
+         */
         @Override
         public void addSplitsBack(List<AircallSplit> splits, int subtask) {
             synchronized (context) {
@@ -193,6 +200,11 @@ public final class AircallSource
             registerReader(subtask);
         }
 
+        /**
+         * Copies coordinator fallback or returned reader progress under the context monitor. This
+         * preserves frozen cutoff ownership across pre-assignment restore without exposing mutable
+         * digest arrays.
+         */
         @Override
         public AircallSplit snapshotState(long checkpointId) {
             synchronized (context) {
@@ -205,5 +217,22 @@ public final class AircallSource
 
         @Override
         public void close() {}
+
+        /**
+         * Assigns one copied account scan to reader zero after run begins. Other registered readers
+         * receive no-more-splits without opening a transport or competing for the company API
+         * quota.
+         */
+        private void dispatch(int reader) {
+            if (!running) {
+                return;
+            }
+            if (reader == 0 && !assigned) {
+                context.assignSplit(0, latest.copy());
+                assigned = true;
+            } else if (reader != 0 && inactive.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
+        }
     }
 }

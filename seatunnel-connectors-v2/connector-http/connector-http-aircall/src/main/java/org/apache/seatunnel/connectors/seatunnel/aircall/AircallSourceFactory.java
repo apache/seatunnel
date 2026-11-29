@@ -28,6 +28,11 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
+/**
+ * Registers the dedicated Aircall source and its validated configuration contract. It delegates
+ * creation to the connector owner without adding shared factory rules or changing other source
+ * plugins.
+ */
 @AutoService(Factory.class)
 public final class AircallSourceFactory implements TableSourceFactory {
     @Override
