@@ -166,20 +166,38 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         HttpResponse response = executeRequest();
         if (response.getCode() >= 200 && response.getCode() <= 207) {
             String content = response.getContent();
+            long readSize = 0;
+            String cursorData = content;
             if (!Strings.isNullOrEmpty(content)) {
                 if (this.httpParameter.isEnableMultilines()) {
-                    StringReader stringReader = new StringReader(content);
-                    BufferedReader bufferedReader = new BufferedReader(stringReader);
-                    String lineStr;
-                    while ((lineStr = bufferedReader.readLine()) != null) {
-                        collect(output, lineStr);
+                    CountingCollector pageOutput = new CountingCollector(output);
+                    cursorData = null;
+                    try (BufferedReader bufferedReader =
+                            new BufferedReader(new StringReader(content))) {
+                        String line;
+                        while ((line = bufferedReader.readLine()) != null) {
+                            // Blank separators are not records in a paginated response.
+                            if (pageInfoOptional.isPresent() && line.trim().isEmpty()) {
+                                continue;
+                            }
+                            collect(pageOutput, line);
+                            cursorData = line;
+                        }
                     }
+                    readSize = pageOutput.count;
                 } else {
-                    collect(output, content);
+                    String contentData = collect(output, content);
+                    if (pageInfoOptional.isPresent()
+                            && !HttpPaginationType.CURSOR
+                                    .getCode()
+                                    .equals(pageInfoOptional.get().getPageType())
+                            && pageInfoOptional.get().getTotalPageSize() <= 0) {
+                        // Preserve the existing non-multiline JSON page-size semantics.
+                        readSize = JsonUtils.stringToJsonNode(contentData).size();
+                    }
                 }
-            } else {
-                updatePaginationState(content, content);
             }
+            updatePaginationState(cursorData, readSize);
             log.debug(
                     "http client execute success request param:[{}], http response status code:[{}], content:[{}]",
                     httpParameter.getParams(),
@@ -456,7 +474,7 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         }
     }
 
-    private void collect(Collector<SeaTunnelRow> output, String data) throws IOException {
+    private String collect(Collector<SeaTunnelRow> output, String data) throws IOException {
         String contentData = data;
         if (contentJson != null) {
             contentData = JsonUtils.stringToJsonNode(getPartOfJson(data)).toString();
@@ -465,11 +483,12 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
             this.initJsonPath(jsonField);
             contentData = JsonUtils.toJsonNode(parseToMap(decodeJSON(data), jsonField)).toString();
         }
-        updatePaginationState(data, contentData);
         deserializationCollector.collect(contentData.getBytes(StandardCharsets.UTF_8), output);
+        return contentData;
     }
 
-    private void updatePaginationState(String data, String contentData) throws IOException {
+    /** Updates progress once per response, after all of its records have been emitted. */
+    private void updatePaginationState(String data, long readSize) throws IOException {
         if (pageInfoOptional.isPresent()) {
             PageInfo pageInfo = pageInfoOptional.get();
 
@@ -500,15 +519,31 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
                     noMoreElementFlag = pageInfo.getPageIndex() >= pageInfo.getTotalPageSize();
                 } else {
                     // no 'total page' configured
-                    int readSize =
-                            Strings.isNullOrEmpty(contentData)
-                                    ? 0
-                                    : JsonUtils.stringToJsonNode(contentData).size();
                     // if read size < BatchSize : read finish
                     // if read size = BatchSize : read next page.
                     noMoreElementFlag = readSize < pageInfo.getBatchSize();
                 }
             }
+        }
+    }
+
+    private static class CountingCollector implements Collector<SeaTunnelRow> {
+        private final Collector<SeaTunnelRow> output;
+        private long count;
+
+        private CountingCollector(Collector<SeaTunnelRow> output) {
+            this.output = output;
+        }
+
+        @Override
+        public void collect(SeaTunnelRow record) {
+            output.collect(record);
+            count++;
+        }
+
+        @Override
+        public Object getCheckpointLock() {
+            return output.getCheckpointLock();
         }
     }
 
