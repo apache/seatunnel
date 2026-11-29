@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.client.job.JobClient;
@@ -35,11 +36,13 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -254,13 +257,18 @@ public class MultiPipelineSavepointRestoreIT {
      * or the sibling's id would produce a different first id while still leaving the job RUNNING
      * and checkpointing.
      *
-     * <p>The first post-restore id of each pipeline is read from {@link SnapshotDelayProbe}, which
-     * records every checkpoint barrier that reached that pipeline's sink. The engine's client
-     * checkpoint-history protocol cannot serve the query on current {@code dev} (issue #13504), and
-     * sampling the latest completed id could already have advanced by one.
+     * <p>The first post-restore id of each pipeline is read from {@link SnapshotDelayProbe} in a
+     * fresh observation generation started after the original job stopped, so the assertion sees
+     * the actual first barrier of the restored pipeline without any saved-id filter. The engine's
+     * client checkpoint-history protocol cannot serve the query on current {@code dev} (issue
+     * #13504), and sampling the latest completed id could already have advanced by one.
+     *
+     * @param checkpointNamespace test-owned checkpoint storage namespace, removed after both nodes
+     *     stopped so the retained savepoints of this run do not outlive the test
      */
     @Test
-    public void testDivergentCheckpointIdsKeepPerPipelineCountersOnRestore() throws Exception {
+    public void testDivergentCheckpointIdsKeepPerPipelineCountersOnRestore(
+            @TempDir Path checkpointNamespace) throws Exception {
         SnapshotDelayProbe.reset();
         String testClusterName =
                 "MultiPipelineSavepointRestoreIT_divergent_" + System.currentTimeMillis();
@@ -283,6 +291,14 @@ public class MultiPipelineSavepointRestoreIT {
                 .getCheckpointConfig()
                 .getStorage()
                 .setMaxRetainedCheckpoints(500);
+        // This job retains its savepoints after the final cancel, so keep them in a namespace owned
+        // by this test instead of the shared default location.
+        clusterConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .getStorage()
+                .getStoragePluginConfig()
+                .put(StorageConstants.STORAGE_NAME_SPACE, checkpointNamespace.toString());
 
         ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
         clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
@@ -348,6 +364,14 @@ public class MultiPipelineSavepointRestoreIT {
                             + "; recorded ids: "
                             + SnapshotDelayProbe.ids(FAST_PIPELINE_RECORD_KEY));
 
+            // Every savepoint assertion above belongs to the original generation, whose sinks have
+            // stopped now. Start a fresh observation generation, so the restore check below sees
+            // the actual first barrier of each restored pipeline instead of a first id filtered by
+            // the saved id. Negative controls prove that oracle rejects both a counter shared at
+            // the job-wide maximum and one shared at the job-wide minimum (a reset).
+            assertOracleRejectsSharedCounterRegressions(slowSavepointId, fastSavepointId);
+            SnapshotDelayProbe.beginGeneration();
+
             JobConfig restoreJobConfig = new JobConfig();
             restoreJobConfig.setName(JOB_NAME + "_divergent_restore");
             restoredJob =
@@ -358,8 +382,8 @@ public class MultiPipelineSavepointRestoreIT {
             Assertions.assertEquals(jobId, restoredJob.getJobId());
             awaitJobStatus(restoredJob, JobStatus.RUNNING);
 
-            // Wait until both pipelines completed a checkpoint above their own savepoint, then read
-            // the first barrier each sink actually received above that savepoint.
+            // Wait until both pipelines completed a checkpoint above their own savepoint, so both
+            // restored sinks provably received at least one barrier.
             awaitCheckpoints(
                     jobClient,
                     jobId,
@@ -367,37 +391,16 @@ public class MultiPipelineSavepointRestoreIT {
                     savepointIds,
                     CheckpointType.CHECKPOINT_TYPE,
                     "periodic checkpoints after the divergent restore");
-            long slowFirstAfterRestore =
-                    firstBarrierAfter(slowSavepointId, SLOW_PIPELINE_RECORD_KEY);
-            long fastFirstAfterRestore =
-                    firstBarrierAfter(fastSavepointId, FAST_PIPELINE_RECORD_KEY);
+            long slowFirstAfterRestore = firstBarrierOfRestoredGeneration(SLOW_PIPELINE_RECORD_KEY);
+            long fastFirstAfterRestore = firstBarrierOfRestoredGeneration(FAST_PIPELINE_RECORD_KEY);
             log.info(
                     "Job {}: first checkpoint ids after the restore, slow={}, fast={}",
                     jobId,
                     slowFirstAfterRestore,
                     fastFirstAfterRestore);
 
-            Assertions.assertEquals(
-                    slowSavepointId + 1,
-                    slowFirstAfterRestore,
-                    "The slow pipeline must continue its own checkpoint-id sequence from its savepoint ("
-                            + slowSavepointId
-                            + "), not from the sibling's savepoint ("
-                            + fastSavepointId
-                            + ") or from a job-wide counter");
-            Assertions.assertEquals(
-                    fastSavepointId + 1,
-                    fastFirstAfterRestore,
-                    "The fast pipeline must continue its own checkpoint-id sequence from its savepoint ("
-                            + fastSavepointId
-                            + ")");
-            Assertions.assertTrue(
-                    slowFirstAfterRestore < fastSavepointId,
-                    "The slow pipeline's first restored checkpoint id "
-                            + slowFirstAfterRestore
-                            + " must still be lower than the sibling's savepoint id "
-                            + fastSavepointId
-                            + ": a job-wide counter would have moved it past the sibling");
+            assertRestoredBarriersContinueOwnSavepoint(
+                    slowSavepointId, fastSavepointId, slowFirstAfterRestore, fastFirstAfterRestore);
             Assertions.assertEquals(
                     JobStatus.RUNNING,
                     restoredJob.getJobStatus(),
@@ -420,8 +423,15 @@ public class MultiPipelineSavepointRestoreIT {
                             node1.shutdown();
                         }
                     } finally {
-                        if (node2 != null) {
-                            node2.shutdown();
+                        try {
+                            if (node2 != null) {
+                                node2.shutdown();
+                            }
+                        } finally {
+                            // Both sinks stopped with the nodes, so the static probe no longer
+                            // belongs to this test run. The retained savepoints live in the
+                            // test-owned namespace, which JUnit removes after this method returns.
+                            SnapshotDelayProbe.reset();
                         }
                     }
                 }
@@ -471,20 +481,89 @@ public class MultiPipelineSavepointRestoreIT {
     }
 
     /**
-     * Smallest checkpoint barrier recorded by the sink bound to {@code recordKey} above {@code
-     * checkpointId}, asserting that one exists.
+     * First checkpoint barrier recorded by the sink bound to {@code recordKey} after {@link
+     * SnapshotDelayProbe#beginGeneration()}, i.e. the first barrier of the restored generation.
+     *
+     * <p>No saved-id threshold is applied on purpose: a filtered lookup would drop every id at or
+     * below the threshold, so a counter restored too low - or restored from the job-wide minimum -
+     * would look correct once the pipeline caught up past the threshold.
      */
-    private static long firstBarrierAfter(long checkpointId, String recordKey) {
-        Long first = SnapshotDelayProbe.firstAfter(recordKey, checkpointId);
+    private static long firstBarrierOfRestoredGeneration(String recordKey) {
+        Long first = SnapshotDelayProbe.firstInGeneration(recordKey);
         Assertions.assertNotNull(
                 first,
                 "Pipeline sink "
                         + recordKey
-                        + " received no barrier above savepoint "
-                        + checkpointId
+                        + " received no barrier in the restored generation"
                         + "; recorded ids: "
                         + SnapshotDelayProbe.ids(recordKey));
         return first;
+    }
+
+    /**
+     * Asserts that each restored pipeline's first barrier continues that pipeline's own checkpoint
+     * sequence right after its own savepoint id.
+     */
+    private static void assertRestoredBarriersContinueOwnSavepoint(
+            long slowSavepointId,
+            long fastSavepointId,
+            long slowFirstAfterRestore,
+            long fastFirstAfterRestore) {
+        Assertions.assertEquals(
+                slowSavepointId + 1,
+                slowFirstAfterRestore,
+                "The slow pipeline must continue its own checkpoint-id sequence from its savepoint ("
+                        + slowSavepointId
+                        + "), not from the sibling's savepoint ("
+                        + fastSavepointId
+                        + ") or from a job-wide counter");
+        Assertions.assertEquals(
+                fastSavepointId + 1,
+                fastFirstAfterRestore,
+                "The fast pipeline must continue its own checkpoint-id sequence from its savepoint ("
+                        + fastSavepointId
+                        + ")");
+        Assertions.assertTrue(
+                slowFirstAfterRestore < fastSavepointId,
+                "The slow pipeline's first restored checkpoint id "
+                        + slowFirstAfterRestore
+                        + " must still be lower than the sibling's savepoint id "
+                        + fastSavepointId
+                        + ": a job-wide counter would have moved it past the sibling");
+    }
+
+    /**
+     * Negative control of {@link #assertRestoredBarriersContinueOwnSavepoint}: both counter
+     * regressions a wrong restore can produce must be rejected by that oracle.
+     *
+     * <p>Shared maximum: both restored pipelines start from the job-wide highest savepoint id, so
+     * both first ids are {@code max + 1}. Shared minimum/reset: both restored pipelines start from
+     * the job-wide lowest savepoint id, so both first ids are {@code min + 1}; the faster pipeline
+     * is then below its own savepoint although the job keeps checkpointing and later ids exceed
+     * that savepoint, which is exactly the case a saved-id-filtered observation would hide.
+     */
+    private static void assertOracleRejectsSharedCounterRegressions(
+            long slowSavepointId, long fastSavepointId) {
+        long sharedMaximumFirstId = Math.max(slowSavepointId, fastSavepointId) + 1;
+        Assertions.assertThrows(
+                AssertionError.class,
+                () ->
+                        assertRestoredBarriersContinueOwnSavepoint(
+                                slowSavepointId,
+                                fastSavepointId,
+                                sharedMaximumFirstId,
+                                sharedMaximumFirstId),
+                "A counter shared at the job-wide maximum savepoint id must be rejected");
+        long sharedMinimumFirstId = Math.min(slowSavepointId, fastSavepointId) + 1;
+        Assertions.assertThrows(
+                AssertionError.class,
+                () ->
+                        assertRestoredBarriersContinueOwnSavepoint(
+                                slowSavepointId,
+                                fastSavepointId,
+                                sharedMinimumFirstId,
+                                sharedMinimumFirstId),
+                "A counter shared at the job-wide minimum savepoint id (a reset) must be rejected");
     }
 
     /**
