@@ -1116,8 +1116,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 };
         ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
         classLoaders.put(cooperative.getTaskID(), Thread.currentThread().getContextClassLoader());
-        CountDownLatch cooperativePollGate = new CountDownLatch(1);
-        service.cooperativeWorkerPollGateForTests = cooperativePollGate;
+        CountDownLatch holdAfterDequeue = new CountDownLatch(1);
+        service.cooperativeWorkerAfterDequeueGateForTests = holdAfterDequeue;
         try {
             service.getSeaTunnelConfig()
                     .getEngineConfig()
@@ -1165,8 +1165,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     "redeploy must execute after rollback survived cooperative close failure");
             service.cancelTaskGroup(location);
         } finally {
-            cooperativePollGate.countDown();
-            service.cooperativeWorkerPollGateForTests = null;
+            holdAfterDequeue.countDown();
+            service.cooperativeWorkerAfterDequeueGateForTests = null;
             CloseThrowingCooperativeTask.reset();
             try {
                 service.cancelTaskGroup(location);
@@ -1185,6 +1185,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     @Test
     public void testRollbackOwnershipDroppedBlockingSkipsCallAfterClaimGate() throws Exception {
         TaskExecutionService service = server.getTaskExecutionService();
+        ThreadShareMode previousMode =
+                service.getSeaTunnelConfig().getEngineConfig().getTaskExecutionThreadShareMode();
         CountDownLatch holdAfterClaim = new CountDownLatch(1);
         service.blockingWorkerAfterClaimGateForTests = holdAfterClaim;
         TaskGroupLocation location = new TaskGroupLocation(System.currentTimeMillis(), 1, 1);
@@ -1224,6 +1226,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 service.cancelTaskGroup(location);
             } catch (Exception ignored) {
             }
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(previousMode);
         }
     }
 
@@ -1245,6 +1250,11 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     @Test
     public void testRollbackMarksDroppedBeforeBlockingOwnershipClaim() throws Exception {
         TaskExecutionService realService = server.getTaskExecutionService();
+        ThreadShareMode previousMode =
+                realService
+                        .getSeaTunnelConfig()
+                        .getEngineConfig()
+                        .getTaskExecutionThreadShareMode();
         CountDownLatch beforeClaim = new CountDownLatch(1);
         realService.blockingWorkerBeforeClaimGateForTests = beforeClaim;
         OwnershipProbeBlockingTask.reset();
@@ -1260,7 +1270,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         classLoaders.put(1L, Thread.currentThread().getContextClassLoader());
         classLoaders.put(2L, Thread.currentThread().getContextClassLoader());
         AtomicInteger submitCount = new AtomicInteger();
-        ExecutorService rejecting =
+        ExecutorService rejecting = null;
+        rejecting =
                 new ThreadPoolExecutor(
                         2, 2, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
                     @Override
@@ -1301,11 +1312,25 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             beforeClaim.countDown();
             realService.blockingWorkerBeforeClaimGateForTests = null;
             setBlockingTaskExecutorOverride(realService, null);
+            if (rejecting != null) {
+                rejecting.shutdownNow();
+                try {
+                    Assertions.assertTrue(
+                            rejecting.awaitTermination(10, TimeUnit.SECONDS),
+                            "owned rejecting executor must terminate");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             OwnershipProbeBlockingTask.reset();
             try {
                 realService.cancelTaskGroup(location);
             } catch (Exception ignored) {
             }
+            realService
+                    .getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(previousMode);
         }
     }
 
@@ -1349,6 +1374,17 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     () -> {},
                     unused -> {});
             assertFailedGenerationAccounting(service, location, 1);
+            Assertions.assertFalse(
+                    InCallCooperativeTask.closeInvokedDuringCall(),
+                    "rollback must not close while cooperative call() is active");
+            InCallCooperativeTask.releaseCall();
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            InCallCooperativeTask.closeAttempts(),
+                                            "RUNNING owner must close exactly once after rollback"));
         } finally {
             InCallCooperativeTask.releaseCall();
             InCallCooperativeTask.reset();
@@ -2296,6 +2332,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     private static class InCallCooperativeTask extends TestTask {
 
         private static final AtomicBoolean IN_CALL = new AtomicBoolean();
+        private static final AtomicBoolean CLOSE_DURING_CALL = new AtomicBoolean();
+        private static final AtomicInteger CLOSE_ATTEMPTS = new AtomicInteger();
         private static volatile CountDownLatch holdInCall = new CountDownLatch(1);
         private static final CountDownLatch ENTERED_CALL = new CountDownLatch(1);
 
@@ -2305,7 +2343,17 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         static void reset() {
             IN_CALL.set(false);
+            CLOSE_DURING_CALL.set(false);
+            CLOSE_ATTEMPTS.set(0);
             holdInCall = new CountDownLatch(1);
+        }
+
+        static boolean closeInvokedDuringCall() {
+            return CLOSE_DURING_CALL.get();
+        }
+
+        static int closeAttempts() {
+            return CLOSE_ATTEMPTS.get();
         }
 
         static void releaseCall() {
@@ -2332,8 +2380,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         @Override
         public void close() throws IOException {
             if (IN_CALL.get()) {
-                throw new AssertionError("must not close while call() is active");
+                CLOSE_DURING_CALL.set(true);
+                return;
             }
+            CLOSE_ATTEMPTS.incrementAndGet();
             super.close();
         }
     }

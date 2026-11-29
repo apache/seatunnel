@@ -188,6 +188,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     volatile CountDownLatch cooperativeWorkerPollGateForTests;
 
     /**
+     * When set, {@link CooperativeTaskWorker} blocks on this latch after {@linkplain
+     * java.util.concurrent.BlockingDeque#takeFirst() dequeuing} and before {@linkplain
+     * TaskGroupExecutionTracker#tryMarkRunning(long) claiming RUNNING}. Tests interleave rollback
+     * with a worker that already owns a dequeued tracker but has not yet claimed ownership.
+     */
+    volatile CountDownLatch cooperativeWorkerAfterDequeueGateForTests;
+
+    /**
      * When set, {@link BlockingWorker} blocks on this latch before {@linkplain
      * TaskGroupExecutionTracker#tryMarkRunning(long) claiming RUNNING}. Tests use it so rollback
      * can mark a task dropped while the worker has not yet claimed RUNNING.
@@ -878,7 +886,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         return null;
                     });
             cancellationFutures.remove(context);
-            releaseClassLoadersFromPublishedContext(taskGroupLocation, context, deploymentFailure);
+            // Classloader refs are released when this generation's completion latch reaches zero
+            // via {@link TaskGroupExecutionTracker#finishExecution}, so RUNNING workers can still
+            // call {@link Task#close()} with the generation's teardown loaders after rollback.
         }
     }
 
@@ -1611,6 +1621,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         null != exclusiveTaskTracker.get()
                                 ? exclusiveTaskTracker.get()
                                 : taskQueue.takeFirst();
+                awaitTestGate(cooperativeWorkerAfterDequeueGateForTests);
                 TaskGroupExecutionTracker taskGroupExecutionTracker =
                         taskTracker.taskGroupExecutionTracker;
                 if (!taskGroupExecutionTracker.tryMarkRunning(taskTracker.task.getTaskID())) {
@@ -1627,10 +1638,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 // map is the rollback signal and is distinct from a missing per-task entry.
                 TaskGroupContext taskGroupContext = taskGroupExecutionTracker.context;
                 Map<Long, ClassLoader> classLoaders = taskGroupContext.getClassLoaders();
-                if (classLoaders == null
-                        || taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                if (classLoaders == null) {
+                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    if (null != exclusiveTaskTracker.get()) {
+                        break;
+                    } else {
+                        continue;
+                    }
+                }
+                if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
                     taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
-                            taskTracker.task, classLoaders);
+                            taskTracker.task,
+                            taskGroupExecutionTracker.classLoadersForTaskTeardown(classLoaders));
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     if (null != exclusiveTaskTracker.get()) {
                         break;
@@ -1645,7 +1664,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     taskGroupExecutionTracker.currRunningTaskFuture.remove(
                             taskTracker.task.getTaskID());
                     taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
-                            taskTracker.task, classLoaders);
+                            taskTracker.task,
+                            taskGroupExecutionTracker.classLoadersForTaskTeardown(classLoaders));
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     if (null != exclusiveTaskTracker.get()) {
                         break;
@@ -1670,7 +1690,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskGroupExecutionTracker.exception(e);
                     }
                     taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
-                            taskTracker.task, taskGroupContext.getClassLoaders());
+                            taskTracker.task,
+                            taskGroupExecutionTracker.classLoadersForTaskTeardown(
+                                    taskGroupContext.getClassLoaders()));
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     logger.warning("Exception in " + taskTracker.task, e);
                     if (null != exclusiveTaskTracker.get()) {
@@ -1694,6 +1716,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 // task call finished
                 if (null != call) {
                     if (call.isDone()) {
+                        if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                            taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
+                                    taskTracker.task,
+                                    taskGroupExecutionTracker.classLoadersForTaskTeardown(
+                                            taskGroupContext.getClassLoaders()));
+                        }
                         // If it's exclusive, you need to end the work
                         taskGroupExecutionTracker.taskDone(taskTracker.task);
                         if (null != exclusiveTaskTracker.get()) {
@@ -1795,6 +1823,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
 
+        /**
+         * Classloader map captured for this generation. Used for {@link Task#close()} after
+         * rollback clears the published {@link TaskGroupContext} loader maps but RUNNING workers
+         * still own physical teardown.
+         */
+        private final ConcurrentHashMap<Long, ClassLoader> taskTeardownClassLoaders;
+
         TaskGroupExecutionTracker(
                 @NonNull CompletableFuture<Void> cancellationFuture,
                 @NonNull TaskGroupContext context,
@@ -1802,6 +1837,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             this.future = future;
             this.context = context;
             this.taskGroup = context.getTaskGroup();
+            ConcurrentHashMap<Long, ClassLoader> publishedLoaders = context.getClassLoaders();
+            this.taskTeardownClassLoaders =
+                    publishedLoaders == null
+                            ? new ConcurrentHashMap<>()
+                            : new ConcurrentHashMap<>(publishedLoaders);
             this.completionLatch = new AtomicInteger(taskGroup.getTasks().size());
             cancellationFuture.whenComplete(
                     withTryCatch(
@@ -1898,12 +1938,22 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             return state.compareAndSet(LIFECYCLE_PENDING, LIFECYCLE_DROPPED);
         }
 
+        Map<Long, ClassLoader> classLoadersForTaskTeardown(
+                Map<Long, ClassLoader> liveContextLoaders) {
+            if (liveContextLoaders != null) {
+                return liveContextLoaders;
+            }
+            return taskTeardownClassLoaders;
+        }
+
         private void accountDroppedTask(Task task, Throwable deploymentFailure) {
             if (!tryMarkDropped(task.getTaskID())) {
                 return;
             }
             closeTaskAfterRollbackIfNeeded(
-                    task, context == null ? null : context.getClassLoaders(), deploymentFailure);
+                    task,
+                    classLoadersForTaskTeardown(context == null ? null : context.getClassLoaders()),
+                    deploymentFailure);
             taskDone(task);
         }
 
@@ -1959,10 +2009,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         void closeTaskAfterRollbackIfNeeded(
                 Task task, Map<Long, ClassLoader> classLoaders, Throwable deploymentFailure) {
-            if (classLoaders == null) {
+            Map<Long, ClassLoader> resolved = classLoadersForTaskTeardown(classLoaders);
+            if (resolved.isEmpty()) {
                 return;
             }
-            ClassLoader taskLoader = classLoaders.get(task.getTaskID());
+            ClassLoader taskLoader = resolved.get(task.getTaskID());
+            if (taskLoader == null) {
+                return;
+            }
             ClassLoader previous = Thread.currentThread().getContextClassLoader();
             try {
                 Thread.currentThread().setContextClassLoader(taskLoader);
@@ -2094,7 +2148,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private void recycleClassLoader(
                 TaskGroupLocation taskGroupLocation, TaskGroupContext context) {
-            // Already cleaned up by post-publish deployment rollback, or claimed here first.
             releaseClassLoadersOnce(taskGroupLocation, context);
         }
 
