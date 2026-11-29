@@ -328,6 +328,29 @@ class Wire(BaseHTTPRequestHandler):
         return self.error(404)
 
 
+class RepairWire(Wire):
+    """Preserves all original modes and adds modest page/byte compatibility scenarios."""
+
+    def answer(self, status, value, headers=None, compress=False):
+        with lock:
+            mode = active.mode
+        if status == 200 and self.path.startswith(PREFIX + "/products-uuid") and mode == "checkpoint-page":
+            value = hal([product(number) for number in range(1, 65)])
+        elif status == 200 and self.path.startswith(PREFIX + "/categories") and mode.startswith("encoding-"):
+            if mode == "encoding-invalid":
+                value = b'{"_links":{},"_embedded":{"items":[{"code":"bad","label":"\xc3("}]}}'
+            else:
+                key = "k" * 2048
+                left = item("encoding-one") | {key + "a": {"values": [None, True, "café 雪"]}}
+                right = item("encoding-two") | {key + "b": "second"}
+                first = json.dumps(left, ensure_ascii=False, separators=(",", ":"))[:-1] + ',"amount":12.3400}'
+                document = hal([first, right])
+                value = (b"\xff\xfe" + document.encode("utf-16-le") if mode == "encoding-utf16"
+                         else b"\xef\xbb\xbf" + document.encode("utf-8"))
+            compress = False
+        return super().answer(status, value, headers, compress)
+
+
 class Control(Wire):
     def do_GET(self):
         global active
@@ -354,7 +377,7 @@ class Control(Wire):
 
 
 def main():
-    service = ThreadingHTTPServer(("0.0.0.0", 8443), Wire)
+    service = ThreadingHTTPServer(("0.0.0.0", 8443), RepairWire)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("/akeneo-cert.pem", "/akeneo-key.pem")
     service.socket = tls.wrap_socket(service.socket, server_side=True)

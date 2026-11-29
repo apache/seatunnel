@@ -21,6 +21,8 @@ import ChangeLog from '../changelog/connector-http-akeneo.md';
 
 Install `connector-http-akeneo` and configure `Akeneo` in a batch job. Create an Akeneo PIM Connection with the required read permissions and supply its client ID, client secret, API username, and password. The connector uses the private Connection password grant and refreshes access tokens. It verifies the HTTPS certificate and hostname and rejects redirects. [Akeneo authentication](https://api.akeneo.com/documentation/authentication.html)
 
+The transport opens direct HTTPS sockets with the default JVM trust material and HTTPS hostname verification. It does not use JVM HTTP/SOCKS proxy settings, `ProxySelector`, HTTP CONNECT, cookies or negotiated proxy/server authentication. Deploy it where direct access to the configured origin is permitted; it does not inherit an application's proxy policy.
+
 ## Resources
 
 | Resource | GET path under `/api/rest/v1` |
@@ -60,11 +62,17 @@ Rows contain `resource STRING`, `id STRING`, nullable `parent_id STRING` and `re
 | `page_deadline_ms` | Integer | `60000` | Elapsed time per page including authorization and retries, 500–600000 ms |
 | `max_response_bytes` | Integer | `8388608` | Decompressed response size, 1024–33554432 bytes. Token responses also have a 64 KiB limit. |
 
+The response limit counts decompressed bytes. JSON admission also limits nesting depth to 100, number text to 1000 characters and each response to 250000 tokens. The native string-length limit is `max_response_bytes` UTF-16 code units, a separate limit from response bytes. Token and page decoding each use response-owned parser roots without field-name interning, while retaining native byte-encoding detection and numeric precision. These bounds are not an encoded-wire or whole-process heap guarantee.
+
 ## Pagination and recovery
 
 Products follow Akeneo’s opaque search-after cursor. Other paginated collections use page numbers. The connector checks continuation scope, rejects cursor cycles, and fails if reaching the configured page limit would omit records. A single reader paces requests. Read retries honor valid Retry-After hints within the page deadline. A token POST is retried only after an explicit HTTP 429 because an interrupted refresh may have invalidated the old token. [Akeneo pagination](https://api.akeneo.com/documentation/pagination.html) · [Akeneo rate limits](https://api.akeneo.com/documentation/good-practices.html)
 
 Checkpoints retain resource, parent and child page positions and hashes of partially processed pages. Recovery reauthenticates and verifies the saved page before skipping processed rows. Retain the origin, client ID, API username, resource list, measurement API and page size on restore. Password and client secret may rotate. Catalog changes can affect later pages. Every new job starts a full scan with no incremental watermark.
+
+The unreleased checkpoint target is Split/Position UID2 with length-framed, exact UTF-16 page/scope hashes. Temporary UID1 states from earlier revisions of this unmerged connector are rejected; start a new scan instead of restoring those development states. Cursor-cycle detection retains the existing request-wire equivalence. No page payload or credential is stored in the split.
+
+Network requests and complete page validation run outside collector/checkpoint locks. A poll accepts at most one row and its corresponding offset before returning control to engine checkpoint injection. An individual blocked collector callback can still delay that handoff. BATCH periodic checkpoints require an explicit `checkpoint.interval`; the example below does not enable them. Recovery verifies the entire refetched page before skipping its saved accepted offset and fails if that page changed. This does not provide an immutable provider snapshot or an exactly-once sink contract. A stop acknowledgement alone is not proof of a persisted savepoint; verify the native savepoint/restore result for the selected topology.
 
 ## Example
 

@@ -36,6 +36,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * Exposes one bounded four-String catalog scan with a single active reader.
+ *
+ * <p>The coordinator and reader share query-bound traversal state without persisting authentication
+ * material.
+ */
 public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoSplit, AkeneoSplit> {
     private static final long serialVersionUID = 1L;
     static final String IDENTIFIER = "Akeneo";
@@ -63,6 +69,11 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
         return Boundedness.BOUNDED;
     }
 
+    /**
+     * Publishes the existing resource, identity, nullable parent and complete-record String schema.
+     *
+     * <p>Provider-specific nested values stay inside record rather than changing the catalog types.
+     */
     @Override
     public List<CatalogTable> getProducedCatalogTables() {
         TableSchema schema =
@@ -94,12 +105,22 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
         return new AkeneoReader(config, context);
     }
 
+    /**
+     * Starts a query-bound scan with an initial detached traversal position.
+     *
+     * <p>Only reader zero receives the split; other readers are explicitly completed.
+     */
     @Override
     public SourceSplitEnumerator<AkeneoSplit, AkeneoSplit> createEnumerator(
             SourceSplitEnumerator.Context<AkeneoSplit> context) {
         return new Enumerator(context, config, new AkeneoSplit(config.scope));
     }
 
+    /**
+     * Validates the saved scope and traversal before constructing a restored coordinator.
+     *
+     * <p>No compatibility branch admits temporary pre-UID2 state or a different source principal.
+     */
     @Override
     public SourceSplitEnumerator<AkeneoSplit, AkeneoSplit> restoreEnumerator(
             SourceSplitEnumerator.Context<AkeneoSplit> context, AkeneoSplit checkpoint) {
@@ -107,7 +128,11 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
         return new Enumerator(context, config, checkpoint);
     }
 
-    /** The coordinator preserves the original scope before reader assignment. */
+    /**
+     * Assigns the validated traversal only to reader zero and completes inactive readers.
+     *
+     * <p>Returned reader progress replaces the initial coordinator position before reassignment.
+     */
     static final class Enumerator implements SourceSplitEnumerator<AkeneoSplit, AkeneoSplit> {
         private final Context<AkeneoSplit> context;
         private final AkeneoConfig config;
@@ -133,18 +158,6 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
             }
         }
 
-        private void dispatch(int reader) {
-            if (!running) {
-                return;
-            }
-            if (reader == 0 && !assigned) {
-                context.assignSplit(0, latest.copy());
-                assigned = true;
-            } else if (reader != 0 && inactive.add(reader)) {
-                context.signalNoMoreSplits(reader);
-            }
-        }
-
         @Override
         public int currentUnassignedSplitSize() {
             synchronized (context) {
@@ -152,6 +165,12 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
             }
         }
 
+        /**
+         * Replaces coordinator fallback state with the validated returned reader position.
+         *
+         * <p>A registered active reader receives a copy so restored acceptance cannot alias
+         * coordinator state.
+         */
         @Override
         public void addSplitsBack(List<AkeneoSplit> splits, int subtask) {
             synchronized (context) {
@@ -183,6 +202,11 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
             registerReader(subtask);
         }
 
+        /**
+         * Copies the coordinator fallback position without including authentication material.
+         *
+         * <p>Reader snapshots supply accepted progress when the engine returns restored splits.
+         */
         @Override
         public AkeneoSplit snapshotState(long checkpointId) {
             synchronized (context) {
@@ -195,5 +219,17 @@ public final class AkeneoSource implements SeaTunnelSource<SeaTunnelRow, AkeneoS
 
         @Override
         public void close() {}
+
+        private void dispatch(int reader) {
+            if (!running) {
+                return;
+            }
+            if (reader == 0 && !assigned) {
+                context.assignSplit(0, latest.copy());
+                assigned = true;
+            } else if (reader != 0 && inactive.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
+        }
     }
 }

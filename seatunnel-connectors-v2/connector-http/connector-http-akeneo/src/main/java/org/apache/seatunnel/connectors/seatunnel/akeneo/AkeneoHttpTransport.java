@@ -62,7 +62,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
 
-/** One bounded direct HTTPS connection per attempt without wire or header loggers. */
+/**
+ * Owns direct HTTPS attempts, token renewal and independent socket deadlines.
+ *
+ * <p>Each decoded response owns its parser roots; neither field names nor credentials enter wire
+ * logging.
+ */
 final class AkeneoHttpTransport implements AutoCloseable {
     private static final MessageConstraints HEADERS =
             MessageConstraints.custom().setMaxLineLength(16384).setMaxHeaderCount(64).build();
@@ -70,6 +75,7 @@ final class AkeneoHttpTransport implements AutoCloseable {
     private static final int MAX_TOKEN_RESPONSE = 65536;
     private static final String TOKEN_PATH = "/api/oauth/v1/token";
     private final AkeneoConfig config;
+    // Outgoing/template configuration only; decode copies fresh response-owned symbol roots.
     private final ObjectMapper json;
     private final ScheduledThreadPoolExecutor timeouts;
     private volatile boolean closed;
@@ -82,6 +88,7 @@ final class AkeneoHttpTransport implements AutoCloseable {
         this.config = config;
         JsonFactory factory =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -99,6 +106,12 @@ final class AkeneoHttpTransport implements AutoCloseable {
         timeouts.setRemoveOnCancelPolicy(true);
     }
 
+    /**
+     * Authorizes, reads and fully materializes a page within its original elapsed budget.
+     *
+     * <p>The final remaining-time check includes complete record serialization and digest
+     * construction.
+     */
     AkeneoPage page(
             AkeneoResource resource, String family, AkeneoSplit.Position position, long deadline)
             throws InterruptedException {
@@ -115,7 +128,45 @@ final class AkeneoHttpTransport implements AutoCloseable {
                 throw resource.failure("HTTP 401 after one token renewal");
             }
         }
-        return AkeneoPage.read(config, resource, family, position, payload, this, deadline);
+        AkeneoPage page =
+                AkeneoPage.read(config, resource, family, position, payload, this, deadline);
+        // Full record materialization and hashing also belong to the original page budget.
+        remaining(stage, deadline);
+        return page;
+    }
+
+    /**
+     * Checks cancellation and monotonic time at request and materialization boundaries.
+     *
+     * <p>The same page deadline includes authentication, pacing, retries and complete page hashing.
+     */
+    long remaining(String stage, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Akeneo request closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw fail(stage, "page deadline exceeded");
+        }
+        return remaining;
+    }
+
+    static Thread daemon(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    /**
+     * Closes the active socket independently of reader collector/checkpoint locks.
+     *
+     * <p>Shutdown also cancels the transport-owned deadline scheduler.
+     */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        quietClose(connected);
+        timeouts.shutdownNow();
     }
 
     private void authorize(AkeneoResource resource, long deadline) throws InterruptedException {
@@ -210,6 +261,11 @@ final class AkeneoHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Owns one direct socket attempt and an independently scheduled close deadline.
+     *
+     * <p>HTTP status handling never exposes the upstream response body or authorization values.
+     */
     private JsonNode execute(
             String stage, String target, String authorization, byte[] body, long deadline)
             throws IOException, HttpException, InterruptedException, Backoff {
@@ -336,9 +392,18 @@ final class AkeneoHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Preflights token count and builds the tree with one response-owned native mapper.
+     *
+     * <p>Canonicalization remains enabled for native byte decoding; interning is disabled before
+     * any parser.
+     */
     private JsonNode decode(String stage, byte[] bytes, long deadline)
             throws IOException, InterruptedException {
-        try (JsonParser parser = json.getFactory().createParser(bytes)) {
+        // One response owns both native parser passes. Keep byte canonicalization enabled for
+        // strict UTF-8 decoding, but do not retain names in a transport/global intern cache.
+        ObjectMapper responseJson = json.copy();
+        try (JsonParser parser = responseJson.getFactory().createParser(bytes)) {
             int count = 0;
             while (parser.nextToken() != null) {
                 if (++count > MAX_JSON_TOKENS) {
@@ -349,7 +414,7 @@ final class AkeneoHttpTransport implements AutoCloseable {
                 }
             }
         }
-        JsonNode root = json.readTree(bytes);
+        JsonNode root = responseJson.readTree(bytes);
         remaining(stage, deadline);
         if (root == null || (!root.isObject() && !root.isArray()) || root.hasNonNull("error")) {
             throw fail(stage, "invalid collection response");
@@ -400,30 +465,6 @@ final class AkeneoHttpTransport implements AutoCloseable {
         }
     }
 
-    long remaining(String stage, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("Akeneo request closed");
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-            throw fail(stage, "page deadline exceeded");
-        }
-        return remaining;
-    }
-
-    static Thread daemon(Runnable task, String name) {
-        Thread thread = new Thread(task, name);
-        thread.setDaemon(true);
-        return thread;
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        quietClose(connected);
-        timeouts.shutdownNow();
-    }
-
     private static void quietClose(Socket socket) {
         if (socket != null) {
             try {
@@ -438,9 +479,15 @@ final class AkeneoHttpTransport implements AutoCloseable {
         return new AkeneoResource.Failure("Akeneo " + stage + ": " + reason);
     }
 
+    /**
+     * Keeps authorization material and its monotonic renewal instant within the transport.
+     *
+     * <p>These credentials never enter source checkpoint state or upstream diagnostics.
+     */
     private static final class Token {
         private final String header;
         private final String refresh;
+        // Monotonic renewal deadline includes the bounded early-refresh safety margin.
         private final long renewAt;
 
         private Token(String header, String refresh, long renewAt) {
@@ -450,6 +497,11 @@ final class AkeneoHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Carries a sanitized retry reason and the provider minimum delay.
+     *
+     * <p>The page deadline still bounds eligible retries and authorization work.
+     */
     private static final class Backoff extends Exception {
         private static final long serialVersionUID = 1L;
         private final String reason;

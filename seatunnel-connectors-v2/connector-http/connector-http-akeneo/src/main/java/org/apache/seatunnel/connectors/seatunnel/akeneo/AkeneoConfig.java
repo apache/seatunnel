@@ -31,6 +31,11 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+/**
+ * Validates one HTTPS origin, credential policy and deterministic resource traversal.
+ *
+ * <p>The restore scope binds query identity while permitting password and client-secret rotation.
+ */
 final class AkeneoConfig implements Serializable {
     private static final long serialVersionUID = 1L;
 
@@ -51,6 +56,7 @@ final class AkeneoConfig implements Serializable {
     final int socketTimeout;
     final int pageDeadline;
     final int maxBytes;
+    // Lossless query identity excludes rotatable password/client-secret values.
     final String scope;
 
     AkeneoConfig(ReadonlyConfig options) {
@@ -99,7 +105,7 @@ final class AkeneoConfig implements Serializable {
         pageDeadline = range(options, AkeneoSourceOptions.PAGE_DEADLINE_MS, 500, 600000);
         maxBytes = range(options, AkeneoSourceOptions.MAX_RESPONSE_BYTES, 1024, 33554432);
         scope =
-                AkeneoPage.hash(
+                AkeneoPage.losslessHash(
                         origin,
                         clientId,
                         username,

@@ -23,6 +23,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.UUID;
 
+/**
+ * Defines the eleven supported collections and their provider-specific request scopes.
+ *
+ * <p>Continuation URLs are validated as data; requests are reconstructed from these owned routes.
+ */
 enum AkeneoResource {
     PRODUCTS("/products-uuid"),
     CATEGORIES("/categories"),
@@ -78,6 +83,11 @@ enum AkeneoResource {
         return PREFIX + (unpaged(config) ? "/measurement-families" : path);
     }
 
+    /**
+     * Reconstructs each request from the validated route and owned pagination state.
+     *
+     * <p>Provider continuation URLs never become unrestricted request targets.
+     */
     String target(AkeneoConfig config, String family, AkeneoSplit.Position page) {
         String route = path(config, family);
         if (unpaged(config)) {
@@ -95,6 +105,12 @@ enum AkeneoResource {
                 + (page.number == 1 ? "" : "&page=" + page.number);
     }
 
+    /**
+     * Validates the resource-specific UUID or code before a page can be published.
+     *
+     * <p>The original object remains intact in the record column, including unknown provider
+     * fields.
+     */
     String identity(JsonNode object) {
         JsonNode id = object.get(this == PRODUCTS ? "uuid" : "code");
         if (id == null
@@ -127,6 +143,12 @@ enum AkeneoResource {
         return new Failure("Akeneo " + optionName() + ": " + message);
     }
 
+    /**
+     * Exposes only connector-owned stage and reason text to the engine.
+     *
+     * <p>Raw provider payloads, credential values and request URLs are excluded from these
+     * failures.
+     */
     static final class Failure extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 

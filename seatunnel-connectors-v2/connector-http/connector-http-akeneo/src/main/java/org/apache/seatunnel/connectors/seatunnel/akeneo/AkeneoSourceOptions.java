@@ -22,6 +22,11 @@ import org.apache.seatunnel.api.configuration.Options;
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * Declares the public Akeneo authentication, query and resource bounds.
+ *
+ * <p>Defaults and option names are shared by the factory, configuration and bilingual guides.
+ */
 public final class AkeneoSourceOptions {
     public static final Option<String> BASE_URL =
             Options.key("base_url")

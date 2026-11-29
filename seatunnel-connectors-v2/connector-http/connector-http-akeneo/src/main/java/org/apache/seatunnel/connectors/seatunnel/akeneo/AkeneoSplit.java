@@ -22,12 +22,18 @@ import java.io.Serializable;
 import java.util.HashSet;
 import java.util.Set;
 
+/**
+ * Stores query-bound root, family and child traversal without page payloads or secrets.
+ *
+ * <p>UID2 is the unreleased lossless page/scope target; temporary UID1 checkpoints are rejected.
+ */
 final class AkeneoSplit implements SourceSplit {
-    private static final long serialVersionUID = 1L;
+    private static final long serialVersionUID = 2L;
     static final String ID = "akeneo-catalog";
 
     final String scope;
     int group;
+    // Accepted root offset and independent family-child traversal share the collector boundary.
     Position root = new Position();
     int parent;
     boolean familyEmitted;
@@ -43,6 +49,11 @@ final class AkeneoSplit implements SourceSplit {
         return ID;
     }
 
+    /**
+     * Detaches all root and child progress for snapshots and returned splits.
+     *
+     * <p>Mutable cursor history is copied so later acceptance cannot mutate a saved position.
+     */
     AkeneoSplit copy() {
         AkeneoSplit result = new AkeneoSplit(scope);
         result.group = group;
@@ -67,6 +78,11 @@ final class AkeneoSplit implements SourceSplit {
         familyPageDigest = null;
     }
 
+    /**
+     * Rejects incompatible query scope and inconsistent root/family/child traversal.
+     *
+     * <p>Page offsets and digests must agree before any restored request or row can be emitted.
+     */
     void validate(AkeneoConfig config) {
         if (!config.scope.equals(scope)) {
             throw new IllegalArgumentException(
@@ -105,12 +121,19 @@ final class AkeneoSplit implements SourceSplit {
         }
     }
 
+    /**
+     * Stores a page cursor, accepted row offset and complete-page verification digest.
+     *
+     * <p>Cursor history retains request-wire equivalence, separate from the lossless record/scope
+     * identity.
+     */
     static final class Position implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
         int number = 1;
         String cursor;
         private Set<String> priorCursors;
         int offset;
+        // Full-page digest is retained only after an accepted row advances offset.
         String prefix;
 
         Position copy() {
@@ -127,6 +150,12 @@ final class AkeneoSplit implements SourceSplit {
             return priorCursors != null && priorCursors.contains(AkeneoPage.hash(next));
         }
 
+        /**
+         * Advances only after the current page has been fully accepted.
+         *
+         * <p>The next page resets its offset/digest and enforces the existing page and cursor-cycle
+         * limits.
+         */
         void advance(AkeneoResource resource, String cursor, int maxPages) {
             if (number >= maxPages) {
                 throw resource.failure("max_pages reached with a continuation");

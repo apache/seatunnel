@@ -16,6 +16,8 @@
  */
 package org.apache.seatunnel.connectors.seatunnel.akeneo;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
@@ -28,18 +30,28 @@ import org.mockito.ArgumentCaptor;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * Protects coordinator scope, terminal restoration and lossless page identity.
+ *
+ * <p>Native source/page entry points exercise checkpoint contracts without provider authorization
+ * claims.
+ */
 class AkeneoCheckpointTest {
     @Test
     @SuppressWarnings("unchecked")
@@ -98,6 +110,92 @@ class AkeneoCheckpointTest {
             verify(context).signalNoMoreElement();
             verifyNoInteractions(collector);
         }
+    }
+
+    /**
+     * Actual materialized record Strings and page identities must distinguish escaped lone units.
+     *
+     * <p>The old UTF-8 replacement hash aliases these different admitted records without SHA
+     * collision.
+     */
+    @Test
+    void preservesLoneUnitsInTheCompletePageDigest() throws Exception {
+        AkeneoConfig config = new AkeneoConfig(usernameOptions("fixture-user"));
+        ObjectMapper json = new ObjectMapper();
+        String before = "{\"_links\":{},\"_embedded\":{\"items\":[{\"code\":\"one\",\"label\":\"";
+        String after = "\"},{\"code\":\"two\"}]}}";
+        try (AkeneoHttpTransport transport = new AkeneoHttpTransport(config)) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            AkeneoPage first =
+                    AkeneoPage.read(
+                            config,
+                            AkeneoResource.CATEGORIES,
+                            null,
+                            new AkeneoSplit.Position(),
+                            json.readTree(before + "\\ud800" + after),
+                            transport,
+                            deadline);
+            AkeneoPage second =
+                    AkeneoPage.read(
+                            config,
+                            AkeneoResource.CATEGORIES,
+                            null,
+                            new AkeneoSplit.Position(),
+                            json.readTree(before + "\\ud801" + after),
+                            transport,
+                            deadline);
+            assertNotEquals(first.rows.get(0).record, second.rows.get(0).record);
+            assertTrue(first.rows.get(0).record.indexOf((char) 0xd800) >= 0);
+            assertTrue(second.rows.get(0).record.indexOf((char) 0xd801) >= 0);
+            assertNotEquals(first.digest, second.digest);
+            assertEquals(first.rows.get(1).record, second.rows.get(1).record);
+        }
+    }
+
+    /**
+     * Native OAuth JSON preserves distinct username units, so admitted scope must preserve them
+     * too.
+     *
+     * <p>This drives the real Source/Enumerator validation, not a copied hash or live PIM account.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void rejectsAReplacementAliasedUsernameOnRestore() throws Exception {
+        String firstUser = "fixture-user-" + (char) 0xd800;
+        String secondUser = "fixture-user-" + (char) 0xd801;
+        ObjectMapper json = new ObjectMapper();
+        byte[] firstWire =
+                json.writeValueAsBytes(json.createObjectNode().put("username", firstUser));
+        byte[] secondWire =
+                json.writeValueAsBytes(json.createObjectNode().put("username", secondUser));
+        assertFalse(Arrays.equals(firstWire, secondWire));
+        assertEquals(firstUser, json.readTree(firstWire).path("username").textValue());
+        assertEquals(secondUser, json.readTree(secondWire).path("username").textValue());
+        AkeneoSource first = new AkeneoSource(usernameOptions(firstUser));
+        AkeneoSource second = new AkeneoSource(usernameOptions(secondUser));
+        SourceSplitEnumerator.Context<AkeneoSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        AkeneoSplit checkpoint = first.createEnumerator(context).snapshotState(41);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> second.restoreEnumerator(context, checkpoint));
+    }
+
+    private static ReadonlyConfig usernameOptions(String username) {
+        return ReadonlyConfig.fromMap(
+                Map.of(
+                        "base_url",
+                        "https://pim.example.test",
+                        "client_id",
+                        "fixture-client",
+                        "client_secret",
+                        "fixture-secret",
+                        "username",
+                        username,
+                        "password",
+                        "fixture-password",
+                        "resources",
+                        Collections.singletonList("categories")));
     }
 
     private static AkeneoSource source(String origin, String secret, String password) {

@@ -28,6 +28,11 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
+/**
+ * Registers the Akeneo source and its existing required and optional settings.
+ *
+ * <p>Construction delegates validation to the connector-owned source configuration.
+ */
 @AutoService(Factory.class)
 public final class AkeneoSourceFactory implements TableSourceFactory {
     @Override
@@ -57,6 +62,11 @@ public final class AkeneoSourceFactory implements TableSourceFactory {
                 .build();
     }
 
+    /**
+     * Constructs the bounded source using the existing factory option contract.
+     *
+     * <p>Configuration validation remains connector-owned and runs before reader assignment.
+     */
     @Override
     @SuppressWarnings("unchecked")
     public <T, SplitT extends SourceSplit, StateT extends Serializable>

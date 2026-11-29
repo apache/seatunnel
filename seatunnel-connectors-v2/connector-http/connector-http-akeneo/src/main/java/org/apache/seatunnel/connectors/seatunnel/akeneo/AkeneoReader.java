@@ -31,10 +31,19 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+/**
+ * Keeps page requests outside checkpoint locks and accepts at most one row per poll.
+ *
+ * <p>Accepted offsets and family traversal remain atomic with collection; restored pages are
+ * verified first.
+ */
 final class AkeneoReader implements SourceReader<SeaTunnelRow, AkeneoSplit> {
-    private static final int EMIT_PER_POLL = 16;
+    // The engine yields to checkpoint injectors only after pollNext returns; one accepted row
+    // removes avoidable page amplification under the supported ENV row-rate limiter.
+    private static final int EMIT_PER_POLL = 1;
     private final Context context;
     private final AkeneoConfig config;
+    // Guards durable accepted progress; lifecycle separately allows socket cancellation.
     private final Object checkpoint = new Object();
     private final Object lifecycle = new Object();
     private volatile boolean closed;
@@ -45,6 +54,7 @@ final class AkeneoReader implements SourceReader<SeaTunnelRow, AkeneoSplit> {
     private ExecutorService requests;
     private Future<AkeneoPage> pending;
     private long deadline;
+    // Transient decoded pages are refetched and digest-checked after restoration.
     private AkeneoPage rootPage;
     private AkeneoPage childPage;
 
@@ -53,6 +63,11 @@ final class AkeneoReader implements SourceReader<SeaTunnelRow, AkeneoSplit> {
         this.context = context;
     }
 
+    /**
+     * Starts one owned request worker only for the active reader.
+     *
+     * <p>Inactive subtasks allocate no transport and wait for the coordinator completion signal.
+     */
     @Override
     public void open() {
         synchronized (lifecycle) {
@@ -65,7 +80,12 @@ final class AkeneoReader implements SourceReader<SeaTunnelRow, AkeneoSplit> {
         }
     }
 
-    /** Load at most two pages, and keep network I/O outside the checkpoint lock. */
+    /**
+     * Loads at most a root and child page outside the collector/checkpoint locks.
+     *
+     * <p>One accepted row then returns control to engine checkpoint injection before the next
+     * row-rate wait.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         AkeneoResource resource;
@@ -139,6 +159,83 @@ final class AkeneoReader implements SourceReader<SeaTunnelRow, AkeneoSplit> {
         }
     }
 
+    /**
+     * Copies accepted traversal under the same state lock used by row publication.
+     *
+     * <p>Transient pages and pending requests are refetched and verified rather than serialized.
+     */
+    @Override
+    public List<AkeneoSplit> snapshotState(long checkpointId) {
+        synchronized (checkpoint) {
+            return position == null
+                    ? Collections.emptyList()
+                    : Collections.singletonList(position.copy());
+        }
+    }
+
+    /**
+     * Validates query scope and takes a detached copy of the sole active split.
+     *
+     * <p>Reader zero alone may receive traversal progress, including a returned partially consumed
+     * page.
+     */
+    @Override
+    public void addSplits(List<AkeneoSplit> splits) {
+        synchronized (checkpoint) {
+            if (splits.isEmpty()) {
+                return;
+            }
+            if (position != null || splits.size() != 1 || context.getIndexOfSubtask() != 0) {
+                throw new IllegalStateException("Invalid Akeneo reader assignment");
+            }
+            AkeneoSplit incoming = splits.get(0);
+            incoming.validate(config);
+            position = incoming.copy();
+        }
+    }
+
+    @Override
+    public void handleNoMoreSplits() {
+        synchronized (checkpoint) {
+            idle = true;
+        }
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Stops the owned request and closes its socket without acquiring the collector lock.
+     *
+     * <p>The per-row closed checks prevent further publication after cancellation becomes visible.
+     */
+    @Override
+    public void cancel() {
+        synchronized (lifecycle) {
+            closed = true;
+            if (transport != null) {
+                transport.close();
+            }
+            if (pending != null) {
+                pending.cancel(true);
+            }
+            if (requests != null) {
+                requests.shutdownNow();
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        cancel();
+    }
+
+    /**
+     * Observes the owned request future in short waits without holding checkpoint locks.
+     *
+     * <p>The independent transport close and elapsed budget remain active while a response is
+     * outstanding.
+     */
     private AkeneoPage fetch(AkeneoResource resource, String family, AkeneoSplit.Position page)
             throws Exception {
         Future<AkeneoPage> request;
@@ -239,60 +336,5 @@ final class AkeneoReader implements SourceReader<SeaTunnelRow, AkeneoSplit> {
                 new SeaTunnelRow(new Object[] {resource.optionName(), row.id, family, row.record});
         value.setTableId(TablePath.DEFAULT.getFullName());
         output.collect(value);
-    }
-
-    @Override
-    public List<AkeneoSplit> snapshotState(long checkpointId) {
-        synchronized (checkpoint) {
-            return position == null
-                    ? Collections.emptyList()
-                    : Collections.singletonList(position.copy());
-        }
-    }
-
-    @Override
-    public void addSplits(List<AkeneoSplit> splits) {
-        synchronized (checkpoint) {
-            if (splits.isEmpty()) {
-                return;
-            }
-            if (position != null || splits.size() != 1 || context.getIndexOfSubtask() != 0) {
-                throw new IllegalStateException("Invalid Akeneo reader assignment");
-            }
-            AkeneoSplit incoming = splits.get(0);
-            incoming.validate(config);
-            position = incoming.copy();
-        }
-    }
-
-    @Override
-    public void handleNoMoreSplits() {
-        synchronized (checkpoint) {
-            idle = true;
-        }
-    }
-
-    @Override
-    public void notifyCheckpointComplete(long checkpointId) {}
-
-    @Override
-    public void cancel() {
-        synchronized (lifecycle) {
-            closed = true;
-            if (transport != null) {
-                transport.close();
-            }
-            if (pending != null) {
-                pending.cancel(true);
-            }
-            if (requests != null) {
-                requests.shutdownNow();
-            }
-        }
-    }
-
-    @Override
-    public void close() {
-        cancel();
     }
 }

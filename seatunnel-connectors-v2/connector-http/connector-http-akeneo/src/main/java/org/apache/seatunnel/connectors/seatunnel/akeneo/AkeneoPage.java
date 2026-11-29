@@ -33,6 +33,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Validates a complete response before publishing any record or continuation.
+ *
+ * <p>The lossless digest binds every materialized record and next-page decision for offset
+ * restoration.
+ */
 final class AkeneoPage {
     final List<Row> rows;
     final boolean more;
@@ -49,9 +55,15 @@ final class AkeneoPage {
         for (int index = 0; index < rows.size(); index++) {
             digested[index + 2] = rows.get(index).record;
         }
-        digest = hash(digested);
+        digest = losslessHash(digested);
     }
 
+    /**
+     * Validates all identities, row counts and continuation scope before returning a page.
+     *
+     * <p>A restored accepted offset is applied only after the caller verifies the complete-page
+     * digest.
+     */
     static AkeneoPage read(
             AkeneoConfig config,
             AkeneoResource resource,
@@ -97,6 +109,65 @@ final class AkeneoPage {
             throw resource.failure("repeated search-after cursor");
         }
         return new AkeneoPage(rows, true, cursor);
+    }
+
+    static boolean isCursor(String candidate) {
+        return candidate != null
+                && !candidate.isBlank()
+                && candidate.length() <= AkeneoResource.MAX_CURSOR_CHARS
+                && candidate.codePoints().noneMatch(Character::isISOControl);
+    }
+
+    static boolean isHash(String value) {
+        return value != null && value.matches("[A-Za-z0-9_-]{43}");
+    }
+
+    /**
+     * Frames exact UTF-16 code units for v2 page/scope identity without charset replacement
+     * aliases.
+     *
+     * <p>Cursor history keeps its separate wire-equivalent UTF-8 hash below.
+     */
+    static String losslessHash(String... components) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update((byte) 2);
+            for (String part : components) {
+                int length = part.length();
+                digest.update((byte) (length >>> 24));
+                digest.update((byte) (length >>> 16));
+                digest.update((byte) (length >>> 8));
+                digest.update((byte) length);
+                for (int index = 0; index < length; index++) {
+                    char unit = part.charAt(index);
+                    digest.update((byte) (unit >>> 8));
+                    digest.update((byte) unit);
+                }
+            }
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest());
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is unavailable", ex);
+        }
+    }
+
+    /**
+     * Hashes cursor components using the existing UTF-8 request-wire equivalence.
+     *
+     * <p>Page records and principal scope use losslessHash instead to preserve exact String code
+     * units.
+     */
+    static String hash(String... components) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (String part : components) {
+                byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
+                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+                digest.update(bytes);
+            }
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest());
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is unavailable", ex);
+        }
     }
 
     private static String continuation(
@@ -170,35 +241,15 @@ final class AkeneoPage {
         return result;
     }
 
-    static boolean isCursor(String candidate) {
-        return candidate != null
-                && !candidate.isBlank()
-                && candidate.length() <= AkeneoResource.MAX_CURSOR_CHARS
-                && candidate.codePoints().noneMatch(Character::isISOControl);
-    }
-
     private static IllegalStateException invalid(AkeneoResource resource) {
         return resource.failure("invalid continuation origin, route or pagination scope");
     }
 
-    static boolean isHash(String value) {
-        return value != null && value.matches("[A-Za-z0-9_-]{43}");
-    }
-
-    static String hash(String... components) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            for (String part : components) {
-                byte[] bytes = part.getBytes(StandardCharsets.UTF_8);
-                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
-                digest.update(bytes);
-            }
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest());
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is unavailable", ex);
-        }
-    }
-
+    /**
+     * Pairs the validated provider identity with its complete JSON record String.
+     *
+     * <p>The reader adds resource and parent columns when accepting this immutable page entry.
+     */
     static final class Row {
         final String id;
         final String record;
