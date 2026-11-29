@@ -27,8 +27,13 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.e2e.checkpointpacing.CheckpointBarrierRecorder;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -43,10 +48,14 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * E2E guard for the {@code checkpoint.min-pause} pacing gate of the Zeta checkpoint scheduler.
@@ -62,16 +71,24 @@ import java.util.concurrent.TimeUnit;
  * (2500ms). With the gate in place the coordinator admits roughly one checkpoint per minimum-pause
  * period. If the gate is hoisted, dropped or evaluated against the trigger timestamp instead of the
  * completion timestamp, every checkpoint still succeeds and the job still reports RUNNING, so the
- * only observable difference is a checkpoint storm: roughly 12 checkpoints per second instead of
- * one per 2.5 seconds, i.e. an unbounded write amplification on the checkpoint storage that no
- * existing E2E detects (the checkpoint-count tests only require "at least N checkpoints").
+ * only observable difference is a checkpoint storm: up to about five checkpoints per second (the
+ * 200ms interval, before other delays) instead of one per 2.5 seconds, i.e. an unbounded write
+ * amplification on the checkpoint storage that no existing E2E detects (the checkpoint-count tests
+ * only require "at least N checkpoints").
  *
- * <p>The oracle is the sink task itself: the test-only sink records the arrival time of every
- * checkpoint barrier, and the coordinator cannot complete a checkpoint before its barrier reached
- * the task. Consecutive arrival gaps therefore measure the pacing window end to end, across the
- * real coordinator, barrier dispatch and storage path, rather than trusting an internal counter.
- * The fixtures are a plain {@code FakeSource} and a test-only file sink; no transform, SQL,
- * connector or format behavior is exercised.
+ * <p>The oracle is the pair of engine timestamps of a {@code CompletedCheckpoint}, read back from
+ * the checkpoint monitor history: the trigger timestamp the coordinator stamped when it admitted
+ * checkpoint N+1, minus the completed timestamp it stamped when checkpoint N's last task
+ * acknowledged it. That is exactly the pair {@code tryTriggerPendingCheckpoint} compares, so a gate
+ * anchored on the previous trigger instead of the previous completion is detected. The test-only
+ * sink deliberately holds every real {@code snapshotState} for {@link #SNAPSHOT_HOLD_MS}, because
+ * the completion timestamp is stamped on the final ACK: the hold makes the completion observably
+ * later than the trigger (by more than {@link #PACING_TOLERANCE_MS}), so the completion anchor
+ * cannot be confused with the trigger anchor by an arrival-gap measurement. Barrier arrivals are
+ * still recorded to prove the job keeps checkpointing, that the observed ids are consecutive, and
+ * that every observed sample actually completed before the job is cancelled. The fixtures are a
+ * plain {@code FakeSource} and a test-only file sink; no transform, SQL, connector or format
+ * behavior is exercised.
  */
 @Slf4j
 public class CheckpointMinPausePacingIT {
@@ -83,6 +100,8 @@ public class CheckpointMinPausePacingIT {
 
     private static final String DYNAMIC_OUTPUT_PATH = "dynamic_output_path";
 
+    private static final String DYNAMIC_SNAPSHOT_HOLD_MILLIS = "dynamic_snapshot_hold_millis";
+
     /** Must match {@code checkpoint.interval} in the template. */
     private static final long CHECKPOINT_INTERVAL_MS = 200L;
 
@@ -90,12 +109,20 @@ public class CheckpointMinPausePacingIT {
     private static final long MIN_PAUSE_MS = 2500L;
 
     /**
-     * Tolerance for barrier travel, ACK and storage latency between the completion timestamp the
-     * coordinator compares against and the arrival timestamp recorded by the sink. It is well below
-     * the minimum pause, so a lost pacing gate (arrival gaps near the 200ms interval) still fails
-     * loudly.
+     * Tolerance for scheduling jitter and clock granularity between the trigger and completed
+     * timestamps the coordinator itself compares. It is well below the minimum pause, so a lost
+     * pacing gate (a checkpoint admitted close to the previous completion) still fails loudly.
      */
     private static final long PACING_TOLERANCE_MS = 600L;
+
+    /**
+     * Deliberate hold of every real {@code snapshotState}, configured through {@code
+     * snapshot_hold_millis} in the template. It must exceed {@link #PACING_TOLERANCE_MS} so a
+     * completion is clearly later than its trigger, and it must stay far below {@code
+     * checkpoint.timeout}. Without the hold, "triggered at T, completed at T+small" and "completed
+     * at T, triggered at T+2500" would look the same to an arrival-gap oracle within the tolerance.
+     */
+    private static final long SNAPSHOT_HOLD_MS = 1500L;
 
     /** Number of barrier arrivals needed to measure several consecutive pacing windows. */
     private static final int CHECKPOINTS_TO_OBSERVE = 6;
@@ -207,6 +234,43 @@ public class CheckpointMinPausePacingIT {
                 records.size(),
                 records.stream().map(record -> record[0] + "@" + record[1]).toArray());
 
+        // The pacing gate compares against the completed timestamp, which the coordinator stamps
+        // on the final task ACK, i.e. after the sink's deliberately held snapshotState returned.
+        // Wait until the engine's own completed checkpoint monitor reports every checkpoint the
+        // sink observed, so the samples compared below really completed before the job is
+        // cancelled.
+        AtomicReference<Map<Long, CheckpointInfo>> completedByCheckpointId =
+                new AtomicReference<>();
+        Awaitility.await()
+                .atMost(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Map<Long, CheckpointInfo> completed = completedCheckpoints(jobId);
+                            completedByCheckpointId.set(completed);
+                            List<Long> notCompleted = new ArrayList<>();
+                            for (long[] record : records) {
+                                if (!completed.containsKey(record[0])) {
+                                    notCompleted.add(record[0]);
+                                }
+                            }
+                            Assertions.assertTrue(
+                                    notCompleted.isEmpty(),
+                                    "checkpoints observed by the sink but not completed by the"
+                                            + " engine: "
+                                            + notCompleted);
+                        });
+        Map<Long, CheckpointInfo> completed = completedByCheckpointId.get();
+        List<CheckpointInfo> completedSamples =
+                records.stream()
+                        .map(record -> completed.get(record[0]))
+                        .sorted(Comparator.comparingLong(CheckpointInfo::getCheckpointId))
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(
+                records.size(),
+                completedSamples.size(),
+                "every observed checkpoint must have a completed entry: " + describe(records));
+
         Assertions.assertEquals(
                 JobStatus.RUNNING,
                 jobProxy.getJobStatus(),
@@ -217,7 +281,7 @@ public class CheckpointMinPausePacingIT {
 
         // Every checkpoint admitted by the coordinator completed, so the ids are consecutive and
         // strictly increasing. A gap here would mean a checkpoint was lost, which would make the
-        // arrival-gap measurement below meaningless.
+        // pacing measurement below meaningless.
         for (int i = 1; i < records.size(); i++) {
             Assertions.assertEquals(
                     records.get(i - 1)[0] + 1,
@@ -225,18 +289,61 @@ public class CheckpointMinPausePacingIT {
                     "checkpoint ids must be consecutive: " + describe(records));
         }
 
-        // Core contract: no two consecutive periodic checkpoints may be admitted closer than
-        // min-pause after the previous one completed. The arrival gap is slightly larger than
-        // min-pause because the completion timestamp is taken after the barrier arrived here, so a
-        // lower bound of min-pause minus the tolerance is the exact assertion that the gate held.
+        // Acknowledge the hold: the completion must be clearly later than the trigger, otherwise a
+        // gate anchored on the previous trigger could not be told apart from one anchored on the
+        // previous completion within the tolerance.
+        for (CheckpointInfo sample : completedSamples) {
+            long completionDelay = sample.getCompletedTimestamp() - sample.getTriggerTimestamp();
+            Assertions.assertTrue(
+                    completionDelay > PACING_TOLERANCE_MS,
+                    String.format(
+                            "checkpoint %d completed %dms after it was triggered, which does not"
+                                    + " exceed the %dms tolerance: the snapshot hold was not applied"
+                                    + " and the completion-anchored oracle would be ambiguous;"
+                                    + " completed checkpoints: %s",
+                            sample.getCheckpointId(),
+                            completionDelay,
+                            PACING_TOLERANCE_MS,
+                            describeCompleted(completedSamples)));
+        }
+
+        // Core contract: checkpoint N+1 may be triggered no earlier than min-pause after the
+        // previous checkpoint completed. Both timestamps are the ones the coordinator itself
+        // records on its CompletedCheckpoint, so a selector wrongly anchored on the previous
+        // trigger (which would leave only min-pause minus the completion delay here) fails even
+        // when arrival gaps look plausible.
+        long minimumPauseAfterCompletion = MIN_PAUSE_MS - PACING_TOLERANCE_MS;
+        for (int i = 1; i < completedSamples.size(); i++) {
+            CheckpointInfo previous = completedSamples.get(i - 1);
+            CheckpointInfo next = completedSamples.get(i);
+            long pauseAfterCompletion =
+                    next.getTriggerTimestamp() - previous.getCompletedTimestamp();
+            Assertions.assertTrue(
+                    pauseAfterCompletion >= minimumPauseAfterCompletion,
+                    String.format(
+                            "checkpoint %d was triggered %dms after checkpoint %d completed, but"
+                                    + " checkpoint.min-pause is %dms (allowed pause >= %dms);"
+                                    + " completed checkpoints: %s",
+                            next.getCheckpointId(),
+                            pauseAfterCompletion,
+                            previous.getCheckpointId(),
+                            MIN_PAUSE_MS,
+                            minimumPauseAfterCompletion,
+                            describeCompleted(completedSamples)));
+        }
+
+        // Secondary guard: a checkpoint storm (the gate removed entirely) also shows up as arrival
+        // gaps close to the 200ms interval, across the real barrier dispatch path. This bound alone
+        // cannot prove the anchor - the completion delay is included in the gap - so the
+        // completion-anchored assertion above is the one that establishes the gate's anchor.
         long minimumAllowedGap = MIN_PAUSE_MS - PACING_TOLERANCE_MS;
         for (int i = 1; i < records.size(); i++) {
             long gap = records.get(i)[1] - records.get(i - 1)[1];
             Assertions.assertTrue(
                     gap >= minimumAllowedGap,
                     String.format(
-                            "checkpoint %d was admitted only %dms after checkpoint %d, but"
-                                    + " checkpoint.min-pause is %dms (allowed gap >= %dms);"
+                            "checkpoint %d was observed by the sink only %dms after checkpoint %d,"
+                                    + " but checkpoint.min-pause is %dms (allowed gap >= %dms);"
                                     + " observations: %s",
                             records.get(i)[0],
                             gap,
@@ -246,9 +353,9 @@ public class CheckpointMinPausePacingIT {
                             describe(records)));
         }
 
-        // The gate must also be what paces the job, not the configured interval: the observed gaps
-        // have to be far above the interval and grow with min-pause, otherwise this test would pass
-        // on a scheduler that simply fires every `checkpoint.interval` and happens to be slow.
+        // Secondary sanity checks, implied by the per-pair bounds above: the observed arrival
+        // spacing must also stay far above the configured interval, which catches a storm even if
+        // every completion were slow. They are not the anchor proof.
         long firstArrival = records.get(0)[1];
         long lastArrival = records.get(records.size() - 1)[1];
         double averageGap = (double) (lastArrival - firstArrival) / (records.size() - 1);
@@ -262,7 +369,7 @@ public class CheckpointMinPausePacingIT {
                 averageGap >= CHECKPOINT_INTERVAL_MS * 5,
                 String.format(
                         "average checkpoint spacing %.0fms is too close to checkpoint.interval"
-                                + " %dms, the min-pause gate did not pace the job: %s",
+                                + " %dms: %s",
                         averageGap, CHECKPOINT_INTERVAL_MS, describe(records)));
 
         // A paced scheduler must not starve checkpointing either: the recorded window already
@@ -283,6 +390,7 @@ public class CheckpointMinPausePacingIT {
         Map<String, String> valueMap = new HashMap<>();
         valueMap.put(DYNAMIC_PROBE_KEY, probeKey);
         valueMap.put(DYNAMIC_OUTPUT_PATH, outputDir);
+        valueMap.put(DYNAMIC_SNAPSHOT_HOLD_MILLIS, String.valueOf(SNAPSHOT_HOLD_MS));
         String targetConfigFilePath =
                 File.separator
                         + "tmp"
@@ -296,6 +404,28 @@ public class CheckpointMinPausePacingIT {
         return targetConfigFilePath;
     }
 
+    /**
+     * Reads the job's completed checkpoints from the engine's checkpoint monitor, keyed by
+     * checkpoint id.
+     *
+     * <p>The monitor builds each entry from the {@code CompletedCheckpoint} the coordinator
+     * publishes after the final task acknowledgement, so both timestamps are the engine's own
+     * pacing contract - not a timestamp the test takes after a file write.
+     */
+    private Map<Long, CheckpointInfo> completedCheckpoints(long jobId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        CheckpointMonitorService monitorService = server.getCheckpointMonitorService();
+        Assertions.assertNotNull(monitorService, "the checkpoint monitor service must be started");
+        return monitorService
+                .getHistory(jobId, null, CHECKPOINTS_TO_OBSERVE * 4, CheckpointStatus.COMPLETED)
+                .stream()
+                .collect(
+                        Collectors.toMap(
+                                entry -> entry.getCheckpointInfo().getCheckpointId(),
+                                CheckpointHistoryEntry::getCheckpointInfo,
+                                (left, right) -> right));
+    }
+
     private static String describe(List<long[]> records) {
         StringBuilder builder = new StringBuilder("[");
         for (int i = 0; i < records.size(); i++) {
@@ -306,6 +436,23 @@ public class CheckpointMinPausePacingIT {
                     .append(records.get(i)[0])
                     .append(" at ")
                     .append(records.get(i)[1]);
+        }
+        return builder.append(']').toString();
+    }
+
+    private static String describeCompleted(List<CheckpointInfo> checkpoints) {
+        StringBuilder builder = new StringBuilder("[");
+        for (int i = 0; i < checkpoints.size(); i++) {
+            if (i > 0) {
+                builder.append(", ");
+            }
+            CheckpointInfo checkpoint = checkpoints.get(i);
+            builder.append("id=")
+                    .append(checkpoint.getCheckpointId())
+                    .append(" triggered=")
+                    .append(checkpoint.getTriggerTimestamp())
+                    .append(" completed=")
+                    .append(checkpoint.getCompletedTimestamp());
         }
         return builder.append(']').toString();
     }

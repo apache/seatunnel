@@ -44,6 +44,13 @@ import java.util.stream.Collectors;
  * {@code snapshotState} is recorded in {@link CheckpointBarrierRecorder} with the wall-clock time
  * of its arrival. {@code prepareCommit()} runs before {@code snapshotState}, so the row count of
  * this writer also proves the task was receiving data between barriers.
+ *
+ * <p>{@code snapshotState} can also be held for a configured number of milliseconds before it
+ * returns. The return of {@code snapshotState} is what lets the task acknowledge the barrier, and
+ * the coordinator stamps a checkpoint's completed timestamp only on the final acknowledgement, so a
+ * hold moves the completion away from the trigger by a known delay. The pacing E2E needs that
+ * separation to distinguish a gate anchored on the previous completion from one anchored on the
+ * previous trigger.
  */
 @Slf4j
 public class CheckpointBarrierProbeSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
@@ -53,13 +60,20 @@ public class CheckpointBarrierProbeSinkWriter extends AbstractSinkWriter<SeaTunn
     /** Output file of this writer instance; opened lazily on the first row. */
     private final Path outputFile;
 
+    /** Milliseconds to hold every {@code snapshotState} before acknowledging the barrier. */
+    private final long snapshotHoldMillis;
+
     private BufferedWriter fileWriter;
 
     private long writtenRows;
 
     public CheckpointBarrierProbeSinkWriter(
-            SinkWriter.Context context, String probeKey, String outputPath) {
+            SinkWriter.Context context,
+            String probeKey,
+            String outputPath,
+            long snapshotHoldMillis) {
         this.probeKey = probeKey;
+        this.snapshotHoldMillis = snapshotHoldMillis;
         this.outputFile =
                 Paths.get(
                         outputPath,
@@ -96,9 +110,11 @@ public class CheckpointBarrierProbeSinkWriter extends AbstractSinkWriter<SeaTunn
     }
 
     /**
-     * Records the barrier arrival: this is the first in-process moment at which the checkpoint that
-     * the coordinator admitted has actually crossed the task, so consecutive arrivals bound the
-     * pacing window the coordinator applied.
+     * Records the barrier arrival and then holds the acknowledgement for the configured delay.
+     *
+     * <p>The arrival is recorded first, so it stays the moment the barrier crossed the task. The
+     * hold happens afterwards and delays the task acknowledgement, which is when the coordinator
+     * stamps the checkpoint's completed timestamp.
      */
     @Override
     public List<Void> snapshotState(long checkpointId) throws IOException {
@@ -109,7 +125,21 @@ public class CheckpointBarrierProbeSinkWriter extends AbstractSinkWriter<SeaTunn
                 outputFile.getFileName(),
                 checkpointId,
                 writtenRows);
+        holdSnapshot(checkpointId);
         return Collections.emptyList();
+    }
+
+    private void holdSnapshot(long checkpointId) {
+        if (snapshotHoldMillis <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(snapshotHoldMillis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "Interrupted while holding checkpoint " + checkpointId, e);
+        }
     }
 
     @Override

@@ -27,7 +27,9 @@ import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
  *
  * <p>It persists every row it receives to a local text file so the test can prove the job is really
  * consuming data while the checkpoint pacing is measured, and it records for every checkpoint the
- * moment its barrier reached the writer (see {@link CheckpointBarrierRecorder}).
+ * moment its barrier reached the writer (see {@link CheckpointBarrierRecorder}). Every {@code
+ * snapshotState} can additionally be held for a configured delay so the checkpoint completion is
+ * observably later than its trigger (see {@link CheckpointBarrierProbeSinkWriter}).
  *
  * <p>Having no committer keeps the pipeline down to a split enumerator plus one chained
  * source-and-sink task, so the barrier observation is local to the only task group that has to
@@ -41,14 +43,19 @@ public class CheckpointBarrierProbeSink extends AbstractSimpleSink<SeaTunnelRow,
     /** Directory that receives one text file per writer instance. */
     private final String outputPath;
 
-    public CheckpointBarrierProbeSink(String probeKey, String outputPath) {
+    /** Milliseconds to hold every {@code snapshotState} before acknowledging the barrier. */
+    private final long snapshotHoldMillis;
+
+    public CheckpointBarrierProbeSink(String probeKey, String outputPath, long snapshotHoldMillis) {
         this.probeKey = probeKey;
         this.outputPath = outputPath;
+        this.snapshotHoldMillis = snapshotHoldMillis;
     }
 
     @Override
     public AbstractSinkWriter<SeaTunnelRow, Void> createWriter(SinkWriter.Context context) {
-        return new CheckpointBarrierProbeSinkWriter(context, probeKey, outputPath);
+        return new CheckpointBarrierProbeSinkWriter(
+                context, probeKey, outputPath, snapshotHoldMillis);
     }
 
     @Override

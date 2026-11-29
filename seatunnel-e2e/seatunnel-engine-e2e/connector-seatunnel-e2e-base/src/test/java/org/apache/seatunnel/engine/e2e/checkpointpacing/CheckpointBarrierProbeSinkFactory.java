@@ -34,6 +34,10 @@ import com.google.auto.service.AutoService;
  *
  * <p>The factory is registered through {@code @AutoService} like the other test-tree sinks of this
  * module, so the in-JVM Zeta cluster discovers it from the test classpath.
+ *
+ * <p>{@link #SNAPSHOT_HOLD_MILLIS} lets the pacing test separate a checkpoint's completion from its
+ * trigger: the completed timestamp is stamped only after the task acknowledges the barrier, and the
+ * acknowledgement waits for {@code snapshotState} to return.
  */
 @AutoService(Factory.class)
 public class CheckpointBarrierProbeSinkFactory implements TableSinkFactory {
@@ -56,6 +60,19 @@ public class CheckpointBarrierProbeSinkFactory implements TableSinkFactory {
                     .noDefaultValue()
                     .withDescription("Directory that receives one line per written row");
 
+    /**
+     * Delay applied to every {@code snapshotState} before the task acknowledges the barrier.
+     *
+     * <p>The coordinator stamps a checkpoint's completed timestamp on its final acknowledgement, so
+     * this option makes the completion observably later than the trigger by a known delay.
+     */
+    public static final Option<Long> SNAPSHOT_HOLD_MILLIS =
+            Options.key("snapshot_hold_millis")
+                    .longType()
+                    .defaultValue(0L)
+                    .withDescription(
+                            "Milliseconds to hold each snapshotState before acknowledging the barrier");
+
     @Override
     public String factoryIdentifier() {
         return IDENTIFIER;
@@ -63,13 +80,19 @@ public class CheckpointBarrierProbeSinkFactory implements TableSinkFactory {
 
     @Override
     public OptionRule optionRule() {
-        return OptionRule.builder().required(PROBE_KEY, OUTPUT_PATH).build();
+        return OptionRule.builder()
+                .required(PROBE_KEY, OUTPUT_PATH)
+                .optional(SNAPSHOT_HOLD_MILLIS)
+                .build();
     }
 
     @Override
     public TableSink createSink(TableSinkFactoryContext context) {
         ReadonlyConfig options = context.getOptions();
         return () ->
-                new CheckpointBarrierProbeSink(options.get(PROBE_KEY), options.get(OUTPUT_PATH));
+                new CheckpointBarrierProbeSink(
+                        options.get(PROBE_KEY),
+                        options.get(OUTPUT_PATH),
+                        options.get(SNAPSHOT_HOLD_MILLIS));
     }
 }

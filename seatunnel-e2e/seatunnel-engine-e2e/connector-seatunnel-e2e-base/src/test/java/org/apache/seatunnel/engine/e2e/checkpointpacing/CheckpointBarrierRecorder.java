@@ -29,9 +29,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>The Zeta cluster used by the engine E2E tests runs inside the test JVM, so a static registry
  * is enough to observe, from the test thread, when the task of the sink received a barrier. The
  * timestamp is taken inside {@code snapshotState}, i.e. when the barrier actually reached the task,
- * which is the closest in-process observation of the moment the coordinator's pacing gate admits
- * the next checkpoint: the coordinator cannot complete a checkpoint before its barrier reaches the
- * sink.
+ * which is later than the moment the coordinator admitted the checkpoint and earlier than its
+ * completion, so it is an arrival observation rather than a pacing boundary: the pacing oracle
+ * compares the trigger and completed timestamps the engine itself records on its {@code
+ * CompletedCheckpoint}. Arrivals are used here to prove the job keeps checkpointing, that the
+ * observed ids are consecutive, and which checkpoints must be completed before the job is stopped.
  */
 public final class CheckpointBarrierRecorder {
 
@@ -81,7 +83,8 @@ public final class CheckpointBarrierRecorder {
 
     /** Returns how many barriers reached the sink for the key. */
     public static int size(String probeKey) {
-        List<long[]> records = RECORDS.get(probeKey);
-        return records == null ? 0 : records.size();
+        // Read the size through the same lock as the append: ConcurrentHashMap safely publishes the
+        // list reference, not the later mutations of the list itself.
+        return records(probeKey).size();
     }
 }
