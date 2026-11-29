@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.catalog.exception.CatalogException;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.util.Collections;
 import java.util.HashMap;
@@ -81,21 +83,29 @@ public class TiDBTableOptionsTest {
      */
     @Test
     void testTiDBCatalogStillRejectsVectorColumn() throws Exception {
-        TiDBCatalog catalog =
+        try (TiDBCatalog catalog =
                 new TiDBCatalog(
                         DatabaseIdentifier.TIDB,
                         "root",
                         "",
                         JdbcUrlUtil.getUrlInfo("jdbc:mysql://localhost:4000/test"),
-                        "com.mysql.cj.jdbc.Driver");
-        ResultSet column = Mockito.mock(ResultSet.class);
-        Mockito.when(column.getString("DATA_TYPE")).thenReturn("vector");
-        Mockito.when(column.getString("COLUMN_NAME")).thenReturn("embedding");
+                        "com.mysql.cj.jdbc.Driver") {
+                    @Override
+                    protected Connection getConnection(String url) {
+                        // Constructor version detection must stay offline in this guard test.
+                        throw new CatalogException("the unit test does not open connections");
+                    }
+                }) {
 
-        SeaTunnelRuntimeException error =
-                Assertions.assertThrows(
-                        SeaTunnelRuntimeException.class, () -> catalog.buildColumn(column));
-        Assertions.assertTrue(error.getMessage().contains("embedding"), error.getMessage());
-        Assertions.assertTrue(error.getMessage().contains(DatabaseIdentifier.TIDB));
+            ResultSet column = Mockito.mock(ResultSet.class);
+            Mockito.when(column.getString("DATA_TYPE")).thenReturn("vector");
+            Mockito.when(column.getString("COLUMN_NAME")).thenReturn("embedding");
+
+            SeaTunnelRuntimeException error =
+                    Assertions.assertThrows(
+                            SeaTunnelRuntimeException.class, () -> catalog.buildColumn(column));
+            Assertions.assertTrue(error.getMessage().contains("embedding"), error.getMessage());
+            Assertions.assertTrue(error.getMessage().contains(DatabaseIdentifier.TIDB));
+        }
     }
 }

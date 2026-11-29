@@ -57,7 +57,10 @@ public class MySqlVectorTypeLexer extends MySqlLexer {
 
     private static final String VECTOR = "VECTOR";
 
-    /** Tokens directly before the column name of a column definition, other than CHANGE. */
+    /**
+     * Tokens that place the following name in a column definition, excluding the separate CHANGE
+     * form that needs both the old and new column names before its type.
+     */
     private static final Set<Integer> COLUMN_NAME_PREDECESSORS =
             new HashSet<>(Arrays.asList(LR_BRACKET, COMMA, ADD, COLUMN, MODIFY));
 
@@ -112,7 +115,10 @@ public class MySqlVectorTypeLexer extends MySqlLexer {
                             FIRST,
                             AFTER));
 
-    /** Tokens lexed ahead of the parser, of every channel, in source order. */
+    /**
+     * Retains every token lexed ahead while checking a VECTOR follower, including hidden channels,
+     * so the parser receives buffered comments and other tokens in their original source order.
+     */
     private final Deque<Token> lookahead = new ArrayDeque<>();
 
     /*

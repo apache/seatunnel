@@ -48,6 +48,10 @@ public class Mysql8_4CDCIT extends AbstractMysqlCDCITBase {
                         MYSQL_CONTAINER, MYSQL_DATABASE, "mysqluser", "mysqlpw", MYSQL_DATABASE);
     }
 
+    /**
+     * A real MySQL 8.4 connection must negotiate the binary-log status statement and expose the
+     * file, position and GTID fields consumed by the connector failure diagnostics.
+     */
     @Test
     public void testNegotiatedBinlogStatusHasDiagnosticFields() throws Exception {
         Configuration configuration =

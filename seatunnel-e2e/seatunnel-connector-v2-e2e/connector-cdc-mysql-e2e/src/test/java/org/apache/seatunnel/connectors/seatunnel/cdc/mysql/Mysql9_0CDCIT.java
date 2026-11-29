@@ -44,6 +44,11 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 
+/**
+ * Runs inherited CDC compatibility cases on MySQL 9.0 and checks VECTOR through the snapshot and
+ * binlog paths. The VECTOR case asserts exact stored bytes and NULL rather than a converted
+ * floating-vector representation across the supported engine invocations.
+ */
 @Slf4j
 @DisabledOnContainer(
         value = {},

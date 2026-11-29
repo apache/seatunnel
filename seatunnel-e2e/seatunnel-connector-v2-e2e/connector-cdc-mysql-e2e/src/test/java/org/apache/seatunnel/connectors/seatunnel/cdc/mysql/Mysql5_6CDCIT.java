@@ -19,7 +19,10 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 
-/** MySQL-CDC smoke test on MySQL 5.6 with GTIDs enabled, the first version that has them. */
+/**
+ * Exercises snapshot and row-event CDC on MySQL 5.6, the first MySQL version with GTIDs. The shared
+ * smoke setup verifies that the selected fixture actually enables GTID replication.
+ */
 public class Mysql5_6CDCIT extends AbstractMysqlCDCSmokeITBase {
 
     public Mysql5_6CDCIT() {

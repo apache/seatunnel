@@ -141,7 +141,10 @@ public class CustomMySqlAntlrDdlParserTest {
         Assertions.assertEquals(2, mixedTable.columnWithName("v").length());
     }
 
-    /** ALTER must deliver the stored byte length, not the dimension the DDL declares. */
+    /**
+     * ALTER schema events must expose the stored VECTOR byte width rather than its declared
+     * dimension, while retaining the original source type for downstream schema consumers.
+     */
     @Test
     void testAlterAddVectorColumnMapsToBytesOfStoredLength() {
         MySqlSourceConfigFactory factory = new MySqlSourceConfigFactory();

@@ -279,6 +279,42 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
         return MySqlUtils.getBinlogPosition(sourceRecord);
     }
 
+    static boolean shouldResolveTimestampStartupOffset(
+            StartupMode startupMode, Offset startupOffset) {
+        return startupMode.equals(StartupMode.TIMESTAMP)
+                && startupOffset instanceof BinlogOffset
+                && ((BinlogOffset) startupOffset).isTimestampOffset();
+    }
+
+    /**
+     * Logs file, position, and GTID diagnostics using the status statement negotiated for this
+     * server. Empty results and SQL failures are reported without replacing the original task
+     * failure; this best-effort query never changes the reader's offset or replication state.
+     */
+    static void logMySqlBinaryLogStatus(MySqlConnection connection) {
+        final String statement = connection.binaryLogStatusStatement();
+        try {
+            connection.query(
+                    statement,
+                    rs -> {
+                        if (!rs.next()) {
+                            LOG.warn("MySQL-CDC diagnostic: {} returned empty result", statement);
+                            return;
+                        }
+                        String file = safeGetString(rs, "File");
+                        String position = safeGetString(rs, "Position");
+                        String gtidSet = safeGetString(rs, "Executed_Gtid_Set");
+                        LOG.warn(
+                                "MySQL-CDC diagnostic: binary log status file={}, position={}, executed_gtid_set={}",
+                                file,
+                                position,
+                                gtidSet);
+                    });
+        } catch (SQLException e) {
+            LOG.warn("MySQL-CDC diagnostic: failed to query {}: {}", statement, e.getMessage());
+        }
+    }
+
     /** Loads the connector's persistent offset (if present) via the given loader. */
     private MySqlOffsetContext loadStartingOffsetState(
             MySqlOffsetContext.Loader loader, SourceSplitBase mySqlSplit) {
@@ -313,13 +349,6 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
         } else {
             return splitStartupOffset;
         }
-    }
-
-    static boolean shouldResolveTimestampStartupOffset(
-            StartupMode startupMode, Offset startupOffset) {
-        return startupMode.equals(StartupMode.TIMESTAMP)
-                && startupOffset instanceof BinlogOffset
-                && ((BinlogOffset) startupOffset).isTimestampOffset();
     }
 
     private boolean isBinlogAvailable(MySqlOffsetContext offset) {
@@ -507,35 +536,6 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
                     "MySQL-CDC diagnostic: failed to query variable {}: {}",
                     variableName,
                     e.getMessage());
-        }
-    }
-
-    /**
-     * Logs file, position, and GTID diagnostics using the status statement negotiated for this
-     * server. Empty results and SQL failures are reported without replacing the original task
-     * failure; this best-effort query never changes the reader's offset or replication state.
-     */
-    static void logMySqlBinaryLogStatus(MySqlConnection connection) {
-        final String statement = connection.binaryLogStatusStatement();
-        try {
-            connection.query(
-                    statement,
-                    rs -> {
-                        if (!rs.next()) {
-                            LOG.warn("MySQL-CDC diagnostic: {} returned empty result", statement);
-                            return;
-                        }
-                        String file = safeGetString(rs, "File");
-                        String position = safeGetString(rs, "Position");
-                        String gtidSet = safeGetString(rs, "Executed_Gtid_Set");
-                        LOG.warn(
-                                "MySQL-CDC diagnostic: binary log status file={}, position={}, executed_gtid_set={}",
-                                file,
-                                position,
-                                gtidSet);
-                    });
-        } catch (SQLException e) {
-            LOG.warn("MySQL-CDC diagnostic: failed to query {}: {}", statement, e.getMessage());
         }
     }
 

@@ -19,7 +19,10 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 
-/** MySQL-CDC smoke test on MySQL 5.5, which has no GTIDs, so binlog file positions are used. */
+/**
+ * Exercises snapshot and row-event CDC on MySQL 5.5 using binlog file positions. This version has
+ * no GTIDs, so the smoke fixture preserves the position-based startup contract.
+ */
 public class Mysql5_5CDCIT extends AbstractMysqlCDCSmokeITBase {
 
     public Mysql5_5CDCIT() {

@@ -72,7 +72,10 @@ import java.util.stream.Collectors;
 public class MySqlAntlrDdlParser extends AntlrDdlParser<MySqlLexer, MySqlParser> {
 
     private final ConcurrentMap<String, String> charsetNameForDatabase = new ConcurrentHashMap<>();
-    /** Set by {@link #parse} for one statement; parser instances are not shared between threads. */
+    /**
+     * Selects VECTOR token retyping only while {@link #parse} handles one statement. The flag is
+     * reset after parsing, and parser instances are not shared between threads.
+     */
     private boolean useVectorTypeLexer;
 
     private final MySqlValueConverters converters;

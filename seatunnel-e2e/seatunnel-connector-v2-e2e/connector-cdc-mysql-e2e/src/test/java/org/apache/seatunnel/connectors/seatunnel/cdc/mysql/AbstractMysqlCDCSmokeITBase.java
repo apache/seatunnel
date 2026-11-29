@@ -123,14 +123,6 @@ public abstract class AbstractMysqlCDCSmokeITBase extends TestSuiteBase implemen
         }
     }
 
-    private static void assertServerVariable(Statement statement, String name, String expected)
-            throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SHOW VARIABLES LIKE '" + name + "'")) {
-            Assertions.assertTrue(rows.next(), "Missing MySQL server variable " + name);
-            Assertions.assertEquals(expected, rows.getString("Value"), name);
-        }
-    }
-
     @AfterAll
     @Override
     public void tearDown() {
@@ -172,6 +164,14 @@ public abstract class AbstractMysqlCDCSmokeITBase extends TestSuiteBase implemen
         awaitSinkRows(
                 job,
                 Arrays.asList(Arrays.asList("1", "a2", "9.99"), Arrays.asList("3", "c", "3.50")));
+    }
+
+    private static void assertServerVariable(Statement statement, String name, String expected)
+            throws SQLException {
+        try (ResultSet rows = statement.executeQuery("SHOW VARIABLES LIKE '" + name + "'")) {
+            Assertions.assertTrue(rows.next(), "Missing MySQL server variable " + name);
+            Assertions.assertEquals(expected, rows.getString("Value"), name);
+        }
     }
 
     /**

@@ -633,7 +633,10 @@ public class MySqlTypeConverterTest {
         Assertions.assertEquals(typeDefine.getColumnType(), column.getSourceType());
     }
 
-    /** The catalog path must accept VECTOR, or a MySQL 9.0 table fails before the job starts. */
+    /**
+     * Catalog discovery must map VECTOR to raw bytes before a MySQL 9.0 job starts, preserving both
+     * the declared storage width and the default width when no dimension metadata is available.
+     */
     @Test
     public void testConvertVector() {
         BasicTypeDefine<Object> typeDefine =

@@ -19,7 +19,10 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 
-/** MySQL-CDC smoke test on MySQL 5.7 with GTIDs enabled. */
+/**
+ * Exercises snapshot and row-event CDC on MySQL 5.7 with GTIDs enabled. The inherited smoke
+ * scenario asserts literal rows after snapshot, insert, update and delete operations.
+ */
 public class Mysql5_7CDCIT extends AbstractMysqlCDCSmokeITBase {
 
     public Mysql5_7CDCIT() {

@@ -105,9 +105,15 @@ public class MySqlTypeConverter implements TypeConverter<BasicTypeDefine<MysqlTy
     public static final String MYSQL_BINARY = "BINARY";
     public static final String MYSQL_VARBINARY = "VARBINARY";
     public static final String MYSQL_GEOMETRY = "GEOMETRY";
-    /** MySQL 9.0 type: little-endian 4-byte floats, read and written as raw bytes. */
+    /**
+     * MySQL 9.0 VECTOR stores little-endian four-byte floating entries. The connector exposes the
+     * stored bytes without introducing a separate floating-vector row type.
+     */
     public static final String MYSQL_VECTOR = "VECTOR";
-    /** Dimension MySQL uses when a VECTOR column declares none. */
+    /**
+     * Default number of floating entries when a VECTOR column declares no dimension. Catalog byte
+     * widths multiply this dimension by the four bytes stored for each entry.
+     */
     public static final long MYSQL_VECTOR_DEFAULT_DIMENSION = 2048L;
 
     /**
