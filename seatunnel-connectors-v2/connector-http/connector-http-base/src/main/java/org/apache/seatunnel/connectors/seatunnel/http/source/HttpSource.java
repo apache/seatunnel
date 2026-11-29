@@ -68,6 +68,11 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
     public HttpSource(ReadonlyConfig pluginConfig) {
         this.httpParameter.buildWithConfig(pluginConfig);
         buildSchemaWithConfig(pluginConfig);
+        if (binaryMode) {
+            this.binaryChunkSize =
+                    HttpSourceOptions.validateBinaryChunkSize(
+                            pluginConfig.get(HttpSourceOptions.BINARY_CHUNK_SIZE));
+        }
         buildPagingWithConfig(pluginConfig);
     }
 
@@ -144,7 +149,6 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
                     break;
                 case BINARY:
                     this.binaryMode = true;
-                    this.binaryChunkSize = pluginConfig.get(HttpSourceOptions.BINARY_CHUNK_SIZE);
                     SeaTunnelRowType binaryRowType = BinaryResponseCollector.BINARY_ROW_TYPE;
                     TableSchema binarySchema =
                             TableSchema.builder()
@@ -194,7 +198,6 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
             HttpConfig.ResponseFormat format = pluginConfig.get(HttpSourceOptions.FORMAT);
             if (format == HttpConfig.ResponseFormat.BINARY) {
                 this.binaryMode = true;
-                this.binaryChunkSize = pluginConfig.get(HttpSourceOptions.BINARY_CHUNK_SIZE);
                 TableSchema binarySchema =
                         TableSchema.builder()
                                 .column(
