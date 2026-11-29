@@ -46,6 +46,10 @@ import java.util.concurrent.TimeUnit;
 import static org.apache.seatunnel.e2e.common.container.AbstractTestContainer.HOST_VOLUME_MOUNT_PATH;
 import static org.awaitility.Awaitility.given;
 
+/**
+ * Verifies committed local Hudi output through the existing eligible engine containers. Append-key
+ * checks inspect persisted record metadata rather than inferring success from the job exit alone.
+ */
 @DisabledOnContainer(
         value = {TestContainerId.SPARK_2_4},
         type = {},
@@ -136,6 +140,10 @@ public class HudiIT extends TestSuiteBase {
                         });
     }
 
+    /**
+     * Requires all three keyless BULK_INSERT rows to reach persisted Parquet with distinct generated
+     * identities, detecting both the original null-key failure and accidental key reuse.
+     */
     @TestTemplate
     @DisabledOnContainer(
             value = {TestContainerId.SPARK_2_4},

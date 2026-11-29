@@ -82,6 +82,10 @@ import static org.apache.seatunnel.api.table.type.BasicType.STRING_TYPE;
 import static org.apache.seatunnel.connectors.seatunnel.hudi.sink.convert.AvroSchemaConverter.convertToSchema;
 import static org.apache.seatunnel.connectors.seatunnel.hudi.sink.convert.RowDataToAvroConverters.createConverter;
 
+/**
+ * Checks Hudi schema and row conversion alongside the production append-key selection. The generated
+ * key regression calls the connector converter rather than the local keyed-write fixture helpers.
+ */
 public class HudiTest {
 
     protected static @TempDir java.nio.file.Path tempDir;
@@ -123,12 +127,6 @@ public class HudiTest {
                         new DecimalType(10, 5),
                     });
 
-    private String getSchema() {
-        return convertToSchema(
-                        seaTunnelRowType, AvroSchemaUtils.getAvroRecordQualifiedName(tableName))
-                .toString();
-    }
-
     @Test
     void testSchema() {
         Assertions.assertEquals(
@@ -136,6 +134,10 @@ public class HudiTest {
                 getSchema());
     }
 
+    /**
+     * Rejects the omitted-key BULK_INSERT null dereference and reused append identities by requiring
+     * distinct keys from the production converter for both supported append operations.
+     */
     @Test
     void testGeneratedKeysForAppendOperationsWithoutConfiguredKey() {
         SeaTunnelRow row = new SeaTunnelRow(seaTunnelRowType.getTotalFields());
@@ -250,6 +252,12 @@ public class HudiTest {
 
             javaWriteClient.commit(instantTime, insert);
         }
+    }
+
+    private String getSchema() {
+        return convertToSchema(
+                        seaTunnelRowType, AvroSchemaUtils.getAvroRecordQualifiedName(tableName))
+                .toString();
     }
 
     private HoodieRecord<HoodieAvroPayload> convertRow(SeaTunnelRow element) {
