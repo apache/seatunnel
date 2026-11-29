@@ -84,7 +84,7 @@ Scalar `TIMESTAMP_TZ` values can be written to existing `DateTime` and `DateTime
 
 The sink uses explicit UTC conversions for these fields, including update and delete conditions. Inserts containing these fields use the driver's SQL-based batching instead of its binary input path. Inserts without these fields retain the existing path.
 
-Create the target table before running the job. Automatic table creation for `TIMESTAMP_TZ` and timezone-aware timestamps inside arrays or maps are not supported by this mapping.
+When the sink creates a table, scalar `TIMESTAMP_TZ` fields use `DateTime64(scale, 'UTC')`. The source column's scale must be between 0 and 9. The sink uses scale 9 when the source provides no scale. The generated column uses the selected `DateTime64` scale's supported range.
 
 ## Sink Options
 
