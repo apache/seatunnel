@@ -25,6 +25,7 @@ import org.apache.seatunnel.connectors.cdc.base.relational.JdbcSourceEventDispat
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.seatunnel.cdc.gaussdb.config.GaussDBMppdbConfig;
+import org.apache.seatunnel.connectors.seatunnel.cdc.gaussdb.source.offset.GaussDBLsnOffsetFactory;
 import org.apache.seatunnel.connectors.seatunnel.cdc.gaussdb.source.reader.mppdb.MppdbReplicationStream;
 import org.apache.seatunnel.connectors.seatunnel.cdc.postgres.exception.PostgresConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.cdc.postgres.source.offset.LsnOffset;
@@ -60,34 +61,52 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.sql.SQLException;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 import static io.debezium.connector.postgresql.PostgresConnectorConfig.SNAPSHOT_MODE;
 
-/** PostgreSQL snapshot context extended with the GaussDB mppdb replication stream. */
+/**
+ * Task-owned PostgreSQL snapshot context with a dedicated mppdb stream and dispatch queue. It
+ * rebuilds native schema and offset objects from a split, leaving persistent slot progress to
+ * completed checkpoints.
+ */
 @Slf4j
 public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTaskContext {
 
+    /**
+     * One decoded event per engine poll gives barrier injectors a handoff between accepted source
+     * records. This changes delivery granularity only; WAL read batches and safe transaction LSNs
+     * remain independent, and an UPDATE retains its normal before/after emission within one record.
+     */
+    private static final int EVENTS_PER_POLL = 1;
+
     private static final String CONTEXT_NAME = "gaussdb-cdc-connector-task";
 
+    // Task-owned regular connection used for schema, type and snapshot operations.
     private final PostgresConnection dataConnection;
+    // Native record metadata supplier shared by the task dispatchers.
     private final EventMetadataProvider metadataProvider;
+    // Charset-aware converter builder resolved through the version-compatible connection.
     private final PostgresConnection.PostgresValueConverterBuilder valueConverterBuilder;
 
-    /** Checkpoint-aware mppdb stream sharing the task's regular data connection. */
+    // Checkpoint-aware mppdb stream sharing the task's regular data connection.
     private final MppdbReplicationStream mppdbStream;
 
+    // These native objects are rebuilt from the assigned split, never serialized as split state.
     private Snapshotter snapshotter;
     private RelationAwarePostgresSchema databaseSchema;
+    // Mutable producer offset; emitted record maps are checkpointed by the source reader.
     private PostgresOffsetContext offsetContext;
+
     private PostgresPartition partition;
     private TopicSelector<TableId> topicSelector;
     private JdbcSourceEventDispatcher<PostgresPartition> dispatcher;
     private PostgresEventDispatcher<TableId> pgEventDispatcher;
+    // Producer/reader handoff with configured capacity and one-event delivery granularity.
     private ChangeEventQueue<DataChangeEvent> queue;
+
     private PostgresErrorHandler errorHandler;
     private PostgresTaskContext taskContext;
     private SnapshotChangeEventSourceMetrics<PostgresPartition> snapshotMetrics;
@@ -95,7 +114,7 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
     /**
      * Creates a task context for one GaussDB source split.
      *
-     * @param valueConverterBuilder converter builder already resolved through {@link
+     * @param valueConverterBuilder converter builder already resolved through {@code
      *     GaussDBPostgresConnection}; it is handed to the PostgreSQL parent so no stock Debezium
      *     connection, which would reject GaussDB's server version, is opened during construction
      */
@@ -134,6 +153,11 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
         }
     }
 
+    /**
+     * Rebuilds native schema/offset/dispatcher state for the assigned snapshot or mppdb split. The
+     * persistent slot is verified before dispatching; producer queue capacity remains separate from
+     * its delivery quantum so downstream throttling cannot hold a whole decoded batch lock.
+     */
     @Override
     public void configure(SourceSplitBase sourceSplit) {
         registerDatabaseHistory(sourceSplit, dataConnection);
@@ -203,7 +227,7 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
             this.queue =
                     new ChangeEventQueue.Builder<DataChangeEvent>()
                             .pollInterval(connectorConfig.getPollInterval())
-                            .maxBatchSize(connectorConfig.getMaxBatchSize())
+                            .maxBatchSize(EVENTS_PER_POLL)
                             .maxQueueSize(queueSize)
                             .maxQueueSizeInBytes(connectorConfig.getMaxQueueSizeInBytes())
                             .loggingContextSupplier(
@@ -250,7 +274,7 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
         }
     }
 
-    /** Returns the mppdb stream consumed by the incremental fetch task. */
+    // Returns the mppdb stream consumed by the incremental fetch task.
     public MppdbReplicationStream getMppdbStream() {
         return mppdbStream;
     }
@@ -311,11 +335,15 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
         return queue;
     }
 
-    /** Returns the connection-scoped type registry used to convert mppdb text values. */
+    // Returns the connection-scoped type registry used to convert mppdb text values.
     public TypeRegistry getTypeRegistry() {
         return dataConnection.getTypeRegistry();
     }
 
+    /**
+     * Closes the local schema and replication stream before the parent's regular JDBC cleanup. The
+     * server slot persists for checkpoint recovery and is never dropped by task teardown.
+     */
     @Override
     public void close() {
         try {
@@ -330,6 +358,10 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
         }
     }
 
+    /**
+     * Rehydrates existing split offsets, preserving the native COMMIT operation alongside numeric
+     * positions. Snapshot initialization uses the unchanged initial LSN marker.
+     */
     private PostgresOffsetContext loadStartingOffsetState(
             PostgresOffsetContext.Loader loader, SourceSplitBase split) {
         Offset offset =
@@ -338,12 +370,6 @@ public final class GaussDBSourceFetchTaskContext extends PostgresSourceFetchTask
                         : split.asIncrementalSplit().getStartupOffset();
         Map<String, String> stringOffset =
                 Objects.requireNonNull(offset, "offset is null for the source split").getOffset();
-        Map<String, Object> debeziumOffset = new HashMap<>();
-        for (Map.Entry<String, String> entry : stringOffset.entrySet()) {
-            if (entry.getValue() != null) {
-                debeziumOffset.put(entry.getKey(), Long.parseLong(entry.getValue()));
-            }
-        }
-        return loader.load(debeziumOffset);
+        return GaussDBLsnOffsetFactory.loadCheckpointOffset(loader, stringOffset);
     }
 }

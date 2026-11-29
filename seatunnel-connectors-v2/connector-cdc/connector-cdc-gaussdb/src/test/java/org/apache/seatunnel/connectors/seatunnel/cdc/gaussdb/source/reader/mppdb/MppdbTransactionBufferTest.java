@@ -27,13 +27,17 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Tests transaction-boundary and parallel-order guarantees of the mppdb WAL buffer. */
+/**
+ * Covers transaction-boundary release, parallel prefix ordering and retained-row capacity
+ * accounting. An injected clock checks stall diagnostics without sleeps or changing release
+ * behavior.
+ */
 class MppdbTransactionBufferTest {
 
-    /** Budget large enough that ordering tests never reach the capacity guard. */
+    // Budget large enough that ordering tests never reach the capacity guard.
     private static final long UNBOUNDED = Long.MAX_VALUE;
 
-    /** Verifies DML remains unavailable until the matching COMMIT is decoded. */
+    // Verifies DML remains unavailable until the matching COMMIT is decoded.
     @Test
     void testReleaseOnlyAfterCommit() {
         MppdbTransactionBuffer buffer = new MppdbTransactionBuffer(UNBOUNDED);
@@ -49,7 +53,7 @@ class MppdbTransactionBufferTest {
         Assertions.assertEquals(1, committed.get(0).getChanges().size());
     }
 
-    /** Verifies a later parallel COMMIT cannot pass an unfinished earlier transaction. */
+    // Verifies a later parallel COMMIT cannot pass an unfinished earlier transaction.
     @Test
     void testReleaseContiguousCommittedPrefix() {
         MppdbTransactionBuffer buffer = new MppdbTransactionBuffer(UNBOUNDED);
@@ -68,7 +72,7 @@ class MppdbTransactionBufferTest {
         Assertions.assertEquals(30, GaussDBWalFetchTask.maximumCommitLsn(committed, 10));
     }
 
-    /** Verifies binary records inherit the transaction id first exposed by COMMIT. */
+    // Verifies binary records inherit the transaction id first exposed by COMMIT.
     @Test
     void testAnonymousBinaryTransaction() {
         MppdbTransactionBuffer buffer = new MppdbTransactionBuffer(UNBOUNDED);
@@ -84,7 +88,7 @@ class MppdbTransactionBufferTest {
                 MppdbWalChange.Type.DELETE, committed.get(0).getChanges().get(0).getType());
     }
 
-    /** Verifies anonymous DML fails instead of being guessed across parallel transactions. */
+    // Verifies anonymous DML fails instead of being guessed across parallel transactions.
     @Test
     void testRejectAmbiguousAnonymousDml() {
         MppdbTransactionBuffer buffer = new MppdbTransactionBuffer(UNBOUNDED);
@@ -150,7 +154,7 @@ class MppdbTransactionBufferTest {
         Assertions.assertTrue(buffer.warnIfStalled());
     }
 
-    /** Verifies one oversized transaction fails before its next row is retained. */
+    // Verifies one oversized transaction fails before its next row is retained.
     @Test
     void testRejectTransactionLargerThanBudget() {
         MppdbTransactionBuffer buffer = new MppdbTransactionBuffer(2);
@@ -195,7 +199,7 @@ class MppdbTransactionBufferTest {
         Assertions.assertEquals(2, committed.get(0).getChanges().size());
     }
 
-    /** Creates a minimal transaction or row record for buffer tests. */
+    // Creates a minimal transaction or row record for buffer tests.
     private MppdbWalChange change(long lsn, long transactionId, MppdbWalChange.Type type) {
         List<MppdbWalChange.ColumnValue> columns =
                 Collections.singletonList(

@@ -13,7 +13,7 @@ import ChangeLog from '../changelog/connector-cdc-gaussdb.md';
 
 - [ ] [批处理](../../introduction/concepts/connector-v2-features.md)
 - [x] [流处理](../../introduction/concepts/connector-v2-features.md)
-- [x] [精确一次](../../introduction/concepts/connector-v2-features.md)
+- [x] [精确一次](../../introduction/concepts/connector-v2-features.md)（初始快照需启用 `exactly_once`，恢复范围见下文）
 - [ ] [列投影](../../introduction/concepts/connector-v2-features.md)
 - [x] [并行度](../../introduction/concepts/connector-v2-features.md)
 - [x] [支持用户定义的拆分](../../introduction/concepts/connector-v2-features.md)
@@ -53,7 +53,13 @@ ALTER TABLE your_schema.your_table REPLICA IDENTITY FULL;
 
 当未完成的事务阻塞 checkpoint 进度达到五分钟时，读取器会记录警告，包含事务 ID、等待时间、缓存事务数和缓存行数。每个读取器的警告最多每五分钟重复一次，即使没有新的 WAL 到达也会检查。请排查源端长事务和 COMMIT 消息是否正常到达。该诊断不会限制缓存内存、丢弃数据或推进 checkpoint 确认位置。
 
-缓存内存由 `max-buffered-changes` 限制，按单个读取器内所有未提交及被前序事务阻塞的事务累计计数。达到上限时任务失败，并报告上限、当前事务 ID 和缓存数量；不会丢弃任何行，复制槽也不会确认到最后一次完成的 checkpoint 之后。由于恢复会重放相同的 WAL，超过上限的单个事务会再次失败：请在恢复作业前同时调大该上限和 Worker 堆内存，或拆分源端事务。
+`max-buffered-changes` 限制单个读取器内所有未提交及被前序事务阻塞的事务所保留的记录数，不限制这些记录的解码总字节数或整个 Worker 堆内存。请结合变更前后元组大小以及其他任务占用后的可用内存设置记录数；宽 `text`/`bytea` 值即使尚未达到行数上限，也可能占用大量内存。原生复制帧及解码分配与该保留记录计数限制相互独立。达到上限时任务失败，并报告上限、当前事务 ID 和缓存数量；不会丢弃任何行，复制槽也不会确认到最后一次完成的 checkpoint 之后。由于恢复会重放相同的 WAL，超过上限的单个事务会再次失败：请在恢复作业前同时调大该上限和 Worker 堆内存，或拆分源端事务。
+
+## Checkpoint 与恢复范围
+
+使用 `mppdb_decoding` 时，checkpoint 偏移只确认已完整输出的事务前缀。在已提交事务仍在输出时取得的 checkpoint，恢复后会从较早的安全边界重放，可能再次输出该事务中已输出的行。因此增量阶段需要下游处理重复数据；初始快照的 `exactly_once` 选项不保证增量事件精确一次输出。
+
+解码后的事件按每次 poll 一个源记录交给引擎，使启用的 checkpoint 能在行限速场景下于记录之间取得进展。一次更新仍在同一个源记录内输出正常的变更前后行。这不会为任意下游操作增加总耗时保证，也不改变持久化 LSN 映射、事务重放策略或 checkpoint 完成后确认复制槽的机制。
 
 ## 源端可选项
 

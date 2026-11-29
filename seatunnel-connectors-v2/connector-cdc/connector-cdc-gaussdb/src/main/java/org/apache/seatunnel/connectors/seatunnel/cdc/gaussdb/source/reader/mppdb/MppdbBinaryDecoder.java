@@ -23,16 +23,19 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Strict decoder for the framed binary output of GaussDB {@code mppdb_decoding}. */
+/**
+ * Decodes length-framed mppdb binary output, checking each field against its record boundary.
+ * Transaction assembly and checkpoint acknowledgment belong to the caller, not the decoder.
+ */
 final class MppdbBinaryDecoder {
 
-    /** Unsigned uint32 marker used by mppdb for SQL NULL. */
+    // Unsigned uint32 marker used by mppdb for SQL NULL.
     private static final long NULL_VALUE_LENGTH = 0xFFFFFFFFL;
 
-    /** Minimum bytes in a record after the uint32 frame length: LSN plus record kind. */
+    // Minimum bytes in a record after the uint32 frame length: LSN plus record kind.
     private static final int MIN_RECORD_SIZE = Long.BYTES + Byte.BYTES;
 
-    /** Decodes one server batch and rejects truncated or misaligned protocol frames. */
+    // Decodes one server batch and rejects truncated or misaligned protocol frames.
     List<MppdbWalChange> decode(byte[] payload) {
         if (payload == null || payload.length == 0) {
             return Collections.emptyList();
@@ -88,7 +91,7 @@ final class MppdbBinaryDecoder {
         return changes;
     }
 
-    /** Decodes a single bounded record body. */
+    // Decodes a single bounded record body.
     private MppdbWalChange decodeRecord(ByteBuffer record, long lsn, byte kind) {
         switch (kind) {
             case 'B':
@@ -106,7 +109,7 @@ final class MppdbBinaryDecoder {
         }
     }
 
-    /** Decodes a BEGIN record and consumes its optional timestamp and user fields. */
+    // Decodes a BEGIN record and consumes its optional timestamp and user fields.
     private MppdbWalChange decodeBegin(ByteBuffer record, long lsn) {
         requireRemaining(record, Long.BYTES * 2, "BEGIN body");
         record.getLong(); // CSN is ordering metadata and is not exposed by Debezium records.
@@ -121,7 +124,7 @@ final class MppdbBinaryDecoder {
         return new MppdbWalChange(lsn, 0, MppdbWalChange.Type.BEGIN, null, null, null, null);
     }
 
-    /** Decodes a COMMIT record and its optional transaction metadata. */
+    // Decodes a COMMIT record and its optional transaction metadata.
     private MppdbWalChange decodeCommit(ByteBuffer record, long lsn) {
         long transactionId = 0;
         while (record.hasRemaining()) {
@@ -139,7 +142,7 @@ final class MppdbBinaryDecoder {
                 lsn, transactionId, MppdbWalChange.Type.COMMIT, null, null, null, null);
     }
 
-    /** Decodes a complete inserted row. */
+    // Decodes a complete inserted row.
     private MppdbWalChange decodeInsert(ByteBuffer record, long lsn) {
         String schema = readInt16String(record, "schema name");
         String table = readInt16String(record, "table name");
@@ -148,7 +151,7 @@ final class MppdbBinaryDecoder {
         return new MppdbWalChange(lsn, 0, MppdbWalChange.Type.INSERT, schema, table, null, columns);
     }
 
-    /** Decodes new row values and optional replica identity values for an update. */
+    // Decodes new row values and optional replica identity values for an update.
     private MppdbWalChange decodeUpdate(ByteBuffer record, long lsn) {
         String schema = readInt16String(record, "schema name");
         String table = readInt16String(record, "table name");
@@ -171,7 +174,7 @@ final class MppdbBinaryDecoder {
                 lsn, 0, MppdbWalChange.Type.UPDATE, schema, table, oldColumns, newColumns);
     }
 
-    /** Decodes replica identity values for a deleted row. */
+    // Decodes replica identity values for a deleted row.
     private MppdbWalChange decodeDelete(ByteBuffer record, long lsn) {
         String schema = readInt16String(record, "schema name");
         String table = readInt16String(record, "table name");
@@ -193,7 +196,7 @@ final class MppdbBinaryDecoder {
                 lsn, 0, MppdbWalChange.Type.DELETE, schema, table, decodeColumns(record), null);
     }
 
-    /** Decodes one mppdb tuple using length-prefixed names and text values. */
+    // Decodes one mppdb tuple using length-prefixed names and text values.
     private List<MppdbWalChange.ColumnValue> decodeColumns(ByteBuffer record) {
         requireRemaining(record, Short.BYTES, "column count");
         int columnCount = Short.toUnsignedInt(record.getShort());
@@ -220,7 +223,7 @@ final class MppdbBinaryDecoder {
         return columns;
     }
 
-    /** Consumes and validates the required tuple marker. */
+    // Consumes and validates the required tuple marker.
     private void consumeTupleMarker(ByteBuffer record, byte expected) {
         requireRemaining(record, Byte.BYTES, "tuple marker");
         byte actual = record.get();
@@ -230,7 +233,7 @@ final class MppdbBinaryDecoder {
         }
     }
 
-    /** Reads a uint16-length-prefixed UTF-8 string. */
+    // Reads a uint16-length-prefixed UTF-8 string.
     private String readInt16String(ByteBuffer record, String field) {
         requireRemaining(record, Short.BYTES, field + " length");
         int length = Short.toUnsignedInt(record.getShort());
@@ -240,7 +243,7 @@ final class MppdbBinaryDecoder {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    /** Reads a uint32-length-prefixed UTF-8 string. */
+    // Reads a uint32-length-prefixed UTF-8 string.
     private String readInt32String(ByteBuffer record, String field) {
         requireRemaining(record, Integer.BYTES, field + " length");
         long unsignedLength = Integer.toUnsignedLong(record.getInt());
@@ -254,7 +257,7 @@ final class MppdbBinaryDecoder {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    /** Verifies that a bounded frame has enough bytes before consuming a protocol field. */
+    // Verifies that a bounded frame has enough bytes before consuming a protocol field.
     private void requireRemaining(ByteBuffer buffer, int required, String field) {
         if (required < 0 || buffer.remaining() < required) {
             throw malformed(
@@ -268,7 +271,7 @@ final class MppdbBinaryDecoder {
         }
     }
 
-    /** Creates a consistent fail-fast exception for malformed server output. */
+    // Creates a consistent fail-fast exception for malformed server output.
     private IllegalArgumentException malformed(String message) {
         return new IllegalArgumentException("Malformed mppdb_decoding binary payload: " + message);
     }

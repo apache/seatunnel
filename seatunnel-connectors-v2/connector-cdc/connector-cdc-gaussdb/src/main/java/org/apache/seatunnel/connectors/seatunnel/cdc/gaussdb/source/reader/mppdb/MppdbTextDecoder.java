@@ -32,24 +32,28 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Decoder for serial and parallel JSON/text output from {@code mppdb_decoding}. */
+/**
+ * Decodes serial JSON and parallel JSON/TEXT mppdb output, including length-framed batches. It
+ * preserves SQL literal/null distinctions and leaves transaction release and checkpoint ordering to
+ * the caller.
+ */
 final class MppdbTextDecoder {
 
-    /** JSON parser used for mppdb row-change objects. */
+    // JSON parser used for mppdb row-change objects.
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
-    /** Serial and parallel BEGIN/COMMIT records carry transaction details as plain text. */
+    // Serial and parallel BEGIN/COMMIT records carry transaction details as plain text.
     private static final Pattern TRANSACTION_PATTERN =
             Pattern.compile("^(BEGIN|COMMIT)\\b(.*)$", Pattern.CASE_INSENSITIVE);
 
-    /** Serial decoding places the transaction id directly after BEGIN or COMMIT. */
+    // Serial decoding places the transaction id directly after BEGIN or COMMIT.
     private static final Pattern LEADING_TRANSACTION_ID = Pattern.compile("^\\s*(\\d+)\\b");
 
-    /** Parallel decoding labels the COMMIT transaction id as XID. */
+    // Parallel decoding labels the COMMIT transaction id as XID.
     private static final Pattern NAMED_TRANSACTION_ID =
             Pattern.compile("\\bXID\\s*:?\\s*(\\d+)\\b", Pattern.CASE_INSENSITIVE);
 
-    /** Parallel text rows use the documented `table schema table OPERATION:` prefix. */
+    // Parallel text rows use the documented `table schema table OPERATION:` prefix.
     private static final Pattern TEXT_CHANGE_PATTERN =
             Pattern.compile(
                     "^table\\s+(\"(?:[^\"]|\"\")*\"|\\S+)\\s+"
@@ -57,13 +61,13 @@ final class MppdbTextDecoder {
                             + "(INSERT|UPDATE|DELETE):\\s*(.*)$",
                     Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
-    /** Column values in text mode use `name[type]:literal` tokens. */
+    // Column values in text mode use `name[type]:literal` tokens.
     private static final Pattern TEXT_COLUMN_PATTERN =
             Pattern.compile(
                     "(\"(?:[^\"]|\"\")*\"|[^\\s\\[]+)\\[([^]]+)]\\s*:\\s*"
                             + "(?:'((?:''|[^'])*)'|([^\\s]+))");
 
-    /** Decodes one unframed serial mppdb message. */
+    // Decodes one unframed serial mppdb message.
     MppdbWalChange decodeRecord(long lsn, long transactionId, String data) {
         if (data == null || data.trim().isEmpty()) {
             throw malformed("empty text record");
@@ -136,7 +140,7 @@ final class MppdbTextDecoder {
         return changes;
     }
 
-    /** Returns whether a payload starts directly with serial text or JSON. */
+    // Returns whether a payload starts directly with serial text or JSON.
     private boolean looksUnframed(byte[] payload) {
         int index = 0;
         while (index < payload.length && Character.isWhitespace(payload[index])) {
@@ -155,7 +159,7 @@ final class MppdbTextDecoder {
                 || first == 'T';
     }
 
-    /** Parses the official mppdb JSON row-change object without ad hoc string splitting. */
+    // Parses the official mppdb JSON row-change object without ad hoc string splitting.
     private MppdbWalChange decodeJson(long lsn, long transactionId, String data) {
         final JsonNode root;
         try {
@@ -194,7 +198,7 @@ final class MppdbTextDecoder {
                 newColumns);
     }
 
-    /** Parses a parallel text row-change record. */
+    // Parses a parallel text row-change record.
     private MppdbWalChange decodeTextChange(long lsn, long transactionId, String data) {
         Matcher changeMatcher = TEXT_CHANGE_PATTERN.matcher(data);
         if (!changeMatcher.matches()) {
@@ -280,7 +284,7 @@ final class MppdbTextDecoder {
         return columns;
     }
 
-    /** Reports a column parsing failure by position only, because the text holds row values. */
+    // Reports a column parsing failure by position only, because the text holds row values.
     private IllegalArgumentException unparsableColumns(int offset, int length) {
         return malformed(
                 "could not parse text columns at offset " + offset + " of " + length + " chars");
@@ -312,14 +316,14 @@ final class MppdbTextDecoder {
         return -1;
     }
 
-    /** Removes a tuple label accepted by GaussDB examples when it is present. */
+    // Removes a tuple label accepted by GaussDB examples when it is present.
     private String removeOptionalPrefix(String data, String prefix) {
         return data.regionMatches(true, 0, prefix, 0, prefix.length())
                 ? data.substring(prefix.length()).trim()
                 : data;
     }
 
-    /** Builds aligned column values from the three arrays in an mppdb JSON record. */
+    // Builds aligned column values from the three arrays in an mppdb JSON record.
     private List<MppdbWalChange.ColumnValue> decodeJsonColumns(
             JsonNode root, String namesField, String typesField, String valuesField) {
         JsonNode names = requiredArray(root, namesField);
@@ -351,7 +355,7 @@ final class MppdbTextDecoder {
         return columns;
     }
 
-    /** Converts a PostgreSQL-compatible SQL literal emitted as JSON text into raw text. */
+    // Converts a PostgreSQL-compatible SQL literal emitted as JSON text into raw text.
     private String decodeSqlLiteral(String literal) {
         if (literal.length() >= 2 && literal.startsWith("'") && literal.endsWith("'")) {
             return literal.substring(1, literal.length() - 1).replace("''", "'");
@@ -359,7 +363,7 @@ final class MppdbTextDecoder {
         return literal;
     }
 
-    /** Reads a required textual JSON field. */
+    // Reads a required textual JSON field.
     private String requiredText(JsonNode root, String field) {
         JsonNode value = root.get(field);
         if (value == null || !value.isTextual() || value.asText().trim().isEmpty()) {
@@ -368,7 +372,7 @@ final class MppdbTextDecoder {
         return value.asText();
     }
 
-    /** Reads a required JSON array field. */
+    // Reads a required JSON array field.
     private JsonNode requiredArray(JsonNode root, String field) {
         JsonNode value = root.get(field);
         if (value == null || !value.isArray()) {
@@ -377,7 +381,7 @@ final class MppdbTextDecoder {
         return value;
     }
 
-    /** Converts a supported DML operation name into the normalized record kind. */
+    // Converts a supported DML operation name into the normalized record kind.
     private MppdbWalChange.Type parseDataChangeType(String operation) {
         try {
             MppdbWalChange.Type type =
@@ -391,7 +395,7 @@ final class MppdbTextDecoder {
         }
     }
 
-    /** Removes PostgreSQL identifier quotes retained by mppdb JSON output. */
+    // Removes PostgreSQL identifier quotes retained by mppdb JSON output.
     private String unquoteIdentifier(String identifier) {
         String value = identifier.trim();
         if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
@@ -400,7 +404,7 @@ final class MppdbTextDecoder {
         return value;
     }
 
-    /** Parses an unsigned transaction id into the signed long representation used by Debezium. */
+    // Parses an unsigned transaction id into the signed long representation used by Debezium.
     private long parseUnsignedLong(String value, String field) {
         try {
             return Long.parseUnsignedLong(value);
@@ -409,7 +413,7 @@ final class MppdbTextDecoder {
         }
     }
 
-    /** Extracts either the serial leading transaction id or the parallel XID label. */
+    // Extracts either the serial leading transaction id or the parallel XID label.
     private long parseTransactionId(String details, long fallback) {
         Matcher leading = LEADING_TRANSACTION_ID.matcher(details);
         if (leading.find()) {
@@ -419,7 +423,7 @@ final class MppdbTextDecoder {
         return named.find() ? parseUnsignedLong(named.group(1), "transaction id") : fallback;
     }
 
-    /** Verifies frame bounds before reading from a server payload. */
+    // Verifies frame bounds before reading from a server payload.
     private void requireRemaining(ByteBuffer buffer, int required, String field) {
         if (required < 0 || buffer.remaining() < required) {
             throw malformed(
@@ -433,12 +437,12 @@ final class MppdbTextDecoder {
         }
     }
 
-    /** Creates a consistent exception for malformed text output. */
+    // Creates a consistent exception for malformed text output.
     private IllegalArgumentException malformed(String message) {
         return new IllegalArgumentException("Malformed mppdb_decoding text payload: " + message);
     }
 
-    /** Creates a consistent exception that retains the JSON or numeric parser failure. */
+    // Creates a consistent exception that retains the JSON or numeric parser failure.
     private IllegalArgumentException malformed(String message, Exception cause) {
         return new IllegalArgumentException(
                 "Malformed mppdb_decoding text payload: " + message, cause);

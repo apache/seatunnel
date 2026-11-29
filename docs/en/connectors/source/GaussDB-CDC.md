@@ -13,7 +13,7 @@ import ChangeLog from '../changelog/connector-cdc-gaussdb.md';
 
 - [ ] [batch](../../introduction/concepts/connector-v2-features.md)
 - [x] [stream](../../introduction/concepts/connector-v2-features.md)
-- [x] [exactly-once](../../introduction/concepts/connector-v2-features.md)
+- [x] [exactly-once](../../introduction/concepts/connector-v2-features.md) (initial snapshot with `exactly_once`; see recovery scope below)
 - [ ] [column projection](../../introduction/concepts/connector-v2-features.md)
 - [x] [parallelism](../../introduction/concepts/connector-v2-features.md)
 - [x] [support user-defined split](../../introduction/concepts/connector-v2-features.md)
@@ -53,7 +53,13 @@ ALTER TABLE your_schema.your_table REPLICA IDENTITY FULL;
 
 When an unfinished transaction blocks checkpoint progress for five minutes, the reader logs a warning with its transaction id, age, buffered transaction count, and buffered row count. The warning repeats at most once every five minutes per reader, including while no new WAL arrives. Inspect long-running source transactions and COMMIT delivery. This diagnostic does not limit buffer memory, discard rows, or advance checkpoint acknowledgements.
 
-Buffer memory is bounded by `max-buffered-changes`, counted across all open and prefix-blocked transactions of one reader. When the limit is reached the task fails with the limit, the current transaction id and the buffered counts; no row is dropped and the slot is not acknowledged past the last completed checkpoint. Because recovery replays the same WAL, a transaction larger than the limit fails again: raise the limit together with the worker heap, or split the source transaction, before restoring the job.
+`max-buffered-changes` bounds the retained record count across all open and prefix-blocked transactions of one reader, not their total decoded bytes or total worker heap. Size the count against the old and new tuple sizes and memory available alongside other worker tasks; wide `text`/`bytea` values can require substantial memory below the row limit. Native replication frames and decoder allocations are separate from this retained-record guard. When the limit is reached the task fails with the limit, the current transaction id and the buffered counts; no row is dropped and the slot is not acknowledged past the last completed checkpoint. Because recovery replays the same WAL, a transaction larger than the limit fails again: raise the limit together with the worker heap, or split the source transaction, before restoring the job.
+
+## Checkpoint and recovery scope
+
+With `mppdb_decoding`, checkpoint offsets acknowledge only the last complete emitted transaction prefix. A checkpoint taken while a committed transaction is being delivered can restore from its earlier safe boundary and replay already delivered rows of that transaction. Incremental delivery therefore requires downstream duplicate handling; the initial-snapshot `exactly_once` option does not make incremental event delivery exactly once.
+
+Decoded events are handed to the engine one source record per poll so enabled checkpoints can progress between records under row throttling. An update keeps its normal before/after pair within one record. This does not impose a wall-clock deadline on arbitrary downstream work, and it does not change the persistent LSN map, transaction replay policy or checkpoint-driven slot acknowledgment.
 
 ## Source Options
 

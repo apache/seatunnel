@@ -43,16 +43,16 @@ import java.time.ZoneId;
  */
 final class GaussDBPostgresConnection extends PostgresConnection {
 
-    /** Minimum major version accepted by Debezium's PostgreSQL startup validation. */
+    // Minimum major version accepted by Debezium's PostgreSQL startup validation.
     private static final int DEBEZIUM_MINIMUM_MAJOR_VERSION = 9;
 
-    /** Minimum minor version accepted by Debezium's PostgreSQL startup validation. */
+    // Minimum minor version accepted by Debezium's PostgreSQL startup validation.
     private static final int DEBEZIUM_MINIMUM_MINOR_VERSION = 4;
 
-    /** Guards the reentrant connection lookup made by Debezium's initial operation. */
+    // Guards the reentrant connection lookup made by Debezium's initial operation.
     private boolean establishingConnection;
 
-    /** Creates a GaussDB connection with the standard PostgreSQL value converters. */
+    // Creates a GaussDB connection with the standard PostgreSQL value converters.
     GaussDBPostgresConnection(
             JdbcConfiguration config,
             PostgresValueConverterBuilder valueConverterBuilder,
@@ -90,7 +90,7 @@ final class GaussDBPostgresConnection extends PostgresConnection {
         }
     }
 
-    /** Supplies compatibility metadata only while Debezium executes its initial version check. */
+    // Supplies compatibility metadata only while Debezium executes its initial version check.
     @Override
     public synchronized Connection connection(boolean executeOnConnect) throws SQLException {
         if (establishingConnection) {
@@ -104,7 +104,7 @@ final class GaussDBPostgresConnection extends PostgresConnection {
         }
     }
 
-    /** Wraps statements so their connection exposes the validation-only metadata view. */
+    // Wraps statements so their connection exposes the validation-only metadata view.
     private Connection wrapVersionValidationConnection(Connection delegate) {
         return (Connection)
                 Proxy.newProxyInstance(
@@ -123,7 +123,7 @@ final class GaussDBPostgresConnection extends PostgresConnection {
                         });
     }
 
-    /** Makes Statement.getConnection retain the validation-only connection view. */
+    // Makes Statement.getConnection retain the validation-only connection view.
     private Statement wrapVersionValidationStatement(Statement delegate, Connection connection) {
         return (Statement)
                 Proxy.newProxyInstance(
@@ -137,7 +137,7 @@ final class GaussDBPostgresConnection extends PostgresConnection {
                         });
     }
 
-    /** Reports the logical-replication baseline expected by Debezium's version validator. */
+    // Reports the logical-replication baseline expected by Debezium's version validator.
     private DatabaseMetaData wrapVersionValidationMetadata(DatabaseMetaData delegate) {
         return (DatabaseMetaData)
                 Proxy.newProxyInstance(
@@ -154,12 +154,12 @@ final class GaussDBPostgresConnection extends PostgresConnection {
                         });
     }
 
-    /** Returns whether a reflected JDBC method has the expected no-argument signature. */
+    // Returns whether a reflected JDBC method has the expected no-argument signature.
     private boolean isNoArgMethod(Method method, String name) {
         return method.getName().equals(name) && method.getParameterCount() == 0;
     }
 
-    /** Invokes a JDBC delegate while preserving its original checked exception. */
+    // Invokes a JDBC delegate while preserving its original checked exception.
     private Object invoke(Object delegate, Method method, Object[] arguments) throws Throwable {
         try {
             return method.invoke(delegate, arguments);

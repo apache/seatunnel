@@ -47,44 +47,44 @@ import java.util.regex.Pattern;
 @Slf4j
 public final class MppdbReplicationStream implements AutoCloseable {
 
-    /** SQLSTATE raised when a concurrent reader has already created the same slot. */
+    // SQLSTATE raised when a concurrent reader has already created the same slot.
     private static final String DUPLICATE_OBJECT_SQL_STATE = "42710";
 
-    /** Authority and path of a single-host PostgreSQL-compatible JDBC URL. */
+    // Authority and path of a single-host PostgreSQL-compatible JDBC URL.
     private static final Pattern JDBC_SERVER_URL =
             Pattern.compile("^(jdbc:[^:]+://)(\\[[^]]+]|[^:/?#]+)(?::\\d+)?(/.*)$");
 
-    /** Regular JDBC connection used for slot management. */
+    // Regular JDBC connection used for slot management.
     private final Connection dataConnection;
 
-    /** Validated mppdb runtime settings. */
+    // Validated mppdb runtime settings.
     private final GaussDBMppdbConfig config;
 
-    /** Database username used for the dedicated replication connection. */
+    // Database username used for the dedicated replication connection.
     private final String username;
 
-    /** Database password used for the dedicated replication connection. */
+    // Database password used for the dedicated replication connection.
     private final String password;
 
-    /** Strict binary protocol decoder. */
+    // Strict binary protocol decoder.
     private final MppdbBinaryDecoder binaryDecoder = new MppdbBinaryDecoder();
 
-    /** Structured JSON and text protocol decoder. */
+    // Structured JSON and text protocol decoder.
     private final MppdbTextDecoder textDecoder = new MppdbTextDecoder();
 
-    /** Dedicated replication-protocol JDBC connection, when supported. */
+    // Dedicated replication-protocol JDBC connection, when supported.
     private Connection replicationConnection;
 
-    /** Driver-specific PGReplicationStream object accessed through reflection. */
+    // Driver-specific PGReplicationStream object accessed through reflection.
     private Object replicationStream;
 
     // Per-stream no-argument method cache, including the hot polling and LSN conversion calls.
     private final Map<Class<?>, Map<String, Method>> noArgumentMethods = new HashMap<>();
 
-    /** Whether this stream accepts further reads. */
+    // Whether this stream accepts further reads.
     private volatile boolean running;
 
-    /** Creates a stream bound to one source-reader task context. */
+    // Creates a stream bound to one source-reader task context.
     public MppdbReplicationStream(
             Connection dataConnection,
             GaussDBMppdbConfig config,
@@ -96,7 +96,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         this.password = password;
     }
 
-    /** Ensures the configured logical slot exists and uses {@code mppdb_decoding}. */
+    // Ensures the configured logical slot exists and uses {@code mppdb_decoding}.
     public synchronized void ensureSlot() throws SQLException {
         String existingPlugin = findSlotPlugin();
         if (existingPlugin != null) {
@@ -135,7 +135,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
                 config.getPluginName());
     }
 
-    /** Starts reading from the supplied checkpoint or snapshot boundary. */
+    // Starts reading from the supplied checkpoint or snapshot boundary.
     public synchronized void start(long startLsn) throws SQLException {
         ensureSlot();
         try {
@@ -156,7 +156,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         running = true;
     }
 
-    /** Reads up to {@code maxChanges} currently available records without blocking indefinitely. */
+    // Reads up to {@code maxChanges} currently available records without blocking indefinitely.
     public synchronized List<MppdbWalChange> readPending(int maxChanges) throws SQLException {
         if (!running) {
             return new ArrayList<>();
@@ -164,7 +164,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return readFromReplicationApi(maxChanges);
     }
 
-    /** Advances the server flush position only after SeaTunnel completes a checkpoint. */
+    // Advances the server flush position only after SeaTunnel completes a checkpoint.
     public synchronized void acknowledge(long checkpointLsn) throws SQLException {
         if (checkpointLsn == 0) {
             return;
@@ -181,19 +181,81 @@ public final class MppdbReplicationStream implements AutoCloseable {
         invoke(replicationStream, "forceUpdateStatus");
     }
 
-    /** Returns whether the reader loop should continue polling. */
+    // Returns whether the reader loop should continue polling.
     public boolean isRunning() {
         return running;
     }
 
-    /** Closes only client connections; the persistent logical slot is intentionally retained. */
+    // Closes only client connections; the persistent logical slot is intentionally retained.
     @Override
     public synchronized void close() {
         running = false;
         closeReplicationApi();
     }
 
-    /** Reads records from the JDBC logical replication protocol. */
+    // Adds replication protocol parameters and optionally rewrites the dedicated server port.
+    public String buildReplicationUrl() {
+        String url = config.getJdbcUrl();
+        if (config.getReplicationPort() != null) {
+            Matcher matcher = JDBC_SERVER_URL.matcher(url);
+            if (!matcher.matches()) {
+                throw new IllegalArgumentException(
+                        "replication.port requires a single-host JDBC URL with an explicit database path");
+            }
+            url =
+                    matcher.group(1)
+                            + matcher.group(2)
+                            + ":"
+                            + config.getReplicationPort()
+                            + matcher.group(3);
+        }
+        String separator = url.contains("?") ? "&" : "?";
+        StringBuilder result = new StringBuilder(url);
+        if (!containsQueryParameter(url, "replication")) {
+            result.append(separator).append("replication=database");
+            separator = "&";
+        }
+        if (!containsQueryParameter(url, "preferQueryMode")) {
+            result.append(separator).append("preferQueryMode=simple");
+            separator = "&";
+        }
+        if (!containsQueryParameter(url, "assumeMinServerVersion")) {
+            result.append(separator).append("assumeMinServerVersion=9.4");
+        }
+        return result.toString();
+    }
+
+    // Invokes a named driver method with consistent SQLException unwrapping.
+    Object invoke(Object target, String methodName, Object... arguments) throws SQLException {
+        Method method;
+        if (arguments.length == 0) {
+            // Cache by concrete class as driver stream and LSN objects have different contracts.
+            Map<String, Method> methods =
+                    noArgumentMethods.computeIfAbsent(
+                            target.getClass(), ignored -> new HashMap<>());
+            method = methods.get(methodName);
+            if (method == null) {
+                method = findCompatibleMethod(target.getClass(), methodName, arguments);
+                if (method != null) {
+                    methods.put(methodName, method);
+                }
+            }
+        } else {
+            // Builder methods are overloaded; preserve argument-aware resolution outside the hot
+            // path.
+            method = findCompatibleMethod(target.getClass(), methodName, arguments);
+        }
+        if (method == null) {
+            throw new SQLException(
+                    "JDBC replication type "
+                            + target.getClass().getName()
+                            + " does not expose "
+                            + methodName);
+        }
+        return invoke(target, method, arguments);
+    }
+
+    // Reads records from the JDBC logical replication protocol.
     private List<MppdbWalChange> readFromReplicationApi(int maxChanges) throws SQLException {
         List<MppdbWalChange> changes = new ArrayList<>();
         if ((Boolean) invoke(replicationStream, "isClosed")) {
@@ -224,7 +286,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return changes;
     }
 
-    /** Selects the binary or textual decoder according to effective server slot options. */
+    // Selects the binary or textual decoder according to effective server slot options.
     private List<MppdbWalChange> decodeReplicationPayload(byte[] payload) {
         if (config.getParallelDecodeNum() > 1 && "b".equals(config.getDecodeStyle())) {
             return binaryDecoder.decode(payload);
@@ -235,7 +297,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return textDecoder.decodeBatch(payload);
     }
 
-    /** Creates a driver-specific replication stream through the common PG JDBC fluent API. */
+    // Creates a driver-specific replication stream through the common PG JDBC fluent API.
     private void initializeReplicationApi(long startLsn) throws Exception {
         String replicationUrl = buildReplicationUrl();
         replicationConnection = DriverManager.getConnection(replicationUrl, username, password);
@@ -274,7 +336,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         replicationStream = invoke(slotBuilder, "start");
     }
 
-    /** Unwraps either the Huawei or PostgreSQL PGConnection interface without a hard dependency. */
+    // Unwraps either the Huawei or PostgreSQL PGConnection interface without a hard dependency.
     private Object unwrapPgConnection(Connection connection) throws Exception {
         String[] candidates = {
             "com.huawei.gaussdb.jdbc.PGConnection", "org.postgresql.PGConnection"
@@ -300,39 +362,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
                 "The configured JDBC driver does not expose a PostgreSQL-compatible replication API");
     }
 
-    /** Adds replication protocol parameters and optionally rewrites the dedicated server port. */
-    public String buildReplicationUrl() {
-        String url = config.getJdbcUrl();
-        if (config.getReplicationPort() != null) {
-            Matcher matcher = JDBC_SERVER_URL.matcher(url);
-            if (!matcher.matches()) {
-                throw new IllegalArgumentException(
-                        "replication.port requires a single-host JDBC URL with an explicit database path");
-            }
-            url =
-                    matcher.group(1)
-                            + matcher.group(2)
-                            + ":"
-                            + config.getReplicationPort()
-                            + matcher.group(3);
-        }
-        String separator = url.contains("?") ? "&" : "?";
-        StringBuilder result = new StringBuilder(url);
-        if (!containsQueryParameter(url, "replication")) {
-            result.append(separator).append("replication=database");
-            separator = "&";
-        }
-        if (!containsQueryParameter(url, "preferQueryMode")) {
-            result.append(separator).append("preferQueryMode=simple");
-            separator = "&";
-        }
-        if (!containsQueryParameter(url, "assumeMinServerVersion")) {
-            result.append(separator).append("assumeMinServerVersion=9.4");
-        }
-        return result.toString();
-    }
-
-    /** Returns whether a JDBC query string already contains the supplied parameter. */
+    // Returns whether a JDBC query string already contains the supplied parameter.
     private boolean containsQueryParameter(String url, String parameter) {
         String lower = url.toLowerCase(Locale.ROOT);
         String key = parameter.toLowerCase(Locale.ROOT) + "=";
@@ -356,7 +386,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         }
     }
 
-    /** Rejects accidental reuse of a slot created for a different decoding plugin. */
+    // Rejects accidental reuse of a slot created for a different decoding plugin.
     private void verifySlotPlugin(String actualPlugin) throws SQLException {
         if (!config.getPluginName().equalsIgnoreCase(actualPlugin)) {
             throw new SQLException(
@@ -370,7 +400,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         }
     }
 
-    /** Reads the driver's last receive position as Debezium's long LSN representation. */
+    // Reads the driver's last receive position as Debezium's long LSN representation.
     private long readReceiveLsn() throws SQLException {
         Object driverLsn = invoke(replicationStream, "getLastReceiveLSN");
         if (driverLsn == null) {
@@ -380,7 +410,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return ((Number) value).longValue();
     }
 
-    /** Creates the LSN value class expected by the active JDBC driver. */
+    // Creates the LSN value class expected by the active JDBC driver.
     private Object createDriverLsn(Class<?> type, long lsn) throws SQLException {
         Method valueOf = findStaticMethod(type, "valueOf", String.class);
         if (valueOf != null) {
@@ -393,7 +423,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         throw new SQLException("JDBC replication LSN type does not expose valueOf: " + type);
     }
 
-    /** Returns the single parameter type for a driver stream method. */
+    // Returns the single parameter type for a driver stream method.
     private Class<?> parameterType(String methodName) throws SQLException {
         Method method = findMethod(replicationStream.getClass(), methodName, 1);
         if (method == null) {
@@ -402,7 +432,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return method.getParameterTypes()[0];
     }
 
-    /** Copies a serial record while applying its replication-stream LSN. */
+    // Copies a serial record while applying its replication-stream LSN.
     private MppdbWalChange copyWithLsn(MppdbWalChange change, long lsn) {
         return new MppdbWalChange(
                 lsn,
@@ -414,37 +444,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
                 change.getNewColumns());
     }
 
-    /** Invokes a named driver method with consistent SQLException unwrapping. */
-    Object invoke(Object target, String methodName, Object... arguments) throws SQLException {
-        Method method;
-        if (arguments.length == 0) {
-            // Cache by concrete class as driver stream and LSN objects have different contracts.
-            Map<String, Method> methods =
-                    noArgumentMethods.computeIfAbsent(
-                            target.getClass(), ignored -> new HashMap<>());
-            method = methods.get(methodName);
-            if (method == null) {
-                method = findCompatibleMethod(target.getClass(), methodName, arguments);
-                if (method != null) {
-                    methods.put(methodName, method);
-                }
-            }
-        } else {
-            // Builder methods are overloaded; preserve argument-aware resolution outside the hot
-            // path.
-            method = findCompatibleMethod(target.getClass(), methodName, arguments);
-        }
-        if (method == null) {
-            throw new SQLException(
-                    "JDBC replication type "
-                            + target.getClass().getName()
-                            + " does not expose "
-                            + methodName);
-        }
-        return invoke(target, method, arguments);
-    }
-
-    /** Invokes an already-resolved driver method and exposes its root failure. */
+    // Invokes an already-resolved driver method and exposes its root failure.
     private Object invoke(Object target, Method method, Object... arguments) throws SQLException {
         try {
             return method.invoke(target, arguments);
@@ -459,7 +459,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         }
     }
 
-    /** Finds a public method on a driver class or one of its public interfaces. */
+    // Finds a public method on a driver class or one of its public interfaces.
     private Method findMethod(Class<?> type, String name, int parameterCount) {
         for (Method method : type.getMethods()) {
             if (method.getName().equals(name) && method.getParameterCount() == parameterCount) {
@@ -469,7 +469,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return null;
     }
 
-    /** Finds a public overload whose parameter types accept the supplied reflection arguments. */
+    // Finds a public overload whose parameter types accept the supplied reflection arguments.
     private Method findCompatibleMethod(Class<?> type, String name, Object[] arguments) {
         for (Method method : type.getMethods()) {
             if (!method.getName().equals(name) || method.getParameterCount() != arguments.length) {
@@ -491,7 +491,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return null;
     }
 
-    /** Converts primitive parameter types to wrappers for reflection compatibility checks. */
+    // Converts primitive parameter types to wrappers for reflection compatibility checks.
     private Class<?> wrap(Class<?> type) {
         if (!type.isPrimitive()) {
             return type;
@@ -523,7 +523,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         return type;
     }
 
-    /** Finds a static value factory with the exact argument expected by a driver LSN class. */
+    // Finds a static value factory with the exact argument expected by a driver LSN class.
     private Method findStaticMethod(Class<?> type, String name, Class<?> parameterType) {
         try {
             return type.getMethod(name, parameterType);
@@ -532,7 +532,7 @@ public final class MppdbReplicationStream implements AutoCloseable {
         }
     }
 
-    /** Closes replication API resources after failure or task shutdown. */
+    // Closes replication API resources after failure or task shutdown.
     private void closeReplicationApi() {
         if (replicationStream != null) {
             try {
@@ -555,7 +555,8 @@ public final class MppdbReplicationStream implements AutoCloseable {
         }
     }
 
-    /** Returns a concise nested exception message without logging credentials or JDBC URLs. */
+    // Returns the nested driver message for startup diagnostics; it is not a general redaction
+    // boundary.
     private String rootMessage(Throwable throwable) {
         Throwable current = throwable;
         while (current.getCause() != null) {

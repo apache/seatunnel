@@ -30,19 +30,23 @@ import io.debezium.connector.postgresql.SourceInfo;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Offset factory that prepares the mppdb slot before latest-offset discovery. */
+/**
+ * Prepares the native slot before latest-offset discovery and retains the PostgreSQL split-map
+ * representation. Its conversion boundary distinguishes numeric positions from the saved resume
+ * operation.
+ */
 public final class GaussDBLsnOffsetFactory extends OffsetFactory {
 
-    /** Existing PostgreSQL LSN implementation reused for offset serialization and slot queries. */
+    // Existing PostgreSQL LSN implementation reused for offset serialization and slot queries.
     private final LsnOffsetFactory delegate;
 
-    /** Source configuration used when slot preparation requires a new JDBC connection. */
+    // Source configuration used when slot preparation requires a new JDBC connection.
     private final PostgresSourceConfig sourceConfig;
 
-    /** GaussDB dialect owning mppdb slot preparation. */
+    // GaussDB dialect owning mppdb slot preparation.
     private final GaussDBDialect dialect;
 
-    /** Creates a checkpoint-compatible offset factory. */
+    // Creates a checkpoint-compatible offset factory.
     public GaussDBLsnOffsetFactory(
             PostgresSourceConfigFactory configFactory, GaussDBDialect dialect) {
         this.delegate = new LsnOffsetFactory(configFactory, dialect);
@@ -50,13 +54,13 @@ public final class GaussDBLsnOffsetFactory extends OffsetFactory {
         this.dialect = dialect;
     }
 
-    /** Returns the logical beginning marker used by SeaTunnel CDC. */
+    // Returns the logical beginning marker used by SeaTunnel CDC.
     @Override
     public Offset earliest() {
         return delegate.earliest();
     }
 
-    /** Returns the unbounded stopping marker. */
+    // Returns the unbounded stopping marker.
     @Override
     public Offset neverStop() {
         return delegate.neverStop();
@@ -71,19 +75,41 @@ public final class GaussDBLsnOffsetFactory extends OffsetFactory {
         return delegate.latest();
     }
 
-    /** Reads the confirmed flush LSN from an explicitly managed replication slot. */
+    // Reads the confirmed flush LSN from an explicitly managed replication slot.
     @Override
     public Offset committedOffset() {
         return delegate.committedOffset();
     }
 
-    /** Restores an LSN from serialized checkpoint state. */
+    // Restores an LSN from serialized checkpoint state.
     @Override
     public Offset specific(Map<String, String> offset) {
         return delegate.specific(toCheckpointOffset(offset));
     }
 
-    /** Returns a copy whose primary LSN is the last complete transaction boundary. */
+    /**
+     * Loads the existing string-valued split map through Debezium's typed offset contract.
+     *
+     * <p>The operation introduced by the PostgreSQL resume protocol is an enum name, not an LSN.
+     * Numeric entries remain Long values and the checkpoint map is never modified. Keeping this
+     * bridge here makes the mppdb context use the same native Loader without changing split state.
+     */
+    public static PostgresOffsetContext loadCheckpointOffset(
+            PostgresOffsetContext.Loader loader, Map<String, String> checkpointOffset) {
+        Map<String, Object> nativeOffset = new HashMap<>();
+        for (Map.Entry<String, String> entry : checkpointOffset.entrySet()) {
+            if (entry.getValue() != null) {
+                nativeOffset.put(
+                        entry.getKey(),
+                        PostgresOffsetContext.LAST_PROCESSED_MESSAGE_TYPE_KEY.equals(entry.getKey())
+                                ? entry.getValue()
+                                : Long.parseLong(entry.getValue()));
+            }
+        }
+        return loader.load(nativeOffset);
+    }
+
+    // Returns a copy whose primary LSN is the last complete transaction boundary.
     static Map<String, String> toCheckpointOffset(Map<String, String> offset) {
         Map<String, String> checkpointOffset = new HashMap<>(offset);
         String completelyProcessedLsn =
@@ -96,13 +122,13 @@ public final class GaussDBLsnOffsetFactory extends OffsetFactory {
         return checkpointOffset;
     }
 
-    /** PostgreSQL LSNs do not use filename/position pairs. */
+    // PostgreSQL LSNs do not use filename/position pairs.
     @Override
     public Offset specific(String filename, Long position) {
         return delegate.specific(filename, position);
     }
 
-    /** Timestamp startup is not supported by the PostgreSQL-compatible LSN implementation. */
+    // Timestamp startup is not supported by the PostgreSQL-compatible LSN implementation.
     @Override
     public Offset timestamp(long timestamp) {
         return delegate.timestamp(timestamp);

@@ -46,24 +46,27 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** GaussDB-compatible PostgreSQL dialect that optionally replaces the WAL reader with mppdb. */
+/**
+ * GaussDB version-compatible dialect retaining PostgreSQL snapshot and schema discovery. Only
+ * native mppdb incremental tasks and checkpoint slot acknowledgment are replaced.
+ */
 public final class GaussDBDialect extends PostgresDialect {
 
     private static final long serialVersionUID = 1L;
 
-    /** Source configuration used to open per-split JDBC connections. */
+    // Source configuration used to open per-split JDBC connections.
     private final JdbcSourceConfig sourceConfig;
 
-    /** Captured catalog tables used for split schema baselines and primary key metadata. */
+    // Captured catalog tables used for split schema baselines and primary key metadata.
     private final Map<TableId, CatalogTable> tableMap;
 
-    /** Validated database-specific replication settings and selected decoding plugin. */
+    // Validated database-specific replication settings and selected decoding plugin.
     private final GaussDBMppdbConfig mppdbConfig;
 
-    /** Active incremental task receiving completed-checkpoint acknowledgements. */
+    // Active incremental task receiving completed-checkpoint acknowledgements.
     private transient GaussDBWalFetchTask walFetchTask;
 
-    /** Creates the GaussDB dialect while retaining PostgreSQL snapshot and catalog behavior. */
+    // Creates the GaussDB dialect while retaining PostgreSQL snapshot and catalog behavior.
     public GaussDBDialect(
             PostgresSourceConfigFactory configFactory,
             List<CatalogTable> catalogTables,
@@ -75,7 +78,7 @@ public final class GaussDBDialect extends PostgresDialect {
         this.mppdbConfig = mppdbConfig;
     }
 
-    /** Opens a GaussDB connection without applying PostgreSQL's version-number semantics. */
+    // Opens a GaussDB connection without applying PostgreSQL's version-number semantics.
     @Override
     public JdbcConnection openJdbcConnection(JdbcSourceConfig sourceConfig) {
         PostgresConnectorConfig connectorConfig =
@@ -143,7 +146,7 @@ public final class GaussDBDialect extends PostgresDialect {
                 valueConverterBuilder);
     }
 
-    /** Uses the existing snapshot task and the GaussDB-specific incremental task. */
+    // Uses the existing snapshot task and the GaussDB-specific incremental task.
     @Override
     public FetchTask<SourceSplitBase> createFetchTask(SourceSplitBase sourceSplit) {
         if (!mppdbConfig.usesMppdbDecoding()) {
@@ -164,7 +167,7 @@ public final class GaussDBDialect extends PostgresDialect {
         return walFetchTask;
     }
 
-    /** Sends checkpoint-completed LSNs to the active mppdb stream. */
+    // Sends checkpoint-completed LSNs to the active mppdb stream.
     @Override
     public void commitChangeLogOffset(Offset offset) throws Exception {
         if (!mppdbConfig.usesMppdbDecoding()) {
@@ -176,12 +179,12 @@ public final class GaussDBDialect extends PostgresDialect {
         }
     }
 
-    /** Returns whether this dialect uses the native mppdb WAL task. */
+    // Returns whether this dialect uses the native mppdb WAL task.
     public boolean usesMppdbDecoding() {
         return mppdbConfig.usesMppdbDecoding();
     }
 
-    /** Ensures the mppdb slot exists before latest-offset enumeration reads its boundary. */
+    // Ensures the mppdb slot exists before latest-offset enumeration reads its boundary.
     public void ensureSlot(JdbcSourceConfig taskSourceConfig) {
         try (JdbcConnection jdbcConnection = openJdbcConnection(taskSourceConfig)) {
             MppdbReplicationStream stream =

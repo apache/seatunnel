@@ -28,19 +28,22 @@ import java.util.List;
 import java.util.OptionalLong;
 import java.util.stream.Collectors;
 
-/** Adapts normalized mppdb rows to Debezium's PostgreSQL change-record emitter contract. */
+/**
+ * Adapts normalized mppdb DML to Debezium's PostgreSQL emitter and type registry. It supplies
+ * existing row values without inventing RELATION metadata or database commit timestamps.
+ */
 public final class MppdbReplicationMessage implements ReplicationMessage {
 
-    /** Normalized mppdb row change. */
+    // Normalized mppdb row change.
     private final MppdbWalChange change;
 
-    /** PostgreSQL type registry loaded from the active GaussDB-compatible connection. */
+    // PostgreSQL type registry loaded from the active GaussDB-compatible connection.
     private final TypeRegistry typeRegistry;
 
-    /** Event time used by Debezium source metadata. */
+    // Event time used by Debezium source metadata.
     private final Instant eventTime;
 
-    /** Creates a Debezium message for one mppdb row change. */
+    // Creates a Debezium message for one mppdb row change.
     public MppdbReplicationMessage(
             MppdbWalChange change, TypeRegistry typeRegistry, Instant eventTime) {
         this.change = change;
@@ -48,7 +51,7 @@ public final class MppdbReplicationMessage implements ReplicationMessage {
         this.eventTime = eventTime;
     }
 
-    /** Maps the mppdb DML operation to Debezium's replication operation. */
+    // Maps the mppdb DML operation to Debezium's replication operation.
     @Override
     public Operation getOperation() {
         switch (change.getType()) {
@@ -64,13 +67,13 @@ public final class MppdbReplicationMessage implements ReplicationMessage {
         }
     }
 
-    /** Returns the event timestamp assigned when the record was decoded. */
+    // Returns the event timestamp assigned when the record was decoded.
     @Override
     public Instant getCommitTime() {
         return eventTime;
     }
 
-    /** Returns the transaction id when mppdb included one. */
+    // Returns the transaction id when mppdb included one.
     @Override
     public OptionalLong getTransactionId() {
         return change.getTransactionId() == 0
@@ -78,31 +81,31 @@ public final class MppdbReplicationMessage implements ReplicationMessage {
                 : OptionalLong.of(change.getTransactionId());
     }
 
-    /** Returns the PostgreSQL-compatible qualified table name. */
+    // Returns the PostgreSQL-compatible qualified table name.
     @Override
     public String getTable() {
         return change.getSchema() + "." + change.getTable();
     }
 
-    /** Returns replica identity values for UPDATE or DELETE. */
+    // Returns replica identity values for UPDATE or DELETE.
     @Override
     public List<Column> getOldTupleList() {
         return adaptColumns(change.getOldColumns());
     }
 
-    /** Returns complete new values for INSERT or UPDATE. */
+    // Returns complete new values for INSERT or UPDATE.
     @Override
     public List<Column> getNewTupleList() {
         return adaptColumns(change.getNewColumns());
     }
 
-    /** mppdb includes a type identity but not Debezium length and scale metadata. */
+    // mppdb includes a type identity but not Debezium length and scale metadata.
     @Override
     public boolean hasTypeMetadata() {
         return false;
     }
 
-    /** Each normalized object is complete for its own LSN. */
+    // Each normalized object is complete for its own LSN.
     @Override
     public boolean isLastEventForLsn() {
         return true;
@@ -116,21 +119,25 @@ public final class MppdbReplicationMessage implements ReplicationMessage {
         return false;
     }
 
-    /** Converts normalized values into lazy Debezium column resolvers. */
+    // Converts normalized values into lazy Debezium column resolvers.
     private List<Column> adaptColumns(List<MppdbWalChange.ColumnValue> columns) {
         return columns.stream().map(MppdbColumn::new).collect(Collectors.toList());
     }
 
-    /** A lazily converted mppdb column consumed by {@link PgOutputReplicationMessage}. */
+    /**
+     * Resolves one normalized column through the task connection type registry. SQL NULL is handled
+     * before the native PostgreSQL textual conversion; the mppdb record supplies no length or scale
+     * metadata.
+     */
     private final class MppdbColumn implements Column {
 
-        /** Normalized source value. */
+        // Normalized source value.
         private final MppdbWalChange.ColumnValue value;
 
-        /** Database type resolved by OID or canonical type name. */
+        // Database type resolved by OID or canonical type name.
         private final PostgresType postgresType;
 
-        /** Creates a Debezium column and resolves its database type. */
+        // Creates a Debezium column and resolves its database type.
         private MppdbColumn(MppdbWalChange.ColumnValue value) {
             this.value = value;
             this.postgresType =
@@ -139,26 +146,26 @@ public final class MppdbReplicationMessage implements ReplicationMessage {
                             : typeRegistry.get(value.getTypeOid());
         }
 
-        /** Returns the decoded column name. */
+        // Returns the decoded column name.
         @Override
         public String getName() {
             return value.getName();
         }
 
-        /** Returns the database type resolved through Debezium's registry. */
+        // Returns the database type resolved through Debezium's registry.
         @Override
         public PostgresType getType() {
             return postgresType;
         }
 
-        /** mppdb does not transmit type length and scale metadata. */
+        // mppdb does not transmit type length and scale metadata.
         @Override
         public ColumnTypeMetadata getTypeMetadata() {
             throw new UnsupportedOperationException(
                     "mppdb_decoding does not provide column type metadata");
         }
 
-        /** Converts the PostgreSQL text representation to the Java value expected by Debezium. */
+        // Converts the PostgreSQL text representation to the Java value expected by Debezium.
         @Override
         public Object getValue(PgConnectionSupplier connection, boolean includeUnknownDatatypes) {
             if (value.isNullValue()) {
@@ -174,7 +181,7 @@ public final class MppdbReplicationMessage implements ReplicationMessage {
                     typeRegistry);
         }
 
-        /** Nullability comes from the live table schema rather than mppdb protocol metadata. */
+        // Nullability comes from the live table schema rather than mppdb protocol metadata.
         @Override
         public boolean isOptional() {
             return true;

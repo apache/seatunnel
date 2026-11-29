@@ -56,10 +56,14 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** Incremental CDC source for GaussDB logical replication, including mppdb decoding. */
+/**
+ * GaussDB CDC source that reuses PostgreSQL snapshot and catalog behavior while selecting the
+ * native mppdb reader for incremental replication. Its checkpoints retain the existing
+ * transaction-safe LSN contract.
+ */
 public class GaussDBIncrementalSource<T> extends PostgresIncrementalSource<T> {
 
-    /** Source factory identifier exposed in SeaTunnel job configuration. */
+    // Source factory identifier exposed in SeaTunnel job configuration.
     static final String IDENTIFIER = "GaussDB-CDC";
 
     /**
@@ -72,16 +76,7 @@ public class GaussDBIncrementalSource<T> extends PostgresIncrementalSource<T> {
         super(validateOptions(options), catalogTables);
     }
 
-    private static ReadonlyConfig validateOptions(ReadonlyConfig options) {
-        GaussDBMppdbConfig mppdbConfig = new GaussDBMppdbConfig(options);
-        if (mppdbConfig.usesMppdbDecoding() && options.get(SourceOptions.SCHEMA_CHANGES_ENABLED)) {
-            throw new SeaTunnelException(
-                    "GaussDB-CDC schema evolution is not supported with mppdb_decoding because the plugin does not emit PostgreSQL RELATION messages.");
-        }
-        return options;
-    }
-
-    /** Creates the GaussDB-aware source configuration for mppdb decoding. */
+    // Creates the GaussDB-aware source configuration for mppdb decoding.
     @Override
     public SourceConfig.Factory<JdbcSourceConfig> createSourceConfigFactory(ReadonlyConfig config) {
         GaussDBMppdbConfig mppdbConfig = new GaussDBMppdbConfig(config);
@@ -99,7 +94,7 @@ public class GaussDBIncrementalSource<T> extends PostgresIncrementalSource<T> {
         return configFactory;
     }
 
-    /** Builds Debezium records with the GaussDB-aware connection and schema dialect. */
+    // Builds Debezium records with the GaussDB-aware connection and schema dialect.
     @SuppressWarnings("unchecked")
     @Override
     public DebeziumDeserializationSchema<T> createDebeziumDeserializationSchema(
@@ -124,7 +119,7 @@ public class GaussDBIncrementalSource<T> extends PostgresIncrementalSource<T> {
                         .build();
     }
 
-    /** Uses the GaussDB version adapter and selects the mppdb WAL reader when configured. */
+    // Uses the GaussDB version adapter and selects the mppdb WAL reader when configured.
     @Override
     public DataSourceDialect<JdbcSourceConfig> createDataSourceDialect(ReadonlyConfig config) {
         GaussDBMppdbConfig mppdbConfig = new GaussDBMppdbConfig(config);
@@ -135,7 +130,7 @@ public class GaussDBIncrementalSource<T> extends PostgresIncrementalSource<T> {
                 mppdbConfig);
     }
 
-    /** Uses the PostgreSQL LSN state format and prepares mppdb slots before latest startup. */
+    // Uses the PostgreSQL LSN state format and prepares mppdb slots before latest startup.
     @Override
     public OffsetFactory createOffsetFactory(ReadonlyConfig config) {
         GaussDBDialect dialect = (GaussDBDialect) dataSourceDialect;
@@ -153,6 +148,19 @@ public class GaussDBIncrementalSource<T> extends PostgresIncrementalSource<T> {
     @Override
     public String getPluginName() {
         return IDENTIFIER;
+    }
+
+    /**
+     * Rejects unsupported schema evolution before the inherited constructor opens catalog and
+     * snapshot resources: mppdb has no RELATION messages to update that schema safely.
+     */
+    private static ReadonlyConfig validateOptions(ReadonlyConfig options) {
+        GaussDBMppdbConfig mppdbConfig = new GaussDBMppdbConfig(options);
+        if (mppdbConfig.usesMppdbDecoding() && options.get(SourceOptions.SCHEMA_CHANGES_ENABLED)) {
+            throw new SeaTunnelException(
+                    "GaussDB-CDC schema evolution is not supported with mppdb_decoding because the plugin does not emit PostgreSQL RELATION messages.");
+        }
+        return options;
     }
 
     private Map<TableId, Struct> tableChanges() {

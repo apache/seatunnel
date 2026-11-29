@@ -27,37 +27,40 @@ import java.io.Serializable;
 import java.util.Locale;
 import java.util.Optional;
 
-/** Immutable runtime settings for the GaussDB {@code mppdb_decoding} reader. */
+/**
+ * Serializable, immutable runtime settings for the task-owned mppdb reader. Validation rejects
+ * unsupported native decoding combinations before a replication connection is opened.
+ */
 @Getter
 public final class GaussDBMppdbConfig implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    /** Logical decoding plugin name verified against the server-side slot. */
+    // Logical decoding plugin name verified against the server-side slot.
     private final String pluginName;
 
-    /** Logical replication slot owned by the SeaTunnel job. */
+    // Logical replication slot owned by the SeaTunnel job.
     private final String slotName;
 
-    /** Original JDBC URL used to derive the dedicated replication connection. */
+    // Original JDBC URL used to derive the dedicated replication connection.
     private final String jdbcUrl;
 
-    /** Optional dedicated port for the GaussDB replication protocol. */
+    // Optional dedicated port for the GaussDB replication protocol.
     private final Integer replicationPort;
 
-    /** Number of server-side decoder workers. */
+    // Number of server-side decoder workers.
     private final int parallelDecodeNum;
 
-    /** Wire representation requested from parallel mppdb decoding. */
+    // Wire representation requested from parallel mppdb decoding.
     private final String decodeStyle;
 
-    /** Whether the server groups decoded records into batches. */
+    // Whether the server groups decoded records into batches.
     private final boolean sendingBatch;
 
-    /** Row-change budget for the in-memory transaction buffer of the mppdb reader. */
+    // Row-change budget for the in-memory transaction buffer of the mppdb reader.
     private final int maxBufferedChanges;
 
-    /** Creates and validates a runtime configuration from connector options. */
+    // Creates and validates a runtime configuration from connector options.
     public GaussDBMppdbConfig(ReadonlyConfig config) {
         this.pluginName =
                 config.get(GaussDBIncrementalSourceOptions.DECODING_PLUGIN_NAME)
@@ -78,12 +81,12 @@ public final class GaussDBMppdbConfig implements Serializable {
         validate();
     }
 
-    /** Returns whether this configuration selects the GaussDB-specific WAL reader. */
+    // Returns whether this configuration selects the GaussDB-specific WAL reader.
     public boolean usesMppdbDecoding() {
         return "mppdb_decoding".equals(pluginName);
     }
 
-    /** Validates protocol constraints before source construction proceeds. */
+    // Validates protocol constraints before source construction proceeds.
     private void validate() {
         if (pluginName.isEmpty()) {
             throw new IllegalArgumentException("decoding.plugin.name must not be blank");

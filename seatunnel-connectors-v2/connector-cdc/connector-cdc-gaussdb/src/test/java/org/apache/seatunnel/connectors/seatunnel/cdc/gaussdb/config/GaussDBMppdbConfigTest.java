@@ -29,10 +29,13 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Tests validation and normalization of GaussDB mppdb connector options. */
+/**
+ * Covers native option validation, replication URL composition and snapshot decoder isolation. The
+ * assertions verify configuration boundaries without contacting a database.
+ */
 class GaussDBMppdbConfigTest {
 
-    /** Verifies defaults select serial mppdb decoding. */
+    // Verifies defaults select serial mppdb decoding.
     @Test
     void testMppdbDefaults() {
         GaussDBMppdbConfig config = new GaussDBMppdbConfig(config(new HashMap<>()));
@@ -44,7 +47,7 @@ class GaussDBMppdbConfigTest {
         Assertions.assertFalse(config.isSendingBatch());
     }
 
-    /** Verifies dedicated replication and parallel decoder options. */
+    // Verifies dedicated replication and parallel decoder options.
     @Test
     void testMppdbParallelOptions() {
         Map<String, Object> options = new HashMap<>();
@@ -61,7 +64,7 @@ class GaussDBMppdbConfigTest {
         Assertions.assertTrue(config.isSendingBatch());
     }
 
-    /** Verifies the dedicated replication port is inserted or replaces the URL port. */
+    // Verifies the dedicated replication port is inserted or replaces the URL port.
     @Test
     void testReplicationPortUrl() {
         Map<String, Object> optionsWithoutPort = new HashMap<>();
@@ -88,7 +91,7 @@ class GaussDBMppdbConfigTest {
                         .buildReplicationUrl());
     }
 
-    /** Verifies invalid parallelism and decode styles are rejected. */
+    // Verifies invalid parallelism and decode styles are rejected.
     @Test
     void testRejectInvalidMppdbOptions() {
         Map<String, Object> invalidParallelism = new HashMap<>();
@@ -103,7 +106,7 @@ class GaussDBMppdbConfigTest {
                 IllegalArgumentException.class, () -> new GaussDBMppdbConfig(config(invalidStyle)));
     }
 
-    /** Verifies mppdb-only constraints do not affect standard PostgreSQL plugins. */
+    // Verifies mppdb-only constraints do not affect standard PostgreSQL plugins.
     @Test
     void testIgnoreMppdbOnlyOptionsForPostgresPlugin() {
         Map<String, Object> options = new HashMap<>();
@@ -116,7 +119,7 @@ class GaussDBMppdbConfigTest {
         Assertions.assertFalse(config.usesMppdbDecoding());
     }
 
-    /** Verifies Debezium receives a known decoder without mutating the GaussDB options. */
+    // Verifies Debezium receives a known decoder without mutating the GaussDB options.
     @Test
     void testSnapshotConfigUsesInternalPostgresDecoder() {
         Map<String, Object> sourceOptions = new HashMap<>();
@@ -142,7 +145,7 @@ class GaussDBMppdbConfigTest {
                 options.get(GaussDBIncrementalSourceOptions.DECODING_PLUGIN_NAME));
     }
 
-    /** Creates a minimal source configuration with supplied overrides. */
+    // Creates a minimal source configuration with supplied overrides.
     private ReadonlyConfig config(Map<String, Object> options) {
         options.put(JdbcCommonOptions.URL.key(), "jdbc:postgresql://localhost:5432/gaussdb");
         return ReadonlyConfig.fromMap(options);

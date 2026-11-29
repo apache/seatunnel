@@ -24,13 +24,16 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/** Tests strict decoding of framed mppdb binary records. */
+/**
+ * Covers framed binary insert/update tuples, SQL NULL and transaction identifiers. Truncation and
+ * unsupported kinds must fail rather than silently changing source values.
+ */
 class MppdbBinaryDecoderTest {
 
-    /** Decoder under test. */
+    // Decoder under test.
     private final MppdbBinaryDecoder decoder = new MppdbBinaryDecoder();
 
-    /** Verifies INSERT values and the binary SQL NULL marker. */
+    // Verifies INSERT values and the binary SQL NULL marker.
     @Test
     void testDecodeInsertWithNullColumn() {
         byte[] record =
@@ -54,7 +57,7 @@ class MppdbBinaryDecoderTest {
         Assertions.assertTrue(change.getNewColumns().get(1).isNullValue());
     }
 
-    /** Verifies UPDATE records carrying both new and replica identity tuples. */
+    // Verifies UPDATE records carrying both new and replica identity tuples.
     @Test
     void testDecodeUpdateWithNewAndOldTuples() {
         byte[] record =
@@ -78,7 +81,7 @@ class MppdbBinaryDecoderTest {
         Assertions.assertEquals("7", change.getOldColumns().get(0).getValue());
     }
 
-    /** Verifies batch framing and COMMIT transaction ids. */
+    // Verifies batch framing and COMMIT transaction ids.
     @Test
     void testDecodeMultipleRecordsAndCommitXid() {
         byte[] begin = record(300L, 'B', buffer -> buffer.putLong(99L).putLong(300L));
@@ -92,7 +95,7 @@ class MppdbBinaryDecoderTest {
         Assertions.assertEquals(78108L, changes.get(1).getTransactionId());
     }
 
-    /** Verifies truncated and unknown record kinds fail fast. */
+    // Verifies truncated and unknown record kinds fail fast.
     @Test
     void testRejectTruncatedAndUnknownRecords() {
         ByteBuffer truncated = ByteBuffer.allocate(8);
@@ -105,7 +108,7 @@ class MppdbBinaryDecoderTest {
                 IllegalArgumentException.class, () -> decoder.decode(batch(unknown)));
     }
 
-    /** Encodes one bounded binary record body for tests. */
+    // Encodes one bounded binary record body for tests.
     private byte[] record(long lsn, char kind, RecordWriter writer) {
         ByteBuffer body = ByteBuffer.allocate(1024);
         body.putLong(lsn).put((byte) kind);
@@ -116,7 +119,7 @@ class MppdbBinaryDecoderTest {
         return record;
     }
 
-    /** Frames records using the mppdb P/F separators. */
+    // Frames records using the mppdb P/F separators.
     private byte[] batch(byte[]... records) {
         int size = 0;
         for (byte[] record : records) {
@@ -130,29 +133,32 @@ class MppdbBinaryDecoderTest {
         return batch.array();
     }
 
-    /** Writes one non-null binary tuple column. */
+    // Writes one non-null binary tuple column.
     private void putColumn(ByteBuffer buffer, String name, int typeOid, String value) {
         putString16(buffer, name);
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         buffer.putInt(typeOid).putInt(bytes.length).put(bytes);
     }
 
-    /** Writes one binary tuple column with the SQL NULL length marker. */
+    // Writes one binary tuple column with the SQL NULL length marker.
     private void putNullColumn(ByteBuffer buffer, String name, int typeOid) {
         putString16(buffer, name);
         buffer.putInt(typeOid).putInt(-1);
     }
 
-    /** Writes a uint16-length-prefixed UTF-8 string. */
+    // Writes a uint16-length-prefixed UTF-8 string.
     private void putString16(ByteBuffer buffer, String value) {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         buffer.putShort((short) bytes.length).put(bytes);
     }
 
-    /** Writes a record-specific body into a test buffer. */
+    /**
+     * Test fixture callback encoding one binary record body. Framing and separators remain in the
+     * outer helper so each case exercises the production decoder boundary.
+     */
     @FunctionalInterface
     private interface RecordWriter {
-        /** Appends record fields to the supplied buffer. */
+        // Appends record fields to the supplied buffer.
         void write(ByteBuffer buffer);
     }
 }

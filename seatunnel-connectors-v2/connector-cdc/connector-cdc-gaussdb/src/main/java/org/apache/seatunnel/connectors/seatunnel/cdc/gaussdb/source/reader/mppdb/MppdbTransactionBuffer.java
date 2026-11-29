@@ -63,19 +63,20 @@ public final class MppdbTransactionBuffer {
     /**
      * Upper bound for {@link #bufferedChanges}. Rows must stay in memory until their COMMIT and
      * every earlier transaction are decoded, so neither the per-read batch size nor the downstream
-     * event queue applies backpressure here. Exceeding this bound fails the task instead of
-     * exhausting the shared worker heap; nothing is dropped and the slot is not advanced, so a
-     * restart replays from the last completed checkpoint.
+     * event queue applies backpressure here. Exceeding this bound fails the task before another row
+     * is retained. It bounds row count, not decoded tuple bytes or total heap; size wide old/new
+     * values against the available worker memory. Nothing is dropped and the slot is not advanced,
+     * so a restart replays from the last completed checkpoint.
      */
     private final long maxBufferedChanges;
 
-    /** Transactions indexed by the non-zero id carried by text and SQL-fallback records. */
+    // Transactions indexed by the non-zero id carried by text and SQL-fallback records.
     private final Map<Long, PendingTransaction> transactionsById = new HashMap<>();
 
-    /** Transactions in first-observed order for contiguous-prefix release. */
+    // Transactions in first-observed order for contiguous-prefix release.
     private final Deque<PendingTransaction> transactionOrder = new ArrayDeque<>();
 
-    /** Active transaction whose binary records do not expose an id until COMMIT. */
+    // Active transaction whose binary records do not expose an id until COMMIT.
     private PendingTransaction anonymousTransaction;
 
     /**
@@ -192,7 +193,7 @@ public final class MppdbTransactionBuffer {
                         transactionOrder.size()));
     }
 
-    /** Starts a named or binary anonymous transaction. */
+    // Starts a named or binary anonymous transaction.
     private void begin(long transactionId) {
         if (transactionId == 0) {
             if (anonymousTransaction != null) {
@@ -213,7 +214,7 @@ public final class MppdbTransactionBuffer {
         transactionOrder.addLast(transaction);
     }
 
-    /** Resolves the transaction owning a DML record without guessing across parallel streams. */
+    // Resolves the transaction owning a DML record without guessing across parallel streams.
     private PendingTransaction transactionForData(long transactionId) {
         if (transactionId != 0) {
             PendingTransaction transaction = transactionsById.get(transactionId);
@@ -229,7 +230,7 @@ public final class MppdbTransactionBuffer {
         return singleOpenTransaction("DML");
     }
 
-    /** Marks the matching transaction committed at its server-provided COMMIT LSN. */
+    // Marks the matching transaction committed at its server-provided COMMIT LSN.
     private void commit(long transactionId, long commitLsn) {
         if (commitLsn == 0) {
             throw new IllegalStateException("Received mppdb COMMIT without a valid LSN");
@@ -260,7 +261,7 @@ public final class MppdbTransactionBuffer {
         }
     }
 
-    /** Returns the only unfinished named transaction or rejects ambiguous protocol input. */
+    // Returns the only unfinished named transaction or rejects ambiguous protocol input.
     private PendingTransaction singleOpenTransaction(String recordType) {
         PendingTransaction candidate = null;
         for (PendingTransaction transaction : transactionOrder) {
@@ -282,7 +283,7 @@ public final class MppdbTransactionBuffer {
         return candidate;
     }
 
-    /** Removes and returns only the committed prefix at the head of the transaction queue. */
+    // Removes and returns only the committed prefix at the head of the transaction queue.
     private List<CommittedTransaction> drainCommittedPrefix() {
         List<CommittedTransaction> committed = new ArrayList<>();
         while (!transactionOrder.isEmpty() && transactionOrder.peekFirst().committed) {
@@ -298,28 +299,31 @@ public final class MppdbTransactionBuffer {
         return committed;
     }
 
-    /** Mutable transaction state retained only until its COMMIT becomes safely releasable. */
+    /**
+     * Mutable transaction state retained until its COMMIT becomes releasable. The buffer, rather
+     * than downstream queue delivery, owns these rows and their capacity accounting.
+     */
     private static final class PendingTransaction {
 
-        /** Transaction id, assigned at COMMIT for anonymous binary records. */
+        // Transaction id, assigned at COMMIT for anonymous binary records.
         private long transactionId;
 
-        /** Whether this transaction was registered in the id lookup map. */
+        // Whether this transaction was registered in the id lookup map.
         private final boolean indexed;
 
-        /** DML records in their original order. */
+        // DML records in their original order.
         private final List<MppdbWalChange> changes = new ArrayList<>();
 
-        /** Whether a matching COMMIT has been decoded. */
+        // Whether a matching COMMIT has been decoded.
         private boolean committed;
 
-        /** Server LSN of the transaction COMMIT record. */
+        // Server LSN of the transaction COMMIT record.
         private long commitLsn;
 
         // Monotonic arrival time of BEGIN, used to report how long release has been blocked.
         private final long beginNanos;
 
-        /** Creates pending state for one named or anonymous transaction. */
+        // Creates pending state for one named or anonymous transaction.
         private PendingTransaction(long transactionId, boolean indexed, long beginNanos) {
             this.transactionId = transactionId;
             this.indexed = indexed;
@@ -327,19 +331,22 @@ public final class MppdbTransactionBuffer {
         }
     }
 
-    /** Immutable committed transaction released to the WAL fetch task. */
+    /**
+     * Immutable transaction snapshot released to the WAL task in prefix order. Its copied row list
+     * preserves emission order while the task chooses the safe checkpoint LSN.
+     */
     public static final class CommittedTransaction {
 
-        /** Transaction id propagated to Debezium source metadata. */
+        // Transaction id propagated to Debezium source metadata.
         private final long transactionId;
 
-        /** LSN that can become checkpoint-acknowledgeable after all records are emitted. */
+        // LSN that can become checkpoint-acknowledgeable after all records are emitted.
         private final long commitLsn;
 
-        /** Ordered DML records belonging to this transaction. */
+        // Ordered DML records belonging to this transaction.
         private final List<MppdbWalChange> changes;
 
-        /** Creates an immutable committed transaction snapshot. */
+        // Creates an immutable committed transaction snapshot.
         private CommittedTransaction(
                 long transactionId, long commitLsn, List<MppdbWalChange> changes) {
             this.transactionId = transactionId;
@@ -347,17 +354,17 @@ public final class MppdbTransactionBuffer {
             this.changes = Collections.unmodifiableList(new ArrayList<>(changes));
         }
 
-        /** Returns the transaction id, or zero when the protocol omitted it. */
+        // Returns the transaction id, or zero when the protocol omitted it.
         public long getTransactionId() {
             return transactionId;
         }
 
-        /** Returns the server COMMIT LSN. */
+        // Returns the server COMMIT LSN.
         public long getCommitLsn() {
             return commitLsn;
         }
 
-        /** Returns the transaction DML records in decoding order. */
+        // Returns the transaction DML records in decoding order.
         public List<MppdbWalChange> getChanges() {
             return changes;
         }

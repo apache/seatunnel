@@ -45,7 +45,10 @@ import java.io.Serializable;
 import java.util.List;
 import java.util.Optional;
 
-/** Factory for the GaussDB CDC source connector. */
+/**
+ * Registers the GaussDB-CDC source and discovers its catalog through the PostgreSQL catalog
+ * adapter. Native mppdb options and restore-table selection remain confined to this connector.
+ */
 @AutoService(Factory.class)
 @Slf4j
 public class GaussDBIncrementalSourceFactory extends BaseChangeStreamTableSourceFactory {

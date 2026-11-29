@@ -25,13 +25,16 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/** Tests serial, JSON, text, and framed mppdb decoding behavior. */
+/**
+ * Covers serial and framed JSON/TEXT records, tuple selection and SQL literal decoding. Quoted
+ * marker words must remain row data, and parser failures must not echo protected row values.
+ */
 class MppdbTextDecoderTest {
 
-    /** Decoder under test. */
+    // Decoder under test.
     private final MppdbTextDecoder decoder = new MppdbTextDecoder();
 
-    /** Verifies transaction ids in serial BEGIN and COMMIT records. */
+    // Verifies transaction ids in serial BEGIN and COMMIT records.
     @Test
     void testDecodeSerialTransactionRecords() {
         MppdbWalChange begin = decoder.decodeRecord(10L, 0L, "BEGIN 78108");
@@ -43,7 +46,7 @@ class MppdbTextDecoderTest {
         Assertions.assertEquals(78108L, commit.getTransactionId());
     }
 
-    /** Verifies INSERT columns, quoted SQL strings, and SQL NULL values. */
+    // Verifies INSERT columns, quoted SQL strings, and SQL NULL values.
     @Test
     void testDecodeJsonInsertAndSqlLiterals() {
         String json =
@@ -63,7 +66,7 @@ class MppdbTextDecoderTest {
         Assertions.assertTrue(change.getNewColumns().get(2).isNullValue());
     }
 
-    /** Verifies UPDATE and DELETE tuple selection. */
+    // Verifies UPDATE and DELETE tuple selection.
     @Test
     void testDecodeJsonUpdateAndDelete() {
         String update =
@@ -89,7 +92,7 @@ class MppdbTextDecoderTest {
         Assertions.assertEquals("id", deleteChange.getOldColumns().get(0).getName());
     }
 
-    /** Verifies the documented parallel text UPDATE representation. */
+    // Verifies the documented parallel text UPDATE representation.
     @Test
     void testDecodeDocumentedTextUpdate() {
         String text =
@@ -106,7 +109,7 @@ class MppdbTextDecoderTest {
         Assertions.assertEquals("new value", change.getNewColumns().get(2).getValue());
     }
 
-    /** Verifies tuple marker words inside quoted values do not split an UPDATE record. */
+    // Verifies tuple marker words inside quoted values do not split an UPDATE record.
     @Test
     void testDecodeTextUpdateWithMarkerWordsInQuotedValues() {
         String text =
@@ -121,7 +124,7 @@ class MppdbTextDecoderTest {
         Assertions.assertEquals("OLD-KEY: after", change.getNewColumns().get(1).getValue());
     }
 
-    /** Verifies decoder failures never echo row values into exception messages or causes. */
+    // Verifies decoder failures never echo row values into exception messages or causes.
     @Test
     void testDecoderErrorsDoNotExposeRowValues() {
         String sentinel = "SECRET_SENTINEL_42";
@@ -136,7 +139,7 @@ class MppdbTextDecoderTest {
         assertRedacted(sentinel, () -> decoder.decodeRecord(1L, 1L, invalidJson));
     }
 
-    /** Verifies length-framed parallel textual batches. */
+    // Verifies length-framed parallel textual batches.
     @Test
     void testDecodeFramedJsonBatch() {
         String begin = "BEGIN CSN: 2358 first_lsn: 0/CFE6220";
@@ -156,7 +159,7 @@ class MppdbTextDecoderTest {
         Assertions.assertEquals(MppdbWalChange.Type.INSERT, changes.get(1).getType());
     }
 
-    /** Verifies malformed arrays and truncated frames fail fast. */
+    // Verifies malformed arrays and truncated frames fail fast.
     @Test
     void testRejectMisalignedJsonColumnsAndTruncatedFrame() {
         String invalidJson =
@@ -173,7 +176,7 @@ class MppdbTextDecoderTest {
                 IllegalArgumentException.class, () -> decoder.decodeBatch(truncated.array()));
     }
 
-    /** Asserts a decoder failure and its causes omit the given row value. */
+    // Asserts a decoder failure and its causes omit the given row value.
     private void assertRedacted(String sentinel, Executable decode) {
         Throwable failure = Assertions.assertThrows(IllegalArgumentException.class, decode);
         for (Throwable current = failure; current != null; current = current.getCause()) {
@@ -181,7 +184,7 @@ class MppdbTextDecoderTest {
         }
     }
 
-    /** Encodes one length-prefixed textual frame for tests. */
+    // Encodes one length-prefixed textual frame for tests.
     private byte[] frame(long lsn, String record) {
         byte[] data = record.getBytes(StandardCharsets.UTF_8);
         ByteBuffer frame = ByteBuffer.allocate(Integer.BYTES + Long.BYTES + data.length);
@@ -189,7 +192,7 @@ class MppdbTextDecoderTest {
         return frame.array();
     }
 
-    /** Joins frames and appends the zero-length batch terminator. */
+    // Joins frames and appends the zero-length batch terminator.
     private byte[] framedTextBatch(byte[]... frames) {
         int size = Integer.BYTES;
         for (byte[] frame : frames) {

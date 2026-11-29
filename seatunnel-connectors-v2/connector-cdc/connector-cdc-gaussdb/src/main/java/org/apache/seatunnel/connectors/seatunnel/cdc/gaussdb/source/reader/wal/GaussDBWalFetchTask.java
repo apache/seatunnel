@@ -39,26 +39,30 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Incremental fetch task that emits mppdb changes through Debezium's record schemas. */
+/**
+ * Reads native mppdb transactions on the split fetcher thread and emits their contiguous committed
+ * prefix through Debezium. The task acknowledges server progress only from completed checkpoint
+ * offsets.
+ */
 @Slf4j
 public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
 
-    /** Incremental split carrying startup, stopping, and captured-table state. */
+    // Incremental split carrying startup, stopping, and captured-table state.
     private final IncrementalSplit split;
 
-    /** Reader loop state observed by SeaTunnel's stream fetcher. */
+    // Reader loop state observed by SeaTunnel's stream fetcher.
     private volatile boolean taskRunning;
 
-    /** Active task-owned mppdb stream. */
+    // Active task-owned mppdb stream.
     private volatile MppdbReplicationStream stream;
 
-    /** Largest LSN acknowledged to the server after a completed checkpoint. */
+    // Largest LSN acknowledged to the server after a completed checkpoint.
     private Long acknowledgedLsn;
 
-    /** Transaction assembler preventing records and checkpoints from crossing an open COMMIT. */
+    // Transaction assembler preventing records and checkpoints from crossing an open COMMIT.
     private final MppdbTransactionBuffer transactionBuffer;
 
-    /** Largest contiguous committed LSN released to the SeaTunnel source reader. */
+    // Largest contiguous committed LSN released to the SeaTunnel source reader.
     private long lastCompletedLsn;
 
     /**
@@ -72,7 +76,7 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
         this.transactionBuffer = new MppdbTransactionBuffer(maxBufferedChanges);
     }
 
-    /** Starts the checkpoint-aware polling loop and dispatches normalized SourceRecords. */
+    // Starts the checkpoint-aware polling loop and dispatches normalized SourceRecords.
     @Override
     public void execute(FetchTask.Context context) throws Exception {
         GaussDBSourceFetchTaskContext sourceContext = (GaussDBSourceFetchTaskContext) context;
@@ -112,7 +116,7 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
         }
     }
 
-    /** Acknowledges only monotonically increasing offsets from completed checkpoints. */
+    // Acknowledges only monotonically increasing offsets from completed checkpoints.
     public synchronized void commitCurrentOffset(LsnOffset offset) throws SQLException {
         if (stream == null || offset == null) {
             return;
@@ -128,13 +132,13 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
         }
     }
 
-    /** Returns whether the background task is actively reading its split. */
+    // Returns whether the background task is actively reading its split.
     @Override
     public boolean isRunning() {
         return taskRunning;
     }
 
-    /** Stops polling and closes the task-owned replication connection. */
+    // Stops polling and closes the task-owned replication connection.
     @Override
     public void shutdown() {
         taskRunning = false;
@@ -144,13 +148,25 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
         }
     }
 
-    /** Returns the incremental split assigned to this task. */
+    // Returns the incremental split assigned to this task.
     @Override
     public SourceSplitBase getSplit() {
         return split;
     }
 
-    /** Buffers decoded records and emits only the newly committed contiguous transaction prefix. */
+    // Returns the greatest COMMIT LSN in a released prefix without depending on BEGIN order.
+    public static long maximumCommitLsn(
+            List<MppdbTransactionBuffer.CommittedTransaction> transactions, long baselineLsn) {
+        long maximumLsn = baselineLsn;
+        for (MppdbTransactionBuffer.CommittedTransaction transaction : transactions) {
+            if (Lsn.valueOf(transaction.getCommitLsn()).compareTo(Lsn.valueOf(maximumLsn)) > 0) {
+                maximumLsn = transaction.getCommitLsn();
+            }
+        }
+        return maximumLsn;
+    }
+
+    // Buffers decoded records and emits only the newly committed contiguous transaction prefix.
     private Long processChange(GaussDBSourceFetchTaskContext sourceContext, MppdbWalChange change)
             throws InterruptedException {
         List<MppdbTransactionBuffer.CommittedTransaction> committedPrefix =
@@ -183,7 +199,7 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
         return safeLsn;
     }
 
-    /** Emits an entire committed prefix before exposing its maximum checkpoint-safe COMMIT LSN. */
+    // Emits an entire committed prefix before exposing its maximum checkpoint-safe COMMIT LSN.
     private void emitCommittedPrefix(
             GaussDBSourceFetchTaskContext sourceContext,
             List<MppdbTransactionBuffer.CommittedTransaction> transactions,
@@ -238,19 +254,7 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
                 .dispatchHeartbeatEvent(sourceContext.getPartition(), offsetContext);
     }
 
-    /** Returns the greatest COMMIT LSN in a released prefix without depending on BEGIN order. */
-    public static long maximumCommitLsn(
-            List<MppdbTransactionBuffer.CommittedTransaction> transactions, long baselineLsn) {
-        long maximumLsn = baselineLsn;
-        for (MppdbTransactionBuffer.CommittedTransaction transaction : transactions) {
-            if (Lsn.valueOf(transaction.getCommitLsn()).compareTo(Lsn.valueOf(maximumLsn)) > 0) {
-                maximumLsn = transaction.getCommitLsn();
-            }
-        }
-        return maximumLsn;
-    }
-
-    /** Adapts and dispatches one captured row while retaining a transaction-safe checkpoint LSN. */
+    // Adapts and dispatches one captured row while retaining a transaction-safe checkpoint LSN.
     private void emitDataChange(
             GaussDBSourceFetchTaskContext sourceContext,
             MppdbWalChange change,
@@ -290,7 +294,7 @@ public final class GaussDBWalFetchTask implements FetchTask<SourceSplitBase> {
                                         eventTime)));
     }
 
-    /** Returns whether a bounded incremental split reached its configured stopping LSN. */
+    // Returns whether a bounded incremental split reached its configured stopping LSN.
     private boolean reachedStopOffset(long currentLsn) {
         if (split.getStopOffset() == null || split.getStopOffset().isNeverStop()) {
             return false;

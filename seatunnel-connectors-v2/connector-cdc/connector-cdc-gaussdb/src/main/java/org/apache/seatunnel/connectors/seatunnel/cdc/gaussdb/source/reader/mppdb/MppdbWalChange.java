@@ -22,11 +22,17 @@ import lombok.Getter;
 import java.util.Collections;
 import java.util.List;
 
-/** A normalized transaction or row-change record emitted by {@code mppdb_decoding}. */
+/**
+ * Normalized mppdb transaction or row-change record retained until the transaction prefix can be
+ * released. Column values remain separate from the LSN and transaction metadata used for recovery.
+ */
 @Getter
 public final class MppdbWalChange {
 
-    /** Supported mppdb logical decoding record kinds. */
+    /**
+     * Record kinds accepted by native transaction assembly. BEGIN and COMMIT change the buffer
+     * lifecycle; INSERT, UPDATE and DELETE carry row values for later emission.
+     */
     public enum Type {
         BEGIN,
         COMMIT,
@@ -35,26 +41,30 @@ public final class MppdbWalChange {
         DELETE
     }
 
-    /** A decoded column value together with the server type identity. */
+    /**
+     * Carries a decoded column's database type and SQL-null distinction. The task uses these fields
+     * in the native PostgreSQL value resolver without treating the text representation as
+     * checkpoint state.
+     */
     @Getter
     public static final class ColumnValue {
 
-        /** Column name exactly as emitted by the decoding plugin. */
+        // Column name exactly as emitted by the decoding plugin.
         private final String name;
 
-        /** PostgreSQL-compatible type OID, or zero when only a type name is available. */
+        // PostgreSQL-compatible type OID, or zero when only a type name is available.
         private final int typeOid;
 
-        /** PostgreSQL-compatible type name, or null when the binary record only contains an OID. */
+        // PostgreSQL-compatible type name, or null when the binary record only contains an OID.
         private final String typeName;
 
-        /** Text representation after mppdb SQL literal unquoting. */
+        // Text representation after mppdb SQL literal unquoting.
         private final String value;
 
-        /** Whether the source value is SQL NULL. */
+        // Whether the source value is SQL NULL.
         private final boolean nullValue;
 
-        /** Creates a decoded column value. */
+        // Creates a decoded column value.
         ColumnValue(String name, int typeOid, String typeName, String value, boolean nullValue) {
             this.name = name;
             this.typeOid = typeOid;
@@ -64,28 +74,28 @@ public final class MppdbWalChange {
         }
     }
 
-    /** Record LSN represented with Debezium's unsigned long convention. */
+    // Record LSN represented with Debezium's unsigned long convention.
     private final long lsn;
 
-    /** Transaction id when the server includes it, otherwise zero. */
+    // Transaction id when the server includes it, otherwise zero.
     private final long transactionId;
 
-    /** Logical record kind. */
+    // Logical record kind.
     private final Type type;
 
-    /** Changed schema for data records. */
+    // Changed schema for data records.
     private final String schema;
 
-    /** Changed table for data records. */
+    // Changed table for data records.
     private final String table;
 
-    /** Replica identity values supplied for UPDATE and DELETE. */
+    // Replica identity values supplied for UPDATE and DELETE.
     private final List<ColumnValue> oldColumns;
 
-    /** New row values supplied for INSERT and UPDATE. */
+    // New row values supplied for INSERT and UPDATE.
     private final List<ColumnValue> newColumns;
 
-    /** Creates an immutable normalized WAL record. */
+    // Creates an immutable normalized WAL record.
     public MppdbWalChange(
             long lsn,
             long transactionId,
@@ -109,7 +119,7 @@ public final class MppdbWalChange {
                         : Collections.unmodifiableList(newColumns);
     }
 
-    /** Returns whether this record carries a table row change. */
+    // Returns whether this record carries a table row change.
     public boolean isDataChange() {
         return type == Type.INSERT || type == Type.UPDATE || type == Type.DELETE;
     }

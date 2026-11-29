@@ -25,11 +25,19 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.postgres.config.PostgresSou
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** PostgreSQL snapshot configuration used alongside the GaussDB-specific WAL reader. */
+/**
+ * Builds the PostgreSQL snapshot configuration used with the GaussDB WAL reader. Native slot and
+ * plugin ownership remain separate from Debezium's closed decoder enum.
+ */
 public final class GaussDBSourceConfigFactory extends PostgresSourceConfigFactory {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Keeps mppdb slot/plugin ownership in this connector while the snapshot-only Debezium
+     * configuration receives a known decoder enum. User pass-through cannot select another slot or
+     * make the inherited snapshot context attempt to decode mppdb as pgoutput.
+     */
     @Override
     public PostgresSourceConfigFactory fromReadonlyConfig(ReadonlyConfig config) {
         Map<String, Object> debeziumConfig = new LinkedHashMap<>(config.getSourceMap());
