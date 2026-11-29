@@ -1436,7 +1436,6 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCheckpointTimestamp(),
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
-        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
@@ -1448,6 +1447,11 @@ public class CheckpointCoordinator {
                                 .states(states)
                                 .build());
             }
+            // Only track a checkpoint after its state is durably stored (or after the type was
+            // deliberately not stored): the queue drives retention deletions, so an id recorded
+            // before a failed write would later be handed to deleteCheckpoint() although it never
+            // existed, and the queue would no longer describe the files on disk.
+            completedCheckpointIds.addLast(String.valueOf(checkpointId));
             if (completedCheckpointIds.size()
                                     % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
                             == 0
