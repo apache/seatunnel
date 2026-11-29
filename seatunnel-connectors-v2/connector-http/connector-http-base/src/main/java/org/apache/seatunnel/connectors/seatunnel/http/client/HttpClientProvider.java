@@ -280,7 +280,8 @@ public class HttpClientProvider implements AutoCloseable {
             HttpPost httpPost = new HttpPost(uriBuilder.build());
             httpPost.setConfig(requestConfig);
             if (keepParamsAsForm
-                    || (isFormContentType(getContentType(headers)) && isObjectBody(body))) {
+                    || (isFormContentType(getContentType(headers))
+                            && (Strings.isNullOrEmpty(body) || isObjectBody(body)))) {
                 Map<String, Object> bodyMap = new HashMap<>();
                 if (!Strings.isNullOrEmpty(body)) {
                     bodyMap =
@@ -681,8 +682,7 @@ public class HttpClientProvider implements AutoCloseable {
         }
         // Bare form headers historically accept HOCON. Parameterized headers also accept
         // already encoded bodies verbatim, so only convert an explicit object on that path.
-        return APPLICATION_FORM.equalsIgnoreCase(contentType.trim())
-                || isObjectBody(body);
+        return APPLICATION_FORM.equalsIgnoreCase(contentType.trim()) || isObjectBody(body);
     }
 
     private static boolean isObjectBody(String body) {
@@ -710,10 +710,7 @@ public class HttpClientProvider implements AutoCloseable {
                 Charset charset = ContentType.parse(contentType).getCharset();
                 request.setEntity(
                         new UrlEncodedFormEntity(
-                                parameters,
-                                charset == null
-                                        ? StandardCharsets.UTF_8
-                                        : charset));
+                                parameters, charset == null ? StandardCharsets.UTF_8 : charset));
             }
         } else {
             // if user no define content-type, set default content-type

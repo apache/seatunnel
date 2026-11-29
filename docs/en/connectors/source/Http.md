@@ -261,7 +261,7 @@ responses. With `keep_params_as_form = false`, request parameters remain in the
 URL; with `true`, they are merged into the form and override matching body keys.
 For compatibility, a parameterized form header with a non-object body such as
 `filter=active&name=A%2BB` sends that body verbatim when `keep_params_as_form = false`.
-Use an explicit object for conversion; bare form headers retain their existing
+Use an explicit object for conversion; bare form headers in text mode retain their existing
 HOCON body support. JSON and other non-form bodies remain unchanged.
 
 ### body

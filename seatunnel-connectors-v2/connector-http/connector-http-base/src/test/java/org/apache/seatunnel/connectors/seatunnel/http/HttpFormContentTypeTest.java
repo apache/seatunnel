@@ -35,6 +35,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -68,10 +71,7 @@ class HttpFormContentTypeTest {
                 "/data",
                 exchange -> {
                     try {
-                        body.set(
-                                new String(
-                                        exchange.getRequestBody().readAllBytes(),
-                                        StandardCharsets.UTF_8));
+                        body.set(readBody(exchange.getRequestBody()));
                         query.set(exchange.getRequestURI().getRawQuery());
                         encoding.set(exchange.getRequestHeaders().getFirst("Content-Encoding"));
                         contentTypes.clear();
@@ -200,6 +200,36 @@ class HttpFormContentTypeTest {
                 Collections.emptyMap(),
                 false);
         assertEquals("filter=active", body.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"binary", "buffered"})
+    void binaryBareFormHeaderPreservesAlreadyEncodedBody(String mode) throws Exception {
+        String type = "application/x-www-form-urlencoded";
+        String raw = "name=A%2BB&filter=active&name=C+D";
+        send(mode, "Content-Type", type, raw, Collections.emptyMap(), false);
+        assertEquals(raw, body.get());
+        assertHeaders(type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "binary", "buffered"})
+    void absentFormBodyKeepsParamsInQuery(String mode) throws Exception {
+        String type = "application/x-www-form-urlencoded; charset=UTF-8";
+        send(mode, "Content-Type", type, null, Collections.singletonMap("page", "2"), false);
+        assertEquals("", body.get());
+        assertEquals("page=2", query.get());
+        assertHeaders(type);
+    }
+
+    private String readBody(InputStream input) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] buffer = new byte[1024];
+        int length;
+        while ((length = input.read(buffer)) != -1) {
+            bytes.write(buffer, 0, length);
+        }
+        return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private void assertHeaders(String expected) {
