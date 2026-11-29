@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
@@ -36,7 +37,11 @@ import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.e2e.savepointdedupe.SavepointDedupeGate;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.checkpoint.PendingCheckpoint;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -49,7 +54,9 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,6 +65,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -74,11 +82,17 @@ import java.util.stream.Collectors;
  *
  * <p>The test holds the savepoint barrier inside the test sink's {@code snapshotState} - so the
  * first savepoint operation is provably in flight and unacknowledged - and then issues a second
- * savepoint request from another thread. Contract: both requests must complete successfully without
- * an exception, the job must end exactly once in {@code SAVEPOINT_DONE}, the sink must see exactly
- * one savepoint snapshot (no second savepoint barrier, no periodic checkpoint behind the
- * savepoint), the checkpoint monitor must record exactly one {@code SAVEPOINT} entry - the held id
- * - and no pipeline may be restored.
+ * savepoint request from another thread. Because the periodic checkpoint timer keeps running, the
+ * gate is re-armable: a periodic checkpoint that wins the hold is released so its checkpoint
+ * completes normally and the test keeps observing the accepted periodic prefix until the barrier
+ * actually held is the savepoint. The duplicate is admitted by the coordinator itself, so the test
+ * owns the acknowledgment instead of sleeping: {@code startSavepoint} returns the in-flight
+ * savepoint future only because the duplicate was coalesced into it. Contract: both client requests
+ * must complete successfully without an exception, the duplicate must share the very same completed
+ * savepoint, the job must end exactly once in {@code SAVEPOINT_DONE}, the checkpoint monitor must
+ * record exactly one {@code SAVEPOINT} entry - the held id - with no checkpoint after it, the sink
+ * must see one call per barrier and the savepoint barrier exactly once, and no pipeline may be
+ * restored.
  *
  * <p>Failure modes guarded here are silent: if the duplicate is not coalesced, the second request
  * either fails after the first one suspended the coordinator (a spurious client error for a
@@ -123,7 +137,9 @@ public class DuplicateSavepointIT {
         config.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         config.getEngineConfig().getSlotServiceConfig().setSlotNum(4);
         node = SeaTunnelServerStarter.createHazelcastInstance(config);
-        savepointRequests = Executors.newFixedThreadPool(2);
+        // the first savepoint, the duplicate client request and the duplicate admission probe
+        // are all in flight at the same time
+        savepointRequests = Executors.newFixedThreadPool(4);
     }
 
     @AfterEach
@@ -185,8 +201,10 @@ public class DuplicateSavepointIT {
                 .untilAsserted(
                         () -> Assertions.assertEquals(JobStatus.RUNNING, jobProxy.getJobStatus()));
 
-        // (1) A durable periodic checkpoint first, so the savepoint is the second checkpoint and
-        // its id can be distinguished from the baseline.
+        // (1) Periodic checkpoints must be running before the savepoint, otherwise "the next
+        // barrier is a savepoint" is not a precondition at all. Any number of periodic checkpoints
+        // may legitimately complete before the savepoint; the accepted prefix is captured when the
+        // savepoint barrier is actually held (step 3), not here.
         Awaitility.await()
                 .atMost(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -195,24 +213,23 @@ public class DuplicateSavepointIT {
                                 Assertions.assertFalse(
                                         completed(jobId).isEmpty(),
                                         "no periodic checkpoint completed before the savepoint"));
-        CheckpointInfo baseline = completed(jobId).get(0);
-        long baselineId = baseline.getCheckpointId();
-        Assertions.assertNotNull(
-                gate.snapshotState(baselineId),
+        long baselineId =
+                completed(jobId).stream()
+                        .mapToLong(CheckpointInfo::getCheckpointId)
+                        .max()
+                        .orElse(-1L);
+        Assertions.assertTrue(
+                gate.snapshotStates().containsKey(baselineId),
                 "the completed periodic checkpoint must have reached the sink");
 
-        // (2) Hold the next checkpoint - which will be the savepoint - inside snapshotState.
+        // (2) Arm the gate and request the savepoint. The periodic timer is still active, so a
+        // legitimately scheduled periodic checkpoint may win the gate before the savepoint barrier
+        // arrives. That is a valid precondition, not a defect: release that hold, re-arm and keep
+        // observing until the barrier that is actually held is the savepoint.
         gate.armNextSnapshotHold();
         Future<?> firstRequest = savepointRequests.submit(() -> engineClient.savePointJob(jobId));
-        Assertions.assertTrue(
-                gate.awaitHoldEntered(60, TimeUnit.SECONDS),
-                "the savepoint barrier never reached the sink's snapshotState");
-        long savepointId = gate.heldCheckpointId();
-        Assertions.assertEquals(
-                baselineId + 1,
-                savepointId,
-                "the held checkpoint must be the savepoint that directly follows the periodic"
-                        + " baseline");
+        long savepointId = awaitSavepointHeld(gate, jobId);
+        int savepointHoldEpoch = gate.holdEpoch();
         Assertions.assertTrue(
                 gate.isHolding(),
                 "the test only got control after the savepoint snapshot returned");
@@ -225,16 +242,71 @@ public class DuplicateSavepointIT {
         Assertions.assertTrue(
                 heldType.isSavepoint(),
                 "the held checkpoint must be the savepoint, but was " + heldType);
+
+        // (3) Capture the complete accepted periodic prefix. No checkpoint can be in flight while
+        // the sink is parked inside snapshotState, so the completed history at this instant is the
+        // whole periodic prefix the engine legitimately produced before the savepoint, and the
+        // savepoint must be the next checkpoint id after it.
+        List<Long> acceptedPeriodicIds =
+                completed(jobId).stream()
+                        .filter(info -> !info.getCheckpointType().isSavepoint())
+                        .map(CheckpointInfo::getCheckpointId)
+                        .sorted()
+                        .collect(Collectors.toList());
+        Assertions.assertTrue(
+                acceptedPeriodicIds.contains(baselineId),
+                "the periodic baseline vanished from the accepted prefix: " + acceptedPeriodicIds);
+        Assertions.assertTrue(
+                savepointId > acceptedPeriodicIds.get(acceptedPeriodicIds.size() - 1),
+                "the savepoint must follow the accepted periodic prefix "
+                        + acceptedPeriodicIds
+                        + " but had id "
+                        + savepointId);
         log.info(
-                "Holding savepoint checkpoint {} of job {} (periodic baseline {}) while a"
+                "Holding savepoint checkpoint {} of job {} after accepted periodic prefix {} while a"
                         + " duplicate savepoint request is issued",
                 savepointId,
                 jobId,
-                baselineId);
+                acceptedPeriodicIds);
 
-        // (3) A second savepoint request while the first one is genuinely in flight.
+        // (4) A duplicate savepoint request while the first one is genuinely in flight. The
+        // duplicate is admitted by the coordinator itself, so the test owns the acknowledgment
+        // instead of sleeping: startSavepoint returns the in-flight savepoint future immediately
+        // when it coalesces, and blocks until pendingCounter drops when it does not.
+        CheckpointCoordinator coordinator = coordinator(jobId);
+        PendingCheckpoint pending = coordinator.getSavepointPendingCheckpoint();
+        Assertions.assertNotNull(
+                pending, "the in-flight savepoint must be visible to the coordinator");
+        Assertions.assertEquals(
+                savepointId,
+                pending.getCheckpointId(),
+                "the coordinator must hold the savepoint that the sink is parked on");
+        PassiveCompletableFuture<CompletedCheckpoint> inFlightFuture =
+                pending.getCompletableFuture();
         Future<?> secondRequest = savepointRequests.submit(() -> engineClient.savePointJob(jobId));
-        Thread.sleep(2000L);
+        Future<PassiveCompletableFuture<CompletedCheckpoint>> duplicateAdmission =
+                savepointRequests.submit(coordinator::startSavepoint);
+        PassiveCompletableFuture<CompletedCheckpoint> duplicateFuture;
+        try {
+            duplicateFuture = duplicateAdmission.get(60, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            Assertions.fail(
+                    "the duplicate savepoint request was not admitted while the first savepoint was"
+                            + " held: the coordinator waited for the in-flight checkpoint instead of"
+                            + " coalescing the duplicate into it");
+            return;
+        }
+        Assertions.assertTrue(
+                gate.isHolding(),
+                "the duplicate admission acknowledgment must be observed while the savepoint barrier"
+                        + " is still held");
+        Assertions.assertFalse(
+                duplicateFuture.isDone(),
+                "the duplicate must share the in-flight savepoint instead of settling on its own");
+        Assertions.assertEquals(
+                savepointId,
+                coordinator.getSavepointPendingCheckpoint().getCheckpointId(),
+                "the duplicate must not have created a second pending savepoint");
         Assertions.assertFalse(
                 firstRequest.isDone(),
                 "the first savepoint request settled while its barrier was still held");
@@ -243,25 +315,28 @@ public class DuplicateSavepointIT {
                 "the duplicate savepoint request must share the in-flight savepoint instead of"
                         + " settling on its own");
         Assertions.assertEquals(
-                2,
-                gate.snapshotStates().size(),
-                "a second savepoint checkpoint was created while the first one was unacknowledged: "
-                        + gate.snapshotStates().keySet());
+                1,
+                Collections.frequency(gate.snapshotCallIds(), savepointId),
+                "a second savepoint barrier was created while the first one was unacknowledged: "
+                        + gate.snapshotCallIds());
 
-        // (4) Release the barrier: both requests must now settle successfully and the job must end
-        // once, in SAVEPOINT_DONE.
+        // (5) Release the barrier: both client requests and the duplicate admission must now settle
+        // successfully, share the very same completed savepoint, and the job must end once, in
+        // SAVEPOINT_DONE.
         gate.releaseHeldSnapshot();
-        Awaitility.await()
-                .atMost(30, TimeUnit.SECONDS)
-                .pollInterval(50, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
-                                Assertions.assertTrue(
-                                        gate.isHoldReturned(),
-                                        "the released savepoint snapshotState did not return"));
+        Assertions.assertTrue(
+                gate.awaitHoldReturned(savepointHoldEpoch, 30, TimeUnit.SECONDS),
+                "the released savepoint snapshotState did not return");
         // get() rethrows a failed savepoint request as ExecutionException, which fails the test.
         firstRequest.get(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         secondRequest.get(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        CompletedCheckpoint completedSavepoint =
+                duplicateFuture.get(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        Assertions.assertSame(
+                inFlightFuture.get(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                completedSavepoint,
+                "the duplicate request must be served by the same savepoint operation");
+        Assertions.assertEquals(savepointId, completedSavepoint.getCheckpointId());
 
         Awaitility.await()
                 .atMost(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -272,7 +347,9 @@ public class DuplicateSavepointIT {
                                 Assertions.assertEquals(
                                         JobStatus.SAVEPOINT_DONE, jobProxy.getJobStatus()));
 
-        // (5) Exactly one savepoint checkpoint for the run, and no second barrier after it.
+        // (6) Exactly one savepoint for the run, and no checkpoint of any kind after it. The
+        // accepted periodic prefix is asserted instead of a fixed total, so any number of
+        // legitimately scheduled periodic checkpoints before the savepoint is allowed.
         List<CheckpointInfo> completed = completed(jobId);
         List<CheckpointInfo> savepoints =
                 completed.stream()
@@ -290,29 +367,44 @@ public class DuplicateSavepointIT {
                 savepointId,
                 latestSavepointId(jobId),
                 "the coordinator must retain the shared savepoint as the job's latest savepoint");
-        Assertions.assertEquals(
-                2,
-                completed.size(),
-                "no checkpoint may be created after the savepoint: " + describe(completed));
-        Assertions.assertEquals(
-                baselineId,
+        List<Long> completedPeriodicIds =
                 completed.stream()
                         .filter(info -> !info.getCheckpointType().isSavepoint())
-                        .mapToLong(CheckpointInfo::getCheckpointId)
-                        .max()
-                        .orElse(-1L),
-                "the periodic baseline must remain the only non-savepoint checkpoint");
-        Set<Long> snapshotIds = gate.snapshotStates().keySet();
+                        .map(CheckpointInfo::getCheckpointId)
+                        .sorted()
+                        .collect(Collectors.toList());
         Assertions.assertEquals(
-                2,
-                snapshotIds.size(),
-                "the sink must have seen exactly the periodic checkpoint and one savepoint, but saw "
-                        + snapshotIds);
+                acceptedPeriodicIds,
+                completedPeriodicIds,
+                "a periodic checkpoint completed after the savepoint hold was accepted: "
+                        + describe(completed));
         Assertions.assertTrue(
-                snapshotIds.contains(savepointId),
-                "the savepoint checkpoint did not reach the sink once: " + snapshotIds);
+                completed.stream().allMatch(info -> info.getCheckpointId() <= savepointId),
+                "no checkpoint may be created after the savepoint: " + describe(completed));
 
-        // (6) The duplicate must not have restarted the pipeline or left checkpoint state behind.
+        // The sink side is asserted per call, not per checkpoint id: the ordered call log proves
+        // that the savepoint barrier reached the sink exactly once and that every other barrier is
+        // part of the accepted periodic prefix.
+        List<Long> snapshotCalls = gate.snapshotCallIds();
+        Assertions.assertEquals(
+                1,
+                Collections.frequency(snapshotCalls, savepointId),
+                "the sink must have seen the savepoint barrier exactly once, but saw "
+                        + snapshotCalls);
+        Assertions.assertEquals(
+                snapshotCalls.size(),
+                new HashSet<>(snapshotCalls).size(),
+                "the sink saw the same barrier more than once: " + snapshotCalls);
+        Set<Long> expectedSinkIds = new HashSet<>(acceptedPeriodicIds);
+        expectedSinkIds.add(savepointId);
+        Assertions.assertEquals(
+                expectedSinkIds,
+                new HashSet<>(snapshotCalls),
+                "the sink must have seen exactly the accepted periodic prefix and one savepoint, but"
+                        + " saw "
+                        + snapshotCalls);
+
+        // (7) The duplicate must not have restarted the pipeline or left checkpoint state behind.
         Assertions.assertEquals(
                 0,
                 gate.restoreCalls(),
@@ -336,6 +428,66 @@ public class DuplicateSavepointIT {
                         .count(),
                 "a duplicate savepoint checkpoint appeared after the job reached SAVEPOINT_DONE");
         Assertions.assertEquals(JobStatus.SAVEPOINT_DONE, jobProxy.getJobStatus());
+    }
+
+    /**
+     * Observes the gate until the barrier that is actually held is the savepoint.
+     *
+     * <p>A periodic checkpoint that wins the gate is released so its checkpoint can complete as
+     * usual and the gate is re-armed; only the savepoint hold is kept. This keeps the test's
+     * precondition honest under the still-active periodic timer instead of assuming that the next
+     * barrier after arming must be the savepoint.
+     */
+    private long awaitSavepointHeld(SavepointDedupeGate.Window gate, long jobId) throws Exception {
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(OBSERVE_TIMEOUT_SECONDS);
+        while (System.nanoTime() < deadlineNanos) {
+            int armedEpoch = gate.holdEpoch();
+            Assertions.assertTrue(
+                    gate.awaitHeld(armedEpoch, 60, TimeUnit.SECONDS),
+                    "no checkpoint barrier reached the sink's snapshotState");
+            long heldId = gate.heldCheckpointId();
+            CheckpointType heldType = awaitInProgressType(jobId, heldId, 10, TimeUnit.SECONDS);
+            Assertions.assertNotNull(
+                    heldType,
+                    "the held checkpoint " + heldId + " must be registered as in progress");
+            if (heldType.isSavepoint()) {
+                return heldId;
+            }
+            log.info(
+                    "checkpoint {} won the gate before the savepoint (type {}); releasing it and"
+                            + " re-arming the gate",
+                    heldId,
+                    heldType);
+            int releasedEpoch = gate.holdEpoch();
+            gate.releaseHeldSnapshot();
+            Assertions.assertTrue(
+                    gate.awaitHoldReturned(releasedEpoch, 60, TimeUnit.SECONDS),
+                    "the released checkpoint " + heldId + " did not return from snapshotState");
+            gate.armNextSnapshotHold();
+        }
+        return Assertions.fail("the savepoint barrier never reached the sink");
+    }
+
+    private CheckpointType awaitInProgressType(
+            long jobId, long checkpointId, long timeout, TimeUnit unit) throws Exception {
+        long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
+        CheckpointType type = inProgressType(jobId, checkpointId);
+        while (type == null && System.nanoTime() < deadlineNanos) {
+            Thread.sleep(20L);
+            type = inProgressType(jobId, checkpointId);
+        }
+        return type;
+    }
+
+    private CheckpointCoordinator coordinator(long jobId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+        Assertions.assertNotNull(jobMaster, "the job master must be running");
+        Map<Integer, PipelineCheckpointOverview> pipelines = overview(jobId).getPipelines();
+        Assertions.assertEquals(
+                1, pipelines.size(), "the fixture is a single-pipeline streaming job");
+        Integer pipelineId = pipelines.keySet().iterator().next();
+        return jobMaster.getCheckpointManager().getCheckpointCoordinator(pipelineId);
     }
 
     private static String createTestConf(String testCaseName, String holdKey) throws Exception {

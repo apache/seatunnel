@@ -17,10 +17,13 @@
 
 package org.apache.seatunnel.engine.e2e.savepointdedupe;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,10 +35,17 @@ import java.util.concurrent.atomic.AtomicReference;
  * org.apache.seatunnel.engine.e2e.DuplicateSavepointIT}.
  *
  * <p>The sink fixture runs in the same JVM as the in-process Zeta cluster, so a static gate lets
- * the test hold the savepoint barrier inside {@code SinkWriter#snapshotState(long)} for as long as
- * it needs. While the barrier is held, a second client savepoint request is issued: both requests
- * must be served by the same savepoint operation, so the sink must observe exactly one savepoint
- * snapshot and the job must end once, in {@code SAVEPOINT_DONE}.
+ * the test hold a checkpoint barrier inside {@code SinkWriter#snapshotState(long)} for as long as
+ * it needs. While the savepoint barrier is held, a duplicate savepoint request is issued: both
+ * requests must be served by the same savepoint operation, so the sink must observe exactly one
+ * savepoint snapshot and the job must end once, in {@code SAVEPOINT_DONE}.
+ *
+ * <p>The gate is deliberately reusable instead of one-shot. The periodic checkpoint timer keeps
+ * running under the test's feet, so the barrier that first arrives after the hold is armed is not
+ * guaranteed to be the savepoint. When a periodic checkpoint wins the gate the test releases it and
+ * re-arms, so a legitimately scheduled periodic checkpoint can never be mistaken for a broken
+ * savepoint. A barrier that is released this way is never dropped: {@link Window#snapshotState} and
+ * {@link Window#snapshotCallIds()} keep every snapshot that actually crossed the sink.
  */
 public final class SavepointDedupeGate {
 
@@ -62,49 +72,66 @@ public final class SavepointDedupeGate {
         private final AtomicInteger restoreCalls = new AtomicInteger();
         private final ConcurrentMap<Long, String> snapshotStates = new ConcurrentHashMap<>();
 
+        /**
+         * Every {@code snapshotState} invocation in call order. A map keyed by checkpoint id only
+         * proves how many distinct ids were seen; a barrier that reached the sink twice under the
+         * same id would be invisible there, so the ordered call log is what proves that the sink
+         * observed the savepoint barrier exactly once.
+         */
+        private final List<Long> snapshotCallIds = new CopyOnWriteArrayList<>();
+
         /** Set when the test asks the next checkpoint's {@code snapshotState} to park. */
         private final AtomicBoolean holdArmed = new AtomicBoolean(false);
+
+        /** Set by {@link #releaseHeldSnapshot()} for the hold that is currently parked. */
+        private final AtomicBoolean releaseRequested = new AtomicBoolean(false);
 
         /** Id of the checkpoint whose {@code snapshotState} is (or was) held. */
         private final AtomicLong heldCheckpointId = new AtomicLong(-1L);
 
-        /** True from the moment the held {@code snapshotState} parks until it returns. */
+        /** True from the moment a held {@code snapshotState} parks until it returns. */
         private final AtomicBoolean holding = new AtomicBoolean(false);
 
-        /** True once the held {@code snapshotState} returned and its ACK could be sent. */
-        private final AtomicBoolean holdReturned = new AtomicBoolean(false);
+        /** Incremented every time a held {@code snapshotState} parks; the test waits on it. */
+        private final AtomicInteger holdEpoch = new AtomicInteger();
 
-        private final CountDownLatch holdEntered = new CountDownLatch(1);
-        private final CountDownLatch releaseHold = new CountDownLatch(1);
-        private final CountDownLatch restoreEntered = new CountDownLatch(1);
+        /** Incremented every time a held {@code snapshotState} returns. */
+        private final AtomicInteger holdReturnedEpoch = new AtomicInteger();
 
         private final AtomicReference<String> restoredState = new AtomicReference<>();
 
         private Window() {}
 
+        /**
+         * Arms the gate for the next barrier that reaches the sink, resetting the release flag of
+         * the previous hold so the gate can be reused after a periodic checkpoint won it.
+         */
         public void armNextSnapshotHold() {
+            releaseRequested.set(false);
             holdArmed.set(true);
         }
 
         /**
-         * Records a real snapshot and parks the first one after {@link #armNextSnapshotHold()}.
+         * Records a real snapshot and parks the next one after {@link #armNextSnapshotHold()}.
          *
-         * <p>The park keeps the savepoint checkpoint unacknowledged until the test releases it (or
-         * the 180s safety bound elapses), which is what makes the duplicate client request arrive
-         * while the first savepoint operation is genuinely in flight.
+         * <p>The park keeps the checkpoint unacknowledged until the test releases it (or the 180s
+         * safety bound elapses), which is what makes the duplicate client request arrive while the
+         * first savepoint operation is genuinely in flight.
          */
         public void onSnapshot(long checkpointId, String state) {
+            snapshotCallIds.add(checkpointId);
             snapshotStates.put(checkpointId, state);
             if (holdArmed.compareAndSet(true, false)) {
-                heldCheckpointId.set(checkpointId);
                 holding.set(true);
-                holdEntered.countDown();
+                heldCheckpointId.set(checkpointId);
+                holdEpoch.incrementAndGet();
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
                 while (System.nanoTime() < deadlineNanos) {
+                    if (releaseRequested.get()) {
+                        break;
+                    }
                     try {
-                        if (releaseHold.await(50, TimeUnit.MILLISECONDS)) {
-                            break;
-                        }
+                        Thread.sleep(20L);
                     } catch (InterruptedException e) {
                         // A teardown cancel may interrupt the snapshot thread. Keep the barrier
                         // held until the test releases it so the assertion window is preserved.
@@ -112,39 +139,63 @@ public final class SavepointDedupeGate {
                     }
                 }
                 holding.set(false);
-                holdReturned.set(true);
+                holdReturnedEpoch.incrementAndGet();
             }
         }
 
         public void onRestored(String state) {
             restoredState.compareAndSet(null, state);
             restoreCalls.incrementAndGet();
-            restoreEntered.countDown();
         }
 
-        public boolean awaitHoldEntered(long timeout, TimeUnit unit) throws InterruptedException {
-            return holdEntered.await(timeout, unit);
+        /** Waits until a hold newer than {@code afterEpoch} is parked and still held. */
+        public boolean awaitHeld(int afterEpoch, long timeout, TimeUnit unit) {
+            long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
+            while (System.nanoTime() < deadlineNanos) {
+                if (holdEpoch.get() > afterEpoch && holding.get()) {
+                    return true;
+                }
+                try {
+                    Thread.sleep(20L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return false;
         }
 
-        public boolean awaitRestoreEntered(long timeout, TimeUnit unit)
-                throws InterruptedException {
-            return restoreEntered.await(timeout, unit);
+        /** Waits until the hold identified by {@code epoch} has returned to the task. */
+        public boolean awaitHoldReturned(int epoch, long timeout, TimeUnit unit) {
+            long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
+            while (System.nanoTime() < deadlineNanos) {
+                if (holdReturnedEpoch.get() >= epoch && !holding.get()) {
+                    return true;
+                }
+                try {
+                    Thread.sleep(20L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return false;
         }
 
         public void releaseHeldSnapshot() {
-            releaseHold.countDown();
+            releaseRequested.set(true);
         }
 
         public long heldCheckpointId() {
             return heldCheckpointId.get();
         }
 
-        public boolean isHolding() {
-            return holding.get();
+        public int holdEpoch() {
+            return holdEpoch.get();
         }
 
-        public boolean isHoldReturned() {
-            return holdReturned.get();
+        public boolean isHolding() {
+            return holding.get();
         }
 
         public int restoreCalls() {
@@ -161,6 +212,11 @@ public final class SavepointDedupeGate {
 
         public Map<Long, String> snapshotStates() {
             return snapshotStates;
+        }
+
+        /** Ordered log of every barrier that reached {@code snapshotState}, one entry per call. */
+        public List<Long> snapshotCallIds() {
+            return Collections.unmodifiableList(new ArrayList<>(snapshotCallIds));
         }
     }
 }
