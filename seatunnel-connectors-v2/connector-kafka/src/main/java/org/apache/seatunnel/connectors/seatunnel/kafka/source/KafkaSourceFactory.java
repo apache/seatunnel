@@ -97,6 +97,7 @@ public class KafkaSourceFactory implements TableSourceFactory, SupportSourceDryR
                         KafkaSourceOptions.FORMAT,
                         MessageFormat.PROTOBUF,
                         KafkaSourceOptions.STRIP_SCHEMA_REGISTRY_HEADER)
+                .optional(KafkaSourceOptions.MESSAGE_FORMAT_ERROR_HANDLE_WAY_OPTION)
                 .optional(
                         KafkaSourceOptions.START_MODE,
                         Conditions.extension(

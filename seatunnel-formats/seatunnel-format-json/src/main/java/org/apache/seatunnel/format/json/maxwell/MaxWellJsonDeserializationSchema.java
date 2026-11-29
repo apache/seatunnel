@@ -30,12 +30,14 @@ import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
-import org.apache.seatunnel.common.exception.CommonErrorCode;
+import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
-import org.apache.seatunnel.format.json.exception.SeaTunnelJsonFormatException;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static java.lang.String.format;
@@ -43,6 +45,8 @@ import static java.lang.String.format;
 public class MaxWellJsonDeserializationSchema implements DeserializationSchema<SeaTunnelRow> {
 
     private static final long serialVersionUID = 1L;
+
+    private static final String FORMAT = "Maxwell";
 
     private static final String FIELD_OLD = "old";
 
@@ -55,6 +59,23 @@ public class MaxWellJsonDeserializationSchema implements DeserializationSchema<S
     private static final String OP_UPDATE = "update";
 
     private static final String OP_DELETE = "delete";
+
+    private static final String OP_BOOTSTRAP_INSERT = "bootstrap-insert";
+
+    private static final String OP_BOOTSTRAP_START = "bootstrap-start";
+
+    private static final String OP_BOOTSTRAP_COMPLETE = "bootstrap-complete";
+
+    /** Maxwell DDL event types, emitted when {@code output_ddl = true}. */
+    private static final Set<String> DDL_TYPES =
+            new HashSet<>(
+                    Arrays.asList(
+                            "table-create",
+                            "table-alter",
+                            "table-drop",
+                            "database-create",
+                            "database-alter",
+                            "database-drop"));
 
     private static final String FIELD_DATABASE = "database";
 
@@ -118,74 +139,90 @@ public class MaxWellJsonDeserializationSchema implements DeserializationSchema<S
         TablePath tablePath =
                 Optional.ofNullable(catalogTable).map(CatalogTable::getTablePath).orElse(null);
 
-        ObjectNode jsonNode = (ObjectNode) convertBytes(message);
-        if (database != null
-                && !databasePattern.matcher(jsonNode.get(FIELD_DATABASE).asText()).matches()) {
+        JsonNode root = convertBytes(message);
+        if (root == null) {
+            // convertBytes returns null for an unparseable message when parse errors are ignored
             return;
         }
-        if (table != null && !tablePattern.matcher(jsonNode.get(FIELD_TABLE).asText()).matches()) {
-            return;
-        }
-        JsonNode dataNode = jsonNode.get(FIELD_DATA);
-        String type = jsonNode.get(FIELD_TYPE).asText();
-        JsonNode tsNode = jsonNode.get(FIELD_TS);
-        if (OP_INSERT.equals(type)) {
-            SeaTunnelRow rowInsert = convertJsonNode(dataNode);
-            rowInsert.setRowKind(RowKind.INSERT);
-            if (tablePath != null && !tablePath.toString().isEmpty()) {
-                rowInsert.setTableId(tablePath.toString());
+        try {
+            ObjectNode jsonNode = (ObjectNode) root;
+            if (database != null
+                    && !databasePattern.matcher(jsonNode.get(FIELD_DATABASE).asText()).matches()) {
+                return;
             }
-            if (tsNode != null) {
-                MetadataUtil.setEventTime(rowInsert, tsNode.asLong() * 1000);
+            if (table != null
+                    && !tablePattern.matcher(jsonNode.get(FIELD_TABLE).asText()).matches()) {
+                return;
             }
-            out.collect(rowInsert);
-        } else if (OP_UPDATE.equals(type)) {
-            SeaTunnelRow rowAfter = convertJsonNode(dataNode);
-            JsonNode oldNode = jsonNode.get(FIELD_OLD);
-            SeaTunnelRow rowBefore = convertJsonNode(oldNode);
-            for (int f = 0; f < fieldCount; f++) {
-                assert rowBefore != null;
-                if (rowBefore.isNullAt(f) && oldNode.findValue(fieldNames[f]) == null) {
-                    // fields in "old" (before) means the fields are changed
-                    // fields not in "old" (before) means the fields are not changed
-                    // so we just copy the not changed fields into before
-                    assert rowAfter != null;
-                    rowBefore.setField(f, rowAfter.getField(f));
+            JsonNode dataNode = jsonNode.get(FIELD_DATA);
+            String type = jsonNode.get(FIELD_TYPE).asText();
+            JsonNode tsNode = jsonNode.get(FIELD_TS);
+            if (OP_INSERT.equals(type) || OP_BOOTSTRAP_INSERT.equals(type)) {
+                SeaTunnelRow rowInsert = convertJsonNode(dataNode);
+                rowInsert.setRowKind(RowKind.INSERT);
+                if (tablePath != null && !tablePath.toString().isEmpty()) {
+                    rowInsert.setTableId(tablePath.toString());
                 }
+                if (tsNode != null) {
+                    MetadataUtil.setEventTime(rowInsert, tsNode.asLong() * 1000);
+                }
+                out.collect(rowInsert);
+            } else if (OP_UPDATE.equals(type)) {
+                SeaTunnelRow rowAfter = convertJsonNode(dataNode);
+                JsonNode oldNode = jsonNode.get(FIELD_OLD);
+                SeaTunnelRow rowBefore = convertJsonNode(oldNode);
+                for (int f = 0; f < fieldCount; f++) {
+                    assert rowBefore != null;
+                    if (rowBefore.isNullAt(f) && oldNode.findValue(fieldNames[f]) == null) {
+                        // fields in "old" (before) means the fields are changed
+                        // fields not in "old" (before) means the fields are not changed
+                        // so we just copy the not changed fields into before
+                        assert rowAfter != null;
+                        rowBefore.setField(f, rowAfter.getField(f));
+                    }
+                }
+                assert rowBefore != null;
+                rowBefore.setRowKind(RowKind.UPDATE_BEFORE);
+                assert rowAfter != null;
+                rowAfter.setRowKind(RowKind.UPDATE_AFTER);
+                if (tablePath != null && !tablePath.toString().isEmpty()) {
+                    rowBefore.setTableId(tablePath.toString());
+                    rowAfter.setTableId(tablePath.toString());
+                }
+                if (tsNode != null) {
+                    MetadataUtil.setEventTime(rowBefore, tsNode.asLong() * 1000);
+                    MetadataUtil.setEventTime(rowAfter, tsNode.asLong() * 1000);
+                }
+                out.collect(rowBefore);
+                out.collect(rowAfter);
+            } else if (OP_DELETE.equals(type)) {
+                SeaTunnelRow rowDelete = convertJsonNode(dataNode);
+                rowDelete.setRowKind(RowKind.DELETE);
+                if (tablePath != null && !tablePath.toString().isEmpty()) {
+                    rowDelete.setTableId(tablePath.toString());
+                }
+                if (tsNode != null) {
+                    MetadataUtil.setEventTime(rowDelete, tsNode.asLong() * 1000);
+                }
+                out.collect(rowDelete);
+            } else if (!isRowlessType(type)) {
+                throw new IllegalStateException(format("Unknown \"type\" value \"%s\".", type));
             }
-            assert rowBefore != null;
-            rowBefore.setRowKind(RowKind.UPDATE_BEFORE);
-            assert rowAfter != null;
-            rowAfter.setRowKind(RowKind.UPDATE_AFTER);
-            if (tablePath != null && !tablePath.toString().isEmpty()) {
-                rowBefore.setTableId(tablePath.toString());
-                rowAfter.setTableId(tablePath.toString());
-            }
-            if (tsNode != null) {
-                MetadataUtil.setEventTime(rowBefore, tsNode.asLong() * 1000);
-                MetadataUtil.setEventTime(rowAfter, tsNode.asLong() * 1000);
-            }
-            out.collect(rowBefore);
-            out.collect(rowAfter);
-        } else if (OP_DELETE.equals(type)) {
-            SeaTunnelRow rowDelete = convertJsonNode(dataNode);
-            rowDelete.setRowKind(RowKind.DELETE);
-            if (tablePath != null && !tablePath.toString().isEmpty()) {
-                rowDelete.setTableId(tablePath.toString());
-            }
-            if (tsNode != null) {
-                MetadataUtil.setEventTime(rowDelete, tsNode.asLong() * 1000);
-            }
-            out.collect(rowDelete);
-        } else {
+        } catch (RuntimeException e) {
             if (!ignoreParseErrors) {
-                throw new SeaTunnelJsonFormatException(
-                        CommonErrorCode.UNSUPPORTED_DATA_TYPE,
-                        format(
-                                "Unknown \"type\" value \"%s\". The MaxWell JSON message is '%s'",
-                                type, new String(message)));
+                throw CommonError.jsonOperationError(FORMAT, new String(message), e);
             }
         }
+    }
+
+    /**
+     * Maxwell bootstrap markers and DDL events (with {@code output_ddl = true}) carry no row image;
+     * they produce no rows and are not parse errors.
+     */
+    private static boolean isRowlessType(String type) {
+        return OP_BOOTSTRAP_START.equals(type)
+                || OP_BOOTSTRAP_COMPLETE.equals(type)
+                || DDL_TYPES.contains(type);
     }
 
     private JsonNode convertBytes(byte[] message) {
@@ -195,10 +232,7 @@ public class MaxWellJsonDeserializationSchema implements DeserializationSchema<S
             if (ignoreParseErrors) {
                 return null;
             }
-            throw new SeaTunnelJsonFormatException(
-                    CommonErrorCode.CONVERT_TO_CONNECTOR_TYPE_ERROR_SIMPLE,
-                    String.format("Failed to deserialize JSON '%s'.", new String(message)),
-                    t);
+            throw CommonError.jsonOperationError(FORMAT, new String(message), t);
         }
     }
 

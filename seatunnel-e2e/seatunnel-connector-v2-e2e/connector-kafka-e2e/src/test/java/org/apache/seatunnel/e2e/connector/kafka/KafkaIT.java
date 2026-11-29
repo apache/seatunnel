@@ -657,6 +657,67 @@ public class KafkaIT extends AbstractKafkaIT {
     }
 
     @TestTemplate
+    public void testSourceKafkaCanalFormatErrorHandleWayFailToAssert(TestContainer container)
+            throws IOException, InterruptedException {
+        produceCanalMessages("test_topic_canal_error_message_fail");
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/kafka/kafkasource_canal_format_error_handle_way_fail_to_assert.conf");
+        // Judge this job by its own result, not by the shared server log of earlier jobs.
+        String jobOutput = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertTrue(
+                execResult.getExitCode() != 0 || jobOutput.contains("COMMON-02"),
+                "Expected the default format_error_handle_way = fail to reject the malformed"
+                        + " canal_json message, but exit code was "
+                        + execResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testSourceKafkaCanalFormatErrorHandleWaySkipToAssert(TestContainer container)
+            throws IOException, InterruptedException {
+        produceCanalMessages("test_topic_canal_error_message_skip");
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/kafka/kafkasource_canal_format_error_handle_way_skip_to_assert.conf");
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
+    /**
+     * Five Canal INSERT rows (id 0..4) with one malformed message after the second row and one DDL
+     * event (TRUNCATE, {@code "isDdl": true}) at the end. The DDL event is not a parse error and
+     * produces no row in either handling mode.
+     */
+    private void produceCanalMessages(String topic) {
+        List<String> messages = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            messages.add(
+                    "{\"data\":[{\"id\":"
+                            + i
+                            + ",\"name\":\"row-"
+                            + i
+                            + "\"}],\"database\":\"test\",\"table\":\"product\","
+                            + "\"type\":\"INSERT\",\"ts\":1598944271192,\"isDdl\":false,\"old\":null}");
+            if (i == 1) {
+                messages.add("{not a canal message");
+            }
+        }
+        messages.add(
+                "{\"data\":null,\"database\":\"test\",\"table\":\"product\",\"isDdl\":true,"
+                        + "\"sql\":\"TRUNCATE TABLE product\",\"ts\":1598944271192,\"type\":\"TRUNCATE\"}");
+        try {
+            for (String message : messages) {
+                producer.send(
+                                new ProducerRecord<>(
+                                        topic, null, message.getBytes(StandardCharsets.UTF_8)))
+                        .get();
+            }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        producer.flush();
+    }
+
+    @TestTemplate
     @DisabledOnContainer(
             value = {},
             type = {EngineType.SPARK},

@@ -339,6 +339,9 @@ public class KafkaSourceConfig implements Serializable {
         MessageFormat format = readonlyConfig.get(FORMAT);
 
         DeserializationSchema<SeaTunnelRow> schema;
+        // The CDC JSON deserializers below are built with ignoreParseErrors = false: the record
+        // emitter applies format_error_handle_way (fail, or skip with a logged offset) to every
+        // format, so a message that cannot be parsed has to reach it.
 
         if (format == MessageFormat.NATIVE) {
             schema =
@@ -367,19 +370,19 @@ public class KafkaSourceConfig implements Serializable {
                 case CANAL_JSON:
                     schema =
                             CanalJsonDeserializationSchema.builder(catalogTable)
-                                    .setIgnoreParseErrors(true)
+                                    .setIgnoreParseErrors(false)
                                     .build();
                     break;
                 case OGG_JSON:
                     schema =
                             OggJsonDeserializationSchema.builder(catalogTable)
-                                    .setIgnoreParseErrors(true)
+                                    .setIgnoreParseErrors(false)
                                     .build();
                     break;
                 case MAXWELL_JSON:
                     schema =
                             MaxWellJsonDeserializationSchema.builder(catalogTable)
-                                    .setIgnoreParseErrors(true)
+                                    .setIgnoreParseErrors(false)
                                     .build();
                     break;
                 case COMPATIBLE_KAFKA_CONNECT_JSON:
@@ -413,14 +416,14 @@ public class KafkaSourceConfig implements Serializable {
                                 Collections.singletonMap(
                                         tablePath,
                                         new DebeziumJsonDeserializationSchema(
-                                                catalogTable, true, includeSchema));
+                                                catalogTable, false, includeSchema));
                         schema =
                                 new DebeziumJsonDeserializationSchemaDispatcher(
-                                        tableDeserializationMap, true, includeSchema);
+                                        tableDeserializationMap, false, includeSchema);
                     } else {
                         schema =
                                 new DebeziumJsonDeserializationSchema(
-                                        catalogTable, true, includeSchema);
+                                        catalogTable, false, includeSchema);
                     }
                     break;
                 case AVRO:

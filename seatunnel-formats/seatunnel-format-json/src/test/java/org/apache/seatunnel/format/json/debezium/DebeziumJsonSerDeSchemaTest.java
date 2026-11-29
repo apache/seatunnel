@@ -654,6 +654,22 @@ public class DebeziumJsonSerDeSchemaTest {
         Assertions.assertNull(row.getField(19));
     }
 
+    @Test
+    public void testTruncateAndMessageEventsAreNotParseErrors() {
+        DebeziumJsonDeserializationSchema deserializationSchema =
+                new DebeziumJsonDeserializationSchema(catalogTables, false, false);
+        SimpleCollector collector = new SimpleCollector();
+        String truncate =
+                "{\"before\":null,\"after\":null,\"source\":{\"connector\":\"postgresql\","
+                        + "\"db\":\"inventory\",\"table\":\"products\"},\"op\":\"t\",\"ts_ms\":1}";
+        String message =
+                "{\"source\":{\"connector\":\"postgresql\",\"db\":\"inventory\"},\"op\":\"m\","
+                        + "\"ts_ms\":1,\"message\":{\"prefix\":\"audit\",\"content\":\"Yg==\"}}";
+        deserializationSchema.deserialize(truncate.getBytes(), collector);
+        deserializationSchema.deserialize(message.getBytes(), collector);
+        assertEquals(0, collector.getList().size());
+    }
+
     private void testSerializationDeserialization(String resourceFile, boolean schemaInclude)
             throws Exception {
         List<String> lines = readLines(resourceFile);
