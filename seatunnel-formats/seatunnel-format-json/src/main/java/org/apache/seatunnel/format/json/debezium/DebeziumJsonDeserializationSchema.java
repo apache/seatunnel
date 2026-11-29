@@ -81,11 +81,23 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
 
     public DebeziumJsonDeserializationSchema(
             CatalogTable catalogTable, boolean ignoreParseErrors, boolean debeziumEnabledSchema) {
+        this(
+                catalogTable,
+                ignoreParseErrors,
+                debeziumEnabledSchema,
+                DebeziumDecimalHandlingMode.PRECISE);
+    }
+
+    public DebeziumJsonDeserializationSchema(
+            CatalogTable catalogTable,
+            boolean ignoreParseErrors,
+            boolean debeziumEnabledSchema,
+            DebeziumDecimalHandlingMode decimalHandlingMode) {
         this.rowType = catalogTable.getSeaTunnelRowType();
         this.ignoreParseErrors = ignoreParseErrors;
         this.jsonDeserializer =
                 new JsonDeserializationSchema(catalogTable, false, ignoreParseErrors);
-        this.debeziumRowConverter = new DebeziumRowConverter(rowType);
+        this.debeziumRowConverter = new DebeziumRowConverter(rowType, decimalHandlingMode);
         this.debeziumEnabledSchema = debeziumEnabledSchema;
         this.tablePath = Optional.of(catalogTable).map(CatalogTable::getTablePath).orElse(null);
         this.tableId = tablePath != null ? tablePath.toString() : null;

@@ -114,6 +114,51 @@ public class DebeziumJsonSerDeSchemaTest {
     }
 
     @Test
+    void testStringDecimalHandlingMode() throws Exception {
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "",
+                        "",
+                        "",
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"id", "amount", "qty"},
+                                new SeaTunnelDataType[] {
+                                    INT_TYPE, new DecimalType(10, 2), new DecimalType(10, 0)
+                                }));
+        // schema-less envelope from a connector running with decimal.handling.mode=string
+        byte[] message =
+                ("{\"before\":null,\"after\":{\"id\":1,\"amount\":\"123.45\",\"qty\":\"1234\"},"
+                                + "\"source\":{\"connector\":\"mysql\"},\"op\":\"c\",\"ts_ms\":1}")
+                        .getBytes(StandardCharsets.UTF_8);
+
+        SimpleCollector collector = new SimpleCollector();
+        new DebeziumJsonDeserializationSchema(
+                        table, false, false, DebeziumDecimalHandlingMode.STRING)
+                .deserialize(message, collector);
+        assertEquals(1, collector.getList().size());
+        SeaTunnelRow row = collector.getList().get(0);
+        assertEquals(new BigDecimal("123.45"), row.getField(1));
+        assertEquals(new BigDecimal("1234"), row.getField(2));
+
+        // the default mode (precise) reads the same text as base64 unscaled bytes
+        SeaTunnelRuntimeException thrown =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                new DebeziumJsonDeserializationSchema(table, false, false)
+                                        .deserialize(message, new SimpleCollector()));
+        assertTrue(
+                thrown.getCause().getMessage().contains("decimal.handling.mode=precise"),
+                thrown.getCause().getMessage());
+
+        // and with ignoreParseErrors the whole row is dropped
+        SimpleCollector dropped = new SimpleCollector();
+        new DebeziumJsonDeserializationSchema(table, true, false).deserialize(message, dropped);
+        assertEquals(0, dropped.getList().size());
+    }
+
+    @Test
     public void testSerializationAndSchemaExcludeDeserialization() throws Exception {
         testSerializationDeserialization("debezium-data.txt", false);
     }
