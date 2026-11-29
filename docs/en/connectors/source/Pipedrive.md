@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-pipedrive.md';
+
 # Pipedrive
 
 > Pipedrive API v2 deals source connector
@@ -48,7 +50,7 @@ Set source parallelism to **1**. The connector uses the existing HTTP/JSON depen
 | retry_backoff_ms | Int | No | 1000 | Initial exponential retry delay, from 1 to 60000 ms, capped at 60000 ms. |
 | request_timeout_ms | Int | No | 30000 | Connection, connection-pool and socket inactivity timeout, from 1 to 300000 ms. This is not a whole-job deadline. |
 | allow_insecure_http | Boolean | No | false | Permit HTTP only for isolated test fixtures with dummy tokens. Never enable for a real token. |
-| common-options | Config | No | - | [Source common options](../source-common-options.md). |
+| common-options | Config | No | - | [Source common options](../common-options/source-common-options.md). |
 
 ## Authentication and pagination
 
@@ -98,3 +100,5 @@ sink {
   Console {}
 }
 ```
+
+<ChangeLog />

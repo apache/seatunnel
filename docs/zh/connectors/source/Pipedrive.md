@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-pipedrive.md';
+
 # Pipedrive
 
 > Pipedrive API v2 商机数据源连接器
@@ -49,7 +51,7 @@ Source 的并行度必须设为 **1**。连接器使用现有 HTTP/JSON 依赖�
 | retry_backoff_ms | Int | 否 | 1000 | 指数退避初始毫秒数，范围 1～60000，上限 60000 毫秒。 |
 | request_timeout_ms | Int | 否 | 30000 | 建连、连接池等待和 socket 无数据超时毫秒数，范围 1～300000；不是整个任务的期限。 |
 | allow_insecure_http | Boolean | 否 | false | 仅允许隔离测试服务使用 HTTP 和虚假 Token；真实 Token 不得开启。 |
-| common-options | Config | 否 | - | [Source 公共配置](../source-common-options.md)。 |
+| common-options | Config | 否 | - | [Source 公共配置](../common-options/source-common-options.md)。 |
 
 ## 认证与分页
 
@@ -99,3 +101,5 @@ sink {
   Console {}
 }
 ```
+
+<ChangeLog />
