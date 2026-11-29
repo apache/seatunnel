@@ -25,6 +25,7 @@ import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
@@ -42,11 +43,13 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -59,11 +62,16 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * Exercises installed daily-report jobs against an owned HTTP/TLS fixture, with exact rows and
+ * native checkpoint/savepoint evidence kept separate from nontransactional Console visibility.
+ */
 @Execution(ExecutionMode.SAME_THREAD)
 class AdjustSourceIT extends TestSuiteBase implements TestResource {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -118,56 +126,8 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
 
     @TestTemplate
     void exportsTypedDynamicColumnsAndSkipsEmptyDays(TestContainer engine) throws Exception {
-        LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        LocalDate start = today.minusDays(4);
-        ObjectNode script = modes("gzip");
-        script.putObject("days")
-                .put(start.plusDays(1).toString(), "204")
-                .put(start.plusDays(2).toString(), "empty")
-                .put(start.plusDays(3).toString(), "deflate");
-        reset(script);
-        ObjectNode selection = options(start);
-        selection
-                .putArray("dimensions")
-                .add("app")
-                .add("country")
-                .add("campaign_id_network")
-                .add("day");
-        selection.putArray("metrics").add("installs").add("network_cost");
-        selection.putArray("additional_metrics").add("purchase_renewals");
-        List<String[]> records = succeed(engine, selection);
-        Assertions.assertEquals(4, records.size());
-        for (int i = 0; i < 4; i += 2) {
-            LocalDate expected = start.plusDays(i == 0 ? 0 : 3);
-            String[] fields = records.get(i);
-            Assertions.assertEquals(7, fields.length, Arrays.toString(fields));
-            Assertions.assertArrayEquals(
-                    new String[] {
-                        expected.toString(),
-                        "Café 東京",
-                        "DE",
-                        "9007199254740993",
-                        "9223372036854775808"
-                    },
-                    Arrays.copyOf(fields, 5));
-            decimalEquals("21.000000000000000137", fields[5]);
-            decimalEquals("-3.141592653589793238", fields[6]);
-            String[] sparse = records.get(i + 1);
-            Assertions.assertArrayEquals(
-                    new String[] {expected.toString(), "", "JP", "", "", ""},
-                    Arrays.copyOf(sparse, 6));
-            decimalEquals("0", sparse[6]);
-        }
-        JsonNode calls = calls();
-        Assertions.assertEquals(4, calls.size());
-        for (int i = 0; i < 4; i++) {
-            assertRequest(
-                    calls.path(i),
-                    start.plusDays(i),
-                    "+00:00",
-                    "app,country,campaign_id_network,day",
-                    "installs,network_cost,purchase_renewals");
-        }
+        calendarStable(
+                ZoneOffset.UTC, () -> exportsTypedDynamicColumnsAndSkipsEmptyDaysAttempt(engine));
     }
 
     @TestTemplate
@@ -175,20 +135,9 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
             value = {},
             type = {EngineType.FLINK, EngineType.SPARK})
     void anchorsInclusionOfTodayInTheRequestedOffset(TestContainer engine) throws Exception {
-        ZoneOffset offset = ZoneOffset.of("+05:30");
-        LocalDate day = LocalDate.now(offset);
-
-        reset(modes(null));
-        ObjectNode report = options(day).put("utc_offset", offset.getId());
-        Assertions.assertTrue(succeed(engine, report).isEmpty());
-        Assertions.assertEquals(0, calls().size());
-
-        reset(modes(null));
-        List<String[]> rows = succeed(engine, report.put("until_today", true));
-        Assertions.assertEquals(1, rows.size());
-        Assertions.assertEquals(day.toString(), rows.get(0)[0]);
-        Assertions.assertEquals(1, calls().size());
-        assertRequest(calls().path(0), day, "+05:30", "app,day", "installs");
+        calendarStable(
+                ZoneOffset.of("+05:30"),
+                () -> anchorsInclusionOfTodayInTheRequestedOffsetAttempt(engine));
     }
 
     @TestTemplate
@@ -248,35 +197,9 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
             type = {EngineType.FLINK, EngineType.SPARK})
     void retriesOnlyBoundedStatusesAndHonorsBothRetryAfterForms(TestContainer engine)
             throws Exception {
-        ObjectNode script = modes(null);
-        script.putArray("sequence").add("429").add("date_retry").add("gzip");
-        reset(script);
-        LocalDate day = previousDay();
-        Assertions.assertEquals(1, succeed(engine, options(day)).size());
-        JsonNode calls = calls();
-        Assertions.assertEquals(3, calls.size());
-        for (JsonNode call : calls) {
-            assertRequest(call, day, "+00:00", "app,day", "installs");
-        }
-        Assertions.assertTrue(
-                calls.path(1).path("started").asLong()
-                        >= calls.path(0).path("started").asLong() + 1000);
-        Assertions.assertTrue(
-                calls.path(2).path("started").asLong() + 10 >= calls.path(1).path("due").asLong());
-
-        reset(modes("503"));
-        fail(
-                engine,
-                options(day).put("max_attempts", 2),
-                "HTTP 503 exhausted the configured attempts");
-        Assertions.assertEquals(2, calls().size());
-
-        reset(modes("excessive_retry"));
-        fail(
-                engine,
-                options(day).put("request_timeout_ms", 2500),
-                "retry delay exceeds the report day deadline");
-        Assertions.assertEquals(1, calls().size());
+        calendarStable(
+                ZoneOffset.UTC,
+                () -> retriesOnlyBoundedStatusesAndHonorsBothRetryAfterFormsAttempt(engine));
     }
 
     @TestTemplate
@@ -336,9 +259,10 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
         Path file = jobFile(options(previousDay()).put("request_timeout_ms", 120000), false, false);
         String id = newId();
         ExecutorService submit = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> work = null;
+        Throwable primary = null;
         try {
-            Future<Container.ExecResult> work =
-                    submit.submit(() -> engine.executeJob(conf(file), id));
+            work = submit.submit(() -> engine.executeJob(conf(file), id));
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .until(() -> calls().path(0).path("held").asBoolean());
@@ -350,14 +274,11 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
                     .until(() -> calls().path(0).path("closed_after").isNumber());
             Assertions.assertEquals(1, calls().size());
             Assertions.assertTrue(calls().path(0).path("closed_after").asLong() < 120000);
+        } catch (Exception | Error failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            try {
-                release();
-                cancelIfRunning(engine, id);
-            } finally {
-                submit.shutdownNow();
-                Files.deleteIfExists(file);
-            }
+            cleanup(engine, submit, primary, Arrays.asList(file), new ActiveJob(id, work));
         }
     }
 
@@ -366,6 +287,227 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
             value = {},
             type = {EngineType.FLINK, EngineType.SPARK})
     void restoresAnInFlightDayAndRejectsChangedReportParameters(TestContainer engine)
+            throws Exception {
+        calendarStable(
+                ZoneOffset.UTC,
+                () -> restoresAnInFlightDayAndRejectsChangedReportParametersAttempt(engine));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
+    void terminalRestoreDoesNotRequeryCompletedDays(TestContainer engine) throws Exception {
+        calendarStable(
+                ZoneOffset.UTC, () -> terminalRestoreDoesNotRequeryCompletedDaysAttempt(engine));
+    }
+
+    /**
+     * Verifies decoded-row handoff and the exact prefix selected by a completed native savepoint.
+     * Console rows are accepted-output observations, not transactional checkpoint commit receipts.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
+    void checkpointsDecodedRowsAndVerifiesTheWholeRefetchedDay(TestContainer engine)
+            throws Exception {
+        calendarStable(ZoneOffset.UTC, () -> decodedDayAttempt(engine));
+    }
+
+    private void decodedDayAttempt(TestContainer engine) throws Exception {
+        LocalDate day = previousDay();
+        reset(modes("decoded"));
+        Path file = jobFile(options(day), true, false);
+        String config =
+                new String(Files.readAllBytes(file), StandardCharsets.UTF_8)
+                        .replace(
+                                "checkpoint.interval = 1000",
+                                "checkpoint.interval = 1000\n"
+                                        + "  checkpoint.timeout = 5000\n  read_limit.rows_per_second = 1");
+        Files.write(file, config.getBytes(StandardCharsets.UTF_8));
+        String old = newId();
+        String restored = newId();
+        String rejected = newId();
+        ExecutorService submit = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> initial = null;
+        Future<Container.ExecResult> resumed = null;
+        Future<Container.ExecResult> invalid = null;
+        Throwable primary = null;
+        try {
+            String before = engine.getServerLogs();
+            initial = submit.submit(() -> engine.executeJob(conf(file), old));
+            Awaitility.await()
+                    .atMost(90, TimeUnit.SECONDS)
+                    .until(() -> records(fresh(engine, before)).size() >= 2);
+            nextCheckpoint(engine, old);
+            nextCheckpoint(engine, old);
+            Assertions.assertEquals(1, calls().size());
+            Assertions.assertTrue(records(fresh(engine, before)).size() < 40);
+            good(engine.savepointJob(old));
+            awaitStatus(engine, old, "SAVEPOINT_DONE");
+            good(initial.get(60, TimeUnit.SECONDS));
+            List<String[]> prefix = records(fresh(engine, before));
+            Assertions.assertTrue(prefix.size() >= 2 && prefix.size() < 40);
+            Assertions.assertEquals(1, calls().size());
+
+            String resume = engine.getServerLogs();
+            resumed = submit.submit(() -> restoreSavepoint(engine, file, old, restored));
+            Container.ExecResult result = resumed.get(90, TimeUnit.SECONDS);
+            good(result);
+            List<String[]> suffix = records(result, fresh(engine, resume));
+            Assertions.assertEquals(40 - prefix.size(), suffix.size());
+            List<String[]> all = new ArrayList<>(prefix);
+            all.addAll(suffix);
+            Assertions.assertEquals(40, all.size());
+            for (int i = 0; i < 40; i++) {
+                Assertions.assertArrayEquals(
+                        new String[] {
+                            day.toString(),
+                            String.format(Locale.ROOT, "group-%02d Café 東京", i),
+                            Integer.toString(i + 1)
+                        },
+                        all.get(i));
+            }
+            Assertions.assertEquals(2, calls().size());
+            Assertions.assertEquals("utf16", calls().path(0).path("encoding").asText());
+            Assertions.assertEquals("utf8", calls().path(1).path("encoding").asText());
+
+            request("/control/change", "");
+            String mismatch = engine.getServerLogs();
+            invalid = submit.submit(() -> restoreSavepoint(engine, file, old, rejected));
+            Container.ExecResult failure = invalid.get(90, TimeUnit.SECONDS);
+            Assertions.assertNotEquals(0, failure.getExitCode());
+            String diagnostics = join(failure, fresh(engine, mismatch));
+            Assertions.assertTrue(diagnostics.contains("checkpointed report day changed"));
+            Assertions.assertTrue(records(diagnostics).isEmpty());
+            Assertions.assertEquals(3, calls().size());
+
+            reset(modes("bad_utf8"));
+            String malformed = fail(engine, options(day), "invalid JSON report");
+            Assertions.assertTrue(records(malformed).isEmpty());
+            Assertions.assertEquals(1, calls().size());
+        } catch (Exception | Error failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            cleanup(
+                    engine,
+                    submit,
+                    primary,
+                    Arrays.asList(file),
+                    new ActiveJob(old, initial),
+                    new ActiveJob(restored, resumed),
+                    new ActiveJob(rejected, invalid));
+        }
+    }
+
+    private void exportsTypedDynamicColumnsAndSkipsEmptyDaysAttempt(TestContainer engine)
+            throws Exception {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate start = today.minusDays(4);
+        ObjectNode script = modes("gzip");
+        script.putObject("days")
+                .put(start.plusDays(1).toString(), "204")
+                .put(start.plusDays(2).toString(), "empty")
+                .put(start.plusDays(3).toString(), "deflate");
+        reset(script);
+        ObjectNode selection = options(start);
+        selection
+                .putArray("dimensions")
+                .add("app")
+                .add("country")
+                .add("campaign_id_network")
+                .add("day");
+        selection.putArray("metrics").add("installs").add("network_cost");
+        selection.putArray("additional_metrics").add("purchase_renewals");
+        List<String[]> records = succeed(engine, selection);
+        Assertions.assertEquals(4, records.size());
+        for (int i = 0; i < 4; i += 2) {
+            LocalDate expected = start.plusDays(i == 0 ? 0 : 3);
+            String[] fields = records.get(i);
+            Assertions.assertEquals(7, fields.length, Arrays.toString(fields));
+            Assertions.assertArrayEquals(
+                    new String[] {
+                        expected.toString(),
+                        "Café 東京",
+                        "DE",
+                        "9007199254740993",
+                        "9223372036854775808"
+                    },
+                    Arrays.copyOf(fields, 5));
+            decimalEquals("21.000000000000000137", fields[5]);
+            decimalEquals("-3.141592653589793238", fields[6]);
+            String[] sparse = records.get(i + 1);
+            Assertions.assertArrayEquals(
+                    new String[] {expected.toString(), "", "JP", "", "", ""},
+                    Arrays.copyOf(sparse, 6));
+            decimalEquals("0", sparse[6]);
+        }
+        JsonNode calls = calls();
+        Assertions.assertEquals(4, calls.size());
+        for (int i = 0; i < 4; i++) {
+            assertRequest(
+                    calls.path(i),
+                    start.plusDays(i),
+                    "+00:00",
+                    "app,country,campaign_id_network,day",
+                    "installs,network_cost,purchase_renewals");
+        }
+    }
+
+    private void anchorsInclusionOfTodayInTheRequestedOffsetAttempt(TestContainer engine)
+            throws Exception {
+        ZoneOffset offset = ZoneOffset.of("+05:30");
+        LocalDate day = LocalDate.now(offset);
+
+        reset(modes(null));
+        ObjectNode report = options(day).put("utc_offset", offset.getId());
+        Assertions.assertTrue(succeed(engine, report).isEmpty());
+        Assertions.assertEquals(0, calls().size());
+
+        reset(modes(null));
+        List<String[]> rows = succeed(engine, report.put("until_today", true));
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(day.toString(), rows.get(0)[0]);
+        Assertions.assertEquals(1, calls().size());
+        assertRequest(calls().path(0), day, "+05:30", "app,day", "installs");
+    }
+
+    private void retriesOnlyBoundedStatusesAndHonorsBothRetryAfterFormsAttempt(TestContainer engine)
+            throws Exception {
+        ObjectNode script = modes(null);
+        script.putArray("sequence").add("429").add("date_retry").add("gzip");
+        reset(script);
+        LocalDate day = previousDay();
+        Assertions.assertEquals(1, succeed(engine, options(day)).size());
+        JsonNode calls = calls();
+        Assertions.assertEquals(3, calls.size());
+        for (JsonNode call : calls) {
+            assertRequest(call, day, "+00:00", "app,day", "installs");
+        }
+        Assertions.assertTrue(
+                calls.path(1).path("started").asLong()
+                        >= calls.path(0).path("started").asLong() + 1000);
+        Assertions.assertTrue(
+                calls.path(2).path("started").asLong() + 10 >= calls.path(1).path("due").asLong());
+
+        reset(modes("503"));
+        fail(
+                engine,
+                options(day).put("max_attempts", 2),
+                "HTTP 503 exhausted the configured attempts");
+        Assertions.assertEquals(2, calls().size());
+
+        reset(modes("excessive_retry"));
+        fail(
+                engine,
+                options(day).put("request_timeout_ms", 2500),
+                "retry delay exceeds the report day deadline");
+        Assertions.assertEquals(1, calls().size());
+    }
+
+    private void restoresAnInFlightDayAndRejectsChangedReportParametersAttempt(TestContainer engine)
             throws Exception {
         LocalDate start = previousDay().minusDays(2);
         ObjectNode controls = modes(null);
@@ -378,10 +520,11 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
         String restored = newId();
         String rejected = newId();
         ExecutorService submit = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> work = null;
+        Throwable primary = null;
         try {
             String before = engine.getServerLogs();
-            Future<Container.ExecResult> work =
-                    submit.submit(() -> engine.executeJob(conf(file), old));
+            work = submit.submit(() -> engine.executeJob(conf(file), old));
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .until(() -> calls().path(1).path("held").asBoolean());
@@ -415,35 +558,35 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
             Assertions.assertEquals(4, calls().size());
             assertRequest(calls().path(2), start.plusDays(1), "+00:00", "app,day", "installs");
             assertRequest(calls().path(3), start.plusDays(2), "+00:00", "app,day", "installs");
+        } catch (Exception | Error failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            try {
-                release();
-                cancelIfRunning(engine, old);
-                cancelIfRunning(engine, restored);
-                cancelIfRunning(engine, rejected);
-            } finally {
-                submit.shutdownNow();
-                Files.deleteIfExists(file);
-                Files.deleteIfExists(changed);
-            }
+            cleanup(
+                    engine,
+                    submit,
+                    primary,
+                    Arrays.asList(file, changed),
+                    new ActiveJob(old, work),
+                    new ActiveJob(restored, null),
+                    new ActiveJob(rejected, null));
         }
     }
 
-    @TestTemplate
-    @DisabledOnContainer(
-            value = {},
-            type = {EngineType.FLINK, EngineType.SPARK})
-    void terminalRestoreDoesNotRequeryCompletedDays(TestContainer engine) throws Exception {
+    private void terminalRestoreDoesNotRequeryCompletedDaysAttempt(TestContainer engine)
+            throws Exception {
         reset(modes(null));
         LocalDate day = previousDay();
         Path file = jobFile(options(day), true, true);
         String old = newId();
         String restored = newId();
         ExecutorService submit = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> initial = null;
+        Future<Container.ExecResult> resumed = null;
+        Throwable primary = null;
         try {
             String before = engine.getServerLogs();
-            Future<Container.ExecResult> initial =
-                    submit.submit(() -> engine.executeJob(conf(file), old));
+            initial = submit.submit(() -> engine.executeJob(conf(file), old));
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .until(() -> fresh(engine, before).contains(" : " + day + ", "));
@@ -453,7 +596,7 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
             good(initial.get(60, TimeUnit.SECONDS));
             Assertions.assertEquals(1, calls().size());
 
-            Future<Container.ExecResult> resumed =
+            resumed =
                     submit.submit(() -> engine.restoreJobWithCheckpoint(conf(file), old, restored));
             awaitStatus(engine, restored, "RUNNING");
             nextCheckpoint(engine, restored);
@@ -462,15 +605,86 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
             awaitStatus(engine, restored, "CANCELED");
             resumed.get(60, TimeUnit.SECONDS);
             Assertions.assertEquals(1, calls().size());
+        } catch (Exception | Error failure) {
+            primary = failure;
+            throw failure;
         } finally {
+            cleanup(
+                    engine,
+                    submit,
+                    primary,
+                    Arrays.asList(file),
+                    new ActiveJob(old, initial),
+                    new ActiveJob(restored, resumed));
+        }
+    }
+
+    /**
+     * Retains exact scenario assertions across at most two attempts, retrying only an observed
+     * offset-date transition after the previous attempt has completed its owned cleanup.
+     */
+    private static void calendarStable(ZoneOffset offset, CalendarScenario scenario)
+            throws Exception {
+        Throwable previous = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            LocalDate anchor = LocalDate.now(offset);
             try {
-                cancelIfRunning(engine, old);
-                cancelIfRunning(engine, restored);
-            } finally {
-                submit.shutdownNow();
-                Files.deleteIfExists(file);
+                scenario.run();
+                if (anchor.equals(LocalDate.now(offset))) {
+                    return;
+                }
+            } catch (Exception | Error failure) {
+                if (anchor.equals(LocalDate.now(offset))
+                        || failure instanceof CleanupFailure
+                        || failure.getSuppressed().length != 0) {
+                    if (previous != null) {
+                        failure.addSuppressed(previous);
+                    }
+                    throw failure;
+                }
+                previous = failure;
             }
         }
+        AssertionError failure =
+                new AssertionError("Calendar changed during both exact report scenarios");
+        if (previous != null) {
+            failure.addSuppressed(previous);
+        }
+        throw failure;
+    }
+
+    /**
+     * A complete original calendar-sensitive scenario, including its original assertions and
+     * cleanup; only a proven midnight crossing permits one fresh execution of this same contract.
+     */
+    @FunctionalInterface
+    private interface CalendarScenario {
+        void run() throws Exception;
+    }
+
+    /**
+     * Uses the existing public native CLI and copied config to select SAVEPOINT mode explicitly,
+     * preserving the original saved state while submitting an independent restored job id.
+     */
+    private static Container.ExecResult restoreSavepoint(
+            TestContainer engine, Path file, String sourceId, String restoredId) throws Exception {
+        String[] config = new String[1];
+        engine.executeExtraCommands(
+                server -> config[0] = ContainerUtil.copyConfigFileToContainer(server, conf(file)));
+        List<String> command =
+                new ArrayList<>(
+                        Arrays.asList(
+                                "--config",
+                                ContainerUtil.adaptPathForWin(config[0]),
+                                "-r",
+                                sourceId,
+                                "--set-job-id",
+                                restoredId));
+        String clientOption = System.getProperty(SeaTunnelContainer.CLIENT_JVM_OPTION_PROPERTY);
+        if (clientOption != null && !clientOption.trim().isEmpty()) {
+            command.add("-DJvmOption=" + clientOption);
+        }
+        return engine.executeBaseCommand(command.toArray(new String[0]));
     }
 
     private static void assertRequest(
@@ -594,16 +808,18 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
                         : "";
         ObjectNode source = options.deepCopy();
         source.put("plugin_output", "reports");
-        String inputs = keepAlive ? "[\"reports\", \"keepalive\"]" : "[\"reports\"]";
+        String sinks =
+                "Console { plugin_input = [\"reports\"] }"
+                        + (keepAlive ? "\n Console { plugin_input = [\"keepalive\"] }" : "");
         String config =
                 "env {\n  parallelism = 1\n  job.retry.times = 0\n  job.mode = "
                         + env
                         + "\n}\nsource {\n  Adjust "
                         + source
                         + extra
-                        + "\n}\nsink {\n  Console { plugin_input = "
-                        + inputs
-                        + " }\n}\n";
+                        + "\n}\nsink {\n  "
+                        + sinks
+                        + "\n}\n";
         Path file =
                 Files.createTempFile(
                         ContainerUtil.getCurrentModulePath().resolve("src/test/resources"),
@@ -660,23 +876,233 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
         return Long.toString(JobIdGenerator.newJobId());
     }
 
-    private static void nextCheckpoint(TestContainer engine, String jobId) {
-        long baseline = engine.getCompletedCheckpointCount(jobId);
+    /**
+     * Waits for a newer completion, or the current job's already acknowledged terminal point. A
+     * completed pipeline cannot trigger another ordinary checkpoint; this observation alone does
+     * not prove terminal-state persistence or successful stop-with-savepoint/restore.
+     */
+    private static void nextCheckpoint(TestContainer engine, String jobId) throws Exception {
+        long baseline = checkpointCount(engine, jobId);
         Awaitility.await()
                 .atMost(45, TimeUnit.SECONDS)
-                .until(() -> engine.getCompletedCheckpointCount(jobId) > baseline);
+                .until(
+                        () -> {
+                            JsonNode overview =
+                                    engineRequest(engine, "/jobs/checkpoints/" + jobId, null);
+                            if (!jobId.equals(overview.path("jobId").asText())) {
+                                throw new IOException(
+                                        "Checkpoint overview belongs to a different job");
+                            }
+                            JsonNode pipeline = overview.path("pipelines").path(0);
+                            JsonNode completed = pipeline.path("latestCompleted");
+                            return pipeline.path("counts").path("completed").asLong() > baseline
+                                    || ("completed-point"
+                                                    .equals(
+                                                            completed
+                                                                    .path("checkpointType")
+                                                                    .asText())
+                                            && "COMPLETED"
+                                                    .equals(completed.path("status").asText()));
+                        });
     }
 
     private static void awaitStatus(TestContainer engine, String id, String expected) {
         Awaitility.await()
                 .atMost(60, TimeUnit.SECONDS)
-                .until(() -> expected.equals(engine.getJobStatus(id)));
+                .until(
+                        () ->
+                                expected.equals(
+                                        engineRequest(engine, "/job-info/" + id, null)
+                                                .path("jobStatus")
+                                                .asText()));
     }
 
-    private static void cancelIfRunning(TestContainer engine, String id) throws Exception {
-        String status = engine.getJobStatus(id);
-        if ("SCHEDULED".equals(status) || "RUNNING".equals(status)) {
-            engine.cancelJob(id);
+    /**
+     * Releases the peer, stops every native nonterminal generation and joins owned submissions.
+     * Cleanup failures are suppressed onto the original assertion rather than replacing it.
+     */
+    private void cleanup(
+            TestContainer engine,
+            ExecutorService submit,
+            Throwable primary,
+            List<Path> files,
+            ActiveJob... jobs)
+            throws Exception {
+        Throwable cleanup = null;
+        try {
+            release();
+        } catch (Exception | AssertionError error) {
+            cleanup = error;
+        }
+        for (ActiveJob job : jobs) {
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+                boolean stopped = false;
+                while (true) {
+                    String status =
+                            engineRequest(engine, "/job-info/" + job.id, null)
+                                    .path("jobStatus")
+                                    .asText();
+                    boolean terminal =
+                            Arrays.asList(
+                                            "FAILED",
+                                            "SAVEPOINT_DONE",
+                                            "CANCELED",
+                                            "FINISHED",
+                                            "UNKNOWABLE")
+                                    .contains(status);
+                    if ((terminal || status.isEmpty()) && (job.work == null || job.work.isDone())) {
+                        break;
+                    }
+                    if (terminal || status.isEmpty()) {
+                        stopped = false;
+                    } else if (!stopped) {
+                        JsonNode acknowledgment =
+                                engineRequest(
+                                        engine,
+                                        "/stop-job",
+                                        "{\"jobId\":\"" + job.id + "\",\"force\":true}");
+                        if (!job.id.equals(acknowledgment.path("jobId").asText())) {
+                            throw new IOException("Cleanup stop acknowledged a different job");
+                        }
+                        stopped = true;
+                    }
+                    if (deadline - System.nanoTime() <= 0) {
+                        throw new IOException("Cleanup could not settle the owned job and CLI");
+                    }
+                    TimeUnit.MILLISECONDS.sleep(200);
+                }
+                if (job.work != null) {
+                    job.work.get(1, TimeUnit.SECONDS);
+                }
+            } catch (Exception | AssertionError error) {
+                if (cleanup == null) {
+                    cleanup = error;
+                } else {
+                    cleanup.addSuppressed(error);
+                }
+            }
+        }
+        try {
+            submit.shutdownNow();
+            if (!submit.awaitTermination(5, TimeUnit.SECONDS)) {
+                throw new IOException("Cleanup submission executor did not terminate");
+            }
+        } catch (Exception | AssertionError error) {
+            if (cleanup == null) {
+                cleanup = error;
+            } else {
+                cleanup.addSuppressed(error);
+            }
+        }
+        for (Path file : files) {
+            try {
+                Files.deleteIfExists(file);
+            } catch (Exception | AssertionError error) {
+                if (cleanup == null) {
+                    cleanup = error;
+                } else {
+                    cleanup.addSuppressed(error);
+                }
+            }
+        }
+        if (cleanup != null) {
+            CleanupFailure failure = new CleanupFailure(cleanup);
+            if (primary != null) {
+                primary.addSuppressed(failure);
+            } else {
+                throw failure;
+            }
+        }
+    }
+
+    private static long checkpointCount(TestContainer engine, String id) throws Exception {
+        return engineRequest(engine, "/jobs/checkpoints/" + id, null)
+                .path("pipelines")
+                .path(0)
+                .path("counts")
+                .path("completed")
+                .asLong();
+    }
+
+    /**
+     * Uses the actual server supplied by the harness, bounding each connect/read and response body.
+     * These per-read limits do not claim a universal wall-clock bound for a progressing response.
+     */
+    private static JsonNode engineRequest(TestContainer engine, String path, String body)
+            throws Exception {
+        JsonNode[] result = new JsonNode[1];
+        engine.executeExtraCommands(
+                server -> {
+                    HttpURLConnection connection =
+                            (HttpURLConnection)
+                                    new URL(
+                                                    "http",
+                                                    server.getHost(),
+                                                    server.getMappedPort(8080),
+                                                    path)
+                                            .openConnection(Proxy.NO_PROXY);
+                    connection.setConnectTimeout(2000);
+                    connection.setReadTimeout(2000);
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setUseCaches(false);
+                    connection.setRequestProperty("Connection", "close");
+                    try {
+                        if (body != null) {
+                            byte[] request = body.getBytes(StandardCharsets.UTF_8);
+                            connection.setRequestMethod("POST");
+                            connection.setRequestProperty("Content-Type", "application/json");
+                            connection.setFixedLengthStreamingMode(request.length);
+                            connection.setDoOutput(true);
+                            try (OutputStream output = connection.getOutputStream()) {
+                                output.write(request);
+                            }
+                        }
+                        if (connection.getResponseCode() != 200) {
+                            throw new IOException("Engine control request did not return HTTP 200");
+                        }
+                        try (InputStream input = connection.getInputStream()) {
+                            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                            byte[] buffer = new byte[1024];
+                            int read;
+                            while ((read = input.read(buffer)) != -1) {
+                                if (read > 65536 - bytes.size()) {
+                                    throw new IOException("Engine control response exceeds 64 KiB");
+                                }
+                                bytes.write(buffer, 0, read);
+                            }
+                            result[0] = JSON.readTree(bytes.toByteArray());
+                        }
+                    } finally {
+                        connection.disconnect();
+                    }
+                });
+        return result[0];
+    }
+
+    /**
+     * Marks failed cleanup explicitly, including a successful scenario whose finally could not
+     * settle its resources; calendar rollover must never turn this failure into another attempt.
+     */
+    private static final class CleanupFailure extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private CleanupFailure(Throwable cause) {
+            super("Owned report cleanup did not complete", cause);
+        }
+    }
+
+    /**
+     * Couples the concrete submission future with its own job id so cleanup cannot miss a job
+     * admitted after an initially absent status response or a completed earlier generation.
+     */
+    private static final class ActiveJob {
+        private final String id;
+        private final Future<Container.ExecResult> work;
+
+        private ActiveJob(String id, Future<Container.ExecResult> work) {
+            this.id = id;
+            this.work = work;
         }
     }
 

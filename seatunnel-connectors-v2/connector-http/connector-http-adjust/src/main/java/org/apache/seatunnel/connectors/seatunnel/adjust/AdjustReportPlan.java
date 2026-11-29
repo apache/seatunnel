@@ -53,8 +53,12 @@ import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustSourceOptio
 import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustSourceOptions.UNTIL_TODAY;
 import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustSourceOptions.UTC_OFFSET;
 
-/** Freezes report schema and query semantics independently of credentials and the job clock. */
+/**
+ * Validates report selection, fixed-offset calendar bounds and the exact dynamic output schema.
+ * Request identity excludes credentials while binding selection and the original scan policy.
+ */
 final class AdjustReportPlan implements Serializable {
+
     private static final long serialVersionUID = 1L;
     static final int PRECISION = 38;
     private static final int MAX_COLUMNS = 96;
@@ -131,6 +135,10 @@ final class AdjustReportPlan implements Serializable {
         }
     }
 
+    /**
+     * Anchors the finite daily window in the configured fixed offset when a new scan is created.
+     * Restored enumerators retain their saved end rather than extending it with a later clock read.
+     */
     LocalDate windowEnd() {
         LocalDate today = LocalDate.now(offset);
         if (start.isAfter(today)) {
@@ -187,6 +195,10 @@ final class AdjustReportPlan implements Serializable {
                 + metrics.stream()
                         .map(metric -> Integer.toString(metric.scale))
                         .collect(Collectors.joining(","));
+    }
+
+    static IllegalArgumentException invalid(String message) {
+        return new IllegalArgumentException("Adjust Source " + message);
     }
 
     private static void requireSlug(Set<String> names, String name) {
@@ -273,10 +285,10 @@ final class AdjustReportPlan implements Serializable {
         }
     }
 
-    static IllegalArgumentException invalid(String message) {
-        return new IllegalArgumentException("Adjust Source " + message);
-    }
-
+    /**
+     * One selected metric and its fixed output scale, validated before query/schema construction.
+     * Values are admitted without rounding and cannot expand beyond the declared precision.
+     */
     static final class Metric implements Serializable {
         private static final long serialVersionUID = 1L;
         final String name;

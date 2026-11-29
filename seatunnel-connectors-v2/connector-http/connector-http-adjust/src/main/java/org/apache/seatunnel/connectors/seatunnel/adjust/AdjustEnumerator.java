@@ -22,7 +22,10 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import java.io.Serializable;
 import java.util.List;
 
-/** Owns the anchored calendar window until its sole split is assigned. */
+/**
+ * Owns the anchored calendar window until native delivery of its sole split completes. All
+ * assignment and checkpoint operations share this monitor, including returned restored splits.
+ */
 final class AdjustEnumerator implements SourceSplitEnumerator<AdjustScan, AdjustEnumerator.State> {
     private final Context<AdjustScan> context;
     private final String signature;
@@ -39,7 +42,7 @@ final class AdjustEnumerator implements SourceSplitEnumerator<AdjustScan, Adjust
             pending = new AdjustScan(signature, plan.start, plan.windowEnd());
         } else {
             check(restored.signature);
-            pending = restored.pending;
+            pending = restored.pending == null ? null : restored.pending.copy();
         }
     }
 
@@ -65,7 +68,7 @@ final class AdjustEnumerator implements SourceSplitEnumerator<AdjustScan, Adjust
         if (!splits.isEmpty()) {
             AdjustScan restored = splits.get(0);
             check(restored.signature);
-            pending = restored;
+            pending = restored.copy();
         }
         assign();
     }
@@ -85,11 +88,26 @@ final class AdjustEnumerator implements SourceSplitEnumerator<AdjustScan, Adjust
         assign();
     }
 
+    /**
+     * Captures only still-owned pending work under the same monitor as native assignment. Delivered
+     * scans are checkpointed by the reader, and nested digest bytes are detached copies.
+     */
     @Override
     public synchronized State snapshotState(long checkpointId) {
         return new State(signature, pending);
     }
 
+    /**
+     * Completion has no external side effect: assignment and immutable reader state already define
+     * progress, so no provider acknowledgement or commit is deferred to this callback.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Clears pending only after native split delivery completes, then announces the fixed end.
+     * Returned splits can arrive before or after run and are dispatched by the same monitor.
+     */
     private void assign() {
         if (running && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);
@@ -104,6 +122,10 @@ final class AdjustEnumerator implements SourceSplitEnumerator<AdjustScan, Adjust
         }
     }
 
+    /**
+     * Detached enumerator ownership at a checkpoint; an assigned split lives in reader state. The
+     * signature excludes credentials and pending scan copies retain no report payload.
+     */
     static final class State implements Serializable {
         private static final long serialVersionUID = 1L;
         private final String signature;
@@ -111,7 +133,7 @@ final class AdjustEnumerator implements SourceSplitEnumerator<AdjustScan, Adjust
 
         private State(String signature, AdjustScan pending) {
             this.signature = signature;
-            this.pending = pending;
+            this.pending = pending == null ? null : pending.copy();
         }
     }
 }

@@ -33,7 +33,11 @@ import java.util.Set;
 
 import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustReportClient.problem;
 
-/** Checks that an entire report day is complete before converting any output. */
+/**
+ * Validates the entire daily response before any row is eligible for publication or prefix
+ * skipping. Selected scalar dimensions and bounded exact decimals form the ordered checkpoint
+ * representation.
+ */
 final class AdjustReportRows {
     private static final int MAX_ROWS = 20000;
     private final AdjustReportPlan plan;
@@ -44,6 +48,10 @@ final class AdjustReportRows {
         this.tableId = tableId;
     }
 
+    /**
+     * Converts every row only after validating daily response completeness and scalar contracts. No
+     * caller publishes this list until conversion, duplicate-group and precision checks finish.
+     */
     List<SeaTunnelRow> convert(LocalDate day, JsonNode response)
             throws AdjustReportClient.ReportFailure {
         if (response == null) {

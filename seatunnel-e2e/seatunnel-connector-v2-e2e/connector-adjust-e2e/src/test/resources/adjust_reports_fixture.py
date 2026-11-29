@@ -86,6 +86,10 @@ class Reports(BaseHTTPRequestHandler):
                 settings.update(value)
                 allow.clear()
             self.reply(204)
+        elif self.path == '/control/change':
+            with guard:
+                settings['changed'] = True
+            self.reply(204)
         elif self.path == '/control/release':
             allow.set()
             self.reply(204)
@@ -148,6 +152,31 @@ class Reports(BaseHTTPRequestHandler):
             return
 
         payload = sample(day.isoformat(), dimensions, metrics)
+        if mode == 'bad_utf8':
+            # All required report fields are valid; only an unknown string has malformed UTF-8.
+            valid = {'rows': [{'day': day.isoformat(), 'app': 'valid', 'installs': '1',
+                               'unknown': 'BAD_UTF8'}], 'warnings': []}
+            self.reply(200, encode(valid).replace(b'BAD_UTF8', b'\xff'))
+            return
+        if mode == 'decoded':
+            payload['rows'] = [{'day': day.isoformat(),
+                                'app': f'group-{i:02d} Café 東京',
+                                'installs': str(i + 1)} for i in range(40)]
+            with guard:
+                changed = settings.get('changed', False)
+            if changed:
+                payload['rows'][-1]['installs'] = '999'
+            payload['auxiliary_' + str(offset) + '_' + 'x' * 4096] = 'native byte compatibility'
+            content = encode(payload)
+            encoding = 'utf16' if offset == 0 else 'utf8'
+            with guard:
+                entry['encoding'] = encoding
+            if encoding == 'utf16':
+                content = b'\xfe\xff' + content.decode('utf-8').encode('utf-16-be')
+            else:
+                content = b'\xef\xbb\xbf' + content
+            self.reply(200, content)
+            return
         if mode == 'empty':
             payload['rows'] = []
             payload['pagination'] = {}

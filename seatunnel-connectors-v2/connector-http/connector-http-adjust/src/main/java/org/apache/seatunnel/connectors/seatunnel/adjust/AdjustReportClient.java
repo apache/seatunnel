@@ -59,12 +59,16 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
-/** Executes a report GET without redirect, URL, header or body logging. */
+/**
+ * Owns direct report sockets and one response-local parser under the reader's elapsed-day budget.
+ * Raw socket publication precedes connect/TLS so cancellation never waits behind protocol cleanup.
+ */
 final class AdjustReportClient implements AutoCloseable {
     private static final int BODY_LIMIT = 8 * 1024 * 1024;
     private static final ObjectMapper REPORT_JSON =
             new ObjectMapper(
                             JsonFactory.builder()
+                                    .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                                     .streamReadConstraints(
                                             StreamReadConstraints.builder()
                                                     .maxNestingDepth(64)
@@ -94,7 +98,10 @@ final class AdjustReportClient implements AutoCloseable {
         this.plan = plan;
     }
 
-    /** Retries only expected transient statuses of this read-only request. */
+    /**
+     * Retries only expected transient statuses within one monotonic daily request budget. The token
+     * is sent only to the validated origin and all rejected upstream details stay private.
+     */
     JsonNode fetch(LocalDate day, long deadline) throws IOException, InterruptedException {
         String target = plan.target(day);
         for (int attempt = 1; attempt <= plan.maxAttempts; attempt++) {
@@ -117,6 +124,34 @@ final class AdjustReportClient implements AutoCloseable {
             }
         }
         throw new IllegalStateException("No Adjust HTTP attempt was made");
+    }
+
+    /**
+     * Uses the single monotonic report budget for connection, retry and post-conversion checks. No
+     * individual socket read timeout is treated as the complete elapsed-time guarantee.
+     */
+    static int remainingMillis(long deadline) throws ReportFailure {
+        long nanos = deadline - System.nanoTime();
+        if (nanos <= 0) {
+            throw problem("report day deadline exceeded");
+        }
+        return (int) Math.max(1L, TimeUnit.NANOSECONDS.toMillis(nanos));
+    }
+
+    @Override
+    public synchronized void close() {
+        closed = true;
+        if (connected != null) {
+            try {
+                connected.close();
+            } catch (IOException ignored) {
+                // Closing the same connection again on worker exit is safe.
+            }
+        }
+    }
+
+    static ReportFailure problem(String text) {
+        return new ReportFailure("Adjust Source: " + text);
     }
 
     private JsonNode roundTrip(String target, long deadline) throws IOException {
@@ -196,6 +231,10 @@ final class AdjustReportClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Enforces framing and separate wire/decoded caps before a response-local native byte parser.
+     * Factory copies retain constraints/precision while releasing name roots with this response.
+     */
     private static JsonNode responseBody(HttpResponse response) throws IOException {
         String length = oneHeader(response, "Content-Length");
         String transfer = oneHeader(response, "Transfer-Encoding");
@@ -212,7 +251,9 @@ final class AdjustReportClient implements AutoCloseable {
         }
         InputStream wire = new LimitedBody(entity.getContent());
         try (InputStream content = decoded(wire, oneHeader(response, "Content-Encoding"))) {
-            JsonNode root = REPORT_JSON.readTree(new LimitedBody(content));
+            // A fresh factory owns response names; canonicalization keeps native byte validation.
+            ObjectMapper responseJson = REPORT_JSON.copy();
+            JsonNode root = responseJson.readTree(new LimitedBody(content));
             if (root == null || !root.isObject()) {
                 throw problem("report must be a JSON object");
             }
@@ -264,30 +305,10 @@ final class AdjustReportClient implements AutoCloseable {
         }
     }
 
-    static int remainingMillis(long deadline) throws ReportFailure {
-        long nanos = deadline - System.nanoTime();
-        if (nanos <= 0) {
-            throw problem("report day deadline exceeded");
-        }
-        return (int) Math.max(1L, TimeUnit.NANOSECONDS.toMillis(nanos));
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        if (connected != null) {
-            try {
-                connected.close();
-            } catch (IOException ignored) {
-                // Closing the same connection again on worker exit is safe.
-            }
-        }
-    }
-
-    static ReportFailure problem(String text) {
-        return new ReportFailure("Adjust Source: " + text);
-    }
-
+    /**
+     * Carries only connector-owned diagnostics across the worker boundary, excluding upstream
+     * response data, credentials and raw transport/parser exception causes.
+     */
     static final class ReportFailure extends IOException {
         private static final long serialVersionUID = 1L;
 
@@ -296,6 +317,10 @@ final class AdjustReportClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Keeps only an eligible numeric status and bounded retry delay between attempts. Provider
+     * reason phrases, bodies and header values never become exception diagnostics.
+     */
     private static final class RetryableStatus extends IOException {
         private static final long serialVersionUID = 1L;
         private final int code;
@@ -307,6 +332,10 @@ final class AdjustReportClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Charges the wire or decoded response before a consumer can read beyond the finite body cap.
+     * Close deliberately does not drain: the exchange's raw socket owns termination on rejection.
+     */
     private static final class LimitedBody extends FilterInputStream {
         private int remaining = BODY_LIMIT;
 
@@ -332,16 +361,16 @@ final class AdjustReportClient implements AutoCloseable {
             return count;
         }
 
+        @Override
+        public void close() {
+            // The exchange owns the socket. Do not drain a rejected HTTP response.
+        }
+
         private void consumed(int count) throws ReportFailure {
             remaining -= count;
             if (remaining < 0) {
                 throw problem("report body exceeds 8 MiB");
             }
-        }
-
-        @Override
-        public void close() {
-            // The exchange owns the socket. Do not drain a rejected HTTP response.
         }
     }
 }

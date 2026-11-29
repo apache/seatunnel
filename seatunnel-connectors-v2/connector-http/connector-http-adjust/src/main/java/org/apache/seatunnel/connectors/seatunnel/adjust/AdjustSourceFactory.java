@@ -42,7 +42,10 @@ import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustSourceOptio
 import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustSourceOptions.UNTIL_TODAY;
 import static org.apache.seatunnel.connectors.seatunnel.adjust.AdjustSourceOptions.UTC_OFFSET;
 
-/** Exposes the Adjust report source and its dynamic selection options. */
+/**
+ * Registers the dedicated table-source SPI and validates the complete dynamic report selection. The
+ * produced catalog is owned by AdjustSource; no generic HTTP source behavior is changed.
+ */
 @AutoService(Factory.class)
 public final class AdjustSourceFactory implements TableSourceFactory {
     @Override

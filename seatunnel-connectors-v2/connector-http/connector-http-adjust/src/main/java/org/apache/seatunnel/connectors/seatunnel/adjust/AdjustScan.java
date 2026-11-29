@@ -20,18 +20,31 @@ package org.apache.seatunnel.connectors.seatunnel.adjust;
 import org.apache.seatunnel.api.source.SourceSplit;
 
 import java.time.LocalDate;
+import java.util.Arrays;
 
-/** Immutable scan position. A finished scan retains its original date window on recovery. */
+/**
+ * Immutable daily scan and accepted-prefix checkpoint, retaining the original window on restore.
+ * Digest bytes belong to this value and are copied at every constructor and snapshot boundary.
+ */
 final class AdjustScan implements SourceSplit {
     private static final long serialVersionUID = 1L;
     final String signature;
     final LocalDate next;
     final LocalDate end;
+    final int acceptedRows;
+    private final byte[] responseDigest;
 
     AdjustScan(String signature, LocalDate next, LocalDate end) {
+        this(signature, next, end, 0, null);
+    }
+
+    private AdjustScan(
+            String signature, LocalDate next, LocalDate end, int acceptedRows, byte[] digest) {
         this.signature = signature;
         this.next = next;
         this.end = end;
+        this.acceptedRows = acceptedRows;
+        responseDigest = digest == null ? null : digest.clone();
     }
 
     @Override
@@ -41,6 +54,25 @@ final class AdjustScan implements SourceSplit {
 
     boolean finished() {
         return next.isAfter(end);
+    }
+
+    AdjustScan copy() {
+        return new AdjustScan(signature, next, end, acceptedRows, responseDigest);
+    }
+
+    /**
+     * Verifies the complete refetched day before any suffix or empty-day transition is allowed.
+     * Zero accepted rows also represents an older serialized query-boundary checkpoint.
+     */
+    boolean matches(int rows, byte[] digest) {
+        return acceptedRows >= 0
+                && acceptedRows <= rows
+                && (acceptedRows == 0
+                        || (responseDigest != null && Arrays.equals(responseDigest, digest)));
+    }
+
+    AdjustScan accept(byte[] digest) {
+        return new AdjustScan(signature, next, end, acceptedRows + 1, digest);
     }
 
     AdjustScan advance() {

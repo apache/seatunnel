@@ -24,7 +24,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-/** Declares the daily JSON report selection and request settings. */
+/**
+ * Declares the stable daily-report configuration and bounded transport/retry defaults. Tokens
+ * remain request credentials rather than scan identity or serialized checkpoint fields.
+ */
 public final class AdjustSourceOptions {
     public static final Option<String> TOKEN =
             Options.key("token")

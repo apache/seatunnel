@@ -29,7 +29,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import java.util.Collections;
 import java.util.List;
 
-/** Reads the Adjust JSON report as schema-derived daily slices. */
+/**
+ * Exposes one bounded daily-report catalog derived from the validated dimension/metric selection.
+ * Enumerator state anchors the calendar end; reader state preserves accepted progress within a day.
+ */
 public final class AdjustSource
         implements SeaTunnelSource<SeaTunnelRow, AdjustScan, AdjustEnumerator.State> {
     static final String ID = "Adjust";
