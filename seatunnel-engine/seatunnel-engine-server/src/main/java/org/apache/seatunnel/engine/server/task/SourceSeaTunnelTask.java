@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig;
@@ -45,6 +46,7 @@ import com.hazelcast.logging.Logger;
 import lombok.Getter;
 import lombok.NonNull;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -147,7 +149,9 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
                 taskLocation,
                 completableFuture,
                 metricsContext,
-                flushIntervalMs);
+                flushIntervalMs,
+                TimerFlushWindow.fromEnv(envOption),
+                Clock.systemUTC());
     }
 
     @Override

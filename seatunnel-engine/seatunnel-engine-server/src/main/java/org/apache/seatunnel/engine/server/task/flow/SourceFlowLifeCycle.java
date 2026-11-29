@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.api.table.type.Record;
+import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
@@ -57,6 +58,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.time.Clock;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -133,6 +135,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             new SourceCheckpointLockHandoff();
 
     private final long flushIntervalMs;
+    private final TimerFlushWindow flushWindow;
+    private final Clock flushClock;
 
     private transient volatile ScheduledFuture<?> flushFuture;
 
@@ -144,7 +148,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             TaskLocation currentTaskLocation,
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext,
-            long flushIntervalMs) {
+            long flushIntervalMs,
+            TimerFlushWindow flushWindow,
+            Clock flushClock) {
         super(sourceAction, runningTask, completableFuture);
         this.sourceAction = sourceAction;
         this.indexID = indexID;
@@ -152,6 +158,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         this.currentTaskLocation = currentTaskLocation;
         this.metricsContext = metricsContext;
         this.flushIntervalMs = flushIntervalMs;
+        this.flushWindow = flushWindow;
+        this.flushClock = flushClock;
         this.eventListener =
                 new JobEventListener(currentTaskLocation, runningTask.getExecutionContext());
     }
@@ -211,7 +219,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * entirely before a Barrier or queues behind it, never crossing it.
      */
     private void onTimerTick() {
-        if (prepareClose) {
+        if (prepareClose || (flushWindow != null && !flushWindow.includes(flushClock.instant()))) {
             return;
         }
         // Timer ticks contend on the same monitor as barriers. Register before contending so a

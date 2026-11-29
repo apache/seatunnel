@@ -32,6 +32,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
@@ -48,16 +49,21 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -292,6 +298,61 @@ public class SourceCheckpointLockHandoffTest {
     }
 
     @Test
+    public void skippedTicksDoNotWaitForCheckpointLockOrReplayAtWindowStart() throws Exception {
+        Map<String, Object> env = new HashMap<>();
+        env.put("sink.flush.window.start", "23:00");
+        env.put("sink.flush.window.end", "06:00");
+        env.put("sink.flush.window.timezone", "UTC");
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-01-01T22:59:59Z"));
+        Clock clock = Mockito.mock(Clock.class);
+        Mockito.when(clock.instant()).thenAnswer(invocation -> now.get());
+        try (MockedConstruction<SourceCheckpointLockHandoff> handoffs =
+                Mockito.mockConstruction(SourceCheckpointLockHandoff.class)) {
+            LifecycleFixture fixture = new LifecycleFixture(TimerFlushWindow.fromEnv(env), clock);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread skipped =
+                    thread(
+                            "timer-outside-window",
+                            failure,
+                            () -> {
+                                fixture.timerTick.get().run();
+                                fixture.timerTick.get().run();
+                            });
+            try {
+                fixture.releaseInjection.countDown();
+                synchronized (fixture.collector.getCheckpointLock()) {
+                    skipped.start();
+                    skipped.join(JOIN_TIMEOUT_MS);
+                    Assertions.assertFalse(
+                            skipped.isAlive(), "skipped ticks must not wait for the lock");
+                }
+                Assertions.assertNull(failure.get());
+                Assertions.assertTrue(fixture.records.isEmpty());
+                SourceCheckpointLockHandoff handoff = handoffs.constructed().get(0);
+                Mockito.verifyNoInteractions(handoff);
+
+                fixture.flow.triggerBarrier(fixture.barrier);
+                Assertions.assertSame(fixture.barrier, fixture.records.get(0).getData());
+
+                now.set(Instant.parse("2026-01-01T23:00:00Z"));
+                fixture.timerTick.get().run();
+                Mockito.verify(handoff, Mockito.times(2)).injectorArriving();
+                Mockito.verify(handoff, Mockito.times(2)).injectorFinished();
+                Assertions.assertEquals(2, fixture.records.size());
+                Assertions.assertTrue(fixture.records.get(1).getData() instanceof FlushSignal);
+                Assertions.assertEquals(
+                        1L, fixture.metrics.counter(MetricNames.FLUSH_SIGNAL_TOTAL).getCount());
+            } finally {
+                try {
+                    stopThreads(skipped);
+                } finally {
+                    fixture.flow.close();
+                }
+            }
+        }
+    }
+
+    @Test
     public void queuedTimerDoesNotCrossClosingBarrier() throws Exception {
         LifecycleFixture fixture = new LifecycleFixture();
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -458,8 +519,12 @@ public class SourceCheckpointLockHandoffTest {
         private final CheckpointBarrier barrier =
                 new CheckpointBarrier(11L, 0L, CheckpointType.CHECKPOINT_TYPE);
 
-        @SuppressWarnings("unchecked")
         private LifecycleFixture() throws Exception {
+            this(null, Clock.systemUTC());
+        }
+
+        @SuppressWarnings("unchecked")
+        private LifecycleFixture(TimerFlushWindow window, Clock clock) throws Exception {
             TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
             SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
             TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
@@ -570,7 +635,9 @@ public class SourceCheckpointLockHandoffTest {
                             location,
                             new CompletableFuture<>(),
                             metrics,
-                            1000L);
+                            1000L,
+                            window,
+                            clock);
             flow.setCollector(collector);
             flow.init();
             flow.hook();

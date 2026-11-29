@@ -93,6 +93,30 @@ public class EnvCommonOptions {
                             "Interval (ms) at which the engine injects a FlushSignal into the pipeline to "
                                     + "drive a flush at the Sink. 0 means disabled. Values below 100ms will log a WARN.");
 
+    public static final Option<Map<String, Object>> SINK_FLUSH_WINDOW =
+            Options.key("sink.flush.window")
+                    .mapObjectType()
+                    .noDefaultValue()
+                    .withDescription("Optional daily window for the Zeta sink flush timer.");
+
+    public static final Option<String> SINK_FLUSH_WINDOW_START =
+            Options.key(SINK_FLUSH_WINDOW.key() + ".start")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Inclusive start of the window in 24-hour HH:mm format.");
+
+    public static final Option<String> SINK_FLUSH_WINDOW_END =
+            Options.key(SINK_FLUSH_WINDOW.key() + ".end")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Exclusive end of the window in 24-hour HH:mm format.");
+
+    public static final Option<String> SINK_FLUSH_WINDOW_TIMEZONE =
+            Options.key(SINK_FLUSH_WINDOW.key() + ".timezone")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Explicit IANA time zone used for the window bounds.");
+
     public static Option<Integer> CHECKPOINT_MIN_PAUSE =
             Options.key("min-pause")
                     .intType()

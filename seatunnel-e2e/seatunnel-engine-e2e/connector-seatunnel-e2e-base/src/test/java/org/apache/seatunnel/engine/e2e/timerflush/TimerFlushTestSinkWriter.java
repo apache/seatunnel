@@ -30,6 +30,7 @@ public class TimerFlushTestSinkWriter extends AbstractSinkWriter<SeaTunnelRow, V
 
     public static final ConcurrentLinkedQueue<SeaTunnelRow> FLUSHED_ROWS =
             new ConcurrentLinkedQueue<>();
+    public static final AtomicInteger WRITE_COUNT = new AtomicInteger(0);
     public static final AtomicInteger FLUSH_COUNT = new AtomicInteger(0);
 
     private final List<SeaTunnelRow> buffer = new ArrayList<>();
@@ -41,6 +42,7 @@ public class TimerFlushTestSinkWriter extends AbstractSinkWriter<SeaTunnelRow, V
     @Override
     public void write(SeaTunnelRow element) {
         buffer.add(element);
+        WRITE_COUNT.incrementAndGet();
     }
 
     private void flush() {
@@ -56,5 +58,6 @@ public class TimerFlushTestSinkWriter extends AbstractSinkWriter<SeaTunnelRow, V
     public static void reset() {
         FLUSHED_ROWS.clear();
         FLUSH_COUNT.set(0);
+        WRITE_COUNT.set(0);
     }
 }

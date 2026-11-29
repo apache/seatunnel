@@ -1388,6 +1388,45 @@ public class CoordinatorServiceTest {
 
     @Test
     @SetEnvironmentVariable(key = SKIP_CHECK_JAR, value = "true")
+    void testInvalidTimerWindowDoesNotCreateJobState() {
+        HazelcastInstanceImpl instance =
+                SeaTunnelServerStarter.createHazelcastInstance(
+                        TestUtils.getClusterName("CoordinatorServiceTest_invalidTimerWindow"));
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinator = server.getCoordinatorService();
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            LogicalDag dag =
+                    TestUtils.createTestLogicalPlan(
+                            "batch_fake_to_console.conf", "invalid-timer-window", jobId);
+            JobImmutableInformation job =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            dag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            // Bypass the normal job parser to exercise validation of the submitted wire payload.
+            job.getJobConfig().getEnvOptions().put("sink.flush.window.start", "23:00");
+            Data data = instance.getSerializationService().toData(job);
+            CompletionException error =
+                    Assertions.assertThrows(
+                            CompletionException.class,
+                            () -> coordinator.submitJob(jobId, data, false).join());
+            Assertions.assertTrue(
+                    error.toString().contains("sink.flush.window.end"), error::toString);
+            Assertions.assertNull(coordinator.getJobMaster(jobId));
+            Assertions.assertFalse(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).containsKey(jobId));
+        } finally {
+            instance.shutdown();
+        }
+    }
+
+    @Test
+    @SetEnvironmentVariable(key = SKIP_CHECK_JAR, value = "true")
     void testInterruptedPendingJobInsertionFailsSubmission() throws Exception {
         String clusterName =
                 TestUtils.getClusterName(

@@ -361,6 +361,23 @@ public class MultipleTableJobConfigParserTest {
     }
 
     @Test
+    public void testInvalidTimerWindowRejectedBeforeJobPlanning() {
+        Config config =
+                ConfigFactory.parseString(
+                        "env { savemode.execute.location = CLIENT, "
+                                + "sink.flush.window { start = \"23:00\", timezone = \"UTC\" } }");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setJobContext(new JobContext());
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                new MultipleTableJobConfigParser(
+                                        config, new IdGenerator(), jobConfig));
+        Assertions.assertTrue(error.getMessage().contains("sink.flush.window.end"));
+    }
+
+    @Test
     public void testMultipleTableJobConfigWithEnvOptionCheck() {
         Common.setDeployMode(DeployMode.CLIENT);
         String filePath =

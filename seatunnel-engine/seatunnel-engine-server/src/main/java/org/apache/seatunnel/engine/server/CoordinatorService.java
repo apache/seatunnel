@@ -34,6 +34,7 @@ import org.apache.seatunnel.common.utils.StringFormatUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobException;
@@ -1441,6 +1442,18 @@ public class CoordinatorService {
                     try {
                         JobImmutableInformation submittedJobImmutableInformation =
                                 deserializeJobImmutableInformation(jobImmutableInformation);
+                        try {
+                            TimerFlushWindow.fromEnv(
+                                    submittedJobImmutableInformation
+                                            .getJobConfig()
+                                            .getEnvOptions());
+                        } catch (IllegalArgumentException e) {
+                            // This request did not create any job state. Do not run the failed-job
+                            // cleanup, which could remove a concurrent submission of this job ID.
+                            jobSubmitFuture.completeExceptionally(
+                                    new JobException(e.getMessage(), e));
+                            return;
+                        }
                         validateCheckpointRestoreSourceJobIsTerminal(
                                 submittedJobImmutableInformation, jobId);
                         if (isStartWithSavePoint) {

@@ -41,6 +41,7 @@ import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.FileUtils;
 import org.apache.seatunnel.core.starter.validation.ConfigValidationError;
 import org.apache.seatunnel.core.starter.validation.ConfigValidationResult;
+import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.core.parse.ConfigParserUtil;
 import org.apache.seatunnel.engine.core.parse.JobPluginClasspathHelper;
 
@@ -108,6 +109,7 @@ public class SeaTunnelConfValidateCommand implements Command<ClientCommandArgs> 
 
             if (config.hasPath("env")) {
                 ReadonlyConfig envConfig = ReadonlyConfig.fromConfig(config.getConfig("env"));
+                TimerFlushWindow.fromEnv(envConfig.getSourceMap());
                 OptionRule envRule = new EnvOptionRule().optionRule();
                 ConfigValidator.of(envConfig).validate(envRule);
                 validateOptionTypes(envConfig, envRule);

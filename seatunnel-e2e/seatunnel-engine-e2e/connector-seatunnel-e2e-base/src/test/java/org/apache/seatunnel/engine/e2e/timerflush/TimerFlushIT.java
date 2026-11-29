@@ -33,11 +33,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +58,8 @@ import static org.awaitility.Awaitility.await;
 public class TimerFlushIT {
 
     private static final String CLUSTER_NAME = "TimerFlushIT";
+
+    @TempDir private Path tempDir;
 
     private HazelcastInstanceImpl hazelcastInstance;
     private SeaTunnelConfig seaTunnelConfig;
@@ -128,6 +139,123 @@ public class TimerFlushIT {
 
             jobProxy.cancelJob();
         }
+    }
+
+    @Test
+    void testSkipsTimerFlushOutsideWindow() throws Exception {
+        verifyFlushWindow(false, 200);
+    }
+
+    @Test
+    void testTimerFlushDeliversPartialBatchInsideWindow() throws Exception {
+        verifyFlushWindow(true, 200);
+    }
+
+    @Test
+    void testConfiguredWindowDoesNotEnableDisabledTimer() throws Exception {
+        verifyFlushWindow(true, 0);
+    }
+
+    @Test
+    void testRejectsHalfConfiguredWindowAtSubmission() throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Path jobFile = windowJobFile(200, "start = \"23:00\", timezone = \"UTC\"");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName("invalid-timer-flush-window");
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
+        try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+            Exception error =
+                    Assertions.assertThrows(
+                            Exception.class,
+                            () -> {
+                                ClientJobProxy job =
+                                        client.createExecutionContext(
+                                                        jobFile.toString(),
+                                                        jobConfig,
+                                                        seaTunnelConfig)
+                                                .execute();
+                                job.cancelJob();
+                            });
+            Assertions.assertTrue(
+                    error.toString().contains("sink.flush.window.end"), error::toString);
+            Assertions.assertEquals(0, TimerFlushTestSinkWriter.WRITE_COUNT.get());
+        }
+    }
+
+    private void verifyFlushWindow(boolean inside, long interval) throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        // Use a UTC window several hours away from either boundary in both cases. The source
+        // produces one small split, then stays idle while the timer controls visibility.
+        LocalTime now = LocalTime.now(ZoneOffset.UTC);
+        DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
+        LocalTime start = inside ? now.minusHours(2) : now.plusHours(8);
+        LocalTime end = inside ? now.plusHours(2) : now.plusHours(12);
+        Path jobFile =
+                windowJobFile(
+                        interval,
+                        String.format(
+                                Locale.ROOT,
+                                "start = \"%s\", end = \"%s\", timezone = \"UTC\"",
+                                start.format(timeFormat),
+                                end.format(timeFormat)));
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName("timer-flush-window");
+
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
+        try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+            ClientJobProxy job =
+                    client.createExecutionContext(jobFile.toString(), jobConfig, seaTunnelConfig)
+                            .execute();
+            try {
+                await().atMost(15, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                100, TimerFlushTestSinkWriter.WRITE_COUNT.get()));
+                if (inside && interval > 0) {
+                    await().atMost(5, TimeUnit.SECONDS)
+                            .untilAsserted(
+                                    () ->
+                                            Assertions.assertEquals(
+                                                    100,
+                                                    TimerFlushTestSinkWriter.FLUSHED_ROWS.size()));
+                } else {
+                    await().during(1, TimeUnit.SECONDS)
+                            .atMost(2, TimeUnit.SECONDS)
+                            .untilAsserted(
+                                    () -> {
+                                        Assertions.assertEquals(
+                                                0, TimerFlushTestSinkWriter.FLUSH_COUNT.get());
+                                        Assertions.assertTrue(
+                                                TimerFlushTestSinkWriter.FLUSHED_ROWS.isEmpty());
+                                    });
+                }
+            } finally {
+                job.cancelJob();
+            }
+        }
+    }
+
+    private Path windowJobFile(long interval, String settings) throws Exception {
+        String fixture =
+                new String(
+                        Files.readAllBytes(
+                                Paths.get(TestUtils.getResource("timer_flush_enabled.conf"))),
+                        StandardCharsets.UTF_8);
+        String config =
+                fixture.replace("row.num = 10000", "row.num = 100")
+                        .replace(
+                                "sink.flush.interval = 200",
+                                String.format(
+                                        Locale.ROOT,
+                                        "sink.flush.interval = %d%n  sink.flush.window { %s }",
+                                        interval,
+                                        settings));
+        return Files.write(
+                tempDir.resolve("timer-flush-window.conf"),
+                config.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
