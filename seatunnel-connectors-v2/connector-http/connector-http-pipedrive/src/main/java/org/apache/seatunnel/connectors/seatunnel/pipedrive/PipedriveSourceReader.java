@@ -54,6 +54,7 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
     private final ObjectMapper mapper =
             new ObjectMapper()
                     .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
                     .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final Object lifecycle = new Object();
     private volatile boolean closed;
@@ -229,6 +230,9 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
                     // Do not drain an error or redirect body, which may be large or never finish.
                     request.abort();
                 }
+            } catch (PageSizeLimitException e) {
+                // Discard suppressed close errors, which can expose response or request values.
+                throw new PageSizeLimitException();
             } catch (IOException | RuntimeException e) {
                 // Transport errors can expose URI values. No response/error content is surfaced.
                 throw new IOException(
@@ -284,11 +288,17 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
         int n;
         while ((n = in.read(buffer)) != -1) {
             if (out.size() > MAX_PAGE_BYTES - n) {
-                throw new IOException("Pipedrive page exceeds size limit");
+                throw new PageSizeLimitException();
             }
             out.write(buffer, 0, n);
         }
         return out.toByteArray();
+    }
+
+    private static final class PageSizeLimitException extends IOException {
+        private PageSizeLimitException() {
+            super("Pipedrive page exceeds 32 MiB after decompression; reduce page_size");
+        }
     }
 
     private static long retryDelay(String value, long fallback) {

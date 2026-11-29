@@ -47,16 +47,19 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -229,6 +232,142 @@ class PipedriveSourceReaderTest {
         assertTrue(rows.isEmpty());
     }
 
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"success\":false,\"success\":true,\"data\":[],\"additional_data\":{\"next_cursor\":null}}",
+                "{\"success\":true,\"data\":[],\"additional_data\":{\"next_cursor\":\"secret-next\",\"next_cursor\":null}}",
+                "{\"success\":true,\"data\":[{\"id\":1,\"id\":2}],\"additional_data\":{\"next_cursor\":null}}",
+                "{\"success\":true,\"data\":[{\"custom_fields\":{\"secret-field\":1,\"secret-field\":2}}],\"additional_data\":{\"next_cursor\":null}}"
+            })
+    void rejectsAmbiguousDuplicateJsonFields(String body) {
+        server.enqueue(new MockResponse().setBody(body));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertEquals("Pipedrive returned invalid JSON", error.getMessage());
+        assertNull(error.getCause());
+        assertTrue(rows.isEmpty());
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
+    void retriesLaterPagesWithoutReplayingEarlierRowsOrLosingFilters() throws Exception {
+        replaceReader(Map.of("retry", 1, "updated_since", "2026-01-01T00:00:00Z"));
+        server.enqueue(new MockResponse().setResponseCode(503));
+        server.enqueue(new MockResponse().setBody(page("opaque+/= &?", deal(1))));
+        server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "0"));
+        server.enqueue(new MockResponse().setBody(page(null, deal(2))));
+        reader.pollNext(output);
+        assertEquals(List.of(1L, 2L), List.of(rows.get(0).getField(0), rows.get(1).getField(0)));
+        assertEquals(2, rows.size());
+        assertEquals(4, server.getRequestCount());
+        RecordedRequest first = server.takeRequest();
+        assertEquals(first.getPath(), server.takeRequest().getPath());
+        RecordedRequest next = server.takeRequest();
+        assertEquals(next.getPath(), server.takeRequest().getPath());
+        assertEquals("opaque+/= &?", next.getRequestUrl().queryParameter("cursor"));
+        assertEquals("2026-01-01T00:00:00Z", next.getRequestUrl().queryParameter("updated_since"));
+        assertEquals("dummy-secret-token", next.getHeader("x-api-token"));
+        verify(context).signalNoMoreElement();
+    }
+
+    @Test
+    void malformedLaterPageDoesNotEmitAnyOfThatPageOrSignalCompletion() {
+        server.enqueue(new MockResponse().setBody(page("next", deal(1))));
+        server.enqueue(
+                new MockResponse().setBody(page(null, deal(2), "{\"id\":\"secret-invalid\"}")));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertEquals("Pipedrive deal does not match the configured schema", error.getMessage());
+        assertNull(error.getCause());
+        assertEquals(1, rows.size());
+        assertEquals(1L, rows.get(0).getField(0));
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
+    void readsMixedNestedCustomFieldsArraysAndNulls() throws Exception {
+        String amountKey = "0123456789abcdef0123456789abcdef01234567";
+        String textKey = "abcdef0123456789abcdef0123456789abcdef01";
+        Map<String, Object> nested = new LinkedHashMap<>();
+        nested.put(amountKey, "decimal(30,18)");
+        nested.put(textKey, "string");
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("id", "bigint");
+        fields.put("label_ids", "array<bigint>");
+        fields.put("custom_fields", nested);
+        fields.put("update_time", "string");
+        replaceReader(Map.of("schema", Map.of("fields", fields)));
+        server.enqueue(
+                new MockResponse()
+                        .setBody(
+                                page(
+                                        null,
+                                        "{\"id\":1,\"label_ids\":[1,2],\"update_time\":\"2026-01-01T01:00:00+01:00\",\"custom_fields\":{\""
+                                                + amountKey
+                                                + "\":0.123456789012345678,\""
+                                                + textKey
+                                                + "\":null,\"undeclared\":true}}",
+                                        "{\"id\":2,\"label_ids\":[],\"custom_fields\":null}")));
+        reader.pollNext(output);
+        assertArrayEquals(new Long[] {1L, 2L}, (Long[]) rows.get(0).getField(1));
+        SeaTunnelRow custom = (SeaTunnelRow) rows.get(0).getField(2);
+        assertEquals(new BigDecimal("0.123456789012345678"), custom.getField(0));
+        assertNull(custom.getField(1));
+        assertEquals("2026-01-01T01:00:00+01:00", rows.get(0).getField(3));
+        assertArrayEquals(new Long[0], (Long[]) rows.get(1).getField(1));
+        assertNull(rows.get(1).getField(2));
+        assertNull(rows.get(1).getField(3));
+        verify(context).signalNoMoreElement();
+    }
+
+    @Test
+    void cancellationDuringEmissionStopsRemainingRowsAndPages() throws Exception {
+        doAnswer(
+                        call -> {
+                            rows.add(call.getArgument(0));
+                            reader.cancel();
+                            return null;
+                        })
+                .when(output)
+                .collect(any(SeaTunnelRow.class));
+        server.enqueue(new MockResponse().setBody(page("next", deal(1), deal(2))));
+        reader.pollNext(output);
+        reader.pollNext(output);
+        assertEquals(1, rows.size());
+        assertEquals(1, server.getRequestCount());
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
+    void sinkFailurePropagatesWithoutRetryingOrSignallingCompletion() {
+        IllegalStateException failure = new IllegalStateException("sink failed");
+        doAnswer(
+                        call -> {
+                            throw failure;
+                        })
+                .when(output)
+                .collect(any(SeaTunnelRow.class));
+        server.enqueue(new MockResponse().setBody(page("next", deal(1), deal(2))));
+        assertSame(
+                failure, assertThrows(IllegalStateException.class, () -> reader.pollNext(output)));
+        assertEquals(1, server.getRequestCount());
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
+    void truncatedBodyFailsWithoutPartialRowsOrImplicitRetry() throws Exception {
+        replaceReader(Map.of("retry", 2));
+        server.enqueue(
+                new MockResponse()
+                        .setBody(page(null, deal(1), deal(2)))
+                        .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertTrue(error.getMessage().contains("transport/read failed"));
+        assertNull(error.getCause());
+        assertTrue(rows.isEmpty());
+        assertEquals(1, server.getRequestCount());
+        verify(context, never()).signalNoMoreElement();
+    }
+
     @Test
     void rejectsOversizedPageAndCursorCycle() throws Exception {
         server.enqueue(new MockResponse().setBody(page(null, deal(1), deal(2), deal(3))));
@@ -318,7 +457,13 @@ class PipedriveSourceReaderTest {
     void oversizedResponseFailsWithoutCompleting() {
         server.enqueue(
                 new MockResponse().setBody(" ".repeat(32 * 1024 * 1024) + page(null, deal(1))));
-        assertThrows(IOException.class, () -> reader.pollNext(output));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertEquals(
+                "Pipedrive page exceeds 32 MiB after decompression; reduce page_size",
+                error.getMessage());
+        assertNull(error.getCause());
+        assertEquals(0, error.getSuppressed().length);
+        assertTrue(rows.isEmpty());
         verify(context, never()).signalNoMoreElement();
     }
 
@@ -338,7 +483,12 @@ class PipedriveSourceReaderTest {
         byte[] validPage = page(null, deal(1)).getBytes(StandardCharsets.UTF_8);
         System.arraycopy(validPage, 0, body, body.length - validPage.length, validPage.length);
         server.enqueue(gzipResponse(body));
-        assertThrows(IOException.class, () -> reader.pollNext(output));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertEquals(
+                "Pipedrive page exceeds 32 MiB after decompression; reduce page_size",
+                error.getMessage());
+        assertNull(error.getCause());
+        assertEquals(0, error.getSuppressed().length);
         assertTrue(rows.isEmpty());
         verify(context, never()).signalNoMoreElement();
     }

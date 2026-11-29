@@ -54,11 +54,13 @@ Set source parallelism to **1**. The connector uses the existing HTTP/JSON depen
 
 Use the company API root associated with the token. Requests use HTTPS by default and redirects are never followed. Do not put a token in `base_url`; provide it through secret configuration such as the environment substitution in the example.
 
-The reader requests stable `id` ascending order and follows the opaque `additional_data.next_cursor` without interpreting or persisting it. A null cursor ends the batch, including a full final page. An empty intermediate page with a next cursor continues. Missing/malformed cursor metadata, a repeated cursor, an unsuccessful API envelope, or a row incompatible with the schema fails the job instead of reporting a successful empty read. Individual responses are limited to 32 MiB after decompression.
+The reader requests stable `id` ascending order and follows the opaque `additional_data.next_cursor` without interpreting or persisting it. A null cursor ends the batch, including a full final page. An empty intermediate page with a next cursor continues. Missing/malformed cursor metadata, a repeated cursor, an unsuccessful API envelope, duplicate JSON object keys, or a row that cannot be converted by the JSON format fails the job instead of reporting a successful empty read. Individual responses are limited to 32 MiB after decompression. Exceeding this limit fails with an explicit message to reduce `page_size`.
 
 For HTTP 429/5xx, a valid `Retry-After` header (seconds or HTTP date) takes precedence over exponential backoff. If it requires more than 60 seconds, the job fails explicitly so it can be retried later; it does not retry before the server's requested time. Missing or malformed headers use the configured backoff. Cancellation aborts active HTTP requests and wakes retry waits.
 
 ## Schema and recovery
+
+The connector requests the default deal fields. It does not send `include_fields`, `include_labels` or `include_option_labels`; adding such optional fields to the schema does not request them from the API. Custom field keys are the API's 40-character hashes, not their display names. Use ROW for custom fields with mixed types; MAP requires a common value type.
 
 Fields are selected by name from each `data` object. Undeclared fields are ignored and missing fields become null. Nested values use the existing JSON format's ROW/MAP/ARRAY conversion. Use an appropriate DECIMAL type for amounts and STRING for RFC3339 timestamps when preserving the original offset is required.
 
