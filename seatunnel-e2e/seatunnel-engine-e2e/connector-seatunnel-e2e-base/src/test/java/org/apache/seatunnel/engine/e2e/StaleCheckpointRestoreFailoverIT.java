@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.e2e.stalecheckpoint.StaleCheckpointFailingSinkWriter;
 import org.apache.seatunnel.engine.e2e.stalecheckpoint.StaleCheckpointStorageProbe;
 import org.apache.seatunnel.engine.e2e.stalecheckpoint.StaleCheckpointStorageProbe.StoreEvent;
+import org.apache.seatunnel.engine.e2e.stalecheckpoint.StaleCheckpointStorageProbe.TakeoverRead;
 import org.apache.seatunnel.engine.e2e.stalecheckpoint.StaleCheckpointTrackingStorage;
 import org.apache.seatunnel.engine.e2e.stalecheckpoint.StaleCheckpointTrackingStorageFactory;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -57,6 +58,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * End-to-end regression coverage for the recovery point a master failover selects after the same
@@ -67,29 +70,40 @@ import java.util.concurrent.atomic.AtomicLong;
  * as the savepoint, and the checkpoint-id counter continues from {@code savepoint id + 1}. If that
  * restored run fails, its checkpoints stay on disk, and restoring the same savepoint again starts a
  * <em>new</em> attempt whose checkpoint ids overlap the superseded attempt's ids but are written
- * later. The durable store therefore contains checkpoints of two executions under one job id: the
- * current attempt's lower ids, written most recently, and the superseded attempt's higher ids,
- * written earlier.
+ * later. The durable store therefore contains several different states under one checkpoint id of
+ * one job id: the current attempt's states, written most recently, and the superseded attempt's
+ * states, written earlier.
  *
- * <p>The recovery point used after a master failover must be the checkpoint of the current attempt.
- * Checkpoint ids are per attempt and are rewound by a restore, so the highest id is not the newest
- * recovery point; {@code CheckpointStorage#getLatestCheckpointByJobIdAndPipelineId} resolves the
- * latest durable checkpoint by the write order encoded in the stored checkpoint file name, not by
- * the checkpoint id. A change that "simplifies" that lookup to compare checkpoint ids, or a restore
- * path that forgets to supersede the old attempt, still leaves the job RUNNING and checkpointing,
- * but resumes it from a state that belongs to a different execution: the records consumed by the
- * second attempt are replayed or skipped while exactly-once output silently breaks. Only the
- * checkpoint-id sequence exposes it.
+ * <p>The recovery point used after a master failover must be the current attempt's newest durable
+ * state. Checkpoint ids are per attempt and are rewound by a restore, so the highest id is not the
+ * newest recovery point; {@code CheckpointStorage#getLatestCheckpointByJobIdAndPipelineId} resolves
+ * the latest durable checkpoint by the write order encoded in the stored checkpoint file name, not
+ * by the checkpoint id. A change that "simplifies" that lookup to compare checkpoint ids, or a
+ * restore path that forgets to supersede the old attempt, still leaves the job RUNNING and
+ * checkpointing, but resumes it from a state that belongs to a different execution: the records
+ * consumed by the second attempt are replayed or skipped while exactly-once output silently breaks.
  *
  * <p><b>How the contract is asserted.</b> One streaming FakeSource pipeline runs on a two-master
  * plus one-worker in-JVM cluster. The test stops it with a savepoint, restores the same job id,
  * lets that attempt complete checkpoints and then arms the test sink so the attempt fails with
  * {@code job.retry.times = 0} (leaving its higher-id checkpoints on disk). It then restores the
- * same savepoint again, waits for the new attempt to complete a checkpoint, and kills the active
- * master. The first checkpoint the recovered coordinator stores must be the next id of the
- * <em>current</em> attempt, i.e. at most the superseded attempt's highest checkpoint id, and must
- * be above the current attempt's last completed id. A recovery point chosen by highest id would
- * make the recovered coordinator store the superseded attempt's highest id plus one.
+ * same savepoint again and kills the active master. The recovering master's own checkpoint
+ * selection is observed, and its selected state must be the current attempt's newest durable state,
+ * byte for byte, so the recovered coordinator must continue from that checkpoint id plus one. A
+ * recovery point chosen by highest id, or one taken from the superseded attempt's state that
+ * carries the very same checkpoint id, is rejected.
+ *
+ * <p><b>Why ids alone are not the oracle.</b> Both attempts write under the same job id and reuse
+ * the same checkpoint ids, so a numeric interval cannot distinguish "the current attempt's newest
+ * state" from "a superseded state with an equal or higher id". {@link StaleCheckpointStorageProbe}
+ * therefore records, for every durable write, the attempt epoch that produced it and the
+ * fingerprint of the exact serialized {@code PipelineState}, and separately records the state the
+ * real delegate returns to the recovering master. The expected write is fixed by holding the
+ * current attempt's write at its publication boundary before the master is killed, so the
+ * comparison is not a race with the 2000 ms checkpoint interval. Controls drive the same oracle
+ * with the superseded attempt's stored copies (equal id and stale intermediate id) and with its
+ * highest id, and all of them must be rejected; the maximum-id negative control on the first
+ * recovered id is kept.
  *
  * <p><b>Why the existing coverage does not reach it.</b> {@code SavepointRestoreMasterFailoverIT}
  * (PR #13460) covers a savepoint-restored job whose own checkpoints are the only ones on disk;
@@ -191,7 +205,9 @@ public class StaleCheckpointRestoreFailoverIT {
             log.info("Job {} produced savepoint {} for the restore contract", jobId, savepointId);
 
             // ---- Attempt 1: restore the savepoint, checkpoint above it, then fail the attempt.
-            long restore1Start = System.currentTimeMillis();
+            // The probe tags every following store with this epoch, so the states of this attempt
+            // stay identifiable after the current attempt has stored its own states.
+            long supersededAttempt = StaleCheckpointStorageProbe.beginAttempt();
             ClientJobProxy attempt1 =
                     engineClient
                             .restoreExecutionContext(confPath, jobConfig, masterNode1Config, jobId)
@@ -201,12 +217,12 @@ public class StaleCheckpointRestoreFailoverIT {
             awaitJobStatus(attempt1, JobStatus.RUNNING);
 
             long awaitedId = savepointId + SUPERSEDED_ATTEMPT_CHECKPOINTS;
-            awaitStoredCheckpointAbove(restore1Start, awaitedId, "superseded restore attempt");
+            awaitStoredCheckpointAbove(supersededAttempt, awaitedId, "superseded restore attempt");
 
             StaleCheckpointFailingSinkWriter.arm();
             awaitJobStatus(attempt1, JobStatus.FAILED);
 
-            long supersededAttemptHighestId = highestStoredIdSince(restore1Start);
+            long supersededAttemptHighestId = highestStoredIdOfAttempt(supersededAttempt);
             Assertions.assertTrue(
                     supersededAttemptHighestId >= awaitedId,
                     "The superseded restore attempt must leave checkpoints above the savepoint on"
@@ -214,16 +230,23 @@ public class StaleCheckpointRestoreFailoverIT {
                             + supersededAttemptHighestId
                             + " (savepoint "
                             + savepointId
-                            + "). Recorded writes: "
+                            + "). Recorded events: "
                             + StaleCheckpointStorageProbe.describe());
+            StoreEvent supersededAttemptHighestWrite =
+                    requireStoreEvent(
+                            supersededAttempt,
+                            supersededAttemptHighestId,
+                            "superseded restore attempt");
 
             // The failed attempt's checkpoints are the body of the contract: they must still be
             // stored when the same savepoint is restored again.
             Assertions.assertTrue(
-                    containsStoreEvent(supersededAttemptHighestId),
+                    Files.isRegularFile(Path.of(supersededAttemptHighestWrite.getLocation())),
                     "The failed restore attempt's checkpoint "
                             + supersededAttemptHighestId
-                            + " must stay stored. Recorded writes: "
+                            + " must stay stored at "
+                            + supersededAttemptHighestWrite.getLocation()
+                            + ". Recorded events: "
                             + StaleCheckpointStorageProbe.describe());
 
             // The next attempt must be able to complete checkpoints again.
@@ -231,7 +254,13 @@ public class StaleCheckpointRestoreFailoverIT {
 
             // ---- Attempt 2: restore the SAME savepoint while the superseded attempt's
             // higher-id checkpoints are still on disk.
-            long restore2Start = System.currentTimeMillis();
+            long currentAttempt = StaleCheckpointStorageProbe.beginAttempt();
+            // Hold the current attempt's first write at its publication boundary. The engine
+            // completes checkpoints sequentially under the coordinator lock, so while a write is
+            // held no later state can be published: each expected write below is the current
+            // attempt's newest durable state at that moment, not a snapshot racing the 2000 ms
+            // checkpoint interval.
+            StaleCheckpointStorageProbe.holdNextStoreOfAttempt(currentAttempt);
             ClientJobProxy attempt2 =
                     engineClient
                             .restoreExecutionContext(confPath, jobConfig, masterNode1Config, jobId)
@@ -240,8 +269,27 @@ public class StaleCheckpointRestoreFailoverIT {
                     jobId, attempt2.getJobId(), "A savepoint restore must keep the job id");
             awaitJobStatus(attempt2, JobStatus.RUNNING);
 
-            awaitStoredCheckpointAbove(restore2Start, savepointId, "current restore attempt");
-            long currentAttemptHighestId = highestStoredIdSince(restore2Start);
+            StoreEvent firstCurrentAttemptWrite =
+                    awaitHeldStore("current restore attempt's first checkpoint");
+            StaleCheckpointStorageProbe.releaseHeldStore();
+
+            // The failover must resume from the newest state of the current attempt, so let the
+            // attempt publish one more checkpoint and hold that one: the selected state then has to
+            // be this write, not the attempt's previous write and not any higher-id state of the
+            // superseded attempt.
+            StaleCheckpointStorageProbe.holdNextStoreOfAttempt(currentAttempt);
+            StoreEvent expectedCurrentWrite =
+                    awaitHeldStore("current restore attempt's newest checkpoint");
+            long currentAttemptHighestId = expectedCurrentWrite.getCheckpointId();
+            Assertions.assertTrue(
+                    currentAttemptHighestId > firstCurrentAttemptWrite.getCheckpointId(),
+                    "Test setup: the held write must be a later checkpoint than the current"
+                            + " attempt's first one ("
+                            + firstCurrentAttemptWrite.getCheckpointId()
+                            + "), but it is "
+                            + currentAttemptHighestId
+                            + ". Recorded events: "
+                            + StaleCheckpointStorageProbe.describe());
             Assertions.assertTrue(
                     supersededAttemptHighestId - currentAttemptHighestId >= REQUIRED_ID_GAP,
                     "Test setup: the current attempt must stay below the superseded attempt's"
@@ -251,8 +299,66 @@ public class StaleCheckpointRestoreFailoverIT {
                             + ", superseded attempt highest id "
                             + supersededAttemptHighestId);
 
+            // Controls. The superseded attempt stored states under the very same checkpoint id and
+            // under the ids between the current attempt's and its own highest id. Selecting any of
+            // them is the defect under test, so the oracle has to reject them; the positive control
+            // shows it accepts the expected write.
+            StoreEvent supersededSameIdWrite =
+                    requireStoreEvent(
+                            supersededAttempt,
+                            currentAttemptHighestId,
+                            "superseded restore attempt");
+            StoreEvent supersededIntermediateWrite =
+                    requireStoreEvent(
+                            supersededAttempt,
+                            currentAttemptHighestId + 1,
+                            "superseded restore attempt");
+            Assertions.assertNotEquals(
+                    supersededSameIdWrite.getStateFingerprint(),
+                    expectedCurrentWrite.getStateFingerprint(),
+                    "Two attempts that stored checkpoint "
+                            + currentAttemptHighestId
+                            + " must have stored distinguishable state bytes, otherwise a state"
+                            + " fingerprint cannot establish which lineage was selected. Recorded"
+                            + " events: "
+                            + StaleCheckpointStorageProbe.describe());
+            Assertions.assertNotEquals(
+                    supersededSameIdWrite.getLocation(),
+                    expectedCurrentWrite.getLocation(),
+                    "Two attempts that stored checkpoint "
+                            + currentAttemptHighestId
+                            + " must have written different checkpoint files. Recorded events: "
+                            + StaleCheckpointStorageProbe.describe());
+            Assertions.assertTrue(
+                    Files.isRegularFile(Path.of(supersededSameIdWrite.getLocation())),
+                    "The superseded attempt's checkpoint "
+                            + currentAttemptHighestId
+                            + " must still be stored at "
+                            + supersededSameIdWrite.getLocation()
+                            + " when the failover selects a recovery point. Recorded events: "
+                            + StaleCheckpointStorageProbe.describe());
+            Assertions.assertTrue(
+                    selectsCurrentAttemptWrite(
+                            expectedCurrentWrite.getCheckpointId(),
+                            expectedCurrentWrite.getStateFingerprint(),
+                            expectedCurrentWrite),
+                    "The lineage oracle must accept the current attempt's newest durable write");
+            assertSelectionRejected(
+                    supersededSameIdWrite,
+                    expectedCurrentWrite,
+                    "the superseded attempt's state stored under the same checkpoint id");
+            assertSelectionRejected(
+                    supersededIntermediateWrite,
+                    expectedCurrentWrite,
+                    "the superseded attempt's stale intermediate state");
+            assertSelectionRejected(
+                    supersededAttemptHighestWrite,
+                    expectedCurrentWrite,
+                    "the superseded attempt's highest-id state");
+
             // ---- Kill the active master. The new master must resume from the current attempt's
             // newest checkpoint, not from the superseded attempt's higher ids.
+            long sequenceBeforeShutdown = StaleCheckpointStorageProbe.sequenceCursor();
             long failoverStart = System.currentTimeMillis();
             log.info(
                     "Killing the active master of job {}; current attempt highest checkpoint {},"
@@ -262,11 +368,56 @@ public class StaleCheckpointRestoreFailoverIT {
                     supersededAttemptHighestId);
             masterNode1.shutdown();
             masterNode1 = null;
-            long failoverCompletedAt = System.currentTimeMillis();
             awaitClusterSize(masterNode2, 2);
 
-            long firstRecoveredCheckpointId =
-                    awaitFirstStoreAtOrAfter(failoverCompletedAt, "recovered coordinator");
+            // Observe the real selection performed by the recovering master and require it to be
+            // the exact state of the held write.
+            TakeoverRead takeoverRead = awaitTakeoverRead(sequenceBeforeShutdown, jobId);
+            Assertions.assertEquals(
+                    currentAttempt,
+                    takeoverRead.getAttempt(),
+                    "The takeover read must happen while the current restore attempt is the active"
+                            + " one. Recorded events: "
+                            + StaleCheckpointStorageProbe.describe());
+            Assertions.assertTrue(
+                    selectsCurrentAttemptWrite(
+                            takeoverRead.getCheckpointId(),
+                            takeoverRead.getStateFingerprint(),
+                            expectedCurrentWrite),
+                    "After a master failover the recovering master must resume from the current"
+                            + " restore attempt's newest durable state: checkpoint "
+                            + expectedCurrentWrite.getCheckpointId()
+                            + " of attempt "
+                            + currentAttempt
+                            + " with state fingerprint "
+                            + expectedCurrentWrite.getStateFingerprint()
+                            + ", but it selected checkpoint "
+                            + takeoverRead.getCheckpointId()
+                            + " with state fingerprint "
+                            + takeoverRead.getStateFingerprint()
+                            + ". The superseded attempt's states, including its copy of checkpoint"
+                            + " "
+                            + currentAttemptHighestId
+                            + " and its highest checkpoint "
+                            + supersededAttemptHighestId
+                            + ", were written before this restore and must not be resumed. Recorded"
+                            + " events: "
+                            + StaleCheckpointStorageProbe.describe()
+                            + "; failover started at "
+                            + failoverStart);
+
+            // The recovered coordinator resumes the id sequence after the state it restored.
+            StoreEvent firstRecoveredWrite = awaitFirstStoreAfter(takeoverRead);
+            long firstRecoveredCheckpointId = firstRecoveredWrite.getCheckpointId();
+            Assertions.assertEquals(
+                    takeoverRead.getCheckpointId() + 1,
+                    firstRecoveredCheckpointId,
+                    "The recovered job must continue from the checkpoint it restored ("
+                            + takeoverRead.getCheckpointId()
+                            + ") plus one, but its first stored checkpoint was "
+                            + firstRecoveredCheckpointId
+                            + ". Recorded events: "
+                            + StaleCheckpointStorageProbe.describe());
             Assertions.assertTrue(
                     firstRecoveredCheckpointId > currentAttemptHighestId,
                     "The recovered job must continue beyond the current attempt's last checkpoint"
@@ -274,7 +425,7 @@ public class StaleCheckpointRestoreFailoverIT {
                             + currentAttemptHighestId
                             + ", but the first recovered checkpoint was "
                             + firstRecoveredCheckpointId
-                            + ". Recorded writes: "
+                            + ". Recorded events: "
                             + StaleCheckpointStorageProbe.describe());
             Assertions.assertTrue(
                     firstRecoveredCheckpointId <= supersededAttemptHighestId,
@@ -289,7 +440,7 @@ public class StaleCheckpointRestoreFailoverIT {
                             + firstRecoveredCheckpointId
                             + ", i.e. the recovered checkpoint-id counter started at "
                             + (firstRecoveredCheckpointId - 1)
-                            + ". Recorded writes: "
+                            + ". Recorded events: "
                             + StaleCheckpointStorageProbe.describe()
                             + "; failover started at "
                             + failoverStart);
@@ -300,14 +451,17 @@ public class StaleCheckpointRestoreFailoverIT {
             // line is visible in a CI log and records the ids the contract was checked against.
             log.warn(
                     "Failover recovery contract held for job {}: savepoint {}, superseded"
-                            + " attempt's highest checkpoint {}, current attempt's highest observed"
-                            + " checkpoint {}, first recovered checkpoint {}",
+                            + " attempt's highest checkpoint {}, current attempt's newest checkpoint"
+                            + " {} (state fingerprint {}), first recovered checkpoint {}",
                     jobId,
                     savepointId,
                     supersededAttemptHighestId,
                     currentAttemptHighestId,
+                    expectedCurrentWrite.getStateFingerprint(),
                     firstRecoveredCheckpointId);
         } finally {
+            // Unblock a store that is still held before the nodes are torn down.
+            StaleCheckpointStorageProbe.releaseHeldStore();
             if (engineClient != null) {
                 engineClient.close();
             }
@@ -345,45 +499,166 @@ public class StaleCheckpointRestoreFailoverIT {
         return config;
     }
 
-    /** Waits for a durable checkpoint written no earlier than {@code fromMillis} above the id. */
+    /**
+     * Whether the selected state is the exact state of the expected write.
+     *
+     * <p>A checkpoint id alone is ambiguous: the superseded attempt stored a different state under
+     * the same id. The state fingerprint, which covers the serialized {@code PipelineState} bytes,
+     * decides which of the stored states was taken.
+     */
+    private static boolean selectsCurrentAttemptWrite(
+            long selectedCheckpointId, String selectedStateFingerprint, StoreEvent expected) {
+        return expected.getCheckpointId() == selectedCheckpointId
+                && expected.getStateFingerprint().equals(selectedStateFingerprint);
+    }
+
+    /** Asserts that the oracle rejects {@code stale}, i.e. that the oracle is lineage sensitive. */
+    private static void assertSelectionRejected(
+            StoreEvent stale, StoreEvent expected, String description) {
+        Assertions.assertFalse(
+                selectsCurrentAttemptWrite(
+                        stale.getCheckpointId(), stale.getStateFingerprint(), expected),
+                "The lineage oracle must reject "
+                        + description
+                        + " (checkpoint "
+                        + stale.getCheckpointId()
+                        + " of attempt "
+                        + stale.getAttempt()
+                        + " with state fingerprint "
+                        + stale.getStateFingerprint()
+                        + "): the expected recovery point is checkpoint "
+                        + expected.getCheckpointId()
+                        + " of attempt "
+                        + expected.getAttempt()
+                        + " with state fingerprint "
+                        + expected.getStateFingerprint()
+                        + ". Recorded events: "
+                        + StaleCheckpointStorageProbe.describe());
+    }
+
+    /** Waits for a durable checkpoint of {@code attempt} above the given id. */
     private static void awaitStoredCheckpointAbove(
-            long fromMillis, long minExclusiveCheckpointId, String description) {
+            long attempt, long minExclusiveCheckpointId, String description) {
         Awaitility.await()
                 .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
-                            long highest = highestStoredIdSince(fromMillis);
+                            long highest = highestStoredIdOfAttempt(attempt);
                             Assertions.assertTrue(
                                     highest > minExclusiveCheckpointId,
                                     "Waiting for a checkpoint of the "
                                             + description
-                                            + " above id "
+                                            + " (attempt "
+                                            + attempt
+                                            + ") above id "
                                             + minExclusiveCheckpointId
                                             + " but the highest durable id is "
                                             + highest
-                                            + ". Recorded writes: "
+                                            + ". Recorded events: "
                                             + StaleCheckpointStorageProbe.describe());
                         });
     }
 
-    /** Returns the highest durable checkpoint id stored no earlier than {@code fromMillis}. */
-    private static long highestStoredIdSince(long fromMillis) {
+    /** Returns the highest durable checkpoint id stored by {@code attempt}. */
+    private static long highestStoredIdOfAttempt(long attempt) {
         return StaleCheckpointStorageProbe.storeEvents().stream()
-                .filter(event -> event.getRecordedAtMillis() >= fromMillis)
+                .filter(event -> event.getAttempt() == attempt)
                 .mapToLong(StoreEvent::getCheckpointId)
                 .max()
                 .orElse(-1L);
     }
 
+    /** Returns the store event of {@code attempt} that stored the given checkpoint id. */
+    private static StoreEvent requireStoreEvent(
+            long attempt, long checkpointId, String description) {
+        List<StoreEvent> matches =
+                StaleCheckpointStorageProbe.storeEvents().stream()
+                        .filter(event -> event.getAttempt() == attempt)
+                        .filter(event -> event.getCheckpointId() == checkpointId)
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(
+                1,
+                matches.size(),
+                "Expected exactly one durable checkpoint "
+                        + checkpointId
+                        + " of the "
+                        + description
+                        + " (attempt "
+                        + attempt
+                        + "), but found "
+                        + matches
+                        + ". Recorded events: "
+                        + StaleCheckpointStorageProbe.describe());
+        return matches.get(0);
+    }
+
+    /** Waits for the next write of the current attempt to reach its publication boundary. */
+    private static StoreEvent awaitHeldStore(String description) {
+        AtomicReference<StoreEvent> held = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            StoreEvent event = StaleCheckpointStorageProbe.heldStore();
+                            Assertions.assertNotNull(
+                                    event,
+                                    "Waiting for the "
+                                            + description
+                                            + " to be published and held. Recorded events: "
+                                            + StaleCheckpointStorageProbe.describe());
+                            held.set(event);
+                        });
+        return held.get();
+    }
+
     /**
-     * Waits for the first checkpoint stored by the coordinator that took over, and returns its id.
-     *
-     * <p>Only writes performed after {@code fromMillis} are considered; that instant is taken after
-     * the old master has fully shut down, so every later write belongs to the surviving member.
+     * Waits for the checkpoint selection performed by the recovering master after {@code
+     * fromSequence}.
      */
-    private static long awaitFirstStoreAtOrAfter(long fromMillis, String description) {
-        AtomicLong first = new AtomicLong(-1L);
+    private static TakeoverRead awaitTakeoverRead(long fromSequence, long jobId) {
+        String job = String.valueOf(jobId);
+        AtomicReference<TakeoverRead> observed = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            TakeoverRead read =
+                                    StaleCheckpointStorageProbe.takeoverReads().stream()
+                                            .filter(
+                                                    candidate ->
+                                                            candidate.getSequence() > fromSequence)
+                                            .filter(candidate -> job.equals(candidate.getJobId()))
+                                            .min(
+                                                    Comparator.comparingLong(
+                                                            TakeoverRead::getSequence))
+                                            .orElse(null);
+                            Assertions.assertNotNull(
+                                    read,
+                                    "Waiting for the recovering master to select a checkpoint of job"
+                                            + " "
+                                            + jobId
+                                            + " after sequence "
+                                            + fromSequence
+                                            + ". Recorded events: "
+                                            + StaleCheckpointStorageProbe.describe());
+                            observed.set(read);
+                        });
+        return observed.get();
+    }
+
+    /**
+     * Waits for the first checkpoint stored by the storage instance that served the takeover read,
+     * i.e. by the coordinator that took over, and returns its event.
+     *
+     * <p>The sequence recorded with the read orders it before every write of the recovered
+     * coordinator; the storage instance restricts the search to the surviving member, so a write of
+     * the stopped master that was still in flight cannot be mistaken for the first recovered one.
+     */
+    private static StoreEvent awaitFirstStoreAfter(TakeoverRead read) {
+        AtomicReference<StoreEvent> observed = new AtomicReference<>();
         Awaitility.await()
                 .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -393,26 +668,23 @@ public class StaleCheckpointRestoreFailoverIT {
                                     StaleCheckpointStorageProbe.storeEvents().stream()
                                             .filter(
                                                     event ->
-                                                            event.getRecordedAtMillis()
-                                                                    >= fromMillis)
-                                            .min(
-                                                    Comparator.comparingLong(
-                                                            StoreEvent::getRecordedAtMillis))
+                                                            event.getSequence()
+                                                                    > read.getSequence())
+                                            .filter(
+                                                    event ->
+                                                            event.getStorageInstance()
+                                                                    == read.getStorageInstance())
+                                            .min(Comparator.comparingLong(StoreEvent::getSequence))
                                             .orElse(null);
                             Assertions.assertNotNull(
                                     earliest,
-                                    "Waiting for the "
-                                            + description
-                                            + " to store its first checkpoint. Recorded writes: "
+                                    "Waiting for the coordinator that took over (storage instance "
+                                            + read.getStorageInstance()
+                                            + ") to store its first checkpoint. Recorded events: "
                                             + StaleCheckpointStorageProbe.describe());
-                            first.set(earliest.getCheckpointId());
+                            observed.set(earliest);
                         });
-        return first.get();
-    }
-
-    private static boolean containsStoreEvent(long checkpointId) {
-        return StaleCheckpointStorageProbe.storeEvents().stream()
-                .anyMatch(event -> event.getCheckpointId() == checkpointId);
+        return observed.get();
     }
 
     private static void awaitSavepoint(SeaTunnelClient engineClient, long jobId)

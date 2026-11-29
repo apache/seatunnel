@@ -24,14 +24,21 @@ import org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorage
 import java.util.Map;
 
 /**
- * Real local-file checkpoint storage that records every durable checkpoint write.
+ * Real local-file checkpoint storage that records every durable checkpoint write and every takeover
+ * read, without changing what the delegate selects.
  *
  * <p>The engine under test keeps writing into the same per-job directory across savepoint restores
- * and reuses the checkpoint ids of the restored lineage, so a checkpoint id alone cannot tell a
- * checkpoint written by the superseded attempt from one written by the current attempt. The write
- * order, recorded here, can.
+ * and reuses the checkpoint ids of the restored lineage, so the store holds several different
+ * states under one {@code job/pipeline/checkpoint id} triple. The probe therefore records the write
+ * order, the returned location and a fingerprint of the exact serialized state, and separately
+ * records the state the real selection returns when a recovering master takes over. That is what
+ * lets the test assert which lineage the recovery point belongs to instead of only comparing
+ * checkpoint ids.
  */
 public class StaleCheckpointTrackingStorage extends LocalFileStorage {
+
+    /** Identity of this storage instance, so writes and reads can be attributed to a member. */
+    private final long storageInstance = StaleCheckpointStorageProbe.newStorageInstance();
 
     public StaleCheckpointTrackingStorage(Map<String, String> configuration) {
         super(configuration);
@@ -40,8 +47,18 @@ public class StaleCheckpointTrackingStorage extends LocalFileStorage {
     @Override
     public String storeCheckPoint(PipelineState state) throws CheckpointStorageException {
         String location = super.storeCheckPoint(state);
-        // Record only after the write succeeded: the probe must describe durable state.
-        StaleCheckpointStorageProbe.recordStore(state);
+        // Record only after the write succeeded: the probe must describe durable state. The probe
+        // may hold this call at its publication boundary while the test fixes the expected write.
+        StaleCheckpointStorageProbe.recordStore(storageInstance, state, location);
         return location;
+    }
+
+    @Override
+    public PipelineState getLatestCheckpointByJobIdAndPipelineId(String jobId, String pipelineId)
+            throws CheckpointStorageException {
+        // Keep the real selection; only record which state it returned.
+        PipelineState state = super.getLatestCheckpointByJobIdAndPipelineId(jobId, pipelineId);
+        StaleCheckpointStorageProbe.recordTakeoverRead(storageInstance, jobId, pipelineId, state);
+        return state;
     }
 }
