@@ -248,12 +248,17 @@ public class CheckpointRetentionLedgerIT {
             // Retention must only ever delete checkpoints that storage durably wrote. If the
             // coordinator records an id before storeCheckPoint() returns, a rejected write leaves
             // a phantom id that a later block hands to deleteCheckpoint().
+            // Both ledgers are cumulative and the coordinator keeps writing, so the two snapshots
+            // cannot be taken atomically. Read the deletions first: every recorded delete is
+            // causally after its own successful write, so a valid id present in the earlier
+            // deletion snapshot must still be present in the later persisted snapshot. Reading the
+            // writes first would let a later valid delete arrive without its write.
+            List<RetentionLedgerStorage.DeleteRequest> deleteRequests =
+                    new ArrayList<>(RetentionLedgerStorage.deleteRequests());
             List<Long> rejectedIds =
                     new ArrayList<>(RetentionLedgerStorage.rejectedCheckpointIds());
             Set<Long> persistedIds =
                     new LinkedHashSet<>(RetentionLedgerStorage.storedCheckpointIds());
-            List<RetentionLedgerStorage.DeleteRequest> deleteRequests =
-                    new ArrayList<>(RetentionLedgerStorage.deleteRequests());
             for (RetentionLedgerStorage.DeleteRequest request : deleteRequests) {
                 for (Long checkpointId : request.getCheckpointIds()) {
                     Assertions.assertTrue(

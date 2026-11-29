@@ -41,21 +41,48 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class RetentionLedgerStorage extends LocalFileStorage {
 
+    /**
+     * Writes still to reject. Owned by {@link #reset(int)}: written only there, read and
+     * decremented only from {@link #storeCheckPoint(PipelineState)} so sibling pipelines see one
+     * shared budget.
+     */
     private static final AtomicInteger REMAINING_FAILURES = new AtomicInteger();
 
+    /**
+     * Every store attempt, including rejected ones. Cumulative for one test run; reset only by
+     * {@link #reset(int)} before the engine starts.
+     */
     private static final AtomicInteger STORE_ATTEMPTS = new AtomicInteger();
 
+    /**
+     * Checkpoint ids whose bytes the delegate actually wrote. Appended only after the delegate
+     * returns, so this list never contains a rejected id.
+     */
     private static final List<Long> STORED_CHECKPOINT_IDS = new CopyOnWriteArrayList<>();
 
+    /** Checkpoint ids rejected before the delegate was called. Diagnostic only. */
     private static final List<Long> REJECTED_CHECKPOINT_IDS = new CopyOnWriteArrayList<>();
 
+    /**
+     * Retention blocks handed to {@link #deleteCheckpoint(String, String, List)}, in request order.
+     * A block is recorded before the delegate deletes, so an entry states intent, not completion.
+     */
     private static final List<DeleteRequest> DELETE_REQUESTS = new CopyOnWriteArrayList<>();
 
     public RetentionLedgerStorage(Map<String, String> configuration) {
         super(configuration);
     }
 
-    /** Resets the static injection state before a test starts. */
+    /**
+     * Resets the static injection state before a test starts.
+     *
+     * <p>Ownership boundary: the test thread calls this once, before the engine is started, and the
+     * engine writes afterwards. The lists below are cumulative for the whole run, so they must not
+     * be cleared while a member is still writing, and every read below is a snapshot rather than a
+     * synchronization point with the coordinator.
+     *
+     * @param failuresToInject number of {@link #storeCheckPoint(PipelineState)} calls to reject
+     */
     public static void reset(int failuresToInject) {
         REMAINING_FAILURES.set(failuresToInject);
         STORE_ATTEMPTS.set(0);
@@ -80,6 +107,15 @@ public class RetentionLedgerStorage extends LocalFileStorage {
         return Collections.unmodifiableList(DELETE_REQUESTS);
     }
 
+    /**
+     * Records one store attempt, rejects it while the injected budget lasts, and otherwise
+     * delegates the real write.
+     *
+     * <p>Contract: a rejection is decided and recorded <em>before</em> the delegate is touched, and
+     * {@link #storedCheckpointIds()} is appended only <em>after</em> the delegate returns. A caller
+     * may therefore treat an id in that list as durably written, and the absence of a rejected id
+     * there as proof that no file was published for it.
+     */
     @Override
     public String storeCheckPoint(PipelineState state) throws CheckpointStorageException {
         STORE_ATTEMPTS.incrementAndGet();
@@ -99,6 +135,14 @@ public class RetentionLedgerStorage extends LocalFileStorage {
         return location;
     }
 
+    /**
+     * Records the retention block and then delegates the deletion.
+     *
+     * <p>Contract: the request is appended <em>before</em> the delegate runs, so {@link
+     * #deleteRequests()} means "the coordinator asked for this deletion", not "storage deleted
+     * these files". Deletion failures still propagate from the delegate; the recorded request is
+     * deliberately not rolled back so a failed delete stays observable.
+     */
     @Override
     public void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException {
