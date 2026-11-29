@@ -25,7 +25,6 @@ import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
-import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
@@ -317,89 +316,87 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
 
     private void decodedDayAttempt(TestContainer engine) throws Exception {
         LocalDate day = previousDay();
-        reset(modes("decoded"));
-        Path file = jobFile(options(day), true, false);
-        String config =
-                new String(Files.readAllBytes(file), StandardCharsets.UTF_8)
-                        .replace(
-                                "checkpoint.interval = 1000",
-                                "checkpoint.interval = 1000\n"
-                                        + "  checkpoint.timeout = 5000\n  read_limit.rows_per_second = 1");
-        Files.write(file, config.getBytes(StandardCharsets.UTF_8));
-        String old = newId();
-        String restored = newId();
-        String rejected = newId();
-        ExecutorService submit = Executors.newSingleThreadExecutor();
-        Future<Container.ExecResult> initial = null;
-        Future<Container.ExecResult> resumed = null;
-        Future<Container.ExecResult> invalid = null;
-        Throwable primary = null;
-        try {
-            String before = engine.getServerLogs();
-            initial = submit.submit(() -> engine.executeJob(conf(file), old));
-            Awaitility.await()
-                    .atMost(90, TimeUnit.SECONDS)
-                    .until(() -> records(fresh(engine, before)).size() >= 2);
-            nextCheckpoint(engine, old);
-            nextCheckpoint(engine, old);
-            Assertions.assertEquals(1, calls().size());
-            Assertions.assertTrue(records(fresh(engine, before)).size() < 40);
-            good(engine.savepointJob(old));
-            awaitStatus(engine, old, "SAVEPOINT_DONE");
-            good(initial.get(60, TimeUnit.SECONDS));
-            List<String[]> prefix = records(fresh(engine, before));
-            Assertions.assertTrue(prefix.size() >= 2 && prefix.size() < 40);
-            Assertions.assertEquals(1, calls().size());
+        // SAVEPOINT restore reuses its source job id. A finished restore deletes that job's stored
+        // points, so positive and changed-tail controls each own a fresh scan and one savepoint.
+        for (boolean changeTail : new boolean[] {false, true}) {
+            reset(modes("decoded"));
+            Path file = jobFile(options(day), true, false);
+            String config =
+                    new String(Files.readAllBytes(file), StandardCharsets.UTF_8)
+                            .replace(
+                                    "checkpoint.interval = 1000",
+                                    "checkpoint.interval = 1000\n"
+                                            + "  checkpoint.timeout = 5000\n  read_limit.rows_per_second = 1");
+            Files.write(file, config.getBytes(StandardCharsets.UTF_8));
+            String id = newId();
+            ExecutorService submit = Executors.newSingleThreadExecutor();
+            Future<Container.ExecResult> initial = null;
+            Future<Container.ExecResult> resumed = null;
+            Throwable primary = null;
+            try {
+                String before = engine.getServerLogs();
+                initial = submit.submit(() -> engine.executeJob(conf(file), id));
+                Awaitility.await()
+                        .atMost(90, TimeUnit.SECONDS)
+                        .until(() -> records(fresh(engine, before)).size() >= 2);
+                nextCheckpoint(engine, id);
+                nextCheckpoint(engine, id);
+                Assertions.assertEquals(1, calls().size());
+                Assertions.assertTrue(records(fresh(engine, before)).size() < 40);
+                good(engine.savepointJob(id));
+                awaitStatus(engine, id, "SAVEPOINT_DONE");
+                good(initial.get(60, TimeUnit.SECONDS));
+                List<String[]> prefix = records(fresh(engine, before));
+                Assertions.assertTrue(prefix.size() >= 2 && prefix.size() < 40);
+                Assertions.assertEquals(1, calls().size());
+                if (changeTail) {
+                    request("/control/change", "");
+                }
 
-            String resume = engine.getServerLogs();
-            resumed = submit.submit(() -> restoreSavepoint(engine, file, old, restored));
-            Container.ExecResult result = resumed.get(90, TimeUnit.SECONDS);
-            good(result);
-            List<String[]> suffix = records(result, fresh(engine, resume));
-            Assertions.assertEquals(40 - prefix.size(), suffix.size());
-            List<String[]> all = new ArrayList<>(prefix);
-            all.addAll(suffix);
-            Assertions.assertEquals(40, all.size());
-            for (int i = 0; i < 40; i++) {
-                Assertions.assertArrayEquals(
-                        new String[] {
-                            day.toString(),
-                            String.format(Locale.ROOT, "group-%02d Café 東京", i),
-                            Integer.toString(i + 1)
-                        },
-                        all.get(i));
+                String resume = engine.getServerLogs();
+                resumed = submit.submit(() -> engine.restoreJob(conf(file), id));
+                Container.ExecResult result = resumed.get(90, TimeUnit.SECONDS);
+                if (changeTail) {
+                    Assertions.assertNotEquals(0, result.getExitCode());
+                    String diagnostics = join(result, fresh(engine, resume));
+                    Assertions.assertTrue(diagnostics.contains("checkpointed report day changed"));
+                    Assertions.assertTrue(records(diagnostics).isEmpty());
+                } else {
+                    good(result);
+                    List<String[]> suffix = records(result, fresh(engine, resume));
+                    Assertions.assertEquals(40 - prefix.size(), suffix.size());
+                    List<String[]> all = new ArrayList<>(prefix);
+                    all.addAll(suffix);
+                    Assertions.assertEquals(40, all.size());
+                    for (int i = 0; i < 40; i++) {
+                        Assertions.assertArrayEquals(
+                                new String[] {
+                                    day.toString(),
+                                    String.format(Locale.ROOT, "group-%02d Café 東京", i),
+                                    Integer.toString(i + 1)
+                                },
+                                all.get(i));
+                    }
+                }
+                Assertions.assertEquals(2, calls().size());
+                Assertions.assertEquals("utf16", calls().path(0).path("encoding").asText());
+                Assertions.assertEquals("utf8", calls().path(1).path("encoding").asText());
+            } catch (Exception | Error failure) {
+                primary = failure;
+                throw failure;
+            } finally {
+                cleanup(
+                        engine,
+                        submit,
+                        primary,
+                        Arrays.asList(file),
+                        new ActiveJob(id, resumed == null ? initial : resumed));
             }
-            Assertions.assertEquals(2, calls().size());
-            Assertions.assertEquals("utf16", calls().path(0).path("encoding").asText());
-            Assertions.assertEquals("utf8", calls().path(1).path("encoding").asText());
-
-            request("/control/change", "");
-            String mismatch = engine.getServerLogs();
-            invalid = submit.submit(() -> restoreSavepoint(engine, file, old, rejected));
-            Container.ExecResult failure = invalid.get(90, TimeUnit.SECONDS);
-            Assertions.assertNotEquals(0, failure.getExitCode());
-            String diagnostics = join(failure, fresh(engine, mismatch));
-            Assertions.assertTrue(diagnostics.contains("checkpointed report day changed"));
-            Assertions.assertTrue(records(diagnostics).isEmpty());
-            Assertions.assertEquals(3, calls().size());
-
-            reset(modes("bad_utf8"));
-            String malformed = fail(engine, options(day), "invalid JSON report");
-            Assertions.assertTrue(records(malformed).isEmpty());
-            Assertions.assertEquals(1, calls().size());
-        } catch (Exception | Error failure) {
-            primary = failure;
-            throw failure;
-        } finally {
-            cleanup(
-                    engine,
-                    submit,
-                    primary,
-                    Arrays.asList(file),
-                    new ActiveJob(old, initial),
-                    new ActiveJob(restored, resumed),
-                    new ActiveJob(rejected, invalid));
         }
+        reset(modes("bad_utf8"));
+        String malformed = fail(engine, options(day), "invalid JSON report");
+        Assertions.assertTrue(records(malformed).isEmpty());
+        Assertions.assertEquals(1, calls().size());
     }
 
     private void exportsTypedDynamicColumnsAndSkipsEmptyDaysAttempt(TestContainer engine)
@@ -660,31 +657,6 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
     @FunctionalInterface
     private interface CalendarScenario {
         void run() throws Exception;
-    }
-
-    /**
-     * Uses the existing public native CLI and copied config to select SAVEPOINT mode explicitly,
-     * preserving the original saved state while submitting an independent restored job id.
-     */
-    private static Container.ExecResult restoreSavepoint(
-            TestContainer engine, Path file, String sourceId, String restoredId) throws Exception {
-        String[] config = new String[1];
-        engine.executeExtraCommands(
-                server -> config[0] = ContainerUtil.copyConfigFileToContainer(server, conf(file)));
-        List<String> command =
-                new ArrayList<>(
-                        Arrays.asList(
-                                "--config",
-                                ContainerUtil.adaptPathForWin(config[0]),
-                                "-r",
-                                sourceId,
-                                "--set-job-id",
-                                restoredId));
-        String clientOption = System.getProperty(SeaTunnelContainer.CLIENT_JVM_OPTION_PROPERTY);
-        if (clientOption != null && !clientOption.trim().isEmpty()) {
-            command.add("-DJvmOption=" + clientOption);
-        }
-        return engine.executeBaseCommand(command.toArray(new String[0]));
     }
 
     private static void assertRequest(
