@@ -249,19 +249,6 @@ By default, the parameters will be added to the url path.
 If you need to keep the old version behavior, please check keep_params_as_form.
 
 
-### Multiline pagination
-
-With `enable_multi_lines = true`, page-number pagination without
-`pageing.total_page_size` compares `pageing.batch_size` with the total number of
-records emitted from the entire HTTP response, after `content_field` or
-`json_field` extraction. Blank separator lines are ignored for paginated
-responses. A full page continues; a shorter or empty page stops. An explicit
-total page count remains authoritative even for short or empty pages.
-For cursor pagination, the cursor from the last nonblank response line is
-compared with the cursor used for the request, once per response. Repeated
-cursor values within one response do not stop pagination. A missing, empty,
-or unchanged final cursor ends pagination. Non-multiline pagination is unchanged.
-
 ### body
 The HTTP body is used to carry the actual data in requests or responses, including JSON, form submissions. 
 
@@ -523,6 +510,20 @@ A successful response with an empty body (including HTTP 204) emits no rows and 
 
 The current supported pagination type are `PageNumber` and `Cursor`.
 if you need to use pagination, you need to configure `pageing`. the default pagination type is `PageNumber`.
+
+
+#### Multiline pagination
+
+With `enable_multi_lines = true`, page-number pagination without
+`pageing.total_page_size` compares `pageing.batch_size` with the total number of
+records emitted from the entire HTTP response, after `content_field` or
+`json_field` extraction. Blank separator lines are ignored for paginated
+responses. A full page continues; a shorter or empty page stops. An explicit
+total page count remains authoritative even for short or empty pages.
+For cursor pagination, the cursor from the last nonblank response line is
+compared with the cursor used for the request, once per response. Repeated
+cursor values within one response do not stop pagination. A missing, empty,
+or unchanged final cursor ends pagination. Non-multiline pagination is unchanged.
 
 
 #### 1. PageNumber
