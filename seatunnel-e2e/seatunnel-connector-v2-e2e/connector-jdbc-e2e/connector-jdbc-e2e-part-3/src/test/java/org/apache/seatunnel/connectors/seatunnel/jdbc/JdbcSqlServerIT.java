@@ -61,6 +61,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -196,15 +197,6 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                 buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SOURCE),
                 TablePath.of(SQLSERVER_DATABASE, SQLSERVER_SCHEMA, VIEW_SOURCE),
                 VIEW_COLUMNS);
-    }
-
-    private String createViewSql() {
-        return "CREATE OR ALTER VIEW "
-                + buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SOURCE)
-                + " AS SELECT "
-                + String.join(", ", VIEW_COLUMNS)
-                + " FROM "
-                + buildTableInfoWithSchema(SQLSERVER_SCHEMA, SQLSERVER_SOURCE);
     }
 
     @Override
@@ -400,8 +392,8 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                             .table(table)
                             .primaryKeys(
                                     phase == 0
-                                            ? java.util.Collections.emptyList()
-                                            : java.util.Collections.singletonList("id"))
+                                            ? Collections.emptyList()
+                                            : Collections.singletonList("id"))
                             .enableUpsert("merge".equals(modes[phase]))
                             .build();
             JdbcOutputFormat format =
@@ -409,8 +401,8 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                                     new SqlServerDialect(), provider, config, schema, schema)
                             .commitOnFlush(true)
                             .build();
-            format.open();
-            try {
+            try (AutoCloseable cleanup = format::close) {
+                format.open();
                 long before = sqlServerResponsePacketCount(provider.getConnection());
                 for (int id = 1; id <= 1000; id++) {
                     SeaTunnelRow row = decimalBatchRow(id, phase);
@@ -428,8 +420,6 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                             "Ten decimal batches should not fragment at null transitions; response packets="
                                     + packets);
                 }
-            } finally {
-                format.close();
             }
             try (Statement statement = connection.createStatement();
                     ResultSet rows =
@@ -451,7 +441,10 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
         }
     }
 
-    /** Custom expressions must keep their original inferred parameter type. */
+    /**
+     * Protects custom expression inference even when destination metadata is supplied to the
+     * builder. Generated decimal null typing must not change the accepted ISNULL fallback result.
+     */
     @Test
     public void testCustomSqlPreservesDecimalNullInference() throws Exception {
         String table = "dbo.decimal_custom_" + UUID.randomUUID().toString().replace("-", "");
@@ -495,14 +488,12 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                                 schema)
                         .commitOnFlush(true)
                         .build();
-        format.open();
-        try {
+        try (AutoCloseable cleanup = format::close) {
+            format.open();
             for (int id = 1; id <= 3; id++) {
                 format.writeRecord(new SeaTunnelRow(new Object[] {id, null}));
             }
             format.flush();
-        } finally {
-            format.close();
         }
         try (Statement statement = connection.createStatement();
                 ResultSet rows =
@@ -517,7 +508,10 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
         }
     }
 
-    /** A logical decimal null must remain writable to other or unknown target types. */
+    /**
+     * Preserves accepted logical decimal null writes to DATE and unknown destination types. Only
+     * confirmed decimal destinations may receive the generated statement's scaled decimal null.
+     */
     @Test
     public void testGeneratedSqlPreservesNullForDifferentTargetType() throws Exception {
         String table = "dbo.decimal_null_target_" + UUID.randomUUID().toString().replace("-", "");
@@ -583,14 +577,12 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                                 targetSchema)
                         .commitOnFlush(true)
                         .build();
-        format.open();
-        try {
+        try (AutoCloseable cleanup = format::close) {
+            format.open();
             for (int id = 1; id <= 3; id++) {
                 format.writeRecord(new SeaTunnelRow(new Object[] {id, null, null}));
             }
             format.flush();
-        } finally {
-            format.close();
         }
         try (Statement statement = connection.createStatement();
                 ResultSet rows =
@@ -603,44 +595,6 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                 Assertions.assertNull(rows.getDate(3));
             }
             Assertions.assertFalse(rows.next());
-        }
-    }
-
-    private JdbcConnectionConfig decimalBatchConnectionConfig() {
-        return JdbcConnectionConfig.builder()
-                .url(jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost()))
-                .driverName(DRIVER_CLASS)
-                .username(jdbcCase.getUserName())
-                .password(jdbcCase.getPassword())
-                .autoCommit(false)
-                .batchSize(100)
-                .batchIntervalMs(0)
-                .maxRetries(0)
-                .build();
-    }
-
-    /**
-     * Exercises independent null transitions, high-precision values and the supported scale limit.
-     */
-    private SeaTunnelRow decimalBatchRow(int id, int phase) {
-        BigDecimal amount = (id + phase) % 2 == 0 ? null : new BigDecimal("1234567890123456.1234");
-        if (amount != null && (id + phase) % 4 == 3) {
-            amount = amount.negate();
-        }
-        BigDecimal fractional = (id + phase) % 3 == 0 ? null : BigDecimal.valueOf(id + phase, 38);
-        return new SeaTunnelRow(new Object[] {id, amount, fractional, null, null});
-    }
-
-    /**
-     * The dedicated connection's response packets expose extra driver round trips without timing.
-     */
-    private long sqlServerResponsePacketCount(Connection writerConnection) throws SQLException {
-        try (Statement statement = writerConnection.createStatement();
-                ResultSet result =
-                        statement.executeQuery(
-                                "SELECT num_writes FROM sys.dm_exec_connections WHERE session_id=@@SPID")) {
-            Assertions.assertTrue(result.next(), "SQL Server connection statistics unavailable");
-            return result.getLong(1);
         }
     }
 
@@ -818,6 +772,53 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                 statement.execute("DROP TABLE IF EXISTS [dbo].[" + tableName + "]");
                 connection.commit();
             }
+        }
+    }
+
+    private String createViewSql() {
+        return "CREATE OR ALTER VIEW "
+                + buildTableInfoWithSchema(SQLSERVER_SCHEMA, VIEW_SOURCE)
+                + " AS SELECT "
+                + String.join(", ", VIEW_COLUMNS)
+                + " FROM "
+                + buildTableInfoWithSchema(SQLSERVER_SCHEMA, SQLSERVER_SOURCE);
+    }
+
+    private JdbcConnectionConfig decimalBatchConnectionConfig() {
+        return JdbcConnectionConfig.builder()
+                .url(jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost()))
+                .driverName(DRIVER_CLASS)
+                .username(jdbcCase.getUserName())
+                .password(jdbcCase.getPassword())
+                .autoCommit(false)
+                .batchSize(100)
+                .batchIntervalMs(0)
+                .maxRetries(0)
+                .build();
+    }
+
+    /**
+     * Exercises independent null transitions, high-precision values and the supported scale limit.
+     */
+    private SeaTunnelRow decimalBatchRow(int id, int phase) {
+        BigDecimal amount = (id + phase) % 2 == 0 ? null : new BigDecimal("1234567890123456.1234");
+        if (amount != null && (id + phase) % 4 == 3) {
+            amount = amount.negate();
+        }
+        BigDecimal fractional = (id + phase) % 3 == 0 ? null : BigDecimal.valueOf(id + phase, 38);
+        return new SeaTunnelRow(new Object[] {id, amount, fractional, null, null});
+    }
+
+    /**
+     * The dedicated connection's response packets expose extra driver round trips without timing.
+     */
+    private long sqlServerResponsePacketCount(Connection writerConnection) throws SQLException {
+        try (Statement statement = writerConnection.createStatement();
+                ResultSet result =
+                        statement.executeQuery(
+                                "SELECT num_writes FROM sys.dm_exec_connections WHERE session_id=@@SPID")) {
+            Assertions.assertTrue(result.next(), "SQL Server connection statistics unavailable");
+            return result.getLong(1);
         }
     }
 }

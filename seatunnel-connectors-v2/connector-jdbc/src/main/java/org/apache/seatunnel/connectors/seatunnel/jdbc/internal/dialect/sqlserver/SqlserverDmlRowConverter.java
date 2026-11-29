@@ -26,7 +26,10 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
 
-/** Preserves decimal parameter scales in generated SQL Server DML batches. */
+/**
+ * Preserves representable logical decimal scales for confirmed decimal destinations in generated
+ * SQL Server DML. Other nulls and all non-null values retain the superclass binding contract.
+ */
 public final class SqlserverDmlRowConverter extends SqlserverJdbcRowConverter {
 
     /**

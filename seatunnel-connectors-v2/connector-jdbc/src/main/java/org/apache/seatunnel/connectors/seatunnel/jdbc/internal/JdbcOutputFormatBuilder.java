@@ -124,7 +124,10 @@ public class JdbcOutputFormatBuilder {
                 commitOnFlush);
     }
 
-    /** Keeps decimal scales stable only in generated SQL Server statements. */
+    /**
+     * Selects scaled decimal null binding only for generated writes of the exact built-in SQL
+     * Server dialect. Custom SQL, DELETE and dialect subclasses retain their existing converters.
+     */
     private static JdbcRowConverter getGeneratedDmlRowConverter(JdbcDialect dialect) {
         // Custom SQL and dialect subclasses retain their existing conversion contract.
         return dialect.getClass() == SqlServerDialect.class
