@@ -177,6 +177,8 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
                 } else {
                     collect(output, content);
                 }
+            } else {
+                updatePaginationState(content, content);
             }
             log.debug(
                     "http client execute success request param:[{}], http response status code:[{}], content:[{}]",
@@ -463,7 +465,11 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
             this.initJsonPath(jsonField);
             contentData = JsonUtils.toJsonNode(parseToMap(decodeJSON(data), jsonField)).toString();
         }
-        // page
+        updatePaginationState(data, contentData);
+        deserializationCollector.collect(contentData.getBytes(StandardCharsets.UTF_8), output);
+    }
+
+    private void updatePaginationState(String data, String contentData) throws IOException {
         if (pageInfoOptional.isPresent()) {
             PageInfo pageInfo = pageInfoOptional.get();
 
@@ -472,11 +478,13 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
                 String currentCursor = pageInfo.getCursor();
                 // get cursor value from response JSON with fileName
                 String cursorResponseField = pageInfo.getPageCursorResponseField();
-                ReadContext context = JsonPath.using(jsonConfiguration).parse(data);
-                List<String> cursorList = context.read(cursorResponseField, List.class);
                 String newCursor = null;
-                if (cursorList != null && !cursorList.isEmpty()) {
-                    newCursor = cursorList.get(0);
+                if (!Strings.isNullOrEmpty(data)) {
+                    ReadContext context = JsonPath.using(jsonConfiguration).parse(data);
+                    List<String> cursorList = context.read(cursorResponseField, List.class);
+                    if (cursorList != null && !cursorList.isEmpty()) {
+                        newCursor = cursorList.get(0);
+                    }
                 }
                 pageInfo.setCursor(newCursor);
                 // If the response cursor is empty or unchanged, the next request cannot make
@@ -492,14 +500,16 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
                     noMoreElementFlag = pageInfo.getPageIndex() >= pageInfo.getTotalPageSize();
                 } else {
                     // no 'total page' configured
-                    int readSize = JsonUtils.stringToJsonNode(contentData).size();
+                    int readSize =
+                            Strings.isNullOrEmpty(contentData)
+                                    ? 0
+                                    : JsonUtils.stringToJsonNode(contentData).size();
                     // if read size < BatchSize : read finish
                     // if read size = BatchSize : read next page.
                     noMoreElementFlag = readSize < pageInfo.getBatchSize();
                 }
             }
         }
-        deserializationCollector.collect(contentData.getBytes(StandardCharsets.UTF_8), output);
     }
 
     private List<List<String>> decodeJSON(String data) {

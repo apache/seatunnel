@@ -502,6 +502,9 @@ source {
 - 任务配置请参考此链接 [http_jsonpath_to_assert.conf](../../../../seatunnel-e2e/seatunnel-connector-v2-e2e/connector-http-e2e/src/test/resources/http_jsonpath_to_assert.conf)。
 
 ### pageing
+
+成功响应的响应体为空（包括 HTTP 204）时不会输出数据行，但仍会更新分页状态。`total_page_size` 为正数时，`PageNumber` 分页会继续读取中间空页之后的页面，并在配置的最后一页停止。总页数未知（`total_page_size = 0`）时，空响应会结束分页。在 `Cursor` 模式下，空响应不包含下一页游标，因此会结束分页。
+
 当前支持的分页类型是 `PageNumber` 和 `Cursor`。
 如果您需要使用分页，您需要配置 `pageing`。默认分页类型是 `PageNumber`。
 
