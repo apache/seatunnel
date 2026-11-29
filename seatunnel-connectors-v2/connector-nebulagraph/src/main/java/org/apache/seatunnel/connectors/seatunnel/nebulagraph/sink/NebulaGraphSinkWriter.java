@@ -39,7 +39,7 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
     private final NebulaGraphClient client;
     private final NebulaGraphRowConverter converter;
     private final NebulaGraphStatementBuilder statementBuilder;
-    private final List<NebulaGraphVertex> buffer;
+    private final List<NebulaGraphWriteRow> buffer;
 
     private boolean failed;
     private boolean closed;
@@ -54,7 +54,10 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
         this.converter = new NebulaGraphRowConverter(config, rowType);
         this.statementBuilder =
                 new NebulaGraphStatementBuilder(
-                        config.getTag(), converter.getPropertyNames(), config.getWriteMode());
+                        config.writesEdges() ? config.getEdgeType() : config.getTag(),
+                        converter.getPropertyNames(),
+                        config.getWriteMode(),
+                        config.writesEdges());
         this.buffer = new ArrayList<>(config.getBatchSize());
         this.client = client == null ? new SessionPoolNebulaGraphClient(config) : client;
     }
@@ -126,8 +129,8 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
         if (buffer.isEmpty()) {
             return;
         }
-        NebulaGraphWriteRequest request = statementBuilder.build(buffer);
         try {
+            NebulaGraphWriteRequest request = statementBuilder.build(buffer);
             client.execute(request.getStatement(), request.getParameters());
             buffer.clear();
         } catch (IOException | RuntimeException e) {
@@ -135,8 +138,9 @@ public class NebulaGraphSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void
             throw new IOException(
                     "Failed to write "
                             + buffer.size()
-                            + " vertices to NebulaGraph tag '"
-                            + config.getTag()
+                            + (config.writesEdges()
+                                    ? " edges to NebulaGraph edge type '" + config.getEdgeType()
+                                    : " vertices to NebulaGraph tag '" + config.getTag())
                             + "'. The writer will not retry this batch during close.",
                     e);
         }

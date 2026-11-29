@@ -41,6 +41,10 @@ public final class NebulaGraphSinkConfig implements Serializable {
     private final String space;
     private final String tag;
     private final String vidField;
+    private final String edgeType;
+    private final String srcVidField;
+    private final String dstVidField;
+    private final String rankField;
     private final List<String> writeFields;
     private final NebulaGraphWriteMode writeMode;
     private final int batchSize;
@@ -53,11 +57,45 @@ public final class NebulaGraphSinkConfig implements Serializable {
         this.username = requireNotBlank(config.get(NebulaGraphSinkOptions.USERNAME), "username");
         this.password = requireNotBlank(config.get(NebulaGraphSinkOptions.PASSWORD), "password");
         this.space = requireIdentifier(config.get(NebulaGraphSinkOptions.SPACE), "space");
-        this.tag = requireIdentifier(config.get(NebulaGraphSinkOptions.TAG), "tag");
-        this.vidField = requireNotBlank(config.get(NebulaGraphSinkOptions.VID_FIELD), "vid_field");
+        this.writeMode = config.get(NebulaGraphSinkOptions.WRITE_MODE);
+        String configuredEdgeType = config.get(NebulaGraphSinkOptions.EDGE_TYPE);
+        if (configuredEdgeType == null) {
+            if (config.get(NebulaGraphSinkOptions.SRC_VID_FIELD) != null
+                    || config.get(NebulaGraphSinkOptions.DST_VID_FIELD) != null
+                    || config.get(NebulaGraphSinkOptions.RANK_FIELD) != null) {
+                throw invalid("Edge ID and rank fields require option 'edge_type'.");
+            }
+            this.tag = requireIdentifier(config.get(NebulaGraphSinkOptions.TAG), "tag");
+            this.vidField =
+                    requireNotBlank(config.get(NebulaGraphSinkOptions.VID_FIELD), "vid_field");
+            this.edgeType = null;
+            this.srcVidField = null;
+            this.dstVidField = null;
+            this.rankField = null;
+        } else {
+            if (config.get(NebulaGraphSinkOptions.TAG) != null
+                    || config.get(NebulaGraphSinkOptions.VID_FIELD) != null) {
+                throw invalid("Options 'tag' and 'vid_field' cannot be used with 'edge_type'.");
+            }
+            if (writeMode != NebulaGraphWriteMode.INSERT) {
+                throw invalid("NebulaGraph edge writes only support INSERT mode.");
+            }
+            this.tag = null;
+            this.vidField = null;
+            this.edgeType = requireIdentifier(configuredEdgeType, "edge_type");
+            this.srcVidField =
+                    requireNotBlank(
+                            config.get(NebulaGraphSinkOptions.SRC_VID_FIELD), "src_vid_field");
+            this.dstVidField =
+                    requireNotBlank(
+                            config.get(NebulaGraphSinkOptions.DST_VID_FIELD), "dst_vid_field");
+            this.rankField =
+                    config.getOptional(NebulaGraphSinkOptions.RANK_FIELD)
+                            .map(field -> requireNotBlank(field, "rank_field"))
+                            .orElse(null);
+        }
         this.writeFields =
                 parseWriteFields(config.getOptional(NebulaGraphSinkOptions.WRITE_FIELDS));
-        this.writeMode = config.get(NebulaGraphSinkOptions.WRITE_MODE);
         this.batchSize =
                 requirePositive(config.get(NebulaGraphSinkOptions.BATCH_SIZE), "batch_size");
         this.timeoutMillis =
@@ -207,6 +245,26 @@ public final class NebulaGraphSinkConfig implements Serializable {
 
     public String getVidField() {
         return vidField;
+    }
+
+    public boolean writesEdges() {
+        return edgeType != null;
+    }
+
+    public String getEdgeType() {
+        return edgeType;
+    }
+
+    public String getSrcVidField() {
+        return srcVidField;
+    }
+
+    public String getDstVidField() {
+        return dstVidField;
+    }
+
+    public String getRankField() {
+        return rankField;
     }
 
     public List<String> getWriteFields() {

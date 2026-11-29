@@ -17,13 +17,17 @@
 
 package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSimpleSink;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.nebulagraph.config.NebulaGraphSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.nebulagraph.config.NebulaGraphSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.nebulagraph.exception.NebulaGraphConnectorErrorCode;
+import org.apache.seatunnel.connectors.seatunnel.nebulagraph.exception.NebulaGraphConnectorException;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -41,6 +45,15 @@ public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
     @Override
     public String getPluginName() {
         return NebulaGraphSinkOptions.CONNECTOR_IDENTITY;
+    }
+
+    @Override
+    public void setJobContext(JobContext jobContext) {
+        if (config.writesEdges() && jobContext.getJobMode() == JobMode.STREAMING) {
+            throw new NebulaGraphConnectorException(
+                    NebulaGraphConnectorErrorCode.INVALID_CONFIG,
+                    "NebulaGraph edge writes require BATCH mode.");
+        }
     }
 
     @Override

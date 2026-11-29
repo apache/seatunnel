@@ -19,7 +19,10 @@ package org.apache.seatunnel.e2e.connector.nebulagraph;
 
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
+import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
@@ -39,13 +42,18 @@ import com.vesoft.nebula.client.graph.net.Session;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class NebulaGraphIT extends TestSuiteBase implements TestResource {
 
     private static final String VERSION = "v3.8.0";
+    private static final String EDGE_CONFIG = "/nebulagraph/fake_to_nebulagraph_edge_insert.conf";
 
     private GenericContainer<?> metad;
     private GenericContainer<?> storaged;
@@ -148,6 +156,16 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
                 .atMost(30, TimeUnit.SECONDS)
                 .pollInterval(1, TimeUnit.SECONDS)
                 .until(() -> succeeds("DESCRIBE TAG person"));
+        execute("CREATE EDGE IF NOT EXISTS follows(strength int)");
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                succeeds(
+                                        "INSERT EDGE follows(strength) "
+                                                + "VALUES \"schema-probe\"->\"schema-probe\"@0:(0)"));
+        execute("DELETE EDGE follows \"schema-probe\"->\"schema-probe\"@0");
     }
 
     @TestTemplate
@@ -175,6 +193,127 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
                         "FETCH PROP ON person \"person-1\" "
                                 + "YIELD properties(vertex).age AS age");
         assertEquals(31L, updated.rowValues(0).get("age").asLong());
+    }
+
+    @TestTemplate
+    public void writesDirectedRankedEdgesAndOverwritesOnlyMatchingKey(TestContainer container)
+            throws Exception {
+        String firstEdge = "\"left\"->\"right\"@4";
+        String otherRank = "\"left\"->\"right\"@5";
+        String reverse = "\"right\"->\"left\"@4";
+        execute("DELETE EDGE follows " + firstEdge + "," + otherRank + "," + reverse);
+
+        Container.ExecResult insert =
+                container.executeJob(
+                        EDGE_CONFIG, Arrays.asList("jobMode=BATCH", "edgeType=follows"));
+        assertEquals(0, insert.getExitCode(), insert.getStdout() + insert.getStderr());
+        assertEdgeStrength(firstEdge, 12);
+        assertEdgeStrength(otherRank, 19);
+        assertEdgeStrength(reverse, 22);
+
+        Container.ExecResult overwrite =
+                container.executeJob("/nebulagraph/fake_to_nebulagraph_edge_replay.conf");
+        assertEquals(0, overwrite.getExitCode(), overwrite.getStdout() + overwrite.getStderr());
+        assertEdgeStrength(firstEdge, 31);
+        assertEdgeStrength(otherRank, 19);
+        assertEdgeStrength(reverse, 22);
+    }
+
+    @TestTemplate
+    public void reportsMissingEdgeTypeAsJobFailure(TestContainer container) throws Exception {
+        Container.ExecResult result =
+                container.executeJob(
+                        EDGE_CONFIG, Arrays.asList("jobMode=BATCH", "edgeType=missing_edge_type"));
+        String output = result.getStdout() + result.getStderr();
+        assertNotEquals(0, result.getExitCode(), output);
+        assertTrue(output.contains("edges to NebulaGraph edge type 'missing_edge_type'"), output);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "This test inspects the Zeta client diagnostic")
+    public void rejectsStreamingEdgeJob(TestContainer container) throws Exception {
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job =
+                executeJobAsync(
+                        container, EDGE_CONFIG, jobId, "jobMode=STREAMING", "edgeType=follows");
+        Container.ExecResult result;
+        try {
+            result = job.get(60, TimeUnit.SECONDS);
+        } finally {
+            if (!job.isDone()) {
+                container.cancelJob(jobId);
+                job.get(30, TimeUnit.SECONDS);
+            }
+        }
+        String output = result.getStdout() + result.getStderr();
+        assertNotEquals(0, result.getExitCode(), output);
+        assertTrue(output.contains("NebulaGraph edge writes require BATCH mode"), output);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "This test inspects Zeta job status and checkpoint REST APIs")
+    public void vertexStreamingFlushesAtCheckpointAndCancels(TestContainer container)
+            throws Exception {
+        execute("DELETE VERTEX \"streaming-person\"");
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job =
+                executeJobAsync(
+                        container, "/nebulagraph/fake_to_nebulagraph_vertex_streaming.conf", jobId);
+        try {
+            Awaitility.await()
+                    .atMost(90, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                if (job.isDone()) {
+                                    throw new IllegalStateException(
+                                            "Vertex job ended before cancellation.");
+                                }
+                                assertEquals("RUNNING", container.getJobStatus(jobId));
+                                assertTrue(container.getCompletedCheckpointCount(jobId) > 0);
+                                ResultSet rows =
+                                        execute(
+                                                "FETCH PROP ON person \"streaming-person\" "
+                                                        + "YIELD properties(vertex).age AS age");
+                                assertEquals(1, rows.rowsSize());
+                                assertEquals(30L, rows.rowValues(0).get("age").asLong());
+                            });
+        } finally {
+            if (!job.isDone()) {
+                Container.ExecResult cancelled = container.cancelJob(jobId);
+                assertEquals(0, cancelled.getExitCode(), cancelled.getStderr());
+            }
+            Container.ExecResult result = job.get(90, TimeUnit.SECONDS);
+            assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
+        }
+        assertEquals("CANCELED", container.getJobStatus(jobId));
+    }
+
+    private static CompletableFuture<Container.ExecResult> executeJobAsync(
+            TestContainer container, String config, String jobId, String... variables) {
+        return CompletableFuture.supplyAsync(
+                () -> {
+                    try {
+                        return container.executeJob(config, jobId, variables);
+                    } catch (IOException | InterruptedException e) {
+                        throw new CompletionException(e);
+                    }
+                });
+    }
+
+    private void assertEdgeStrength(String key, long strength) throws Exception {
+        ResultSet result =
+                execute(
+                        "FETCH PROP ON follows "
+                                + key
+                                + " YIELD properties(edge).strength AS strength");
+        assertEquals(1, result.rowsSize(), key);
+        assertEquals(strength, result.rowValues(0).get("strength").asLong(), key);
     }
 
     @AfterAll

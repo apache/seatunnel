@@ -43,18 +43,35 @@ final class NebulaGraphRowConverter {
 
     private final SeaTunnelRowType rowType;
     private final int vidIndex;
+    private final int dstVidIndex;
+    private final int rankIndex;
     private final List<String> propertyNames;
     private final List<Integer> propertyIndexes;
 
     NebulaGraphRowConverter(NebulaGraphSinkConfig config, SeaTunnelRowType rowType) {
         this.rowType = rowType;
-        this.vidIndex = fieldIndex(rowType, config.getVidField(), "vid_field");
-        validateVidType(rowType.getFieldType(vidIndex), config.getVidField());
+        String vidField = config.writesEdges() ? config.getSrcVidField() : config.getVidField();
+        this.vidIndex = vidIndex(vidField, config.writesEdges() ? "src_vid_field" : "vid_field");
+        this.dstVidIndex =
+                config.writesEdges() ? vidIndex(config.getDstVidField(), "dst_vid_field") : -1;
+        this.rankIndex =
+                config.getRankField() == null
+                        ? -1
+                        : fieldIndex(rowType, config.getRankField(), "rank_field");
+        if (rankIndex >= 0 && !isIntegral(rowType.getFieldType(rankIndex).getSqlType())) {
+            throw unsupported(
+                    rowType.getFieldType(rankIndex).getSqlType(),
+                    "edge rank field '" + config.getRankField() + "'");
+        }
 
         List<String> configuredFields = config.getWriteFields();
         if (configuredFields.isEmpty()) {
             configuredFields = new ArrayList<>(Arrays.asList(rowType.getFieldNames()));
-            configuredFields.remove(config.getVidField());
+            configuredFields.remove(vidField);
+            if (config.writesEdges()) {
+                configuredFields.remove(config.getDstVidField());
+                configuredFields.remove(config.getRankField());
+            }
         }
         if (config.getWriteMode() == NebulaGraphWriteMode.UPDATE && configuredFields.isEmpty()) {
             throw invalid("UPDATE mode requires at least one property field.");
@@ -70,7 +87,7 @@ final class NebulaGraphRowConverter {
         }
     }
 
-    NebulaGraphVertex convert(SeaTunnelRow row) {
+    NebulaGraphWriteRow convert(SeaTunnelRow row) {
         if (row.getArity() != rowType.getTotalFields()) {
             throw invalid(
                     "Input row arity "
@@ -79,7 +96,20 @@ final class NebulaGraphRowConverter {
                             + rowType.getTotalFields()
                             + ".");
         }
-        Object vid = convertVid(row.getField(vidIndex));
+        Object vid = convertVid(row, vidIndex, dstVidIndex >= 0 ? "source vertex ID" : "vertex ID");
+        Object dstVid =
+                dstVidIndex < 0 ? null : convertVid(row, dstVidIndex, "destination vertex ID");
+        long rank = 0;
+        if (rankIndex >= 0) {
+            Object value = row.getField(rankIndex);
+            if (value == null) {
+                throw invalid("The edge rank field must not be null.");
+            }
+            rank = ((Number) value).longValue();
+            if (rank == Long.MIN_VALUE) {
+                throw invalid("NebulaGraph cannot parse " + rank + " as an edge rank.");
+            }
+        }
         Map<String, Object> properties = new LinkedHashMap<>();
         for (int i = 0; i < propertyNames.size(); i++) {
             int index = propertyIndexes.get(i);
@@ -87,18 +117,19 @@ final class NebulaGraphRowConverter {
                     propertyNames.get(i),
                     convertProperty(rowType.getFieldType(index), row.getField(index)));
         }
-        return new NebulaGraphVertex(vid, properties);
+        return new NebulaGraphWriteRow(vid, dstVid, rank, properties);
     }
 
     List<String> getPropertyNames() {
         return new ArrayList<>(propertyNames);
     }
 
-    private Object convertVid(Object value) {
+    private Object convertVid(SeaTunnelRow row, int index, String context) {
+        Object value = row.getField(index);
         if (value == null) {
-            throw invalid("The vertex ID field must not be null.");
+            throw invalid("The " + context + " field must not be null.");
         }
-        SqlType sqlType = rowType.getFieldType(vidIndex).getSqlType();
+        SqlType sqlType = rowType.getFieldType(index).getSqlType();
         if (sqlType == SqlType.STRING) {
             return (String) value;
         }
@@ -165,15 +196,20 @@ final class NebulaGraphRowConverter {
         return index;
     }
 
-    private static void validateVidType(SeaTunnelDataType<?> dataType, String field) {
-        SqlType type = dataType.getSqlType();
-        if (type != SqlType.STRING
-                && type != SqlType.TINYINT
-                && type != SqlType.SMALLINT
-                && type != SqlType.INT
-                && type != SqlType.BIGINT) {
+    private int vidIndex(String field, String option) {
+        int index = fieldIndex(rowType, field, option);
+        SqlType type = rowType.getFieldType(index).getSqlType();
+        if (type != SqlType.STRING && !isIntegral(type)) {
             throw unsupported(type, "vertex ID field '" + field + "'");
         }
+        return index;
+    }
+
+    private static boolean isIntegral(SqlType type) {
+        return type == SqlType.TINYINT
+                || type == SqlType.SMALLINT
+                || type == SqlType.INT
+                || type == SqlType.BIGINT;
     }
 
     private static void validatePropertyType(SeaTunnelDataType<?> dataType, String field) {

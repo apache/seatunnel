@@ -32,45 +32,53 @@ final class NebulaGraphStatementBuilder {
 
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
-    private final String quotedTag;
+    private final String quotedTarget;
     private final List<String> propertyNames;
     private final NebulaGraphWriteMode writeMode;
+    private final boolean edge;
 
     NebulaGraphStatementBuilder(
-            String tag, List<String> propertyNames, NebulaGraphWriteMode writeMode) {
-        this.quotedTag = quoteIdentifier(tag);
+            String target,
+            List<String> propertyNames,
+            NebulaGraphWriteMode writeMode,
+            boolean edge) {
+        this.quotedTarget = quoteIdentifier(target);
         this.propertyNames =
                 propertyNames.stream()
                         .map(NebulaGraphStatementBuilder::validateIdentifier)
                         .collect(Collectors.toList());
         this.writeMode = writeMode;
+        this.edge = edge;
     }
 
-    NebulaGraphWriteRequest build(List<NebulaGraphVertex> vertices) {
-        if (vertices.isEmpty()) {
+    NebulaGraphWriteRequest build(List<NebulaGraphWriteRow> rows) {
+        if (rows.isEmpty()) {
             throw new IllegalArgumentException(
                     "Cannot build a NebulaGraph request for an empty batch.");
         }
         if (writeMode == NebulaGraphWriteMode.INSERT) {
-            return buildInsert(vertices);
+            return buildInsert(rows);
         }
-        return buildUpdate(vertices);
+        return buildUpdate(rows);
     }
 
-    private NebulaGraphWriteRequest buildInsert(List<NebulaGraphVertex> vertices) {
+    private NebulaGraphWriteRequest buildInsert(List<NebulaGraphWriteRow> rows) {
         Map<String, Object> parameters = new LinkedHashMap<>();
-        List<String> values = new ArrayList<>(vertices.size());
-        for (int row = 0; row < vertices.size(); row++) {
-            NebulaGraphVertex vertex = vertices.get(row);
+        List<String> values = new ArrayList<>(rows.size());
+        for (int row = 0; row < rows.size(); row++) {
+            NebulaGraphWriteRow value = rows.get(row);
 
             List<String> propertyParameters = new ArrayList<>(propertyNames.size());
             for (int field = 0; field < propertyNames.size(); field++) {
                 String parameter = parameterName(row, field);
-                parameters.put(parameter, vertex.getProperties().get(propertyNames.get(field)));
+                parameters.put(parameter, value.getProperties().get(propertyNames.get(field)));
                 propertyParameters.add("$" + parameter);
             }
-            values.add(
-                    formatVid(vertex.getVid()) + ":(" + String.join(",", propertyParameters) + ")");
+            String key = formatVid(value.getVid());
+            if (edge) {
+                key += "->" + formatVid(value.getDstVid()) + "@" + value.getRank();
+            }
+            values.add(key + ":(" + String.join(",", propertyParameters) + ")");
         }
 
         String properties =
@@ -78,8 +86,8 @@ final class NebulaGraphStatementBuilder {
                         .map(NebulaGraphStatementBuilder::quoteIdentifier)
                         .collect(Collectors.joining(","));
         String statement =
-                "INSERT VERTEX IF NOT EXISTS "
-                        + quotedTag
+                (edge ? "INSERT EDGE " : "INSERT VERTEX IF NOT EXISTS ")
+                        + quotedTarget
                         + " ("
                         + properties
                         + ") VALUES "
@@ -87,11 +95,11 @@ final class NebulaGraphStatementBuilder {
         return new NebulaGraphWriteRequest(statement, parameters);
     }
 
-    private NebulaGraphWriteRequest buildUpdate(List<NebulaGraphVertex> vertices) {
+    private NebulaGraphWriteRequest buildUpdate(List<NebulaGraphWriteRow> vertices) {
         Map<String, Object> parameters = new LinkedHashMap<>();
         List<String> statements = new ArrayList<>(vertices.size());
         for (int row = 0; row < vertices.size(); row++) {
-            NebulaGraphVertex vertex = vertices.get(row);
+            NebulaGraphWriteRow vertex = vertices.get(row);
 
             List<String> assignments = new ArrayList<>(propertyNames.size());
             for (int field = 0; field < propertyNames.size(); field++) {
@@ -102,7 +110,7 @@ final class NebulaGraphStatementBuilder {
             }
             statements.add(
                     "UPDATE VERTEX ON "
-                            + quotedTag
+                            + quotedTarget
                             + " "
                             + formatVid(vertex.getVid())
                             + " SET "
@@ -117,7 +125,11 @@ final class NebulaGraphStatementBuilder {
 
     private static String formatVid(Object vid) {
         if (vid instanceof Number) {
-            return Long.toString(((Number) vid).longValue());
+            long number = ((Number) vid).longValue();
+            // A bare nGQL VID literal cannot represent the minimum signed 64-bit integer.
+            return number == Long.MIN_VALUE
+                    ? "toInteger(\"" + number + "\")"
+                    : Long.toString(number);
         }
         String value = (String) vid;
         StringBuilder escaped = new StringBuilder(value.length() + 2);
@@ -165,7 +177,7 @@ final class NebulaGraphStatementBuilder {
         if (identifier == null || !IDENTIFIER.matcher(identifier).matches()) {
             throw new NebulaGraphConnectorException(
                     NebulaGraphConnectorErrorCode.INVALID_CONFIG,
-                    "NebulaGraph tag and property names must contain only letters, digits, or underscores and must not start with a digit: "
+                    "NebulaGraph tag, edge type, and property names must contain only letters, digits, or underscores and must not start with a digit: "
                             + identifier);
         }
         return identifier;
