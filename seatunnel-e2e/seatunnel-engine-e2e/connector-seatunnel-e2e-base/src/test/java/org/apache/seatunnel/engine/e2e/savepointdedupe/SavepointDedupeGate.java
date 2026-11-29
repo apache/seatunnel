@@ -80,11 +80,18 @@ public final class SavepointDedupeGate {
          */
         private final List<Long> snapshotCallIds = new CopyOnWriteArrayList<>();
 
+        /** Guards the arming/epoch transition so release and re-arm cannot race an arrival. */
+        private final Object handoff = new Object();
+
         /** Set when the test asks the next checkpoint's {@code snapshotState} to park. */
         private final AtomicBoolean holdArmed = new AtomicBoolean(false);
 
-        /** Set by {@link #releaseHeldSnapshot()} for the hold that is currently parked. */
-        private final AtomicBoolean releaseRequested = new AtomicBoolean(false);
+        /**
+         * Highest hold epoch that the test has released. A hold parks while {@code
+         * releasedUpToEpoch <} its own epoch, so releasing one hold can never release the hold that
+         * follows it: the release is scoped to the epoch the test actually observed.
+         */
+        private final AtomicInteger releasedUpToEpoch = new AtomicInteger();
 
         /** Id of the checkpoint whose {@code snapshotState} is (or was) held. */
         private final AtomicLong heldCheckpointId = new AtomicLong(-1L);
@@ -103,12 +110,17 @@ public final class SavepointDedupeGate {
         private Window() {}
 
         /**
-         * Arms the gate for the next barrier that reaches the sink, resetting the release flag of
-         * the previous hold so the gate can be reused after a periodic checkpoint won it.
+         * Arms the gate for the next barrier that reaches the sink.
+         *
+         * <p>Arming only asks the next arrival to park; it never releases an existing hold. A hold
+         * is released by naming its epoch in {@link #releaseAndRearmNextHold(int)} or by {@link
+         * #releaseHeldSnapshot()}, so no release/re-arm interval exists in which an arrival could
+         * pass through the gate unheld.
          */
         public void armNextSnapshotHold() {
-            releaseRequested.set(false);
-            holdArmed.set(true);
+            synchronized (handoff) {
+                holdArmed.set(true);
+            }
         }
 
         /**
@@ -121,13 +133,23 @@ public final class SavepointDedupeGate {
         public void onSnapshot(long checkpointId, String state) {
             snapshotCallIds.add(checkpointId);
             snapshotStates.put(checkpointId, state);
-            if (holdArmed.compareAndSet(true, false)) {
+            int epoch;
+            synchronized (handoff) {
+                if (!holdArmed.compareAndSet(true, false)) {
+                    return;
+                }
+                // Publish the hold before its epoch, so a reader that observes the epoch also
+                // observes holding == true.
                 holding.set(true);
                 heldCheckpointId.set(checkpointId);
-                holdEpoch.incrementAndGet();
+                epoch = holdEpoch.incrementAndGet();
+            }
+            try {
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
                 while (System.nanoTime() < deadlineNanos) {
-                    if (releaseRequested.get()) {
+                    // The release is scoped to the observed epoch: a hold that follows a released
+                    // one keeps parking until the test names that later epoch as well.
+                    if (releasedUpToEpoch.get() >= epoch) {
                         break;
                     }
                     try {
@@ -138,6 +160,7 @@ public final class SavepointDedupeGate {
                         Thread.interrupted();
                     }
                 }
+            } finally {
                 holding.set(false);
                 holdReturnedEpoch.incrementAndGet();
             }
@@ -182,8 +205,27 @@ public final class SavepointDedupeGate {
             return false;
         }
 
+        /** Releases the hold that is currently parked, without arming the next barrier. */
         public void releaseHeldSnapshot() {
-            releaseRequested.set(true);
+            synchronized (handoff) {
+                releasedUpToEpoch.set(holdEpoch.get());
+            }
+        }
+
+        /**
+         * Releases the hold the test has observed and arms the next barrier in one atomic handoff.
+         *
+         * <p>{@code epochToRelease} is the epoch the caller actually observed parked. Naming it
+         * keeps the release scoped to that hold: if a new barrier has already taken the arm and
+         * parked as {@code epochToRelease + 1}, that hold is not released by this call, so a
+         * checkpoint that arrives during the handoff can neither pass through unheld nor be
+         * released unseen.
+         */
+        public void releaseAndRearmNextHold(int epochToRelease) {
+            synchronized (handoff) {
+                releasedUpToEpoch.set(epochToRelease);
+                holdArmed.set(true);
+            }
         }
 
         public long heldCheckpointId() {

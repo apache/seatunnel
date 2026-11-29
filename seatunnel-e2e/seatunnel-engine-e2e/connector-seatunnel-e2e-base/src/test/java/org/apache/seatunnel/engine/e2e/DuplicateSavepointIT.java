@@ -226,9 +226,13 @@ public class DuplicateSavepointIT {
         // legitimately scheduled periodic checkpoint may win the gate before the savepoint barrier
         // arrives. That is a valid precondition, not a defect: release that hold, re-arm and keep
         // observing until the barrier that is actually held is the savepoint.
+        // The epoch is captured before arming: the sink may consume the arm and park before this
+        // test thread reaches the observation loop, and that first hold must still be the one the
+        // loop recognizes.
+        int epochBeforeArm = gate.holdEpoch();
         gate.armNextSnapshotHold();
         Future<?> firstRequest = savepointRequests.submit(() -> engineClient.savePointJob(jobId));
-        long savepointId = awaitSavepointHeld(gate, jobId);
+        long savepointId = awaitSavepointHeld(gate, jobId, epochBeforeArm);
         int savepointHoldEpoch = gate.holdEpoch();
         Assertions.assertTrue(
                 gate.isHolding(),
@@ -434,18 +438,25 @@ public class DuplicateSavepointIT {
      * Observes the gate until the barrier that is actually held is the savepoint.
      *
      * <p>A periodic checkpoint that wins the gate is released so its checkpoint can complete as
-     * usual and the gate is re-armed; only the savepoint hold is kept. This keeps the test's
-     * precondition honest under the still-active periodic timer instead of assuming that the next
-     * barrier after arming must be the savepoint.
+     * usual and the gate is re-armed in the same handoff; only the savepoint hold is kept. This
+     * keeps the test's precondition honest under the still-active periodic timer instead of
+     * assuming that the next barrier after arming must be the savepoint.
+     *
+     * <p>{@code epochBeforeArm} is the gate's hold epoch sampled <em>before</em> the caller armed
+     * the gate. Sampling it afterwards would lose a hold that consumed the arm and parked in
+     * between, because the observed epoch would then already include that hold and the loop would
+     * wait for a hold one epoch later that never arrives.
      */
-    private long awaitSavepointHeld(SavepointDedupeGate.Window gate, long jobId) throws Exception {
+    private long awaitSavepointHeld(SavepointDedupeGate.Window gate, long jobId, int epochBeforeArm)
+            throws Exception {
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(OBSERVE_TIMEOUT_SECONDS);
+        int observedEpoch = epochBeforeArm;
         while (System.nanoTime() < deadlineNanos) {
-            int armedEpoch = gate.holdEpoch();
             Assertions.assertTrue(
-                    gate.awaitHeld(armedEpoch, 60, TimeUnit.SECONDS),
+                    gate.awaitHeld(observedEpoch, 60, TimeUnit.SECONDS),
                     "no checkpoint barrier reached the sink's snapshotState");
             long heldId = gate.heldCheckpointId();
+            int heldEpoch = gate.holdEpoch();
             CheckpointType heldType = awaitInProgressType(jobId, heldId, 10, TimeUnit.SECONDS);
             Assertions.assertNotNull(
                     heldType,
@@ -458,12 +469,14 @@ public class DuplicateSavepointIT {
                             + " re-arming the gate",
                     heldId,
                     heldType);
-            int releasedEpoch = gate.holdEpoch();
-            gate.releaseHeldSnapshot();
+            // Release the observed hold and arm the next barrier in one atomic handoff, so an
+            // arrival during the handoff is parked for the next iteration instead of slipping
+            // through the gate unheld.
+            gate.releaseAndRearmNextHold(heldEpoch);
             Assertions.assertTrue(
-                    gate.awaitHoldReturned(releasedEpoch, 60, TimeUnit.SECONDS),
+                    gate.awaitHoldReturned(heldEpoch, 60, TimeUnit.SECONDS),
                     "the released checkpoint " + heldId + " did not return from snapshotState");
-            gate.armNextSnapshotHold();
+            observedEpoch = heldEpoch;
         }
         return Assertions.fail("the savepoint barrier never reached the sink");
     }
