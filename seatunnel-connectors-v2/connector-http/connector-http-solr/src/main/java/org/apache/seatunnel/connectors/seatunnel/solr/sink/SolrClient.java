@@ -70,6 +70,7 @@ final class SolrClient implements AutoCloseable {
     private static final ObjectMapper JSON =
             new ObjectMapper(
                             JsonFactory.builder()
+                                    .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                                     .streamReadConstraints(
                                             StreamReadConstraints.builder()
                                                     .maxNestingDepth(32)
@@ -270,7 +271,8 @@ final class SolrClient implements AutoCloseable {
         JsonNode result;
         byte[] decoded = decode(response, operation, mutating);
         try {
-            result = JSON.readTree(decoded);
+            // A response owns fresh symbol roots; preserve native byte decoding/canonicalization.
+            result = JSON.copy().readTree(decoded);
         } catch (IOException e) {
             throw failure(operation, "invalid JSON acknowledgement", mutating);
         }

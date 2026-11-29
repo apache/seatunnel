@@ -54,6 +54,20 @@ def provider(method, path, body):
     except urllib.error.HTTPError as error:
         return error.code, error.read()
 
+def acknowledgement(config, status, response):
+    """Change only opt-in successful ACK bytes; normal provider responses remain untouched."""
+    if status != 200:
+        return status, response
+    document = json.loads(response)
+    document["fixture-extension"] = {"unknown-" + "k" * 4096: {"text": "雪 🐋"}}
+    encoded = json.dumps(document, ensure_ascii=False).encode()
+    encoding = config["ack_encoding"]
+    if encoding == "invalid_utf8":
+        return status, encoded[:-1] + b',"invalid_utf8":"\xff"}'
+    if encoding == "utf16le_bom":
+        return status, b"\xff\xfe" + encoded.decode().encode("utf-16-le")
+    return status, b"\xef\xbb\xbf" + encoded
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -131,12 +145,22 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(401, json.dumps({"error": {"msg": MARKER}}).encode())
             return
         if method == "GET":
+            if config.get("ack_encoding"):
+                self.respond(*acknowledgement(config, *provider(method, self.path, body)))
+                return
             if "key" in config:
                 self.respond(200, json.dumps({
                     "uniqueKey": config["key"], "responseHeader": {"status": 0}
                 }).encode())
             else:
                 self.respond(*provider(method, self.path, body))
+            return
+        if config.get("ack_encoding"):
+            # Invalid bytes fail before any mutation, even if a caller skips schema discovery.
+            response = (200, b'{"responseHeader":{"status":0}}')
+            if config["ack_encoding"] != "invalid_utf8":
+                response = provider(method, self.path, body)
+            self.respond(*acknowledgement(config, *response))
             return
         steps = config.get("steps", [])
         step = steps[index] if index < len(steps) else {"kind": "forward"}

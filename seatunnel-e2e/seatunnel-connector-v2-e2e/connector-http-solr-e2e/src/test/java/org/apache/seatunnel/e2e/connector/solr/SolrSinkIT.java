@@ -752,6 +752,46 @@ class SolrSinkIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
+    void acceptsUnknownAcknowledgementNamesAndBomButRejectsMalformedUtf8(TestContainer container)
+            throws Exception {
+        String payload = "雪 🐋 \"quoted\"\\path\nnext";
+        for (String encoding : Arrays.asList("utf8_bom", "utf16le_bom")) {
+            reset(faults().put("ack_encoding", encoding));
+            String id = "ack-" + encoding;
+            succeeds(run(container, options(PROXY), schema(), rows(row("INSERT", id, payload))));
+            Assertions.assertEquals(payload, document(id).path("title_s").asText());
+            List<JsonNode> requests = updates();
+            Assertions.assertEquals(2, requests.size());
+            Assertions.assertEquals(id, requests.get(0).at("/0/id").asText());
+            Assertions.assertEquals(payload, requests.get(0).at("/0/title_s").asText());
+            Assertions.assertEquals(
+                    JSON.readTree("{\"commit\":{\"softCommit\":false,\"waitSearcher\":true}}"),
+                    requests.get(1));
+            JsonNode calls = state().path("calls");
+            Assertions.assertEquals(3, calls.size());
+            Assertions.assertEquals("GET", calls.get(0).path("method").asText());
+            Assertions.assertTrue(calls.get(0).path("path").asText().startsWith(CORE + "/schema/"));
+            Assertions.assertEquals("POST", calls.get(1).path("method").asText());
+            Assertions.assertEquals("POST", calls.get(2).path("method").asText());
+        }
+
+        reset(faults().put("ack_encoding", "invalid_utf8"));
+        fails(
+                container,
+                options(PROXY),
+                schema(),
+                rows(row("INSERT", "ack-malformed", payload)),
+                "invalid JSON acknowledgement");
+        Assertions.assertEquals(1, state().path("calls").size());
+        Assertions.assertEquals("GET", state().at("/calls/0/method").asText());
+        Assertions.assertEquals(0, updates().size());
+        Assertions.assertNull(document("ack-malformed"));
+    }
+
     /* Schema administration is fixture-only; the connector itself never sends these commands. */
     private void addStoredOnlyField(String name, String type) throws IOException {
         ObjectNode schema = JSON.createObjectNode();
