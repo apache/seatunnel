@@ -246,7 +246,6 @@ params={
 默认情况下，参数将添加到 url 路径中。
 如果您需要保持旧版本行为，请检查 keep_params_as_form。
 
-
 ### body
 HTTP body 用于在请求或响应中携带实际数据，包括 JSON、表单提交。
 

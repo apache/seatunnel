@@ -248,7 +248,6 @@ params={
 By default, the parameters will be added to the url path.
 If you need to keep the old version behavior, please check keep_params_as_form.
 
-
 ### body
 The HTTP body is used to carry the actual data in requests or responses, including JSON, form submissions. 
 
