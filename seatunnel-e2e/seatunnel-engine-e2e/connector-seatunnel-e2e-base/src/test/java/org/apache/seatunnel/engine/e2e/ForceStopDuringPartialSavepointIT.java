@@ -52,6 +52,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * E2E guard for the terminal contract of a force stop that arrives while a multi-pipeline job is
@@ -69,11 +70,12 @@ import java.util.concurrent.TimeUnit;
  * the test duration, so the only barrier either pipeline sees is the client savepoint. {@code
  * pipeline-1}'s sink acknowledges it, {@code pipeline-2}'s sink parks inside {@code
  * SinkWriter#snapshotState(long)} (and ignores interrupts), and the test then force-stops the job
- * through the real client ({@code JobClient#cancelJob(jobId, true)}). Contract: the job must reach
- * {@code CANCELED} while the barrier is still parked, the savepoint request must settle as a
- * failure, the job must never become {@code SAVEPOINT_DONE}, the partial savepoint set must not be
- * restorable through the client restore path (and that restore must be rejected before any job is
- * submitted), and the fixed slots must be released for a replacement job.
+ * through the real client ({@code JobClient#cancelJob(jobId, true)}) from a request task of its
+ * own, bounded by a single deadline that ends before the barrier can leave its hold. Contract: the
+ * job must reach {@code CANCELED} while the barrier is still parked, the savepoint request must
+ * settle as a failure, the job must never become {@code SAVEPOINT_DONE}, the partial savepoint set
+ * must not be restorable through the client restore path (and that restore must be rejected before
+ * any job is submitted), and the fixed slots must be released for a replacement job.
  *
  * <p>Existing coverage stops short of this boundary. {@code CancelDuringSavepointIT} (open PR
  * #13456) cancels a single-pipeline job gracefully; {@code SavepointSnapshotFailureIT} (#13585)
@@ -97,6 +99,17 @@ public class ForceStopDuringPartialSavepointIT {
 
     private static final long STATE_TIMEOUT_SECONDS = 120L;
 
+    /**
+     * Single bound of the force-stop window, counted from the savepoint trigger. The barrier of the
+     * held pipeline cannot outlive the checkpoint timeout of the fixture (120s) and the gate leaves
+     * its hold after {@link PartialSavepointStopGate#HOLD_SAFETY_TIMEOUT_SECONDS} seconds, so 90s
+     * keeps a 30s margin to the tighter of the two while the barrier is still guaranteed parked.
+     */
+    private static final long FORCE_STOP_WINDOW_SECONDS = 90L;
+
+    /** Bound of the request termination observed after the parked barrier has been released. */
+    private static final long REQUEST_TERMINATION_TIMEOUT_SECONDS = 30L;
+
     private SeaTunnelConfig config;
 
     private HazelcastInstanceImpl node;
@@ -106,6 +119,13 @@ public class ForceStopDuringPartialSavepointIT {
     private ClientJobProxy jobProxy;
 
     private ExecutorService savepointRequests;
+
+    /**
+     * Owns the force-stop request. {@code savepointRequests} is a single thread already occupied by
+     * {@code savePointJob}, and {@code JobClient#cancelJob} joins its RPC future, so the force call
+     * must not be queued behind the savepoint nor run on the test thread.
+     */
+    private ExecutorService forceStopRequests;
 
     @BeforeEach
     public void startNode() {
@@ -118,6 +138,13 @@ public class ForceStopDuringPartialSavepointIT {
         config.getEngineConfig().getSlotServiceConfig().setSlotNum(4);
         node = SeaTunnelServerStarter.createHazelcastInstance(config);
         savepointRequests = Executors.newFixedThreadPool(1);
+        forceStopRequests =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "partial-savepoint-force-stop");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
     }
 
     @AfterEach
@@ -141,6 +168,9 @@ public class ForceStopDuringPartialSavepointIT {
         }
         if (savepointRequests != null) {
             savepointRequests.shutdownNow();
+        }
+        if (forceStopRequests != null) {
+            forceStopRequests.shutdownNow();
         }
         if (engineClient != null) {
             engineClient.close();
@@ -196,6 +226,7 @@ public class ForceStopDuringPartialSavepointIT {
                         });
 
         heldPipeline.armSnapshotHold();
+        long savepointTriggeredAtNanos = System.nanoTime();
         Future<?> savepointRequest =
                 savepointRequests.submit(() -> engineClient.savePointJob(jobId));
 
@@ -239,33 +270,85 @@ public class ForceStopDuringPartialSavepointIT {
                 savepointId,
                 jobId);
 
+        // The storage wait above is the last point where the hold could expire unnoticed, so the
+        // active held epoch is revalidated before the force stop is driven into the window.
+        Assertions.assertTrue(
+                heldPipeline.isHolding(),
+                "the savepoint barrier of pipeline-2 is not parked anymore after pipeline-1 stored"
+                        + " its part");
+        Assertions.assertFalse(
+                heldPipeline.isHoldReturned(),
+                "the savepoint barrier of pipeline-2 already returned before the force stop");
+        Assertions.assertEquals(
+                1,
+                heldPipeline.snapshotCalls(),
+                "pipeline-2 must still be parked in its first savepoint barrier");
+
         // Force stop the job from that partial window. The force RPC must not wait for the parked
         // barrier, and it must end the job as a cancellation, not as a completed savepoint.
-        jobClient.cancelJob(jobId, true);
-        Awaitility.await()
-                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(100, TimeUnit.MILLISECONDS)
-                .ignoreExceptions()
-                .untilAsserted(
-                        () -> Assertions.assertEquals(JobStatus.CANCELED, jobProxy.getJobStatus()));
+        // JobClient#cancelJob joins its RPC future without a timeout, so it is submitted on its own
+        // executor: an inline call would leave the request and the observations below unbounded,
+        // and a stuck request could keep the test from ever reaching its cleanup. One deadline
+        // counted from the savepoint trigger bounds the request completion and the terminal-state
+        // observation together, and it ends before the parked barrier can leave its hold.
+        long forceStopDeadlineNanos =
+                savepointTriggeredAtNanos + TimeUnit.SECONDS.toNanos(FORCE_STOP_WINDOW_SECONDS);
+        Assertions.assertTrue(
+                remainingNanos(forceStopDeadlineNanos) > 0L,
+                "the force stop window of "
+                        + FORCE_STOP_WINDOW_SECONDS
+                        + "s was already consumed before the force request could be submitted");
+        Future<?> forceStopRequest =
+                forceStopRequests.submit(() -> jobClient.cancelJob(jobId, true));
+        try {
+            Awaitility.await()
+                    .atMost(remainingNanos(forceStopDeadlineNanos), TimeUnit.NANOSECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.CANCELED, jobProxy.getJobStatus()));
+            try {
+                forceStopRequest.get(remainingNanos(forceStopDeadlineNanos), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                Assertions.fail(
+                        "the force stop request did not complete inside the bounded savepoint"
+                                + " window",
+                        e);
+            }
+            Assertions.assertTrue(
+                    heldPipeline.isHolding(),
+                    "the force stop must complete while the savepoint barrier of pipeline-2 is"
+                            + " still parked");
 
-        // The savepoint request cannot be reported as successful: its pipeline-2 part never
-        // existed.
-        ExecutionException savepointFailure =
-                Assertions.assertThrows(
-                        ExecutionException.class,
-                        () -> savepointRequest.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                        "a force stop must fail the in-flight savepoint request, not report it as"
-                                + " done");
-        Assertions.assertNotNull(
-                savepointFailure.getCause(),
-                "the failed savepoint request must carry the engine failure cause");
-        log.info(
-                "Savepoint request failed as expected: {}", savepointFailure.getCause().toString());
+            // The savepoint request cannot be reported as successful: its pipeline-2 part never
+            // existed.
+            ExecutionException savepointFailure =
+                    Assertions.assertThrows(
+                            ExecutionException.class,
+                            () -> savepointRequest.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                            "a force stop must fail the in-flight savepoint request, not report it"
+                                    + " as done");
+            Assertions.assertNotNull(
+                    savepointFailure.getCause(),
+                    "the failed savepoint request must carry the engine failure cause");
+            log.info(
+                    "Savepoint request failed as expected: {}",
+                    savepointFailure.getCause().toString());
+            Assertions.assertTrue(
+                    heldPipeline.isHolding(),
+                    "the cancelled job and the failed savepoint must both be observed while the"
+                            + " savepoint barrier of pipeline-2 is still parked");
+        } finally {
+            // Release the parked barrier first on every path, so a failed assertion above cannot
+            // leave the sink thread parked, then observe the request termination on its own.
+            heldPipeline.releaseHeldSnapshot();
+            awaitRequestTermination(forceStopRequest);
+        }
 
-        // Release the parked barrier. The job is already terminal, so a late acknowledgement must
-        // neither revive it nor flip it to SAVEPOINT_DONE.
-        heldPipeline.releaseHeldSnapshot();
+        // The job is already terminal, so a late acknowledgement must neither revive it nor flip it
+        // to SAVEPOINT_DONE.
         Awaitility.await()
                 .atMost(30, TimeUnit.SECONDS)
                 .pollInterval(50, TimeUnit.MILLISECONDS)
@@ -372,6 +455,35 @@ public class ForceStopDuringPartialSavepointIT {
             } catch (Exception e) {
                 log.warn("Failed to cancel the replacement job during cleanup", e);
             }
+        }
+    }
+
+    /**
+     * Remaining nanoseconds until the single force-stop deadline, never negative so that Awaitility
+     * and {@link Future#get} fail immediately instead of arithmetically overflowing.
+     */
+    private static long remainingNanos(long deadlineNanos) {
+        return Math.max(0L, deadlineNanos - System.nanoTime());
+    }
+
+    /**
+     * Observes the termination of an owned request task without letting a stuck request hang the
+     * test: the task is cancelled when it outlives the bounded wait. Called after the parked
+     * barrier has been released, so the request normally terminates at once.
+     */
+    private static void awaitRequestTermination(Future<?> request) {
+        try {
+            request.get(REQUEST_TERMINATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            request.cancel(true);
+            log.warn(
+                    "The force stop request did not terminate within {}s and was cancelled",
+                    REQUEST_TERMINATION_TIMEOUT_SECONDS);
+        } catch (ExecutionException e) {
+            log.info("The force stop request terminated with an error: {}", e.toString());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            request.cancel(true);
         }
     }
 

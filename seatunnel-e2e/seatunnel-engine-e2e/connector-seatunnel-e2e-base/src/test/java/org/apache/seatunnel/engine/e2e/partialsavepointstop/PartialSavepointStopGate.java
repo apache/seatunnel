@@ -42,6 +42,13 @@ public final class PartialSavepointStopGate {
     /** Writer-state shape written by the sink, {@code rows=<count>}. */
     public static final String STATE_PREFIX = "rows=";
 
+    /**
+     * Safety bound of a parked snapshot: the gate leaves the hold after this period even when the
+     * test never releases it, so a failed test cannot leak the sink thread forever. It is a hang
+     * guard, not a substitute for the bounded window the test itself has to assert against.
+     */
+    public static final long HOLD_SAFETY_TIMEOUT_SECONDS = 180L;
+
     private static final ConcurrentMap<String, Window> WINDOWS = new ConcurrentHashMap<>();
 
     private PartialSavepointStopGate() {}
@@ -84,7 +91,8 @@ public final class PartialSavepointStopGate {
          *
          * <p>Interrupts are swallowed on purpose: a force stop cancels the task while it is parked
          * here, and the test needs the barrier to stay unacknowledged until it has verified the
-         * job's terminal state. The 180s bound only protects a failed test from leaking a thread.
+         * job's terminal state. The {@link #HOLD_SAFETY_TIMEOUT_SECONDS} bound only protects a
+         * failed test from leaking a thread.
          */
         public void onSnapshot(long checkpointId, String state) {
             snapshotCalls.incrementAndGet();
@@ -95,7 +103,8 @@ public final class PartialSavepointStopGate {
             }
             holding.set(true);
             holdEntered.countDown();
-            long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
+            long deadlineNanos =
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(HOLD_SAFETY_TIMEOUT_SECONDS);
             while (System.nanoTime() < deadlineNanos) {
                 try {
                     if (releaseHold.await(50, TimeUnit.MILLISECONDS)) {
