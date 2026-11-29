@@ -1370,23 +1370,60 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         }
     }
     /**
-     * Verifies {@code update_condition_sql} with {@code reWriteBatchedInserts=true} for two keys
-     * that PostgreSQL treats as equal while Java does not, so they must not share a statement.
+     * Verifies {@code update_condition_sql} for keys that PostgreSQL treats as equal while the sink
+     * does not track them as repeated, with {@code reWriteBatchedInserts} off and on. Without
+     * rewriting the rows can share one JDBC batch, where each is still its own statement. With
+     * rewriting each row is sent on its own. Either way they apply in arrival order.
      */
     @Test
-    public void testUpdateConditionSqlWithRewriteForKeysOnlyTheDatabaseFindsEqual()
+    public void testUpdateConditionSqlForKeysOnlyTheDatabaseFindsEqual() throws Exception {
+        for (String rewrite : new String[] {"false", "true"}) {
+            // 1.0 and 1.00 are one numeric key: newer then older for 1, older then newer for 2
+            assertWrittenForEqualKeys(
+                    rewrite,
+                    "id NUMERIC(10, 2) PRIMARY KEY",
+                    PhysicalColumn.of("id", new DecimalType(10, 2), 10L, false, null, ""),
+                    Arrays.asList(
+                            new Object[] {new BigDecimal("1.0"), 300L},
+                            new Object[] {new BigDecimal("1.00"), 200L},
+                            new Object[] {new BigDecimal("2.0"), 200L},
+                            new Object[] {new BigDecimal("2.00"), 300L}),
+                    Arrays.asList(
+                            Arrays.asList(new BigDecimal("1.00"), 300L),
+                            Arrays.asList(new BigDecimal("2.00"), 300L)));
+            // With NULLS NOT DISTINCT two NULL keys are one row as well, in both orders
+            for (long[] times : new long[][] {{300L, 200L}, {200L, 300L}}) {
+                assertWrittenForEqualKeys(
+                        rewrite,
+                        "id INT UNIQUE NULLS NOT DISTINCT",
+                        PhysicalColumn.of("id", BasicType.INT_TYPE, 22L, true, null, ""),
+                        Arrays.asList(new Object[] {null, times[0]}, new Object[] {null, times[1]}),
+                        Collections.singletonList(Arrays.asList(null, 300L)));
+            }
+        }
+    }
+
+    /** Writes the rows in one flush into a new table keyed by {@code id} and checks its content. */
+    private void assertWrittenForEqualKeys(
+            String rewrite,
+            String keyDefinition,
+            PhysicalColumn keyColumn,
+            List<Object[]> rows,
+            List<List<Object>> expected)
             throws Exception {
         executeSQL("DROP TABLE IF EXISTS " + UPDATE_CONDITION_CONCURRENT_TABLE);
         executeSQL(
                 "CREATE TABLE "
                         + UPDATE_CONDITION_CONCURRENT_TABLE
-                        + " (id NUMERIC(10, 2) PRIMARY KEY, update_time BIGINT)");
+                        + " ("
+                        + keyDefinition
+                        + ", update_time BIGINT)");
         Map<String, Object> config = new HashMap<>();
         config.put("url", POSTGRESQL_CONTAINER.getJdbcUrl());
         config.put("driver", POSTGRESQL_CONTAINER.getDriverClassName());
         config.put("username", POSTGRESQL_CONTAINER.getUsername());
         config.put("password", POSTGRESQL_CONTAINER.getPassword());
-        config.put("properties", Collections.singletonMap("reWriteBatchedInserts", "true"));
+        config.put("properties", Collections.singletonMap("reWriteBatchedInserts", rewrite));
         config.put("database", POSTGRESQL_CONTAINER.getDatabaseName());
         config.put("table", "public." + UPDATE_CONDITION_CONCURRENT_TABLE);
         config.put("primary_keys", Collections.singletonList("id"));
@@ -1394,9 +1431,7 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         JdbcSinkConfig sinkConfig = JdbcSinkConfig.of(ReadonlyConfig.fromMap(config));
         TableSchema schema =
                 TableSchema.builder()
-                        .column(
-                                PhysicalColumn.of(
-                                        "id", new DecimalType(10, 2), 10L, false, null, ""))
+                        .column(keyColumn)
                         .column(
                                 PhysicalColumn.of(
                                         "update_time", BasicType.LONG_TYPE, 22L, true, null, ""))
@@ -1414,13 +1449,18 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         try (AutoCloseable closeConnection = connectionProvider::closeConnection;
                 AutoCloseable closeWriter = writer::close) {
             writer.open();
-            writer.writeRecord(new SeaTunnelRow(new Object[] {new BigDecimal("1.0"), 300L}));
-            writer.writeRecord(new SeaTunnelRow(new Object[] {new BigDecimal("1.00"), 200L}));
+            for (Object[] row : rows) {
+                writer.writeRecord(new SeaTunnelRow(row));
+            }
             writer.flush();
 
             Assertions.assertEquals(
-                    Collections.singletonList(Arrays.asList(new BigDecimal("1.00"), 300L)),
-                    querySql("SELECT id, update_time FROM " + UPDATE_CONDITION_CONCURRENT_TABLE));
+                    expected,
+                    querySql(
+                            "SELECT id, update_time FROM "
+                                    + UPDATE_CONDITION_CONCURRENT_TABLE
+                                    + " ORDER BY id"),
+                    "reWriteBatchedInserts=" + rewrite);
         } finally {
             executeSQL("DROP TABLE IF EXISTS " + UPDATE_CONDITION_CONCURRENT_TABLE);
         }
