@@ -48,6 +48,7 @@ import com.hazelcast.spi.impl.NodeEngine;
 
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -101,9 +102,14 @@ import java.util.stream.Collectors;
  * checkpoint interval of 5 s. The sink injects one row failure after a completed checkpoint, parks
  * the restored writer inside {@code restoreWriter}, and records its writer state. Once the restore
  * is acknowledged the test captures the checkpoint the restore continued from, the cumulative
- * trigger/failure baselines and the checkpoint-id cursor, samples the checkpoint monitor for a full
- * trigger period while the writer is parked, then releases it and requires the next checkpoint to
- * continue from that cursor.
+ * trigger/failure baselines, the checkpoint-id cursor and the history identities already recorded
+ * at that boundary, samples the checkpoint monitor for a full trigger period while the writer is
+ * parked, then releases it and requires the next checkpoint to continue from that cursor.
+ *
+ * <p>The post-release phase is delimited by the captured cursor rather than by the last completed
+ * checkpoint id: a periodic checkpoint allocated just before the injected failure is aborted by the
+ * pipeline failure, so it burns an id below the cursor and may leave a terminal failed history
+ * entry that belongs to the healthy pre-restore engine, not to the restore window.
  */
 public class PipelineRestoreCheckpointWindowIT {
 
@@ -213,10 +219,34 @@ public class PipelineRestoreCheckpointWindowIT {
             long restoreBaselineId = held.getLatestCompleted().getCheckpointId();
             long triggeredAtHold = held.getCounts().getTriggered();
             long failedAtHold = held.getCounts().getFailed();
+            // Snapshot the history identities recorded at the acknowledged restore entry. A
+            // periodic checkpoint allocated just before the armed row failure is aborted by the
+            // pipeline failure and may leave a FAILED entry above the baseline; that entry belongs
+            // to the pre-restore engine, so the hold phase requires "no new event" rather than "no
+            // id above the baseline".
+            Map<Long, CheckpointStatus> heldHistory = checkpointEventStatuses(held);
             // The id cursor is the actual next allocation. It also covers a checkpoint that was
-            // triggered and then aborted before this window: a RESET abort consumes an id without
-            // leaving a completed or failed history entry.
+            // triggered and then aborted before this window: the abort consumes an id, and the
+            // aborted checkpoint may be recorded as a terminal (non-completed) history entry below
+            // this cursor. The post-release phase therefore starts at the cursor, not at the last
+            // completed id.
             long nextCheckpointId = checkpointIdCursor(node, jobId, heldPipeline.getKey());
+            Assertions.assertTrue(
+                    heldHistory.keySet().stream().allMatch(id -> id < nextCheckpointId),
+                    "every recorded event must come from an id already allocated from the "
+                            + "checkpoint-id cursor, cursor="
+                            + nextCheckpointId
+                            + ", history="
+                            + heldHistory);
+            Assertions.assertTrue(
+                    heldHistory.entrySet().stream()
+                            .filter(entry -> entry.getKey() > restoreBaselineId)
+                            .allMatch(entry -> CheckpointStatus.COMPLETED != entry.getValue()),
+                    "only an aborted checkpoint may appear above the restore baseline at restore "
+                            + "entry, baseline="
+                            + restoreBaselineId
+                            + ", history="
+                            + heldHistory);
 
             String durableState = gate.snapshotState(restoreBaselineId);
             Assertions.assertNotNull(
@@ -253,22 +283,32 @@ public class PipelineRestoreCheckpointWindowIT {
                         current.getInProgress().isEmpty(),
                         "a checkpoint was left in progress while the pipeline was restoring: "
                                 + current.getInProgress());
+                List<Long> currentHistoryIds = checkpointIds(current);
+                List<Long> appearedDuringHold =
+                        currentHistoryIds.stream()
+                                .filter(id -> !heldHistory.containsKey(id))
+                                .collect(Collectors.toList());
                 Assertions.assertTrue(
-                        checkpointIds(current).stream().noneMatch(id -> id > restoreBaselineId),
-                        "a checkpoint newer than the restore baseline appeared while the "
-                                + "pipeline was restoring: "
-                                + checkpointIds(current));
+                        appearedDuringHold.isEmpty(),
+                        "a new checkpoint event appeared while the pipeline was restoring: "
+                                + "appeared="
+                                + appearedDuringHold
+                                + ", held="
+                                + heldHistory.keySet()
+                                + ", history="
+                                + currentHistoryIds);
                 Thread.sleep(50L);
             }
 
             gate.releaseRestore();
 
-            // Observe the first checkpoint event after the boundary and the counts of that same
-            // observation, so a later legitimate checkpoint cannot be mistaken for the first one.
+            // Observe the first checkpoint event at or after the captured cursor, together with the
+            // counts of that same observation, so neither a later legitimate checkpoint nor an
+            // aborted pre-restore checkpoint above the baseline can be mistaken for the first
+            // post-restore one.
             PipelineCheckpointOverview afterRestore =
-                    awaitCheckpointEventAfter(monitor, jobId, restoreBaselineId, 60);
-            List<CheckpointInfo> postRestore =
-                    checkpointEventsAfter(afterRestore, restoreBaselineId);
+                    awaitCheckpointEventFrom(monitor, jobId, nextCheckpointId, 60);
+            List<CheckpointInfo> postRestore = checkpointEventsFrom(afterRestore, nextCheckpointId);
             Assertions.assertFalse(
                     postRestore.isEmpty(),
                     "the restored pipeline must complete another checkpoint, overview="
@@ -369,7 +409,9 @@ public class PipelineRestoreCheckpointWindowIT {
                     return;
                 }
             }
-            // The overview is updated slightly before the task-side snapshot is recorded.
+            // The writer records its state before it acknowledges the snapshot and the completed
+            // checkpoint is only published after every task acknowledged, so the state of a
+            // completed id is already recorded here; this check only guards that ordering.
             Thread.sleep(20L);
         }
         throw new AssertionError(
@@ -378,16 +420,19 @@ public class PipelineRestoreCheckpointWindowIT {
     }
 
     /**
-     * Waits until the checkpoint monitor records an event after the given boundary and returns the
-     * overview of that same observation, so its counts belong to the phase whose first
-     * post-boundary event was observed.
+     * Waits until the checkpoint monitor records an event at or after the given cursor and returns
+     * the overview of that same observation, so its counts belong to the phase whose first
+     * post-cursor event was observed.
      */
-    private static PipelineCheckpointOverview awaitCheckpointEventAfter(
-            CheckpointMonitorService monitor, long jobId, long boundaryId, long timeoutSeconds) {
+    private static PipelineCheckpointOverview awaitCheckpointEventFrom(
+            CheckpointMonitorService monitor,
+            long jobId,
+            long fromCheckpointId,
+            long timeoutSeconds) {
         long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds);
         while (System.currentTimeMillis() < deadline) {
             PipelineCheckpointOverview current = pipeline(monitor, jobId);
-            if (current != null && !checkpointEventsAfter(current, boundaryId).isEmpty()) {
+            if (current != null && !checkpointEventsFrom(current, fromCheckpointId).isEmpty()) {
                 return current;
             }
             try {
@@ -399,27 +444,49 @@ public class PipelineRestoreCheckpointWindowIT {
             }
         }
         throw new AssertionError(
-                "no checkpoint completed within "
+                "no checkpoint event appeared within "
                         + timeoutSeconds
-                        + "s after the pipeline restore, overview="
+                        + "s at or after checkpoint id "
+                        + fromCheckpointId
+                        + " following the pipeline restore, overview="
                         + pipeline(monitor, jobId));
     }
 
     /**
-     * Returns the recorded checkpoint events newer than {@code boundaryId}, ordered oldest first.
-     * The history also retains failed checkpoints, so the first entry is the first event after the
-     * boundary rather than merely the latest completion.
+     * Returns the recorded checkpoint events at or after {@code fromCheckpointId}, ordered oldest
+     * first. The history also retains failed checkpoints, so the first entry is the first event of
+     * the phase rather than merely the latest completion.
      */
-    private static List<CheckpointInfo> checkpointEventsAfter(
-            PipelineCheckpointOverview pipeline, long boundaryId) {
+    private static List<CheckpointInfo> checkpointEventsFrom(
+            PipelineCheckpointOverview pipeline, long fromCheckpointId) {
         if (pipeline == null) {
             return Collections.emptyList();
         }
         return pipeline.getHistory().stream()
                 .map(CheckpointHistoryEntry::getCheckpointInfo)
-                .filter(info -> info.getCheckpointId() > boundaryId)
+                .filter(info -> info.getCheckpointId() >= fromCheckpointId)
                 .sorted(Comparator.comparingLong(CheckpointInfo::getCheckpointId))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Snapshots the history identities and their statuses, ordered oldest first, so a phase can be
+     * defined by the events that already exist when it starts instead of by their checkpoint ids.
+     */
+    private static Map<Long, CheckpointStatus> checkpointEventStatuses(
+            PipelineCheckpointOverview pipeline) {
+        if (pipeline == null) {
+            return Collections.emptyMap();
+        }
+        return pipeline.getHistory().stream()
+                .map(CheckpointHistoryEntry::getCheckpointInfo)
+                .sorted(Comparator.comparingLong(CheckpointInfo::getCheckpointId))
+                .collect(
+                        Collectors.toMap(
+                                CheckpointInfo::getCheckpointId,
+                                CheckpointInfo::getStatus,
+                                (left, right) -> right,
+                                LinkedHashMap::new));
     }
 
     /**
