@@ -75,26 +75,30 @@ import java.util.concurrent.TimeoutException;
  * <p><b>Why the existing coverage does not reach it.</b> {@code SeaTunnelSlotIT} covers a job that
  * is rejected for lack of slots and a job that is submitted into a cluster whose failed job already
  * released its slots. {@code PendingJobsRestIT} only reads the pending REST endpoint while one job
- * waits. {@code TagFilterLateWorkerPlacementIT} admits a waiter when a <em>new worker joins</em>,
- * which is a capacity-growth path, not the release path. {@code
- * SplitClusterPendingJobLifecycleFailoverIT} drives the queue across master ownership changes. No
- * test in the tree lets queued jobs wait for a <em>naturally finishing</em> holder and verifies
- * that the released slots admit exactly one waiter at a time, in submission order, with complete
- * output.
+ * waits. A separately proposed tag-filter placement test would cover a waiter admitted when a
+ * <em>new worker joins</em>; that is a capacity-growth path, not the release path this fixture
+ * exercises. {@code SplitClusterPendingJobLifecycleFailoverIT} drives the queue across master
+ * ownership changes. No test in the tree lets queued jobs wait for a <em>naturally finishing</em>
+ * holder and verifies that the released slots admit exactly one waiter at a time, in submission
+ * order, with complete output.
  *
  * <p><b>How the contract is pinned.</b> The cluster is a single in-JVM Zeta node with four fixed
- * slots (dynamic slot disabled, {@code WAIT} strategy). The holder is a batch job with one chained
- * source-and-sink task, i.e. two task groups, whose writer parks inside {@code close()} on {@link
- * FinalCheckpointCloseHoldGate} after its last row is durable. While it is parked, two jobs with
- * parallelism two (three task groups each) are submitted. Both are reported {@code PENDING} and
- * must stay pending for several scheduler cycles: each attempt can obtain only two of the three
- * slots it needs, so the partial-grant release path runs repeatedly while the holder still owns its
- * two slots. The holder is then released, and the test requires that: the holder reaches {@code
- * FINISHED}; the first waiter alone is admitted, runs, and parks both of its writers in {@code
- * close()}; the second waiter stays {@code PENDING} and the pending count drops from two to one;
- * after releasing the first waiter, the second one is admitted and finishes; the pending count
- * reaches zero; and all three jobs wrote exactly their expected number of rows, proving the
- * admitted jobs really executed instead of being duplicated or re-submitted.
+ * slots (dynamic slot disabled, {@code WAIT} strategy), one fewer than the holder plus one waiter
+ * require (2 + 3 = 5). The holder is a batch job with one chained source-and-sink task, i.e. two
+ * task groups, whose writer parks inside {@code close()} on {@link FinalCheckpointCloseHoldGate}
+ * after its last row is durable. While it is parked, two jobs with parallelism two (three task
+ * groups each) are submitted. Both are reported {@code PENDING}. Only the queue head is re-applied
+ * by the single-threaded pending-job scheduler: while the holder owns two slots, each head attempt
+ * can obtain only two of the three slots it needs, so the partial-grant release path runs
+ * repeatedly; the second waiter stays queued behind that head and is not independently retried
+ * against those two spare slots. The holder is then released, and the test requires that: the
+ * holder reaches {@code FINISHED}; the first waiter alone is admitted, runs, and parks both of its
+ * writers in {@code close()}; the second waiter becomes the queue head and, with only one slot
+ * left, its pre-apply also grants and releases a partial set, so it stays {@code PENDING} and the
+ * pending count drops from two to one; after releasing the first waiter, the second one is admitted
+ * and finishes; the pending count reaches zero; and all three jobs wrote exactly their expected
+ * number of rows, proving the admitted jobs really executed instead of being duplicated or
+ * re-submitted.
  */
 @Slf4j
 public class WaitStrategyQueuedJobHandoffIT {
@@ -127,7 +131,10 @@ public class WaitStrategyQueuedJobHandoffIT {
      */
     private static final int WAITER_PARALLELISM = 2;
 
-    /** Fixed slots of the single worker: exactly enough for the holder plus one waiter. */
+    /**
+     * Fixed slots of the single worker: one fewer than the holder plus one waiter need (2 + 3 = 5),
+     * which is what leaves every pre-apply partially grantable but never complete.
+     */
     private static final int SLOT_NUM = 4;
 
     /** Upper bound to wait for the submitted jobs to reach a given status. */
