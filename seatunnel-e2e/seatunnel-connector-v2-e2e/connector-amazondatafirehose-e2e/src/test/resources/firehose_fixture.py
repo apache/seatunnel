@@ -207,7 +207,16 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "disconnect":
             self.close_connection = True
             return
-        body = json.dumps({"FailedPutCount": len(failures), "RequestResponses": responses}).encode()
+        acknowledgement = {"FailedPutCount": len(failures), "RequestResponses": responses}
+        if step.get("decorate_ack", False):
+            # Exercise SDK-ignored names and native scalar coercion on the installed sink path.
+            acknowledgement["unknown-root-" + "r" * 4096] = {"ignored": "value"}
+            acknowledgement["Encrypted"] = "TrUe"
+            for i, entry in enumerate(responses):
+                entry["unknown-entry-" + "e" * 4096] = ["ignored", i]
+                if "RecordId" in entry:
+                    entry["RecordId"] = f"record-\u03a9-\U0001f642-{i}"
+        body = json.dumps(acknowledgement).encode()
         headers = {}
         if kind == "override":
             body = step["body"].encode()

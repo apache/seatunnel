@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.amazondatafirehose.sink;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonFactory;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonGenerator;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonParser;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.StreamReadConstraints;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
@@ -55,6 +56,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.Socket;
@@ -67,16 +69,9 @@ import java.util.zip.GZIPInputStream;
  */
 final class FirehoseTransport implements SdkHttpClient {
     private static final int RESPONSE_MAX_BYTES = 1024 * 1024;
-    private static final ObjectMapper JSON =
-            new ObjectMapper(
-                            JsonFactory.builder()
-                                    .streamReadConstraints(
-                                            StreamReadConstraints.builder()
-                                                    .maxNestingDepth(32)
-                                                    .build())
-                                    .build())
-                    .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    // One admitted input byte contributes at most one UTF16 unit, escaped into at most six ASCII
+    // bytes. Entry scaffolding already exists in the input; 128 bytes cover fixed root framing.
+    private static final int PROJECTION_MAX_BYTES = 6 * RESPONSE_MAX_BYTES + 128;
     private static final DefaultBHttpClientConnectionFactory CONNECTIONS =
             new DefaultBHttpClientConnectionFactory(
                     ConnectionConfig.custom()
@@ -105,6 +100,17 @@ final class FirehoseTransport implements SdkHttpClient {
     @Override
     public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
         return new Call(request);
+    }
+
+    /*
+     * Prevent further call registration and independently abort the socket owned by the current call.
+     */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        if (active != null) {
+            active.abort();
+        }
     }
 
     /**
@@ -256,8 +262,7 @@ final class FirehoseTransport implements SdkHttpClient {
             if (status != 200) {
                 throw failure("unexpected HTTP " + status);
             }
-            byte[] body = decode(response);
-            validateJsonShape(body);
+            byte[] body = projectAcknowledgement(decode(response));
             return HttpExecuteResponse.builder()
                     .response(
                             SdkHttpResponse.builder()
@@ -337,13 +342,25 @@ final class FirehoseTransport implements SdkHttpClient {
     }
 
     /*
-     * Reject duplicate/ill-typed response fields before SDK coercion can hide an invalid acknowledgement.
-     * Only record result text is permitted; no upstream parser diagnostic is retained.
+     * Validate the entire response before projecting model-known fields to the SDK. Both parser
+     * roots and arbitrary input names belong to this response; the SDK's static parser receives
+     * only fixed field names. Native byte parsing and all previous strict admission rules remain.
      */
-    private static void validateJsonShape(byte[] body) throws IOException {
+    private static byte[] projectAcknowledgement(byte[] body) throws IOException {
+        ObjectMapper mapper =
+                new ObjectMapper(
+                                JsonFactory.builder()
+                                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
+                                        .streamReadConstraints(
+                                                StreamReadConstraints.builder()
+                                                        .maxNestingDepth(32)
+                                                        .build())
+                                        .build())
+                        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         JsonNode result;
         try {
-            result = JSON.readTree(body);
+            result = mapper.readTree(body);
         } catch (IOException e) {
             throw failure("invalid JSON acknowledgement");
         }
@@ -354,6 +371,15 @@ final class FirehoseTransport implements SdkHttpClient {
                 || !result.path("RequestResponses").isArray()) {
             throw failure("invalid acknowledgement result structure");
         }
+        JsonNode encrypted = result.get("Encrypted");
+        // The pinned SDK's streaming BOOLEAN parser accepts boolean/null and coerces strings
+        // through Boolean.parseBoolean. Numeric/composite tokens were never accepted by it.
+        if (encrypted != null
+                && !encrypted.isNull()
+                && !encrypted.isBoolean()
+                && !encrypted.isTextual()) {
+            throw failure("invalid acknowledgement encryption structure");
+        }
         for (JsonNode entry : result.path("RequestResponses")) {
             if (!entry.isObject()
                     || !optionalText(entry, "RecordId")
@@ -362,25 +388,78 @@ final class FirehoseTransport implements SdkHttpClient {
                 throw failure("invalid acknowledgement entry structure");
             }
         }
+        ProjectionOutput output = new ProjectionOutput();
+        try (JsonGenerator json = mapper.getFactory().createGenerator(output)) {
+            // Escaping each UTF16 unit before UTF8 emission preserves admitted unpaired
+            // surrogates as well as pairs, without String.getBytes replacement or rejection.
+            json.enable(JsonGenerator.Feature.ESCAPE_NON_ASCII);
+            json.writeStartObject();
+            json.writeNumberField("FailedPutCount", result.path("FailedPutCount").intValue());
+            if (encrypted != null) {
+                if (encrypted.isNull()) {
+                    json.writeNullField("Encrypted");
+                } else if (encrypted.isBoolean()) {
+                    json.writeBooleanField("Encrypted", encrypted.booleanValue());
+                } else {
+                    json.writeStringField("Encrypted", encrypted.textValue());
+                }
+            }
+            json.writeArrayFieldStart("RequestResponses");
+            for (JsonNode entry : result.path("RequestResponses")) {
+                json.writeStartObject();
+                writeOptionalText(json, entry, "RecordId");
+                writeOptionalText(json, entry, "ErrorCode");
+                writeOptionalText(json, entry, "ErrorMessage");
+                json.writeEndObject();
+            }
+            json.writeEndArray();
+            json.writeEndObject();
+        } catch (IOException e) {
+            throw failure("acknowledgement projection failed");
+        }
+        return output.bytes.toByteArray();
+    }
+
+    private static void writeOptionalText(JsonGenerator json, JsonNode entry, String member)
+            throws IOException {
+        if (entry.has(member)) {
+            json.writeStringField(member, entry.path(member).textValue());
+        }
     }
 
     private static boolean optionalText(JsonNode object, String member) {
         return !object.has(member) || object.path(member).isTextual();
     }
 
-    /*
-     * Prevent further call registration and independently abort the socket owned by the current call.
-     */
-    @Override
-    public synchronized void close() {
-        closed = true;
-        if (active != null) {
-            active.abort();
-        }
-    }
-
     private static TransportFailure failure(String reason) {
         return new TransportFailure(reason);
+    }
+
+    /**
+     * Admits expanded ASCII projection bytes before accumulator growth. This private envelope is
+     * separate from the unchanged 1 MiB wire/decompressed-response limit and contains no unknown
+     * response fields or recursively serialized provider objects.
+     */
+    private static final class ProjectionOutput extends OutputStream {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+
+        @Override
+        public void write(int value) throws IOException {
+            admit(1);
+            bytes.write(value);
+        }
+
+        @Override
+        public void write(byte[] value, int offset, int length) throws IOException {
+            admit(length);
+            bytes.write(value, offset, length);
+        }
+
+        private void admit(int length) throws IOException {
+            if (length > PROJECTION_MAX_BYTES - bytes.size()) {
+                throw failure("acknowledgement projection exceeds its expanded byte limit");
+            }
+        }
     }
 
     /**

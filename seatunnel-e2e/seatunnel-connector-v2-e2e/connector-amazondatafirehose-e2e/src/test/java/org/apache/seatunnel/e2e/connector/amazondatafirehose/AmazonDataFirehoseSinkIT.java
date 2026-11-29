@@ -113,7 +113,7 @@ class AmazonDataFirehoseSinkIT extends TestSuiteBase implements TestResource {
 
     @TestTemplate
     void writesThresholdAndFinalBatchesWithExactPayloads(TestContainer container) throws Exception {
-        reset(step("gzip"), step("deflate"));
+        reset(step("gzip").put("decorate_ack", true), step("deflate"));
         succeeds(
                 run(
                         container,

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.amazondatafirehose.sink;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonFactory;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -34,7 +35,19 @@ import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpServer;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.core.interceptor.Context;
+import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
+import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
+import software.amazon.awssdk.core.retry.RetryPolicy;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.firehose.FirehoseClient;
+import software.amazon.awssdk.services.firehose.model.PutRecordBatchRequest;
+import software.amazon.awssdk.services.firehose.model.PutRecordBatchResponse;
+import software.amazon.awssdk.services.firehose.model.Record;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,10 +64,13 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,7 +93,8 @@ class FirehoseRowSerializationSchemaTest {
                 for (int i = 0; i < 16; i++) {
                     map.values.put("k" + i, shared);
                 }
-                try (AmazonDataFirehoseSinkWriter writer = endpoint.writer(type, format, 512)) {
+                AmazonDataFirehoseSinkWriter writer = endpoint.writer(type, format, 512);
+                try (AutoCloseable cleanup = writer::close) {
                     IOException failure =
                             assertThrows(
                                     IOException.class,
@@ -90,11 +107,12 @@ class FirehoseRowSerializationSchemaTest {
                 assertEquals(0, endpoint.requests.size());
                 String[] array = new String[16];
                 Arrays.fill(array, shared);
-                try (AmazonDataFirehoseSinkWriter writer =
-                        endpoint.writer(rowType(ArrayType.STRING_ARRAY_TYPE), format, 512)) {
+                AmazonDataFirehoseSinkWriter arrayWriter =
+                        endpoint.writer(rowType(ArrayType.STRING_ARRAY_TYPE), format, 512);
+                try (AutoCloseable cleanup = arrayWriter::close) {
                     assertThrows(
                             IOException.class,
-                            () -> writer.write(new SeaTunnelRow(new Object[] {array})));
+                            () -> arrayWriter.write(new SeaTunnelRow(new Object[] {array})));
                 }
                 assertEquals(0, endpoint.requests.size());
             }
@@ -110,7 +128,8 @@ class FirehoseRowSerializationSchemaTest {
         map.put("quote", "\"\\\n");
         try (Endpoint endpoint = new Endpoint()) {
             for (Format format : new Format[] {Format.JSON, Format.DELIMITED}) {
-                try (AmazonDataFirehoseSinkWriter writer = endpoint.writer(type, format, 512)) {
+                AmazonDataFirehoseSinkWriter writer = endpoint.writer(type, format, 512);
+                try (AutoCloseable cleanup = writer::close) {
                     writer.write(new SeaTunnelRow(new Object[] {map}));
                 }
             }
@@ -223,6 +242,174 @@ class FirehoseRowSerializationSchemaTest {
                         StandardCharsets.UTF_8));
     }
 
+    /**
+     * Observes the real HTTP-to-SDK boundary, including ignored properties, scalar coercion and
+     * lossless Unicode. The interceptor replays the same projected bytes to the actual SDK parser;
+     * it neither mocks service results nor inspects or changes any global parser cache.
+     */
+    @Test
+    void projectsAcknowledgementsBeforeSdkParsingWithoutChangingAcceptedValues() throws Exception {
+        List<byte[]> projected = new CopyOnWriteArrayList<>();
+        ExecutionInterceptor capture =
+                new ExecutionInterceptor() {
+                    @Override
+                    public Optional<InputStream> modifyHttpResponseContent(
+                            Context.ModifyHttpResponse context, ExecutionAttributes attributes) {
+                        try (InputStream body = context.responseBody().get()) {
+                            int limit = 6 * 1024 * 1024 + 128;
+                            byte[] bytes = body.readNBytes(limit + 1);
+                            assertTrue(bytes.length <= limit);
+                            projected.add(bytes);
+                            return Optional.of(new ByteArrayInputStream(bytes));
+                        } catch (IOException error) {
+                            throw new IllegalStateException(
+                                    "Fixture could not replay the SDK body", error);
+                        }
+                    }
+                };
+        try (Endpoint endpoint = new Endpoint();
+                FirehoseTransport transport =
+                        new FirehoseTransport(
+                                URI.create(
+                                        "http://127.0.0.1:"
+                                                + endpoint.server.getAddress().getPort()),
+                                5000);
+                FirehoseClient service =
+                        FirehoseClient.builder()
+                                .region(Region.US_EAST_1)
+                                .credentialsProvider(
+                                        StaticCredentialsProvider.create(
+                                                AwsBasicCredentials.create(
+                                                        "fixture-key", "fixture-secret")))
+                                .endpointOverride(
+                                        URI.create(
+                                                "http://127.0.0.1:"
+                                                        + endpoint.server.getAddress().getPort()))
+                                .httpClient(transport)
+                                .putAuthScheme(new FirehoseAuthScheme())
+                                .overrideConfiguration(
+                                        configuration ->
+                                                configuration
+                                                        .retryPolicy(RetryPolicy.none())
+                                                        .addExecutionInterceptor(capture))
+                                .build()) {
+            PutRecordBatchRequest request =
+                    PutRecordBatchRequest.builder()
+                            .deliveryStreamName("test-stream")
+                            .records(
+                                    Record.builder().data(SdkBytes.fromUtf8String("one")).build(),
+                                    Record.builder().data(SdkBytes.fromUtf8String("two")).build())
+                            .build();
+            String unknown = "ignored-" + "k".repeat(4096);
+            String entries =
+                    "\"RequestResponses\":[{\""
+                            + unknown
+                            + "\":{\"nested\":true},\"RecordId\":\"first-\\ud800-\\ud83d\\ude00-雪\"},"
+                            + "{\"ErrorMessage\":\"error-\\udc00-\\\"-\\\\-\\n\","
+                            + "\"ErrorCode\":\"ServiceUnavailableException\",\""
+                            + unknown
+                            + "\":[1,2]}]";
+            String[] encrypted = {"true", "false", "\"TrUe\"", "\"not-true\"", "null", null};
+            Boolean[] expected = {true, false, true, false, null, null};
+            ObjectMapper mapper =
+                    new ObjectMapper(
+                            new JsonFactory().disable(JsonFactory.Feature.INTERN_FIELD_NAMES));
+            for (int i = 0; i < encrypted.length; i++) {
+                String acknowledgement =
+                        "{\""
+                                + unknown
+                                + "\":{\"ignored\":[null]},"
+                                + entries
+                                + ",\"FailedPutCount\":1"
+                                + (encrypted[i] == null ? "" : ",\"Encrypted\":" + encrypted[i])
+                                + "}";
+                endpoint.acknowledgement = acknowledgement.getBytes(StandardCharsets.UTF_8);
+                PutRecordBatchResponse actual = service.putRecordBatch(request);
+                assertEquals(1, actual.failedPutCount());
+                assertEquals(expected[i], actual.encrypted());
+                assertEquals(2, actual.requestResponses().size());
+                assertEquals(
+                        "first-\ud800-\ud83d\ude00-雪", actual.requestResponses().get(0).recordId());
+                assertEquals(
+                        "ServiceUnavailableException",
+                        actual.requestResponses().get(1).errorCode());
+                assertEquals(
+                        "error-\udc00-\"-\\-\n", actual.requestResponses().get(1).errorMessage());
+                JsonNode sdkBody = mapper.readTree(projected.get(projected.size() - 1));
+                // The old transport forwards these arbitrary names unchanged to the SDK.
+                assertFalse(sdkBody.has(unknown));
+                assertEquals(encrypted[i] == null ? 2 : 3, sdkBody.size());
+                assertEquals(1, sdkBody.path("RequestResponses").get(0).size());
+                assertEquals(2, sdkBody.path("RequestResponses").get(1).size());
+                assertFalse(sdkBody.path("RequestResponses").get(0).has(unknown));
+                assertFalse(sdkBody.path("RequestResponses").get(1).has(unknown));
+                if ("null".equals(encrypted[i])) {
+                    assertTrue(sdkBody.path("Encrypted").isNull());
+                }
+            }
+            String valid = "{\"FailedPutCount\":1," + entries + "}";
+            for (boolean utf16 : new boolean[] {false, true}) {
+                ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+                encoded.write(
+                        utf16
+                                ? new byte[] {(byte) 0xfe, (byte) 0xff}
+                                : new byte[] {(byte) 0xef, (byte) 0xbb, (byte) 0xbf});
+                encoded.write(
+                        valid.getBytes(utf16 ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_8));
+                endpoint.acknowledgement = encoded.toByteArray();
+                PutRecordBatchResponse actual = service.putRecordBatch(request);
+                assertEquals(
+                        "first-\ud800-\ud83d\ude00-雪", actual.requestResponses().get(0).recordId());
+                assertNull(actual.encrypted());
+            }
+            // A modest valid wire body may exceed 1 MiB only after lossless ASCII escaping.
+            String expanded = "é".repeat(180000);
+            endpoint.acknowledgement =
+                    ("{\"FailedPutCount\":0,\"RequestResponses\":[{\"RecordId\":\""
+                                    + expanded
+                                    + "\"},{\"RecordId\":\"second\"}]}")
+                            .getBytes(StandardCharsets.UTF_8);
+            assertEquals(
+                    expanded, service.putRecordBatch(request).requestResponses().get(0).recordId());
+            assertTrue(projected.get(projected.size() - 1).length > 1024 * 1024);
+            String prefix = "{\"FailedPutCount\":0,\"RequestResponses\":[]";
+            String nested = "0";
+            for (int depth = 0; depth < 33; depth++) {
+                nested = "[" + nested + "]";
+            }
+            for (String invalid :
+                    new String[] {
+                        prefix + ",\"Encrypted\":1}",
+                        prefix + ",\"Encrypted\":1.5}",
+                        prefix + ",\"Encrypted\":{}}",
+                        prefix + ",\"Encrypted\":[]}",
+                        "{\"FailedPutCount\":0,\"RequestResponses\":[{\"RecordId\":null}]}",
+                        "{\"FailedPutCount\":0,\"RequestResponses\":[{\"ErrorCode\":null}]}",
+                        "{\"FailedPutCount\":0,\"RequestResponses\":[{\"ErrorMessage\":null}]}",
+                        prefix + ",\"ignored\":{\"duplicate\":1,\"duplicate\":2}}",
+                        prefix + ",\"ignored\":" + nested + "}",
+                        prefix + "}{}"
+                    }) {
+                endpoint.acknowledgement = invalid.getBytes(StandardCharsets.UTF_8);
+                int before = projected.size();
+                int calls = endpoint.requests.size();
+                assertThrows(SdkException.class, () -> service.putRecordBatch(request));
+                assertEquals(before, projected.size());
+                assertEquals(calls + 1, endpoint.requests.size());
+            }
+            // All required model fields are valid, isolating malformed-byte rejection from
+            // shape validation: a replacement-decoding fallback would incorrectly accept this.
+            ByteArrayOutputStream malformed = new ByteArrayOutputStream();
+            malformed.write((prefix + ",\"ignored\":\"").getBytes(StandardCharsets.UTF_8));
+            malformed.write(0xff);
+            malformed.write(new byte[] {'"', '}'});
+            endpoint.acknowledgement = malformed.toByteArray();
+            int before = projected.size();
+            assertThrows(SdkException.class, () -> service.putRecordBatch(request));
+            assertEquals(before, projected.size());
+        }
+    }
+
     private static String decode(JsonNode request) {
         return new String(
                 Base64.getDecoder().decode(request.at("/Records/0/Data").asText()),
@@ -273,6 +460,10 @@ class FirehoseRowSerializationSchemaTest {
      */
     private static final class Endpoint implements AutoCloseable {
         private final List<String> requests = new CopyOnWriteArrayList<>();
+        // Each synchronous call snapshots the fixture response; the original default is unchanged.
+        private volatile byte[] acknowledgement =
+                "{\"FailedPutCount\":0,\"RequestResponses\":[{\"RecordId\":\"accepted\"}]}"
+                        .getBytes(StandardCharsets.UTF_8);
         private final HttpServer server;
 
         private Endpoint() throws IOException {
@@ -289,9 +480,7 @@ class FirehoseRowSerializationSchemaTest {
                             }
                         }
                         requests.add(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
-                        byte[] response =
-                                "{\"FailedPutCount\":0,\"RequestResponses\":[{\"RecordId\":\"accepted\"}]}"
-                                        .getBytes(StandardCharsets.UTF_8);
+                        byte[] response = acknowledgement;
                         exchange.getResponseHeaders()
                                 .set("Content-Type", "application/x-amz-json-1.1");
                         exchange.sendResponseHeaders(200, response.length);
