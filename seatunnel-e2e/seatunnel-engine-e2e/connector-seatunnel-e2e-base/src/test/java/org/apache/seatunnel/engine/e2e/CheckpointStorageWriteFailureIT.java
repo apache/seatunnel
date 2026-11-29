@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.e2e;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.api.AbstractCheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -54,6 +55,7 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -66,6 +68,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
@@ -116,6 +119,14 @@ public class CheckpointStorageWriteFailureIT {
     private static final int HISTORY_LIMIT = 200;
 
     private static final long STATE_TIMEOUT_SECONDS = 120;
+
+    /**
+     * Budget for the observation taken while a real publication is parked. It stays below the
+     * fixture's checkpoint timeout ({@code checkpoint.timeout = 30000}) so a slow observation
+     * releases the held write while the observed checkpoint can still complete, and it bounds the
+     * synchronous client selection that the observation performs.
+     */
+    private static final long OBSERVATION_TIMEOUT_SECONDS = 20;
 
     /**
      * Hard bound for one cleanup step. A cluster that is already half dead must not be able to hang
@@ -248,14 +259,20 @@ public class CheckpointStorageWriteFailureIT {
 
             // ---- Phase 3: the rejected checkpoints must not be selectable for recovery.
             // The job keeps checkpointing every second and LocalFileStorage publishes the final
-            // file name before it writes the payload, so one listing can deserialize a
-            // half-published checkpoint. Observe storage and the client selection as one snapshot
-            // and retry the whole observation until every id it returns already has its write
-            // completed (see observeStableCheckpoints), so a captured partial file cannot be
-            // mistaken for a stored checkpoint.
+            // file name before it writes the payload, so an observation taken while a write is in
+            // flight could deserialize a half-published checkpoint. The storage plugin therefore
+            // parks the next real publication before it touches the file (at least one checkpoint
+            // is already fully written by Phase 2), and storage, the client selection and the
+            // completed-write ledger are read against that acknowledged quiescent state; see
+            // observeQuiescentCheckpoints. Every check below stays fatal, including the rejected
+            // ids: nothing is retried or swallowed.
             StorageObservation observation =
-                    observeStableCheckpoints(
-                            checkpointStorage, jobClient, jobId, new LinkedHashSet<>(rejectedIds));
+                    observeQuiescentCheckpoints(
+                            checkpointStorage,
+                            jobClient,
+                            jobId,
+                            namespace,
+                            new LinkedHashSet<>(rejectedIds));
             Set<Long> persistedIds = observation.persistedIds;
             long selectableId = observation.selectableId;
             for (Long rejectedId : rejectedIds) {
@@ -346,6 +363,10 @@ public class CheckpointStorageWriteFailureIT {
             // global injection state alive for the next test in the same JVM. Cleanup failures and
             // timeouts are logged so they cannot mask the original failure, and the nested finally
             // blocks guarantee that each later resource is still released.
+            // The parked publication goes first: a held writer would otherwise keep the checkpoint
+            // completion, and any cleanup that waits for it, blocked until the hold's bound
+            // expires.
+            FailingCheckpointStorage.releasePublicationHold();
             try {
                 cancelJobBounded(job);
             } finally {
@@ -407,64 +428,94 @@ public class CheckpointStorageWriteFailureIT {
     }
 
     /**
-     * Observes the persisted checkpoints and the client's selectable checkpoint as one coherent
-     * snapshot, retrying only an identified incomplete-publication condition.
+     * Captures the persisted checkpoints and the client's selectable checkpoint against a quiescent
+     * storage state, so no check below has to tolerate a half-published checkpoint file.
      *
      * <p>{@code LocalFileStorage.storeCheckPoint} creates the final checkpoint file before it
      * writes the payload and its read helpers list those same names, while {@link
-     * FailingCheckpointStorage} only records an id after the delegated write returned. A single
-     * listing can therefore deserialize a partially written file, and an id can appear in storage
-     * before its write result is in the completed ledger. Those two conditions are the only ones
-     * retried here: the job keeps checkpointing during the observation, so a later coherent
-     * snapshot is expected.
+     * FailingCheckpointStorage} records an id only after the delegated write returned. An
+     * observation taken while a write is in flight can therefore deserialize a partial envelope and
+     * can list an id that is not in the completed-write ledger yet. The storage plugin instead
+     * parks the next real publication before it touches the file; while it is parked every
+     * checkpoint file in storage is completely written, exactly one store call runs at a time (the
+     * engine starts the next checkpoint only after the previous completion returned) and no
+     * retention delete can run either. The observation also asserts that quiescence itself: the
+     * parked checkpoint has no file yet and the number of checkpoint files on disk equals the
+     * number of completed writes, so a hold that was moved behind the file publication fails
+     * instead of hiding the race. The hold is released on every path, including a failed
+     * observation, so the fixture cannot deadlock its own cleanup.
      *
-     * <p>Everything else is fatal. A checkpoint id that storage rejected being listed or selected,
-     * a duplicate persisted id, or a client that does not expose exactly one checkpoint is a
-     * regression in the behavior under test and must fail immediately. Retrying those would let a
-     * forbidden observation be forgotten by a later correct one.
+     * <p>With publication quiesced, every check is exact and fatal: a rejected checkpoint id that
+     * is listed or selected, a duplicate persisted id, an id missing from the completed-write
+     * ledger and a client that does not expose exactly one checkpoint are regressions in the
+     * behavior under test. Retrying them would let a forbidden observation be forgotten by a later
+     * correct one.
      */
-    private static StorageObservation observeStableCheckpoints(
+    private static StorageObservation observeQuiescentCheckpoints(
             CheckpointStorage checkpointStorage,
             JobClient jobClient,
             long jobId,
+            Path namespace,
             Set<Long> rejectedIds)
             throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STATE_TIMEOUT_SECONDS);
-        Throwable lastFailure = null;
-        while (System.nanoTime() < deadline) {
-            try {
-                return readStableObservation(checkpointStorage, jobClient, jobId, rejectedIds);
-            } catch (IncompletePublicationException failure) {
-                lastFailure = failure;
-                Thread.sleep(100L);
-            }
+        FailingCheckpointStorage.holdNextPublication();
+        try {
+            Assertions.assertTrue(
+                    FailingCheckpointStorage.awaitHeldPublication(
+                            STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "the checkpoint storage never parked a publication within "
+                            + STATE_TIMEOUT_SECONDS
+                            + "s, so storage cannot be observed in a quiescent state; attempts="
+                            + FailingCheckpointStorage.storeAttempts()
+                            + ", rejected="
+                            + FailingCheckpointStorage.rejectedCheckpointIds()
+                            + ", stored="
+                            + FailingCheckpointStorage.storedCheckpointIds());
+            return readQuiescentObservation(
+                    checkpointStorage, jobClient, jobId, namespace, rejectedIds);
+        } finally {
+            FailingCheckpointStorage.releasePublicationHold();
         }
-        return Assertions.fail(
-                "checkpoint storage never produced a coherent, fully written observation of job "
-                        + jobId
-                        + " within "
-                        + STATE_TIMEOUT_SECONDS
-                        + "s",
-                lastFailure);
     }
 
-    private static StorageObservation readStableObservation(
+    private static StorageObservation readQuiescentObservation(
             CheckpointStorage checkpointStorage,
             JobClient jobClient,
             long jobId,
-            Set<Long> rejectedIds) {
-        List<PipelineState> persisted;
-        try {
-            persisted = checkpointStorage.getAllCheckpoints(String.valueOf(jobId));
-        } catch (CheckpointStorageException e) {
-            // A listing can still read a file whose payload is being written.
-            throw new IncompletePublicationException(
-                    "failed to list checkpoints of job " + jobId, e);
-        }
+            Path namespace,
+            Set<Long> rejectedIds)
+            throws InterruptedException {
+        List<PipelineState> persisted = getAllCheckpoints(checkpointStorage, jobId);
         Assertions.assertFalse(persisted.isEmpty(), "storage holds no persisted checkpoint");
-        Set<Long> persistedIds = new LinkedHashSet<>();
-        for (PipelineState state : persisted) {
-            long persistedId = state.getCheckpointId();
+        Set<Long> persistedIds =
+                persisted.stream()
+                        .map(PipelineState::getCheckpointId)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
+        // Verify the quiescence the handshake promises before judging the observed ids: the parked
+        // checkpoint must have no file at all, so the direct listing and the client selection below
+        // cannot see a checkpoint that is still being published.
+        long heldId = FailingCheckpointStorage.heldCheckpointId();
+        Assertions.assertFalse(
+                persistedIds.contains(heldId),
+                "the parked publication "
+                        + heldId
+                        + " must not be visible in storage yet; persisted ids: "
+                        + persistedIds);
+        Assertions.assertEquals(
+                (long) persistedIds.size(),
+                checkpointFileCount(namespace, jobId),
+                "storage must hold exactly the completely written checkpoint files while a "
+                        + "publication is parked; persisted ids: "
+                        + persistedIds
+                        + ", parked checkpoint: "
+                        + heldId);
+        Set<Long> storedIds = FailingCheckpointStorage.storedCheckpointIds();
+        Assertions.assertEquals(
+                persisted.size(),
+                persistedIds.size(),
+                "a checkpoint must be persisted once, listing returned duplicate ids: "
+                        + persistedIds);
+        for (Long persistedId : persistedIds) {
             Assertions.assertFalse(
                     rejectedIds.contains(persistedId),
                     "the rejected checkpoint "
@@ -472,25 +523,13 @@ public class CheckpointStorageWriteFailureIT {
                             + " must not be persisted; persisted ids: "
                             + persistedIds);
             Assertions.assertTrue(
-                    persistedIds.add(persistedId),
-                    "a checkpoint must be persisted once, duplicate id "
+                    storedIds.contains(persistedId),
+                    "storage listed checkpoint "
                             + persistedId
-                            + " in "
-                            + persistedIds);
+                            + " whose write never completed; completed writes="
+                            + storedIds);
         }
-        List<Long> storedIds = new ArrayList<>(FailingCheckpointStorage.storedCheckpointIds());
-        for (Long persistedId : persistedIds) {
-            if (!storedIds.contains(persistedId)) {
-                throw new IncompletePublicationException(
-                        "storage listed checkpoint "
-                                + persistedId
-                                + " before its write completed (possibly a half-published file); "
-                                + "completed writes="
-                                + storedIds);
-            }
-        }
-        List<JobPipelineCheckpointData> selectable =
-                jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT);
+        List<JobPipelineCheckpointData> selectable = getCheckpointDataBounded(jobClient, jobId);
         Assertions.assertEquals(
                 1,
                 selectable.size(),
@@ -499,31 +538,74 @@ public class CheckpointStorageWriteFailureIT {
         Assertions.assertFalse(
                 rejectedIds.contains(selectableId),
                 "a checkpoint rejected by storage must never become selectable: " + selectableId);
-        if (!storedIds.contains(selectableId)) {
-            throw new IncompletePublicationException(
-                    "the client selected checkpoint "
-                            + selectableId
-                            + " before its write completed; completed writes="
-                            + storedIds);
-        }
+        Assertions.assertNotEquals(
+                heldId,
+                selectableId,
+                "the client must not select the checkpoint whose publication is still parked: "
+                        + selectableId);
+        Assertions.assertTrue(
+                storedIds.contains(selectableId),
+                "the client selected checkpoint "
+                        + selectableId
+                        + " whose write never completed; completed writes="
+                        + storedIds);
         return new StorageObservation(
                 persistedIds, selectableId, selectable.get(0).getCheckpointType());
     }
 
-    /**
-     * A snapshot taken while a checkpoint file is still being published: the observation must be
-     * repeated, it is not evidence of a behavior regression.
-     */
-    private static final class IncompletePublicationException extends RuntimeException {
-
-        private static final long serialVersionUID = 1L;
-
-        private IncompletePublicationException(String message) {
-            super(message);
+    /** Counts the checkpoint files of a job directly on disk, without deserializing them. */
+    private static long checkpointFileCount(Path namespace, long jobId) {
+        Path jobDirectory = namespace.resolve(String.valueOf(jobId));
+        if (!Files.isDirectory(jobDirectory)) {
+            return 0L;
         }
+        String extension = "." + AbstractCheckpointStorage.FILE_FORMAT;
+        try (Stream<Path> files = Files.list(jobDirectory)) {
+            return files.filter(path -> path.getFileName().toString().endsWith(extension)).count();
+        } catch (IOException e) {
+            return Assertions.fail("failed to count the checkpoint files of job " + jobId, e);
+        }
+    }
 
-        private IncompletePublicationException(String message, Throwable cause) {
-            super(message, cause);
+    /**
+     * Runs the client's checkpoint selection inside the observation budget. The call is a
+     * synchronous request to the master, so a request that does not return must not be able to hold
+     * the publication handshake past the advertised observation timeout.
+     */
+    private static List<JobPipelineCheckpointData> getCheckpointDataBounded(
+            JobClient jobClient, long jobId) throws InterruptedException {
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(
+                                            runnable,
+                                            "checkpoint-storage-failure-observe-selection");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<List<JobPipelineCheckpointData>> selection =
+                    executor.submit(
+                            () -> jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT));
+            try {
+                return selection.get(OBSERVATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                selection.cancel(true);
+                return Assertions.fail(
+                        "the client checkpoint selection of job "
+                                + jobId
+                                + " did not return within "
+                                + OBSERVATION_TIMEOUT_SECONDS
+                                + "s",
+                        e);
+            } catch (ExecutionException e) {
+                return Assertions.fail(
+                        "the client checkpoint selection of job " + jobId + " failed",
+                        e.getCause());
+            }
+        } finally {
+            executor.shutdownNow();
         }
     }
 
