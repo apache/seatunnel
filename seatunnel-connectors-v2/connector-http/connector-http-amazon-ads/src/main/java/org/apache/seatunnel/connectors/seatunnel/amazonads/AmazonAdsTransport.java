@@ -77,20 +77,37 @@ final class AmazonAdsTransport implements AutoCloseable {
             MessageConstraints.custom().setMaxLineLength(16384).setMaxHeaderCount(64).build();
     private static final int MAX_JSON_TOKENS = 250000;
     private final AmazonAdsConfig config;
+    /**
+     * Parsing-free encoding prototype. Incoming response/file copies own their symbol roots;
+     * interning is disabled while native byte canonicalization/encoding admission remains enabled.
+     */
     private final ObjectMapper json;
+
     private final ScheduledThreadPoolExecutor timeouts;
     private volatile boolean closed;
+    /**
+     * Current socket is closed independently by cancellation and its monotonic operation timer.
+     *
+     * <p>Closing it before rejected entity cleanup prevents a drain from retaining active I/O.
+     */
     private Socket connected;
+
     private long previousAttempt;
     private boolean attempted;
     private String accessToken;
     private long refreshAt;
+    /**
+     * Successfully validated temporary report, retained only until publication or cancellation.
+     *
+     * <p>The transport releases this owner even when the reader has not consumed its Future.
+     */
     private AmazonAdsReportSpool spool;
 
     AmazonAdsTransport(AmazonAdsConfig config) {
         this.config = config;
         JsonFactory factory =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -109,6 +126,9 @@ final class AmazonAdsTransport implements AutoCloseable {
         timeouts.setRemoveOnCancelPolicy(true);
     }
 
+    /**
+     * Returns the parsing-free request prototype; incoming owners create native isolated copies.
+     */
     ObjectMapper mapper() {
         return json;
     }
@@ -162,59 +182,6 @@ final class AmazonAdsTransport implements AutoCloseable {
         throw resource.fail("token renewal could not be completed");
     }
 
-    private void ensureAccess(AmazonAdsResource resource, long deadline)
-            throws InterruptedException {
-        if (accessToken != null && refreshAt - System.nanoTime() > 0) {
-            return;
-        }
-        String form =
-                "grant_type=refresh_token&refresh_token="
-                        + AmazonAdsDirect.encode(config.refreshToken);
-        Request token =
-                new Request(
-                        config.oauth,
-                        "/auth/o2/token",
-                        "application/x-www-form-urlencoded;charset=UTF-8",
-                        "application/json",
-                        form.getBytes(StandardCharsets.US_ASCII),
-                        config.clientAuthorization,
-                        null,
-                        null,
-                        false);
-        Reply reply = request(resource, token, Set.of(200, 400), deadline);
-        if (reply.status != 200) {
-            throw resource.fail("Login with Amazon token request returned HTTP " + reply.status);
-        }
-        JsonNode payload = reply.payload;
-        String value = payload.path("access_token").asText("");
-        JsonNode ttl = payload.path("expires_in");
-        if (!payload.path("access_token").isTextual()
-                || value.isEmpty()
-                || value.length() > 4096
-                || !value.chars().allMatch(c -> c >= 33 && c <= 126)
-                || !"bearer".equalsIgnoreCase(payload.path("token_type").asText(""))
-                || !ttl.isIntegralNumber()
-                || !ttl.canConvertToInt()
-                || ttl.intValue() <= 0
-                || ttl.intValue() > 86400) {
-            throw resource.fail("Login with Amazon token response is invalid");
-        }
-        long duration = TimeUnit.SECONDS.toNanos(ttl.intValue());
-        accessToken = value;
-        refreshAt =
-                System.nanoTime()
-                        + duration
-                        - Math.min(duration / 10, TimeUnit.SECONDS.toNanos(30));
-    }
-
-    private byte[] jsonBytes(AmazonAdsResource resource, JsonNode value) {
-        try {
-            return json.writeValueAsBytes(value);
-        } catch (JsonProcessingException ex) {
-            throw resource.fail("could not encode the request body");
-        }
-    }
-
     /**
      * Reads a provider-controlled signed URL without any Ads or OAuth headers. Returning null
      * signals an expired or rejected URL that must be obtained again from the Ads API.
@@ -265,7 +232,7 @@ final class AmazonAdsTransport implements AutoCloseable {
                         return null;
                     }
                     HttpEntity body = response.getEntity();
-                    if (request.body == null) {
+                    if (body == null) {
                         throw resource.fail("missing report download body");
                     }
                     Header encoding = response.getFirstHeader("Content-Encoding");
@@ -305,6 +272,84 @@ final class AmazonAdsTransport implements AutoCloseable {
             if (spool == result) {
                 spool = null;
             }
+        }
+    }
+
+    long remaining(AmazonAdsResource resource, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("AmazonAds request closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw resource.fail("page deadline exceeded");
+        }
+        return remaining;
+    }
+
+    static Thread daemon(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    @Override
+    public synchronized void close() {
+        closed = true;
+        quietClose(connected);
+        timeouts.shutdownNow();
+        release(spool);
+    }
+
+    private void ensureAccess(AmazonAdsResource resource, long deadline)
+            throws InterruptedException {
+        if (accessToken != null && refreshAt - System.nanoTime() > 0) {
+            return;
+        }
+        String form =
+                "grant_type=refresh_token&refresh_token="
+                        + AmazonAdsDirect.encode(config.refreshToken);
+        Request token =
+                new Request(
+                        config.oauth,
+                        "/auth/o2/token",
+                        "application/x-www-form-urlencoded;charset=UTF-8",
+                        "application/json",
+                        form.getBytes(StandardCharsets.US_ASCII),
+                        config.clientAuthorization,
+                        null,
+                        null,
+                        false);
+        Reply reply = request(resource, token, Set.of(200, 400), deadline);
+        if (reply.status != 200) {
+            throw resource.fail("Login with Amazon token request returned HTTP " + reply.status);
+        }
+        JsonNode payload = reply.payload;
+        String value = payload.path("access_token").asText("");
+        JsonNode ttl = payload.path("expires_in");
+        if (!payload.path("access_token").isTextual()
+                || value.isEmpty()
+                || value.length() > 4096
+                || !value.chars().allMatch(c -> c >= 33 && c <= 126)
+                || !"bearer".equalsIgnoreCase(payload.path("token_type").asText(""))
+                || !ttl.isIntegralNumber()
+                || !ttl.canConvertToInt()
+                || ttl.intValue() <= 0
+                || ttl.intValue() > 86400) {
+            throw resource.fail("Login with Amazon token response is invalid");
+        }
+        long duration = TimeUnit.SECONDS.toNanos(ttl.intValue());
+        accessToken = value;
+        refreshAt =
+                System.nanoTime()
+                        + duration
+                        - Math.min(duration / 10, TimeUnit.SECONDS.toNanos(30));
+    }
+
+    private byte[] jsonBytes(AmazonAdsResource resource, JsonNode value) {
+        try {
+            return json.writeValueAsBytes(value);
+        } catch (JsonProcessingException ex) {
+            throw resource.fail("could not encode the request body");
         }
     }
 
@@ -364,13 +409,13 @@ final class AmazonAdsTransport implements AutoCloseable {
                 retry = ex;
             } catch (SSLException ex) {
                 remaining(resource, deadline);
-                throw resource.failure("TLS peer verification or negotiation failed");
+                throw resource.fail("TLS peer verification or negotiation failed");
             } catch (JsonProcessingException ex) {
-                throw resource.failure("invalid JSON response");
+                throw resource.fail("invalid JSON response");
             } catch (ZipException ex) {
-                throw resource.failure("invalid gzip response");
+                throw resource.fail("invalid gzip response");
             } catch (HttpException ex) {
-                throw resource.failure("malformed HTTP response");
+                throw resource.fail("malformed HTTP response");
             } catch (IOException ex) {
                 remaining(resource, deadline);
                 if (!request.repeatable) {
@@ -380,7 +425,7 @@ final class AmazonAdsTransport implements AutoCloseable {
             }
             long left = remaining(resource, deadline);
             if (attempt >= config.attempts) {
-                throw resource.failure(retry.reason + " after " + attempt + " attempts");
+                throw resource.fail(retry.reason + " after " + attempt + " attempts");
             }
             long millis = Math.min(5000, 250L << (attempt - 1));
             long delay =
@@ -389,7 +434,7 @@ final class AmazonAdsTransport implements AutoCloseable {
                                     retry.minimum,
                                     millis + ThreadLocalRandom.current().nextLong(millis / 2 + 1)));
             if (delay >= left) {
-                throw resource.failure("retry delay exceeds the remaining deadline");
+                throw resource.fail("retry delay exceeds the remaining deadline");
             }
             pause(resource, delay, deadline);
         }
@@ -479,7 +524,7 @@ final class AmazonAdsTransport implements AutoCloseable {
                     throw new Backoff("HTTP " + status, retryDelay(response));
                 }
                 // Provider response text, headers, credentials and query parameters are private.
-                throw resource.failure("HTTP " + status);
+                throw resource.fail("HTTP " + status);
             }
         } finally {
             quietClose(raw);
@@ -501,12 +546,12 @@ final class AmazonAdsTransport implements AutoCloseable {
             throws IOException, InterruptedException {
         HttpEntity entity = response.getEntity();
         if (entity == null) {
-            throw resource.failure("missing response body");
+            throw resource.fail("missing response body");
         }
         Header header = response.getFirstHeader("Content-Encoding");
         String encoding = header == null ? "identity" : header.getValue();
         if (!"identity".equalsIgnoreCase(encoding) && !"gzip".equalsIgnoreCase(encoding)) {
-            throw resource.failure("unsupported content encoding");
+            throw resource.fail("unsupported content encoding");
         }
         InputStream input = entity.getContent();
         try {
@@ -518,7 +563,7 @@ final class AmazonAdsTransport implements AutoCloseable {
             for (int count; (count = input.read(buffer)) != -1; ) {
                 remaining(resource, deadline);
                 if (count > maximum - bytes.size()) {
-                    throw resource.failure("response exceeds max_response_bytes");
+                    throw resource.fail("response exceeds max_response_bytes");
                 }
                 bytes.write(buffer, 0, count);
             }
@@ -538,28 +583,30 @@ final class AmazonAdsTransport implements AutoCloseable {
 
     private JsonNode decode(AmazonAdsResource resource, byte[] bytes, long deadline)
             throws IOException, InterruptedException {
-        try (JsonParser parser = json.getFactory().createParser(bytes)) {
+        // Both passes share this response's native factory, never the reader-lived prototype.
+        ObjectMapper responseJson = json.copy();
+        try (JsonParser parser = responseJson.getFactory().createParser(bytes)) {
             int count = 0;
             while (parser.nextToken() != null) {
                 if (++count > MAX_JSON_TOKENS) {
-                    throw resource.failure("JSON token limit exceeded");
+                    throw resource.fail("JSON token limit exceeded");
                 }
                 if ((count & 1023) == 0) {
                     remaining(resource, deadline);
                 }
             }
         }
-        JsonNode root = json.readTree(bytes);
+        JsonNode root = responseJson.readTree(bytes);
         remaining(resource, deadline);
         if (root == null || !root.isObject() && !root.isArray()) {
-            throw resource.failure("invalid collection response");
+            throw resource.fail("invalid collection response");
         }
         JsonNode errors = root.get("errors");
         if (errors != null
                 && !errors.isNull()
                 && !(errors.isContainerNode() && errors.isEmpty())
                 && !(errors.isTextual() && errors.textValue().isEmpty())) {
-            throw resource.failure("provider reported an error response");
+            throw resource.fail("provider reported an error response");
         }
         return root;
     }
@@ -594,36 +641,11 @@ final class AmazonAdsTransport implements AutoCloseable {
     private void pause(AmazonAdsResource resource, long nanos, long deadline)
             throws InterruptedException {
         if (nanos >= remaining(resource, deadline)) {
-            throw resource.failure("request interval exceeds the remaining deadline");
+            throw resource.fail("request interval exceeds the remaining deadline");
         }
         if (nanos > 0) {
             TimeUnit.NANOSECONDS.sleep(nanos);
         }
-    }
-
-    long remaining(AmazonAdsResource resource, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("AmazonAds request closed");
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-            throw resource.failure("page deadline exceeded");
-        }
-        return remaining;
-    }
-
-    static Thread daemon(Runnable task, String name) {
-        Thread thread = new Thread(task, name);
-        thread.setDaemon(true);
-        return thread;
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        quietClose(connected);
-        timeouts.shutdownNow();
-        release(spool);
     }
 
     private static void quietClose(Socket socket) {

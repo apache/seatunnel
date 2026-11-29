@@ -27,12 +27,21 @@ import java.util.Set;
 /**
  * Stores one bounded scan's frozen clock and recovery positions. It contains no credentials, signed
  * URLs, or private spool file names.
+ *
+ * <p>UID2 is the unreleased exact-direct-content/cursor target. Report byte offsets and ASCII
+ * request identities keep their existing contracts; no transient UID1 migration is supported.
  */
 final class AmazonAdsSplit implements SourceSplit {
-    private static final long serialVersionUID = 1L;
+    private static final long serialVersionUID = 2L;
     final String scope;
     final Instant cutoff;
+    /**
+     * Accepted discovery/resource progress, copied under the reader's publication lock.
+     *
+     * <p>Snapshots are detached from prepared pages and contain no provider response payload.
+     */
     int profile;
+
     boolean profileEmitted;
     String profileDigest;
     int resource;
@@ -147,12 +156,16 @@ final class AmazonAdsSplit implements SourceSplit {
                 || !profileEmitted && resource != 0) {
             throw invalid();
         }
-        page.validate(config);
-        child.validate(config);
         AmazonAdsResource active =
                 resource < config.profileResources.size()
                         ? config.profileResources.get(resource)
                         : null;
+        page.validate(config, active);
+        AmazonAdsResource recommendationResource =
+                recommendation < config.adGroupResources.size()
+                        ? config.adGroupResources.get(recommendation)
+                        : null;
+        child.validate(config, recommendationResource);
         boolean nested =
                 active == AmazonAdsResource.SPONSORED_PRODUCT_AD_GROUPS
                         && !config.adGroupResources.isEmpty();
@@ -210,8 +223,14 @@ final class AmazonAdsSplit implements SourceSplit {
      * <p>A worker refetches its saved page and verifies its digest before skipping emitted rows.
      */
     static final class Cursor implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
+        /**
+         * Accepted row offset plus full refetch integrity; prepared payloads never enter state.
+         *
+         * <p>The digest is verified before a recovered reader skips the accepted prefix.
+         */
         int page;
+
         long offset;
         int row;
         String token;
@@ -233,11 +252,11 @@ final class AmazonAdsSplit implements SourceSplit {
             return out;
         }
 
-        boolean saw(String next) {
-            return priorTokens != null && priorTokens.contains(AmazonAdsRecord.hash(next));
+        boolean saw(AmazonAdsResource resource, String next) {
+            return priorTokens != null && priorTokens.contains(tokenHash(resource, next));
         }
 
-        void advance(AmazonAdsDirect.Page result) {
+        void advance(AmazonAdsResource resource, AmazonAdsDirect.Page result) {
             page++;
             offset += result.rows.size();
             row = 0;
@@ -249,7 +268,7 @@ final class AmazonAdsSplit implements SourceSplit {
                 if (priorTokens == null) {
                     priorTokens = new HashSet<>();
                 }
-                priorTokens.add(AmazonAdsRecord.hash(token));
+                priorTokens.add(tokenHash(resource, token));
             }
         }
 
@@ -257,7 +276,7 @@ final class AmazonAdsSplit implements SourceSplit {
             return page == 0 && row == 0;
         }
 
-        void validate(AmazonAdsConfig config) {
+        void validate(AmazonAdsConfig config, AmazonAdsResource resource) {
             if (page < 0
                     || page >= config.maxPages
                     || offset < 0
@@ -271,12 +290,24 @@ final class AmazonAdsSplit implements SourceSplit {
                                     || token.isBlank()
                                     || token.codePoints().anyMatch(Character::isISOControl)
                                     || priorTokens == null
-                                    || !saw(token))
+                                    || resource == null
+                                    || !saw(resource, token))
                     || priorTokens != null && priorTokens.size() > page
                     || page == 0 && (token != null || priorTokens != null || offset != 0)
                     || previousKeys != null && !AmazonAdsRecord.isHash(previousKeys)) {
                 throw invalid();
             }
+        }
+
+        /**
+         * Matches provider cursor identity to the bytes sent by that operation.
+         *
+         * <p>Query encoding replaces malformed UTF-16; JSON body encoding escapes each unit.
+         */
+        private static String tokenHash(AmazonAdsResource resource, String token) {
+            return resource.kind == AmazonAdsResource.Kind.QUERY_TOKEN
+                    ? AmazonAdsRecord.hash(token)
+                    : AmazonAdsRecord.exactHash(token);
         }
     }
 }

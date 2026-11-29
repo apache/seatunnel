@@ -40,11 +40,23 @@ import java.util.concurrent.TimeoutException;
  * start.
  */
 final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit> {
-    private static final int CHUNK = 16;
+    // Return to the engine after each accepted row so throttling cannot monopolize a barrier.
+    private static final int CHUNK = 1;
     private final Context context;
     private final AmazonAdsConfig config;
+    /**
+     * Serializes accepted output/progress with snapshots, always after the collector lock.
+     *
+     * <p>Network preparation never runs under this progress monitor.
+     */
     private final Object checkpoint = new Object();
+    /**
+     * Owns acquisition/abort without waiting for collector backpressure or checkpoint progress.
+     *
+     * <p>Cancellation can close active I/O independently of a stalled collector.
+     */
     private final Object lifecycle = new Object();
+
     private volatile boolean closed;
     private boolean idle;
     private boolean done;
@@ -53,7 +65,13 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
     private AmazonAdsDirect direct;
     private AmazonAdsReports reports;
     private ExecutorService worker;
+    /**
+     * One worker-owned complete preparation; its success is checked before Future publication.
+     *
+     * <p>The engine consumer does not extend or restart the operation clock.
+     */
     private Future<Object> pending;
+
     private long deadline;
     private AmazonAdsDirect.Page profiles;
     private AmazonAdsDirect.Page directPage;
@@ -166,6 +184,66 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
         }
     }
 
+    @Override
+    public List<AmazonAdsSplit> snapshotState(long checkpointId) {
+        synchronized (checkpoint) {
+            return position == null
+                    ? Collections.emptyList()
+                    : Collections.singletonList(position.copy());
+        }
+    }
+
+    @Override
+    public void addSplits(List<AmazonAdsSplit> splits) {
+        synchronized (checkpoint) {
+            if (splits.isEmpty()) {
+                return;
+            }
+            if (position != null || splits.size() != 1 || context.getIndexOfSubtask() != 0) {
+                throw new IllegalStateException("Invalid AmazonAds reader assignment");
+            }
+            AmazonAdsSplit incoming = splits.get(0);
+            incoming.validate(config);
+            position = incoming.copy();
+        }
+    }
+
+    @Override
+    public void handleNoMoreSplits() {
+        synchronized (checkpoint) {
+            idle = true;
+        }
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Interrupt cancellation independently of the emission lock and close any socket or spool.
+     *
+     * <p>The engine can cancel a blocked network read without waiting for a checkpoint barrier.
+     */
+    @Override
+    public void cancel() {
+        synchronized (lifecycle) {
+            closed = true;
+            if (transport != null) {
+                transport.close();
+            }
+            if (pending != null) {
+                pending.cancel(true);
+            }
+            if (worker != null) {
+                worker.shutdownNow();
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        cancel();
+    }
+
     private void readDirect(
             Collector<SeaTunnelRow> output, AmazonAdsPartition profile, AmazonAdsResource resource)
             throws Exception {
@@ -243,7 +321,7 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
         }
         if (!closed) {
             if (directPage.more) {
-                position.page.advance(directPage);
+                position.page.advance(resource, directPage);
                 position.clearAdGroupPage();
             } else {
                 position.nextResource();
@@ -281,7 +359,7 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
         emitPage(output, profile, resource, recommendationPage, position.child, group.id);
         if (!closed && position.child.row == recommendationPage.rows.size()) {
             if (recommendationPage.more) {
-                position.child.advance(recommendationPage);
+                position.child.advance(resource, recommendationPage);
             } else {
                 position.recommendation++;
                 position.child = new AmazonAdsSplit.Cursor();
@@ -290,6 +368,11 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
         }
     }
 
+    /**
+     * Publishes one already-validated direct row before advancing its exact accepted offset.
+     *
+     * <p>The next poll returns through the engine barrier handoff before another row.
+     */
     private void emitPage(
             Collector<SeaTunnelRow> output,
             AmazonAdsPartition profile,
@@ -310,6 +393,11 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
         }
     }
 
+    /**
+     * Commits a reusable report ID independently, then accepts rows from a fully validated spool.
+     *
+     * <p>Refetch integrity is checked before seeking; output and byte/row offsets share one lock.
+     */
     private void readReport(
             Collector<SeaTunnelRow> output, AmazonAdsPartition profile, AmazonAdsResource resource)
             throws Exception {
@@ -402,6 +490,11 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
                 });
     }
 
+    /**
+     * Prepares outside publication locks and rejects completed-late work inside its worker.
+     *
+     * <p>The consumer may observe a successful on-time result later without resetting its clock.
+     */
     private <T> T fetch(
             AmazonAdsResource resource, long milliseconds, Class<T> type, NetworkTask<T> task)
             throws Exception {
@@ -413,7 +506,20 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
             if (pending == null) {
                 long expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(milliseconds);
                 deadline = expires;
-                pending = worker.submit(() -> task.run(expires));
+                pending =
+                        worker.submit(
+                                () -> {
+                                    Object result = task.run(expires);
+                                    try {
+                                        transport.remaining(resource, expires);
+                                        return result;
+                                    } catch (InterruptedException | RuntimeException error) {
+                                        if (result instanceof AmazonAdsReportSpool) {
+                                            transport.release((AmazonAdsReportSpool) result);
+                                        }
+                                        throw error;
+                                    }
+                                });
             }
             inFlight = pending;
         }
@@ -445,6 +551,11 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
         }
     }
 
+    /**
+     * Publishes at most one row and its accepted cursor atomically with checkpoint snapshots.
+     *
+     * <p>Network, refetch validation and full-page hashing are complete before these locks.
+     */
     private void commit(Collector<SeaTunnelRow> output, Runnable advance) {
         synchronized (output.getCheckpointLock()) {
             synchronized (checkpoint) {
@@ -484,66 +595,6 @@ final class AmazonAdsReader implements SourceReader<SeaTunnelRow, AmazonAdsSplit
                         });
         row.setTableId(TablePath.DEFAULT.getFullName());
         output.collect(row);
-    }
-
-    @Override
-    public List<AmazonAdsSplit> snapshotState(long checkpointId) {
-        synchronized (checkpoint) {
-            return position == null
-                    ? Collections.emptyList()
-                    : Collections.singletonList(position.copy());
-        }
-    }
-
-    @Override
-    public void addSplits(List<AmazonAdsSplit> splits) {
-        synchronized (checkpoint) {
-            if (splits.isEmpty()) {
-                return;
-            }
-            if (position != null || splits.size() != 1 || context.getIndexOfSubtask() != 0) {
-                throw new IllegalStateException("Invalid AmazonAds reader assignment");
-            }
-            AmazonAdsSplit incoming = splits.get(0);
-            incoming.validate(config);
-            position = incoming.copy();
-        }
-    }
-
-    @Override
-    public void handleNoMoreSplits() {
-        synchronized (checkpoint) {
-            idle = true;
-        }
-    }
-
-    @Override
-    public void notifyCheckpointComplete(long checkpointId) {}
-
-    /**
-     * Interrupt cancellation independently of the emission lock and close any socket or spool.
-     *
-     * <p>The engine can cancel a blocked network read without waiting for a checkpoint barrier.
-     */
-    @Override
-    public void cancel() {
-        synchronized (lifecycle) {
-            closed = true;
-            if (transport != null) {
-                transport.close();
-            }
-            if (pending != null) {
-                pending.cancel(true);
-            }
-            if (worker != null) {
-                worker.shutdownNow();
-            }
-        }
-    }
-
-    @Override
-    public void close() {
-        cancel();
     }
 
     /**

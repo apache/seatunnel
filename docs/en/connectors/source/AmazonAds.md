@@ -122,6 +122,15 @@ A 425 can identify a previously requested report. The connector checks its autho
 
 Checkpoints retain the frozen interval, profile and resource positions, report ID, request fingerprint, and a digest of any partly emitted page or file. Restoring the same extraction parameters allows reauthorization and downloads the report through a newly fetched URL. Each fresh job begins at its configured dates. Collections can change between requests.
 
+
+The worker opens direct HTTPS sockets with the default JVM TLS trust configuration and hostname verification. Standard JVM HTTP/SOCKS proxy discovery and CONNECT tunnelling are not used. Allow worker egress to the selected OAuth/API origins and validated signed-download hosts; custom HTTPS overrides must be trusted compatible services.
+
+Incoming JSON uses native byte/BOM decoding, exact integers/decimals, duplicate/trailing checks and a depth limit of 100. String values are limited to `max_response_bytes` **UTF-16 code units** (the numeric setting is also used as a character limit); number tokens are limited to 1000 characters. The ordinary API preflight additionally admits at most 250000 tokens. Decoded API bytes, compressed download bytes, expanded report/spool bytes and each generated report row (`max_response_bytes` bytes) are separate bounds. A fresh non-interning parser owner per response or incoming report file prevents symbol roots from accumulating across responses/files. Symbols in an active report parser may remain until file EOF within the expanded-file budget. These limits do not certify whole-process heap use or constant memory independent of `max_report_bytes`.
+
+A poll publishes at most one accepted row before returning to the engine, so explicitly enabled checkpoints can progress between rows under row-rate throttling. One row can still block on downstream backpressure; this is not a universal checkpoint-latency guarantee. Recovery verifies the complete refetched page/file before skipping accepted rows and fails if content changes. Mutable provider collections are not immutable snapshots, and this source does not promise sink-independent exactly-once delivery.
+
+This new, unreleased connector uses split/cursor serialization UID2 with exact field-count/length-framed UTF-16 direct-content fingerprints and derived no-key direct IDs. Those direct IDs differ from the earlier unmerged draft, including ordinary ASCII records. JSON-body cursor history preserves exact units; query cursor cycles follow the actual URL encoding. There is no UID1 migration branch. The original ASCII configuration/report request fingerprints, byte-framed report spool digest/offsets and credential-secret rotation contract remain unchanged. Use the same extraction scope when restoring this target state.
+
 ## Example
 
 ```hocon

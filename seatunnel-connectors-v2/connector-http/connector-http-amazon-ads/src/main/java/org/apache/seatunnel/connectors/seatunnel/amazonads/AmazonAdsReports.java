@@ -182,6 +182,10 @@ final class AmazonAdsReports {
         }
     }
 
+    static boolean validId(String value) {
+        return value != null && value.matches(UUID);
+    }
+
     private AmazonAdsTransport.Reply lookup(
             AmazonAdsResource resource, String profile, String id, long deadline, boolean duplicate)
             throws InterruptedException {
@@ -221,10 +225,6 @@ final class AmazonAdsReports {
         } catch (DateTimeParseException e) {
             throw resource.fail("report download URL expiration is invalid");
         }
-    }
-
-    static boolean validId(String value) {
-        return value != null && value.matches(UUID);
     }
 
     private static String duplicateId(JsonNode body) {

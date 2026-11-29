@@ -133,7 +133,11 @@ public final class AmazonAdsSource
         private final Context<AmazonAdsSplit> context;
         private final AmazonAdsConfig config;
         private final Set<Integer> inactive = new HashSet<>();
+        /**
+         * Detached coordinator progress for the same unreleased UID2 target as reader snapshots.
+         */
         private AmazonAdsSplit latest;
+
         private boolean running;
         private boolean assigned;
 
@@ -152,18 +156,6 @@ public final class AmazonAdsSource
             synchronized (context) {
                 running = true;
                 context.registeredReaders().forEach(this::dispatch);
-            }
-        }
-
-        private void dispatch(int reader) {
-            if (!running) {
-                return;
-            }
-            if (reader == 0 && !assigned) {
-                context.assignSplit(0, latest.copy());
-                assigned = true;
-            } else if (reader != 0 && inactive.add(reader)) {
-                context.signalNoMoreSplits(reader);
             }
         }
 
@@ -217,5 +209,17 @@ public final class AmazonAdsSource
 
         @Override
         public void close() {}
+
+        private void dispatch(int reader) {
+            if (!running) {
+                return;
+            }
+            if (reader == 0 && !assigned) {
+                context.assignSplit(0, latest.copy());
+                assigned = true;
+            } else if (reader != 0 && inactive.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
+        }
     }
 }

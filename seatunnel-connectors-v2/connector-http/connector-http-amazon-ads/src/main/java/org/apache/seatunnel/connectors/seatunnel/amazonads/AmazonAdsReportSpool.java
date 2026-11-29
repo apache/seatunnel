@@ -47,7 +47,13 @@ final class AmazonAdsReportSpool implements AutoCloseable {
     final int rows;
     final long bytes;
     final String digest;
+    /**
+     * Private validated row file, deleted on preparation failure, release or cancellation.
+     *
+     * <p>Only its reconstructed digest and accepted offsets cross the checkpoint boundary.
+     */
     private final Path file;
+
     private final AmazonAdsResource resource;
     private final int rowLimit;
     private RandomAccessFile reader;
@@ -67,6 +73,12 @@ final class AmazonAdsReportSpool implements AutoCloseable {
         this.digest = digest;
     }
 
+    /**
+     * Validates a bounded incoming file with native per-file parser ownership before publication.
+     *
+     * <p>Canonical symbols may live until file EOF within the expanded-file budget; ownership does
+     * not promise constant memory or only one decoded row for the whole JVM.
+     */
     static AmazonAdsReportSpool read(
             AmazonAdsConfig config,
             AmazonAdsResource resource,
@@ -81,10 +93,12 @@ final class AmazonAdsReportSpool implements AutoCloseable {
         try {
             staging = Files.createTempFile("seatunnel-amazonads-", ".rows");
             InputStream decoded = payload(config, resource, entity, encoding);
+            // One incoming file owns both streaming and row-tree parser symbol roots.
+            ObjectMapper responseJson = json.copy();
             MessageDigest checksum = AmazonAdsRecord.newDigest();
             int count = 0;
             long bytes = 0;
-            try (JsonParser parser = json.getFactory().createParser(decoded);
+            try (JsonParser parser = responseJson.getFactory().createParser(decoded);
                     DataOutputStream output =
                             new DataOutputStream(
                                     new BufferedOutputStream(Files.newOutputStream(staging)))) {
@@ -96,7 +110,8 @@ final class AmazonAdsReportSpool implements AutoCloseable {
                     if (++count > config.maxRows) {
                         throw resource.fail("report exceeds max_report_rows");
                     }
-                    byte[] row = record(config, resource, window, profile, json, parser, guard);
+                    byte[] row =
+                            record(config, resource, window, profile, responseJson, parser, guard);
                     bytes += Integer.BYTES + (long) row.length;
                     if (bytes > config.maxReport) {
                         throw resource.fail("decoded report spool exceeds max_report_bytes");
@@ -110,17 +125,68 @@ final class AmazonAdsReportSpool implements AutoCloseable {
                 }
                 guard.check();
             }
-            return new AmazonAdsReportSpool(
-                    resource,
-                    config.maxResponse,
-                    staging,
-                    count,
-                    bytes,
-                    AmazonAdsRecord.finish(checksum));
+            AmazonAdsReportSpool complete =
+                    new AmazonAdsReportSpool(
+                            resource,
+                            config.maxResponse,
+                            staging,
+                            count,
+                            bytes,
+                            AmazonAdsRecord.finish(checksum));
+            guard.check();
+            return complete;
         } catch (IOException | InterruptedException | RuntimeException ex) {
             remove(staging);
             throw ex;
         }
+    }
+
+    synchronized void seek(long offset) {
+        if (offset < 0 || offset > bytes || reader != null) {
+            throw resource.fail("saved report offset is invalid");
+        }
+        try {
+            reader = new RandomAccessFile(file.toFile(), "r");
+            reader.seek(offset);
+        } catch (IOException ex) {
+            throw resource.fail("could not open the decoded report spool");
+        }
+    }
+
+    synchronized byte[] nextRow() {
+        try {
+            int length = reader.readInt();
+            if (length < 1 || length > rowLimit) {
+                throw resource.fail("report spool row exceeds its bound");
+            }
+            byte[] row = new byte[length];
+            reader.readFully(row);
+            return row;
+        } catch (IOException ex) {
+            throw resource.fail("could not read the decoded report spool");
+        }
+    }
+
+    synchronized long offset() {
+        try {
+            return reader.getFilePointer();
+        } catch (IOException ex) {
+            throw resource.fail("could not read the report spool position");
+        }
+    }
+
+    @Override
+    public synchronized void close() {
+        if (reader != null) {
+            try {
+                reader.close();
+            } catch (IOException ignored) {
+                // Release the private staging file regardless of the stream state.
+            } finally {
+                reader = null;
+            }
+        }
+        remove(file);
     }
 
     private static InputStream payload(
@@ -230,54 +296,6 @@ final class AmazonAdsReportSpool implements AutoCloseable {
             json.writeTree(output, value);
         }
         return result.toByteArray();
-    }
-
-    synchronized void seek(long offset) {
-        if (offset < 0 || offset > bytes || reader != null) {
-            throw resource.fail("saved report offset is invalid");
-        }
-        try {
-            reader = new RandomAccessFile(file.toFile(), "r");
-            reader.seek(offset);
-        } catch (IOException ex) {
-            throw resource.fail("could not open the decoded report spool");
-        }
-    }
-
-    synchronized byte[] nextRow() {
-        try {
-            int length = reader.readInt();
-            if (length < 1 || length > rowLimit) {
-                throw resource.fail("report spool row exceeds its bound");
-            }
-            byte[] row = new byte[length];
-            reader.readFully(row);
-            return row;
-        } catch (IOException ex) {
-            throw resource.fail("could not read the decoded report spool");
-        }
-    }
-
-    synchronized long offset() {
-        try {
-            return reader.getFilePointer();
-        } catch (IOException ex) {
-            throw resource.fail("could not read the report spool position");
-        }
-    }
-
-    @Override
-    public synchronized void close() {
-        if (reader != null) {
-            try {
-                reader.close();
-            } catch (IOException ignored) {
-                // Release the private staging file regardless of the stream state.
-            } finally {
-                reader = null;
-            }
-        }
-        remove(file);
     }
 
     private static void remove(Path file) {

@@ -35,6 +35,30 @@ final class AmazonAdsFixtureCatalog {
 
     private AmazonAdsFixtureCatalog() {}
 
+    static List<String> textList(JsonNode values) {
+        List<String> result = new ArrayList<>();
+        values.forEach(node -> result.add(node.asText()));
+        return result;
+    }
+
+    static String columnDigest(JsonNode value) {
+        List<String> fields = textList(value);
+        Collections.sort(fields);
+        try {
+            byte[] bytes =
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(String.join("\n", fields).getBytes(StandardCharsets.UTF_8));
+            StringBuilder result = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                result.append(Character.forDigit((b & 255) >>> 4, 16))
+                        .append(Character.forDigit(b & 15, 16));
+            }
+            return result.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
     private static List<Operation> operations() {
         List<Operation> values = new ArrayList<>();
         values.add(
@@ -541,30 +565,6 @@ final class AmazonAdsFixtureCatalog {
                         "",
                         "b7631af62ddb5cfb243e4ecd55fd872f0c37fd43f5beb6e09133005d1fee0209"));
         return List.copyOf(values);
-    }
-
-    static List<String> textList(JsonNode values) {
-        List<String> result = new ArrayList<>();
-        values.forEach(node -> result.add(node.asText()));
-        return result;
-    }
-
-    static String columnDigest(JsonNode value) {
-        List<String> fields = textList(value);
-        Collections.sort(fields);
-        try {
-            byte[] bytes =
-                    MessageDigest.getInstance("SHA-256")
-                            .digest(String.join("\n", fields).getBytes(StandardCharsets.UTF_8));
-            StringBuilder result = new StringBuilder(bytes.length * 2);
-            for (byte b : bytes) {
-                result.append(Character.forDigit((b & 255) >>> 4, 16))
-                        .append(Character.forDigit(b & 15, 16));
-            }
-            return result.toString();
-        } catch (NoSuchAlgorithmException ex) {
-            throw new AssertionError(ex);
-        }
     }
 
     /**

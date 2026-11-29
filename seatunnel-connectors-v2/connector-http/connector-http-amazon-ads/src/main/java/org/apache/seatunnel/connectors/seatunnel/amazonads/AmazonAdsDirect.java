@@ -101,7 +101,13 @@ final class AmazonAdsDirect {
                 break;
         }
         JsonNode root = transport.read(resource, profileId, path, resource.media, post, deadline);
-        return extract(resource, root, group, cursor, deadline);
+        Page result = extract(resource, root, group, cursor, deadline);
+        transport.remaining(resource, deadline);
+        return result;
+    }
+
+    static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     private static ObjectNode recommendation(
@@ -198,7 +204,7 @@ final class AmazonAdsDirect {
                     resource.dependsOnAdGroup() ? withParents(resource, node, group) : node;
             String id =
                     resource.key == null
-                            ? AmazonAdsRecord.hash(value.toString())
+                            ? AmazonAdsRecord.exactHash(value.toString())
                             : AmazonAdsRecord.identifier(resource, node, resource.key);
             if (resource.key != null && !ids.add(id)) {
                 throw resource.fail("response repeated a record identity");
@@ -235,7 +241,8 @@ final class AmazonAdsDirect {
             throw resource.fail("pagination total changed or indicates missing rows");
         }
         Page page = new Page(rows, more, next, total);
-        if (more && cursor.page + 1 >= config.maxPages || next != null && cursor.saw(next)) {
+        if (more && cursor.page + 1 >= config.maxPages
+                || next != null && cursor.saw(resource, next)) {
             throw resource.fail("continuation repeats or exceeds max_pages");
         }
         if (resource.kind == AmazonAdsResource.Kind.OFFSET
@@ -267,10 +274,6 @@ final class AmazonAdsDirect {
         return node.textValue();
     }
 
-    static String encode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
-    }
-
     /**
      * Retains a single response and its integrity and continuation metadata.
      *
@@ -291,8 +294,8 @@ final class AmazonAdsDirect {
             this.next = next;
             this.total = total;
             digest =
-                    AmazonAdsRecord.hash(
-                            AmazonAdsRecord.hash(
+                    AmazonAdsRecord.exactHash(
+                            AmazonAdsRecord.exactHash(
                                     rows.stream()
                                             .map(r -> r.value.toString())
                                             .toArray(String[]::new)),
@@ -300,7 +303,7 @@ final class AmazonAdsDirect {
                             next == null ? "" : next,
                             Long.toString(total));
             keys =
-                    AmazonAdsRecord.hash(
+                    AmazonAdsRecord.exactHash(
                             rows.stream().map(r -> r.id).sorted().toArray(String[]::new));
         }
     }

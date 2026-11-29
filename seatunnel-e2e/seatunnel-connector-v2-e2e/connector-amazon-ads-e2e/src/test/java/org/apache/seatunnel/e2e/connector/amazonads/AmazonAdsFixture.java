@@ -35,6 +35,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -47,6 +49,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -54,6 +57,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -99,27 +103,38 @@ final class AmazonAdsFixture implements AutoCloseable {
     private final HttpsServer download;
     private final HttpsServer mismatchedTls;
     private volatile Scenario scenario = new Scenario("catalog");
+    private final List<HttpsServer> allocatedServers = new ArrayList<>();
+    private final AtomicInteger activeHandlers = new AtomicInteger();
 
     AmazonAdsFixture(Path temporary) throws Exception {
         Path keyFile = temporary.resolve("fixture.p12");
         trust = temporary.resolve("fixture-trust.jks");
-        SSLContext tls = tls(temporary, keyFile, trust, HOST, "fixture");
-        SSLContext wrong =
-                tls(
-                        temporary,
-                        temporary.resolve("wrong.p12"),
-                        trust,
-                        "wrong.example.test",
-                        "wrong");
-        oauth = server(tls, "oauth", this::token);
-        api = server(tls, "api", this::api);
-        download = server(tls, "download", this::download);
-        mismatchedTls = server(wrong, "api", this::api);
-        Testcontainers.exposeHostPorts(
-                oauth.getAddress().getPort(),
-                api.getAddress().getPort(),
-                download.getAddress().getPort(),
-                mismatchedTls.getAddress().getPort());
+        try {
+            SSLContext tls = tls(temporary, keyFile, trust, HOST, "fixture");
+            SSLContext wrong =
+                    tls(
+                            temporary,
+                            temporary.resolve("wrong.p12"),
+                            trust,
+                            "wrong.example.test",
+                            "wrong");
+            oauth = server(tls, "oauth", this::token);
+            api = server(tls, "api", this::api);
+            download = server(tls, "download", this::download);
+            mismatchedTls = server(wrong, "api", this::api);
+            Testcontainers.exposeHostPorts(
+                    oauth.getAddress().getPort(),
+                    api.getAddress().getPort(),
+                    download.getAddress().getPort(),
+                    mismatchedTls.getAddress().getPort());
+        } catch (Exception | AssertionError primary) {
+            try {
+                close();
+            } catch (Exception | AssertionError cleanup) {
+                primary.addSuppressed(cleanup);
+            }
+            throw primary;
+        }
     }
 
     String oauthOrigin() {
@@ -134,10 +149,6 @@ final class AmazonAdsFixture implements AutoCloseable {
         return origin(mismatchedTls);
     }
 
-    private static String origin(HttpsServer server) {
-        return "https://" + HOST + ":" + server.getAddress().getPort();
-    }
-
     Scenario select(String mode) {
         scenario.release = true;
         Scenario next = new Scenario(mode);
@@ -149,10 +160,137 @@ final class AmazonAdsFixture implements AutoCloseable {
         return scenario;
     }
 
+    static List<ObjectNode> profiles() {
+        return List.of(
+                profile(111, "US", "Pacific/Pago_Pago"),
+                profile(222, "GB", "Europe/London"),
+                profile(333, "JP", "Asia/Tokyo"));
+    }
+
+    static ObjectNode directRow(
+            AmazonAdsFixtureCatalog.Operation route, String profile, int index) {
+        ObjectNode result = JSON.createObjectNode();
+        String id =
+                route.name.equals("sponsored_product_ad_groups")
+                        ? groupId(profile, index)
+                        : profile + "-" + route.name + "-" + index;
+        if (!route.key.isEmpty()) {
+            result.put(route.key, id);
+        }
+        if (route.name.equals("sponsored_product_ad_groups")) {
+            result.put("campaignId", campaignId(id));
+        }
+        result.put("source", route.name).put("value", index).put("text", "café 雪");
+        result.putNull("nullable");
+        return result;
+    }
+
+    static String groupId(String profile, int index) {
+        return profile + "000" + index;
+    }
+
+    static String campaignId(String group) {
+        return "9" + group;
+    }
+
+    static ObjectNode bid(String group) {
+        ObjectNode result = JSON.createObjectNode();
+        result.putArray("bidRecommendations").addObject().put("bid", 19).put("from", group);
+        return result;
+    }
+
+    static ObjectNode suggestion(String group) {
+        return JSON.createObjectNode().put("keyword", "café " + group).put("rank", 4);
+    }
+
+    static ObjectNode reportRow(
+            AmazonAdsFixtureCatalog.Projection template,
+            String profile,
+            String from,
+            int index,
+            boolean changed) {
+        ObjectNode row =
+                JSON.createObjectNode()
+                        .put("slice", template.name)
+                        .put("account", profile)
+                        .put("counter", changed ? -1 : index)
+                        .put("integer", new BigInteger("1234567890123456789012345678901234567890"))
+                        .put("amount", new BigDecimal("9876543210987654321.1234567890123456789"));
+        row.putObject("nested").put("label", "café 雪").putNull("missing");
+        if ("DAILY".equals(template.timeUnit)) {
+            row.put("date", from);
+        }
+        return row;
+    }
+
+    /**
+     * Waits for actual submitted HTTP handler exits before the next scenario can replace fixtures.
+     *
+     * <p>The count includes queued work, not merely response completion or a cancelled Future.
+     */
+    void awaitQuiescent() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (activeHandlers.get() != 0) {
+            if (System.nanoTime() - deadline >= 0) {
+                throw new IllegalStateException("Amazon Ads fixture handlers remain active");
+            }
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+    }
+
+    @Override
+    public void close() throws Exception {
+        scenario.release = true;
+        Throwable failure = null;
+        for (HttpsServer server : allocatedServers) {
+            try {
+                server.stop(0);
+            } catch (RuntimeException | AssertionError error) {
+                failure = append(failure, error);
+            }
+        }
+        executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
+                failure =
+                        append(failure, new IllegalStateException("Fixture handlers did not exit"));
+            }
+        } catch (InterruptedException interrupted) {
+            failure = append(failure, new CleanupInterrupted(interrupted));
+        }
+        if (failure instanceof Exception) {
+            throw (Exception) failure;
+        }
+        if (failure instanceof AssertionError) {
+            throw (AssertionError) failure;
+        }
+    }
+
+    private static String origin(HttpsServer server) {
+        return "https://" + HOST + ":" + server.getAddress().getPort();
+    }
+
     private HttpsServer server(SSLContext tls, String origin, Handler handler) throws IOException {
         HttpsServer server = HttpsServer.create(new InetSocketAddress(0), 16);
+        allocatedServers.add(server);
         server.setHttpsConfigurator(new HttpsConfigurator(tls));
-        server.setExecutor(executor);
+        server.setExecutor(
+                task -> {
+                    activeHandlers.incrementAndGet();
+                    try {
+                        executor.execute(
+                                () -> {
+                                    try {
+                                        task.run();
+                                    } finally {
+                                        activeHandlers.decrementAndGet();
+                                    }
+                                });
+                    } catch (RuntimeException error) {
+                        activeHandlers.decrementAndGet();
+                        throw error;
+                    }
+                });
         server.createContext(
                 "/",
                 exchange -> {
@@ -394,6 +532,13 @@ final class AmazonAdsFixture implements AutoCloseable {
             return;
         }
         ArrayNode rows = JSON.createArrayNode();
+        if (current.mode.equals("decoded-page") && route.name.equals("portfolios")) {
+            for (int index = 1; index <= 64; index++) {
+                rows.add(directRow(route, profile, index));
+            }
+            answer(ex, 200, JSON.createObjectNode().set(route.field, rows), route.media);
+            return;
+        }
         int first = subsequent ? 2 : 1;
         rows.add(directRow(route, profile, first));
         if (route.mode.equals("OFFSET") && !subsequent) {
@@ -412,7 +557,36 @@ final class AmazonAdsFixture implements AutoCloseable {
         if (route.mode.equals("JSON_TOKEN")) {
             result.put("totalResults", current.mode.equals("lost-page") ? 3 : 2);
         }
-        answer(ex, 200, result, route.media);
+        if (current.mode.equals("api-bom") || current.mode.equals("api-utf16")) {
+            result.putNull("unknown-one-" + "x".repeat(4096));
+            result.putNull("unknown-two-" + "y".repeat(4096));
+            byte[] encoded = JSON.writeValueAsBytes(result);
+            if (current.mode.equals("api-utf16")) {
+                encoded = JSON.writeValueAsString(result).getBytes(StandardCharsets.UTF_16);
+            } else {
+                byte[] withBom = new byte[encoded.length + 3];
+                withBom[0] = (byte) 0xef;
+                withBom[1] = (byte) 0xbb;
+                withBom[2] = (byte) 0xbf;
+                System.arraycopy(encoded, 0, withBom, 3, encoded.length);
+                encoded = withBom;
+            }
+            send(ex, 200, encoded, route.media);
+        } else if (current.mode.equals("api-invalid-utf8")) {
+            ByteArrayOutputStream malformed = new ByteArrayOutputStream();
+            malformed.write("{\"portfolios\":[],\"unknown\":\"".getBytes(StandardCharsets.UTF_8));
+            malformed.write(new byte[] {(byte) 0xc3, '('});
+            malformed.write("\"}".getBytes(StandardCharsets.UTF_8));
+            send(ex, 200, malformed.toByteArray(), route.media);
+        } else if (current.mode.equals("api-duplicate") || current.mode.equals("api-trailing")) {
+            String invalid =
+                    current.mode.equals("api-duplicate")
+                            ? "{\"portfolios\":[],\"portfolios\":[]}"
+                            : "{\"portfolios\":[]}{}";
+            send(ex, 200, invalid.getBytes(StandardCharsets.UTF_8), route.media);
+        } else {
+            answer(ex, 200, result, route.media);
+        }
     }
 
     private void createReport(Scenario current, HttpExchange ex, Event event, String profile)
@@ -547,7 +721,7 @@ final class AmazonAdsFixture implements AutoCloseable {
             payload = gzip(new byte[0]);
         } else if (current.mode.equals("wire-limit")) {
             byte[] noise = new byte[16384];
-            new java.util.Random(319).nextBytes(noise);
+            new Random(319).nextBytes(noise);
             ObjectNode row =
                     JSON.createObjectNode()
                             .put("date", report.request.path("startDate").asText())
@@ -573,7 +747,14 @@ final class AmazonAdsFixture implements AutoCloseable {
                                 i,
                                 current.changed && i == 0));
             }
-            payload = gzip(JSON.writeValueAsBytes(data));
+            byte[] encoded = JSON.writeValueAsBytes(data);
+            if (current.mode.equals("report-utf16")) {
+                encoded = JSON.writeValueAsString(data).getBytes(StandardCharsets.UTF_16);
+            } else if (current.mode.equals("empty-download")) {
+                send(ex, 200, new byte[0], "application/octet-stream");
+                return;
+            }
+            payload = gzip(encoded);
         }
         if (current.mode.equals("malformed-gzip")) {
             payload[payload.length - 5] ^= 41;
@@ -594,79 +775,10 @@ final class AmazonAdsFixture implements AutoCloseable {
         return value.put("reportId", report.id).put("status", state);
     }
 
-    static List<ObjectNode> profiles() {
-        return List.of(
-                profile(111, "US", "Pacific/Pago_Pago"),
-                profile(222, "GB", "Europe/London"),
-                profile(333, "JP", "Asia/Tokyo"));
-    }
-
     private static ObjectNode profile(int id, String marketplace, String timezone) {
         ObjectNode result = JSON.createObjectNode().put("profileId", id).put("timezone", timezone);
         result.putObject("accountInfo").put("marketplaceStringId", marketplace);
         return result;
-    }
-
-    static ObjectNode directRow(
-            AmazonAdsFixtureCatalog.Operation route, String profile, int index) {
-        ObjectNode result = JSON.createObjectNode();
-        String id =
-                route.name.equals("sponsored_product_ad_groups")
-                        ? groupId(profile, index)
-                        : profile + "-" + route.name + "-" + index;
-        if (!route.key.isEmpty()) {
-            result.put(route.key, id);
-        }
-        if (route.name.equals("sponsored_product_ad_groups")) {
-            result.put("campaignId", campaignId(id));
-        }
-        result.put("source", route.name).put("value", index).put("text", "café 雪");
-        result.putNull("nullable");
-        return result;
-    }
-
-    static String groupId(String profile, int index) {
-        return profile + "000" + index;
-    }
-
-    static String campaignId(String group) {
-        return "9" + group;
-    }
-
-    static ObjectNode bid(String group) {
-        ObjectNode result = JSON.createObjectNode();
-        result.putArray("bidRecommendations").addObject().put("bid", 19).put("from", group);
-        return result;
-    }
-
-    static ObjectNode suggestion(String group) {
-        return JSON.createObjectNode().put("keyword", "café " + group).put("rank", 4);
-    }
-
-    static ObjectNode reportRow(
-            AmazonAdsFixtureCatalog.Projection template,
-            String profile,
-            String from,
-            int index,
-            boolean changed) {
-        ObjectNode row =
-                JSON.createObjectNode()
-                        .put("slice", template.name)
-                        .put("account", profile)
-                        .put("counter", changed ? -1 : index)
-                        .put(
-                                "integer",
-                                new java.math.BigInteger(
-                                        "1234567890123456789012345678901234567890"))
-                        .put(
-                                "amount",
-                                new java.math.BigDecimal(
-                                        "9876543210987654321.1234567890123456789"));
-        row.putObject("nested").put("label", "café 雪").putNull("missing");
-        if ("DAILY".equals(template.timeUnit)) {
-            row.put("date", from);
-        }
-        return row;
     }
 
     private static boolean hold(Scenario current, HttpExchange ex, Event event) throws IOException {
@@ -678,7 +790,7 @@ final class AmazonAdsFixture implements AutoCloseable {
         OutputStream response = ex.getResponseBody();
         try (OutputStream out =
                 event.origin.equals("download") ? new GZIPOutputStream(response, true) : response) {
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(240);
             while (!current.release && until - System.nanoTime() > 0) {
                 out.write(' ');
                 out.flush();
@@ -724,9 +836,21 @@ final class AmazonAdsFixture implements AutoCloseable {
                         .redirectErrorStream(true)
                         .redirectOutput(temporary.resolve("keytool-" + alias + ".log").toFile())
                         .start();
-        if (!keytool.waitFor(30, TimeUnit.SECONDS) || keytool.exitValue() != 0) {
+        try {
+            if (!keytool.waitFor(30, TimeUnit.SECONDS) || keytool.exitValue() != 0) {
+                throw new IllegalStateException("Fixture certificate generation failed");
+            }
+        } catch (Exception | AssertionError primary) {
             keytool.destroyForcibly();
-            throw new IllegalStateException("Fixture certificate generation failed");
+            try {
+                if (!keytool.waitFor(10, TimeUnit.SECONDS)) {
+                    primary.addSuppressed(
+                            new IllegalStateException("Fixture keytool did not exit"));
+                }
+            } catch (InterruptedException interrupted) {
+                primary.addSuppressed(new CleanupInterrupted(interrupted));
+            }
+            throw primary;
         }
         char[] password = STORE_PASSWORD.toCharArray();
         KeyStore keyStore = KeyStore.getInstance("PKCS12");
@@ -814,14 +938,27 @@ final class AmazonAdsFixture implements AutoCloseable {
         return bytes.toByteArray();
     }
 
-    @Override
-    public void close() {
-        scenario.release = true;
-        oauth.stop(0);
-        api.stop(0);
-        download.stop(0);
-        mismatchedTls.stop(0);
-        executor.shutdownNow();
+    private static Throwable append(Throwable primary, Throwable next) {
+        if (primary == null) {
+            return next;
+        }
+        primary.addSuppressed(next);
+        return primary;
+    }
+
+    /**
+     * Marks only an interrupt observed on the thread performing cleanup, never a worker cause.
+     *
+     * <p>The enclosing suite restores a suppressed signal after all remaining owners close.
+     */
+    static final class CleanupInterrupted extends InterruptedException {
+        private static final long serialVersionUID = 1L;
+        final Thread owner = Thread.currentThread();
+
+        CleanupInterrupted(InterruptedException cause) {
+            super("Amazon Ads fixture cleanup interrupted");
+            initCause(cause);
+        }
     }
 
     /**

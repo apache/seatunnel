@@ -57,6 +57,26 @@ final class AmazonAdsRecord {
         return finish(sha);
     }
 
+    /**
+     * Frames direct identities by field count, UTF-16 length and every original code unit.
+     *
+     * <p>Escaped lone units remain distinct; ASCII configuration and report byte hashes retain
+     * their separate existing encoding contracts.
+     */
+    static String exactHash(String... data) {
+        MessageDigest sha = newDigest();
+        sha.update(ByteBuffer.allocate(Integer.BYTES).putInt(data.length).array());
+        for (String field : data) {
+            sha.update(ByteBuffer.allocate(Integer.BYTES).putInt(field.length()).array());
+            for (int index = 0; index < field.length(); index++) {
+                char unit = field.charAt(index);
+                sha.update((byte) (unit >>> 8));
+                sha.update((byte) unit);
+            }
+        }
+        return finish(sha);
+    }
+
     static MessageDigest newDigest() {
         try {
             return MessageDigest.getInstance("SHA-256");
