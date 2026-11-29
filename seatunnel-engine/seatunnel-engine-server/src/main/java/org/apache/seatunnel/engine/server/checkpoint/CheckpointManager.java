@@ -217,6 +217,18 @@ public class CheckpointManager {
                                         CheckpointCoordinator::getPipelineId, Function.identity()));
     }
 
+    /**
+     * Selects the newest restore-eligible checkpoint of one source pipeline.
+     *
+     * <p>Mirrors the client-visible selection in {@code
+     * CheckpointService#getLatestCheckpointsForRestore}: a candidate whose payload cannot be
+     * deserialized is skipped with a WARN, and the newest remaining healthy candidate of the same
+     * pipeline is returned, which replays source data produced after it. When every candidate of
+     * the pipeline is unreadable the restore fails instead of returning {@code null}, because a
+     * {@code null} result would start the job from scratch and silently discard the recovery point
+     * the restore asked for. Listing/read failures and envelopes that storage cannot decode are not
+     * tolerated here; they propagate.
+     */
     private PipelineState getLatestCheckpointStateByType(
             String sourceJobId, String pipelineId, RestoreMode restoreMode) throws Exception {
         if (restoreMode == null || !restoreMode.isRestore()) {

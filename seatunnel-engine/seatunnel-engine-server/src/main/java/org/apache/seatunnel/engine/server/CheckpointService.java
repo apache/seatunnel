@@ -106,11 +106,21 @@ public class CheckpointService {
      *
      * <ul>
      *   <li>filter checkpoints by {@link CheckpointRestoreUtils#matchesRestoreCheckpointType}
+     *   <li>skip a candidate whose payload cannot be deserialized, logging the job, pipeline and
+     *       checkpoint id; an older healthy candidate of the same pipeline stays eligible
      *   <li>group by pipeline id
      *   <li>select the latest checkpoint within each pipeline by checkpoint id, then completed
      *       timestamp as tie-breaker
+     *   <li>fail with a {@link SeaTunnelEngineException} when a pipeline only has unreadable
+     *       candidates, instead of restoring that pipeline from scratch
      *   <li>sort the final result by pipeline id
      * </ul>
+     *
+     * <p>The fallback only covers payload decode failures: checkpoint listing and read failures,
+     * envelopes that storage itself cannot decode, and payloads that decode but are semantically
+     * wrong are not masked. Restoring from an older checkpoint replays the source data produced
+     * after it, so a downstream sink that is not idempotent can observe duplicated records for the
+     * replayed interval.
      */
     @SneakyThrows
     public List<CompletedCheckpoint> getLatestCheckpointsForRestore(

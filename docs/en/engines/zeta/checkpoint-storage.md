@@ -389,6 +389,31 @@ seatunnel:
 
 ```
 
+### Restore when a checkpoint is damaged
+
+When a job is restored with `CHECKPOINT` or `SAVEPOINT` mode, SeaTunnel Engine inspects the
+candidates of every pipeline individually instead of trusting the newest file. A candidate whose
+payload cannot be deserialized (a truncated or partially published write, a damaged disk block) is
+skipped with a `WARN` log that names the job, the pipeline and the checkpoint id, and the newest
+remaining healthy candidate of that pipeline is used instead.
+
+Falling back to an older checkpoint means the source replays the data produced after it. A sink
+that is not idempotent can therefore observe duplicated records for the replayed interval, so use
+primary-key upsert, deduplication or an equivalent idempotent write when this recovery path is
+acceptable for your job.
+
+If every candidate of a pipeline is unreadable, the restore fails with an explicit error that names
+the pipeline and the latest corrupted checkpoint id. The pipeline is never started from scratch in
+that case, because that would silently discard the recovery point that the restore asked for.
+Repair or remove the damaged checkpoint data, or restore without a checkpoint if starting over is
+really intended.
+
+The fallback only covers candidates that storage can read as envelopes but whose payload cannot be
+decoded. A checkpoint listing or read failure, a permission error, or a truncated outer envelope
+(for example a zero-byte or half-written file that storage itself cannot decode) still fails the
+restore, as does a payload that decodes but is semantically invalid. This is not a general
+corruption detector and it does not repair or delete damaged files.
+
 ### Enable cache
 
 When storage:type is hdfs, cache is disabled by default. If you want to enable it, set `disable.cache: false`
