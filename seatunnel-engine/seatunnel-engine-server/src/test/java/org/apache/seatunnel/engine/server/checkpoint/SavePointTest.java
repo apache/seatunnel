@@ -197,8 +197,12 @@ public class SavePointTest extends AbstractSeaTunnelServerTest<SavePointTest> {
                                         server.getCoordinatorService().getJobStatus(jobId),
                                         JobStatus.RUNNING));
 
-        // 6 Run long enough to ensure that the data write is complete
-        Thread.sleep(30000);
+        // 6 Wait (bounded) until the restored job has written all rows before cancelling
+        await().atMost(120000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        100, FileUtils.getFileLineNumberFromDir(outPath)));
 
         server.getCoordinatorService().cancelJob(jobId);
 
