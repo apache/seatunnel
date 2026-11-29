@@ -193,9 +193,12 @@ public class JobMasterMasterFailoverResourceTest
             Mockito.verify(lostAckOwnershipMap, Mockito.never()).remove(Mockito.any());
 
             // The job is cancelled before any retry, so the terminal cleanup owns the release.
+            // Cleanup runs after cancelJob returns, so both the ownership record and the slots of
+            // the cancelled job are awaited instead of asserted right away.
             confirmationVisible.set(true);
             jobMaster.cancelJob();
-            assertNoOwnershipRecord(realOwnershipMap, jobMaster);
+            awaitNoOwnershipRecord(realOwnershipMap, jobMaster);
+            awaitAllFixedSlotsReturned(resourceManager, jobId + 1);
             occupyAllFixedSlots(resourceManager, jobId + 1);
         } finally {
             confirmationVisible.set(true);
@@ -1087,6 +1090,35 @@ public class JobMasterMasterFailoverResourceTest
                                 subPlan.getCoordinatorVertexList().size()
                                         + subPlan.getPhysicalVertexList().size())
                 .sum();
+    }
+
+    /**
+     * Waits until the terminal cleanup of the job dropped its ownership records. The cleanup runs
+     * after {@link JobMaster#cancelJob()} returned, so asserting right away races the cleanup on a
+     * slow runner instead of describing the finished state.
+     */
+    private void awaitNoOwnershipRecord(
+            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap,
+            JobMaster jobMaster)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 20000L;
+        while (true) {
+            boolean cleared = true;
+            for (SubPlan subPlan : jobMaster.getPhysicalPlan().getPipelineList()) {
+                if (ownedSlotProfilesIMap.get(subPlan.getPipelineLocation()) != null) {
+                    cleared = false;
+                    break;
+                }
+            }
+            if (cleared) {
+                return;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                assertNoOwnershipRecord(ownedSlotProfilesIMap, jobMaster);
+                return;
+            }
+            Thread.sleep(100L);
+        }
     }
 
     /** Asserts that the job left no ownership record behind for any of its pipelines. */
