@@ -23,9 +23,14 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;
 
-/** Owns the frozen time interval and the exact position of one bounded export. */
+/**
+ * Owns a frozen extraction window and the copied root, parent and child traversal positions.
+ *
+ * <p>UID2 is the final unreleased exact-character fingerprint target, without temporary-state
+ * fallback.
+ */
 final class AlgoliaSplit implements SourceSplit {
-    private static final long serialVersionUID = 1L;
+    private static final long serialVersionUID = 2L;
     // Credentials can rotate. Only the extraction parameters and frozen end bind the split.
     final String scope;
     final Instant end;
@@ -124,9 +129,13 @@ final class AlgoliaSplit implements SourceSplit {
         }
     }
 
-    /** Tracks page or log-offset progress and the digest of a partly emitted response. */
+    /**
+     * Tracks raw page or log-offset progress and exact equality of a partly accepted response.
+     *
+     * <p>Snapshots copy history sets; accepted offsets advance only after collection succeeds.
+     */
     static final class Cursor implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
 
         int page;
         int offset;
@@ -156,6 +165,11 @@ final class AlgoliaSplit implements SourceSplit {
             return out;
         }
 
+        /**
+         * Commits a fully accepted page and resets its local prefix before the next request.
+         *
+         * <p>The reader invokes this while holding its collector and state checkpoint monitors.
+         */
         void advance(AlgoliaResource resource, AlgoliaPage result) {
             page++;
             row = 0;

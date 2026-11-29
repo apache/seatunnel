@@ -31,7 +31,11 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** Validated request, selection and time-window settings bound to one application origin. */
+/**
+ * Validates one application origin, extraction selection and frozen-window configuration.
+ *
+ * <p>The same non-secret scope is checked on restore; rotating an equivalent API key is permitted.
+ */
 final class AlgoliaConfig implements Serializable {
     private static final long serialVersionUID = 1L;
 

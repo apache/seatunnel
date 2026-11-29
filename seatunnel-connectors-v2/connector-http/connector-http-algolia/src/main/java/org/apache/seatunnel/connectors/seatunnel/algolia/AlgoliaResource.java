@@ -20,7 +20,12 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
-/** Maps each exported resource to its fixed read-only operation and identity field. */
+/**
+ * Maps exported resources to fixed read-only routes and their actual response identity fields.
+ *
+ * <p>Child operations require index discovery even when the parent rows are not selected for
+ * output.
+ */
 enum AlgoliaResource {
     INDICES("items", "name"),
     AVAILABLE_LANGUAGES(null, null),
@@ -74,6 +79,10 @@ enum AlgoliaResource {
         }
     }
 
+    Failure failure(String message) {
+        return new Failure("Algolia " + optionName() + ": " + message);
+    }
+
     private String encoded(String value) {
         if (value == null
                 || value.isBlank()
@@ -88,13 +97,10 @@ enum AlgoliaResource {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    Failure failure(String message) {
-        return new Failure("Algolia " + optionName() + ": " + message);
-    }
-
     /**
-     * Carries connector-owned diagnostic text without provider payloads, headers or request
-     * parameters.
+     * Carries connector-owned diagnostic text without raw provider payloads or request parameters.
+     *
+     * <p>The reader can propagate this classification across its worker boundary without secrets.
      */
     static final class Failure extends IllegalStateException {
         private static final long serialVersionUID = 1L;

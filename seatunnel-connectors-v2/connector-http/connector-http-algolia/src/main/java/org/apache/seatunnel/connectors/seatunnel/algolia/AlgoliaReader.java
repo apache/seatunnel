@@ -33,9 +33,11 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * Drives bounded parent and child requests without holding the engine checkpoint lock during I/O.
+ *
+ * <p>Each accepted raw row yields to native barrier handoff before the next row can be collected.
  */
 final class AlgoliaReader implements SourceReader<SeaTunnelRow, AlgoliaSplit> {
-    private static final int EMIT_PER_POLL = 16;
+    private static final int EMIT_PER_POLL = 1;
     private final Context context;
     private final AlgoliaConfig config;
     private final Object checkpoint = new Object();
@@ -68,7 +70,11 @@ final class AlgoliaReader implements SourceReader<SeaTunnelRow, AlgoliaSplit> {
         }
     }
 
-    /** Load at most two pages, and keep network I/O outside the checkpoint lock. */
+    /**
+     * Prepares at most two pages outside the locks and accepts at most one raw row before yielding.
+     *
+     * <p>Collector acceptance precedes durable cursor advancement under the same checkpoint locks.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         AlgoliaResource resource;
@@ -143,118 +149,6 @@ final class AlgoliaReader implements SourceReader<SeaTunnelRow, AlgoliaSplit> {
         }
     }
 
-    private AlgoliaPage fetch(AlgoliaResource resource, String family, AlgoliaSplit.Cursor page)
-            throws Exception {
-        Future<AlgoliaPage> request;
-        synchronized (lifecycle) {
-            if (closed) {
-                return null;
-            }
-            if (pending == null) {
-                long expires =
-                        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.pageDeadline);
-                deadline = expires;
-                pending = requests.submit(() -> transport.page(resource, family, page, expires));
-            }
-            request = pending;
-        }
-        try {
-            AlgoliaPage available = request.get(5, TimeUnit.MILLISECONDS);
-            synchronized (lifecycle) {
-                pending = null;
-            }
-            return closed ? null : available;
-        } catch (TimeoutException ex) {
-            if (!closed && deadline - System.nanoTime() <= 0) {
-                cancel();
-                throw resource.failure("page deadline exceeded");
-            }
-            return null;
-        } catch (ExecutionException ex) {
-            if (closed) {
-                return null;
-            }
-            if (ex.getCause() instanceof AlgoliaResource.Failure) {
-                throw (AlgoliaResource.Failure) ex.getCause();
-            }
-            throw resource.failure("request could not be completed");
-        } catch (CancellationException ex) {
-            if (closed) {
-                return null;
-            }
-            throw resource.failure("request canceled");
-        }
-    }
-
-    private static void verifyResume(
-            AlgoliaResource resource, AlgoliaPage page, AlgoliaSplit.Cursor saved) {
-        if (saved.row > page.rows.size()
-                || saved.activeDigest != null && !saved.activeDigest.equals(page.digest)) {
-            throw resource.failure("saved page has changed");
-        }
-    }
-
-    private void collectIndex(Collector<SeaTunnelRow> output) {
-        if (position.parent == rootPage.rows.size()) {
-            return;
-        }
-        AlgoliaPage.Row index = rootPage.rows.get(position.parent);
-        if (!position.indexEmitted) {
-            // Old index rows can be filtered out while their children are still selected.
-            if (config.selection.contains(AlgoliaResource.INDICES)) {
-                emit(output, AlgoliaResource.INDICES, index, null);
-            }
-            position.parentPageDigest = rootPage.digest;
-            position.indexEmitted = true;
-            return;
-        }
-        if (position.childIndex == config.children.size()) {
-            position.nextParent();
-            return;
-        }
-        AlgoliaResource resource = config.children.get(position.childIndex);
-        emitRows(output, resource, childPage, position.child, index.id);
-        if (!closed && position.child.row == childPage.rows.size()) {
-            if (childPage.more) {
-                position.child.advance(resource, childPage);
-            } else {
-                position.childIndex++;
-                position.child = new AlgoliaSplit.Cursor();
-            }
-            childPage = null;
-        }
-    }
-
-    private void emitRows(
-            Collector<SeaTunnelRow> output,
-            AlgoliaResource resource,
-            AlgoliaPage page,
-            AlgoliaSplit.Cursor state,
-            String family) {
-        int stop = Math.min(page.rows.size(), state.row + EMIT_PER_POLL);
-        while (!closed && state.row < stop) {
-            emit(output, resource, page.rows.get(state.row), family);
-            state.activeDigest = page.digest;
-            state.row++;
-        }
-    }
-
-    private void emit(
-            Collector<SeaTunnelRow> output,
-            AlgoliaResource resource,
-            AlgoliaPage.Row row,
-            String family) {
-        if (row.timestamp != null
-                && (row.timestamp.isBefore(config.start)
-                        || !row.timestamp.isBefore(position.end))) {
-            return;
-        }
-        SeaTunnelRow value =
-                new SeaTunnelRow(new Object[] {resource.optionName(), row.id, family, row.record});
-        value.setTableId(TablePath.DEFAULT.getFullName());
-        output.collect(value);
-    }
-
     @Override
     public List<AlgoliaSplit> snapshotState(long checkpointId) {
         synchronized (checkpoint) {
@@ -308,5 +202,132 @@ final class AlgoliaReader implements SourceReader<SeaTunnelRow, AlgoliaSplit> {
     @Override
     public void close() {
         cancel();
+    }
+    /**
+     * Polls one demand-driven worker without holding collector locks; repeated polls reuse that
+     * request.
+     */
+    private AlgoliaPage fetch(AlgoliaResource resource, String family, AlgoliaSplit.Cursor page)
+            throws Exception {
+        Future<AlgoliaPage> request;
+        synchronized (lifecycle) {
+            if (closed) {
+                return null;
+            }
+            if (pending == null) {
+                long expires =
+                        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.pageDeadline);
+                deadline = expires;
+                pending = requests.submit(() -> transport.page(resource, family, page, expires));
+            }
+            request = pending;
+        }
+        try {
+            AlgoliaPage available = request.get(5, TimeUnit.MILLISECONDS);
+            synchronized (lifecycle) {
+                pending = null;
+            }
+            return closed ? null : available;
+        } catch (TimeoutException ex) {
+            if (!closed && deadline - System.nanoTime() <= 0) {
+                cancel();
+                throw resource.failure("page deadline exceeded");
+            }
+            return null;
+        } catch (ExecutionException ex) {
+            if (closed) {
+                return null;
+            }
+            if (ex.getCause() instanceof AlgoliaResource.Failure) {
+                throw (AlgoliaResource.Failure) ex.getCause();
+            }
+            throw resource.failure("request could not be completed");
+        } catch (CancellationException ex) {
+            if (closed) {
+                return null;
+            }
+            throw resource.failure("request canceled");
+        }
+    }
+
+    /**
+     * Checks complete page equality before the reader skips a saved raw prefix or enters its
+     * children.
+     */
+    private static void verifyResume(
+            AlgoliaResource resource, AlgoliaPage page, AlgoliaSplit.Cursor saved) {
+        if (saved.row > page.rows.size()
+                || saved.activeDigest != null && !saved.activeDigest.equals(page.digest)) {
+            throw resource.failure("saved page has changed");
+        }
+    }
+
+    /**
+     * Pins a parent page through all selected child traversals while preserving hidden-parent
+     * discovery.
+     */
+    private void collectIndex(Collector<SeaTunnelRow> output) {
+        if (position.parent == rootPage.rows.size()) {
+            return;
+        }
+        AlgoliaPage.Row index = rootPage.rows.get(position.parent);
+        if (!position.indexEmitted) {
+            // Old index rows can be filtered out while their children are still selected.
+            if (config.selection.contains(AlgoliaResource.INDICES)) {
+                emit(output, AlgoliaResource.INDICES, index, null);
+            }
+            position.parentPageDigest = rootPage.digest;
+            position.indexEmitted = true;
+            return;
+        }
+        if (position.childIndex == config.children.size()) {
+            position.nextParent();
+            return;
+        }
+        AlgoliaResource resource = config.children.get(position.childIndex);
+        emitRows(output, resource, childPage, position.child, index.id);
+        if (!closed && position.child.row == childPage.rows.size()) {
+            if (childPage.more) {
+                position.child.advance(resource, childPage);
+            } else {
+                position.childIndex++;
+                position.child = new AlgoliaSplit.Cursor();
+            }
+            childPage = null;
+        }
+    }
+
+    /**
+     * Collects at most one raw row and only then advances its accepted prefix under both checkpoint
+     * locks.
+     */
+    private void emitRows(
+            Collector<SeaTunnelRow> output,
+            AlgoliaResource resource,
+            AlgoliaPage page,
+            AlgoliaSplit.Cursor state,
+            String family) {
+        int stop = Math.min(page.rows.size(), state.row + EMIT_PER_POLL);
+        while (!closed && state.row < stop) {
+            emit(output, resource, page.rows.get(state.row), family);
+            state.activeDigest = page.digest;
+            state.row++;
+        }
+    }
+
+    private void emit(
+            Collector<SeaTunnelRow> output,
+            AlgoliaResource resource,
+            AlgoliaPage.Row row,
+            String family) {
+        if (row.timestamp != null
+                && (row.timestamp.isBefore(config.start)
+                        || !row.timestamp.isBefore(position.end))) {
+            return;
+        }
+        SeaTunnelRow value =
+                new SeaTunnelRow(new Object[] {resource.optionName(), row.id, family, row.record});
+        value.setTableId(TablePath.DEFAULT.getFullName());
+        output.collect(value);
     }
 }

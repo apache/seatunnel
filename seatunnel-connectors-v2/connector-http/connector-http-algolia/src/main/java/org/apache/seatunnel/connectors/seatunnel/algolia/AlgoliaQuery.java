@@ -23,7 +23,11 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
-/** Preserves the provider query form and interprets only the four pagination controls. */
+/**
+ * Retains the exact provider query form while validating only the four paging controls.
+ *
+ * <p>Explicit pages or offsets stay single windows; only automatic traversal appends a page.
+ */
 final class AlgoliaQuery implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Set<String> PAGING = Set.of("page", "offset", "length", "hitsPerPage");

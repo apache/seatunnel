@@ -61,7 +61,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
 
-/** One bounded direct HTTPS connection per attempt without wire or header loggers. */
+/**
+ * Owns direct verified HTTPS attempts, finite response admission and sanitized retry diagnostics.
+ *
+ * <p>Each response gets fresh parser roots; cancellation closes the captured socket before
+ * draining.
+ */
 final class AlgoliaHttpTransport implements AutoCloseable {
     private static final MessageConstraints HEADERS =
             MessageConstraints.custom().setMaxLineLength(16384).setMaxHeaderCount(64).build();
@@ -78,6 +83,7 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         this.config = config;
         JsonFactory factory =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -96,6 +102,10 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         timeouts.setRemoveOnCancelPolicy(true);
     }
 
+    /**
+     * Prepares and verifies one response inside its request deadline before exposing any page to
+     * polling.
+     */
     AlgoliaPage page(
             AlgoliaResource resource, String parent, AlgoliaSplit.Cursor cursor, long deadline)
             throws InterruptedException {
@@ -112,7 +122,35 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         }
         JsonNode payload =
                 request(resource, resource.target(config, parent, cursor), body, deadline);
-        return AlgoliaPage.read(config, resource, parent, cursor, payload, this, deadline);
+        AlgoliaPage page =
+                AlgoliaPage.read(config, resource, parent, cursor, payload, this, deadline);
+        // Final row rendering and fingerprints belong to this page, not downstream collection.
+        remaining(resource, deadline);
+        return page;
+    }
+
+    long remaining(AlgoliaResource resource, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Algolia request closed");
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+            throw resource.failure("page deadline exceeded");
+        }
+        return remaining;
+    }
+
+    static Thread daemon(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
+
+    @Override
+    public synchronized void close() {
+        closed = true;
+        quietClose(connected);
+        timeouts.shutdownNow();
     }
 
     private JsonNode request(AlgoliaResource resource, String target, byte[] body, long deadline)
@@ -162,6 +200,10 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Publishes the raw socket before connect so cancellation and the captured watchdog own every
+     * attempt.
+     */
     private JsonNode execute(AlgoliaResource resource, String target, byte[] body, long deadline)
             throws IOException, HttpException, InterruptedException, Backoff {
         Socket raw = new Socket(Proxy.NO_PROXY);
@@ -283,9 +325,16 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         }
     }
 
+    /**
+     * Runs strict token admission and native tree decoding against one fresh response-owned symbol
+     * root.
+     */
     private JsonNode decode(AlgoliaResource resource, byte[] bytes, long deadline)
             throws IOException, InterruptedException {
-        try (JsonParser parser = json.getFactory().createParser(bytes)) {
+        // One response owns both passes and their symbol roots; canonical byte decoding stays
+        // strict.
+        ObjectMapper response = json.copy();
+        try (JsonParser parser = response.getFactory().createParser(bytes)) {
             int count = 0;
             while (parser.nextToken() != null) {
                 if (++count > MAX_JSON_TOKENS) {
@@ -296,7 +345,7 @@ final class AlgoliaHttpTransport implements AutoCloseable {
                 }
             }
         }
-        JsonNode root = json.readTree(bytes);
+        JsonNode root = response.readTree(bytes);
         remaining(resource, deadline);
         if (root == null || !root.isObject() || root.hasNonNull("error")) {
             throw resource.failure("invalid collection response");
@@ -348,30 +397,6 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         }
     }
 
-    long remaining(AlgoliaResource resource, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("Algolia request closed");
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-            throw resource.failure("page deadline exceeded");
-        }
-        return remaining;
-    }
-
-    static Thread daemon(Runnable task, String name) {
-        Thread thread = new Thread(task, name);
-        thread.setDaemon(true);
-        return thread;
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        quietClose(connected);
-        timeouts.shutdownNow();
-    }
-
     private static void quietClose(Socket socket) {
         if (socket != null) {
             try {
@@ -382,7 +407,11 @@ final class AlgoliaHttpTransport implements AutoCloseable {
         }
     }
 
-    /** Retry classification with only sanitized diagnostic text and a minimum wait. */
+    /**
+     * Retains only a sanitized retry classification and a provider-requested minimum delay.
+     *
+     * <p>Raw error payloads, header values and credential-bearing messages never enter this state.
+     */
     private static final class Backoff extends Exception {
         private static final long serialVersionUID = 1L;
         private final String reason;

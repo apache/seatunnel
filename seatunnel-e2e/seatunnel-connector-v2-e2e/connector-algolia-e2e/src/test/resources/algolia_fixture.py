@@ -41,6 +41,7 @@ lock = threading.Lock()
 
 
 class Scenario:
+    """Owns one selected test family and its observable requests and release gate."""
     def __init__(self, mode):
         self.mode = mode
         self.wire = []
@@ -181,6 +182,26 @@ class Wire(BaseHTTPRequestHandler):
         if self.headers.get("Accept") != "application/json":
             return self.error(406)
         mode = state.mode
+        if route == INDICES and mode in {"checkpoint-page", "checkpoint-surrogate"}:
+            if query != {"page": ["0"], "hitsPerPage": ["64"]}:
+                return self.error(400)
+            values = [item("checkpoint-%02d" % i) for i in range(64)]
+            if mode == "checkpoint-surrogate":
+                # Only the unaccepted tail changes; escaped units never enter a successful SQL write.
+                values[-1] = values[-1][:-1] + ',"tail":"\\uD80' + ("1" if state.changed else "0") + '"}'
+            return self.answer(200, page("items", values, nbPages=1, page=0), compress=True)
+        if route == INDICES and mode in {"encoding-utf8", "encoding-utf16", "encoding-invalid"}:
+            key = "k" * 2048
+            first = item("encoding-one")[:-1] + ',"' + key + 'a":{"values":[null,true,"café 雪"]},"amount":12.3400}'
+            second = item("encoding-two")[:-1] + ',"' + key + 'b":"second"}'
+            payload = page("items", [first, second], nbPages=1, page=0)
+            if mode == "encoding-invalid":
+                data = payload.replace("second", "BAD_UTF8", 1).encode("utf-8").replace(b"BAD_UTF8", b"\xc3\x28", 1)
+            elif mode == "encoding-utf16":
+                data = b"\xff\xfe" + payload.encode("utf-16le")
+            else:
+                data = b"\xef\xbb\xbf" + payload.encode("utf-8")
+            return self.answer(200, data)
         if route == LANGS and not query:
             langs = {} if mode == "empty-languages" else {
                 "en": {"stopwords": ["the"], "enabled": True},

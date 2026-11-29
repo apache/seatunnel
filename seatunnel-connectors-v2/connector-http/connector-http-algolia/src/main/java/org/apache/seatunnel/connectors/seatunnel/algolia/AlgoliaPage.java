@@ -19,7 +19,6 @@ package org.apache.seatunnel.connectors.seatunnel.algolia;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -32,7 +31,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Validates a response before any rows advance their index, query, or log traversal. */
+/**
+ * Validates complete native response pages before the reader accepts any row or advances progress.
+ *
+ * <p>Exact-character content and identity fingerprints protect refetched page and history equality.
+ */
 final class AlgoliaPage {
     static final int QUERY_LIMIT = 20000;
     final List<Row> rows;
@@ -64,6 +67,10 @@ final class AlgoliaPage {
         digest = hash(data);
     }
 
+    /**
+     * Validates the whole refetched page and its metadata before any accepted prefix can be
+     * skipped.
+     */
     static AlgoliaPage read(
             AlgoliaConfig config,
             AlgoliaResource resource,
@@ -168,6 +175,35 @@ final class AlgoliaPage {
         return page;
     }
 
+    static boolean isHash(String value) {
+        return value != null && value.matches("[A-Za-z0-9_-]{43}");
+    }
+
+    /**
+     * Frames exact UTF-16 components for private page, identity-history and extraction-scope
+     * equality.
+     */
+    static String hash(String... fields) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            // This unreleased v2 domain hashes exact Java character units, including lone
+            // surrogates.
+            digest.update(new byte[] {'A', 'L', 'G', 2});
+            digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(fields.length).array());
+            for (String field : fields) {
+                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(field.length()).array());
+                for (int i = 0; i < field.length(); i++) {
+                    char unit = field.charAt(i);
+                    digest.update((byte) (unit >>> 8));
+                    digest.update((byte) unit);
+                }
+            }
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
     private static AlgoliaPage query(
             AlgoliaConfig config,
             AlgoliaResource resource,
@@ -257,26 +293,10 @@ final class AlgoliaPage {
         throw resource.failure("missing or invalid provider timestamp");
     }
 
-    static boolean isHash(String value) {
-        return value != null && value.matches("[A-Za-z0-9_-]{43}");
-    }
-
-    static String hash(String... fields) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            for (String field : fields) {
-                byte[] bytes = field.getBytes(StandardCharsets.UTF_8);
-                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
-                digest.update(bytes);
-            }
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest());
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is unavailable", e);
-        }
-    }
-
     /**
-     * Retains the provider JSON together with the stable identity and optional filter timestamp.
+     * Retains provider JSON together with its stable identity and optional local filter timestamp.
+     *
+     * <p>The raw record is materialized before collection and participates in whole-page equality.
      */
     static final class Row {
         final String id;

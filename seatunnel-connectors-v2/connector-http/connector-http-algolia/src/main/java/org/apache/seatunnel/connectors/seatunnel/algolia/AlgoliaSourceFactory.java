@@ -28,7 +28,12 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-/** Discovers the Algolia table source through the SeaTunnel Factory SPI. */
+/**
+ * Registers the fixed-schema Algolia source through the existing table source Factory SPI.
+ *
+ * <p>The option rule exposes only this connector’s own required credentials and extraction
+ * settings.
+ */
 @AutoService(Factory.class)
 public final class AlgoliaSourceFactory implements TableSourceFactory {
     @Override

@@ -22,7 +22,11 @@ import org.apache.seatunnel.api.configuration.Options;
 import java.util.Collections;
 import java.util.List;
 
-/** Stable configuration contract for an Algolia batch export. */
+/**
+ * Declares the public options and defaults consumed by the dedicated bounded Algolia source.
+ *
+ * <p>Protocol and restore validation remain in the private configuration and traversal owners.
+ */
 public final class AlgoliaSourceOptions {
     public static final Option<String> BASE_URL =
             Options.key("base_url")

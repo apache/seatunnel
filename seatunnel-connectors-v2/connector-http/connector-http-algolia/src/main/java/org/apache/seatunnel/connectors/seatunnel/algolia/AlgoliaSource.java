@@ -37,7 +37,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Bounded native catalog, search, dictionary, settings and log export. */
+/**
+ * Provides bounded catalog, search, dictionary, settings and server-local request-log exports.
+ *
+ * <p>One active reader owns the scan; the coordinator freezes the cutoff before first assignment.
+ */
 public final class AlgoliaSource
         implements SeaTunnelSource<SeaTunnelRow, AlgoliaSplit, AlgoliaSplit> {
     private static final long serialVersionUID = 1L;
@@ -110,7 +114,13 @@ public final class AlgoliaSource
         return new Enumerator(context, config, checkpoint);
     }
 
-    /** The coordinator freezes the cutoff and preserves it before reader assignment. */
+    /**
+     * Freezes the cutoff before assignment and retains a copied fallback until reader state
+     * returns.
+     *
+     * <p>The native restore handoff supplies authoritative reader progress before normal
+     * assignment.
+     */
     static final class Enumerator implements SourceSplitEnumerator<AlgoliaSplit, AlgoliaSplit> {
         private final Context<AlgoliaSplit> context;
         private final AlgoliaConfig config;
@@ -133,18 +143,6 @@ public final class AlgoliaSource
             synchronized (context) {
                 running = true;
                 context.registeredReaders().forEach(this::dispatch);
-            }
-        }
-
-        private void dispatch(int reader) {
-            if (!running) {
-                return;
-            }
-            if (reader == 0 && !assigned) {
-                context.assignSplit(0, latest.copy());
-                assigned = true;
-            } else if (reader != 0 && inactive.add(reader)) {
-                context.signalNoMoreSplits(reader);
             }
         }
 
@@ -198,5 +196,17 @@ public final class AlgoliaSource
 
         @Override
         public void close() {}
+
+        private void dispatch(int reader) {
+            if (!running) {
+                return;
+            }
+            if (reader == 0 && !assigned) {
+                context.assignSplit(0, latest.copy());
+                assigned = true;
+            } else if (reader != 0 && inactive.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
+        }
     }
 }
