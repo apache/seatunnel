@@ -80,6 +80,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Exercises writer label, recovery and lifecycle behavior through injected stream-load handles.
+ * Label regressions inspect production construction and state rather than copying prefix logic.
+ */
 public class DorisSinkWriterTest {
 
     @Test
@@ -411,103 +415,6 @@ public class DorisSinkWriterTest {
         }
     }
 
-    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
-        return createSinkConfig(directToBe, enable2PC, "json");
-    }
-
-    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC, String format) {
-        return createSinkConfig(directToBe, enable2PC, format, Collections.emptyMap());
-    }
-
-    private DorisSinkConfig createSinkConfig(
-            boolean directToBe,
-            boolean enable2PC,
-            String format,
-            Map<String, Object> extraOptions) {
-        Map<String, Object> options = new HashMap<>(extraOptions);
-        options.put("fenodes", "fe1:8030");
-        options.put("benodes", "be1:8040");
-        options.put("direct_to_be", directToBe);
-        options.put("sink.enable-2pc", enable2PC);
-        options.put("username", "root");
-        options.put("password", "");
-        options.put("database", "test_db");
-        options.put("table", "test_table");
-        options.put("sink.label-prefix", "test_job");
-        options.put("doris.config", createStreamLoadProperties(format));
-        return DorisSinkConfig.of(ReadonlyConfig.fromMap(options));
-    }
-
-    private Map<String, String> createStreamLoadProperties(String format) {
-        Map<String, String> properties = new HashMap<>();
-        properties.put("format", format);
-        properties.put("read_json_by_line", "true");
-        return properties;
-    }
-
-    private CatalogTable mockCatalogTable() {
-        TableSchema tableSchema =
-                TableSchema.builder()
-                        .column(
-                                PhysicalColumn.of(
-                                        "id", BasicType.LONG_TYPE, (Long) null, true, null, null))
-                        .build();
-        CatalogTable catalogTable = mock(CatalogTable.class);
-        when(catalogTable.getTablePath()).thenReturn(TablePath.of("test_db", "test_table"));
-        when(catalogTable.getTableSchema()).thenReturn(tableSchema);
-        when(catalogTable.getSeaTunnelRowType()).thenReturn(tableSchema.toPhysicalRowDataType());
-        return catalogTable;
-    }
-
-    private AlterTableAddColumnEvent addColumnEvent() {
-        return AlterTableAddColumnEvent.add(
-                TableIdentifier.of("doris", "test_db", null, "test_table"),
-                PhysicalColumn.of("age", BasicType.INT_TYPE, (Long) null, true, null, null));
-    }
-
-    private RespContent successRespContent(long txnId) {
-        RespContent respContent = new RespContent();
-        respContent.setTxnId(txnId);
-        respContent.setStatus(LoadStatus.SUCCESS);
-        return respContent;
-    }
-
-    private static final class RecordingStreamLoadFactory implements DorisStreamLoadFactory {
-        private final Map<String, DorisStreamLoad> streamLoads = new HashMap<>();
-        private final Map<String, RuntimeException> createFailures = new HashMap<>();
-        private final List<String> createdHosts = new ArrayList<>();
-
-        private void register(String host, DorisStreamLoad streamLoad) {
-            streamLoads.put(host, streamLoad);
-        }
-
-        private void registerFailure(String host, RuntimeException exception) {
-            createFailures.put(host, exception);
-        }
-
-        @Override
-        public DorisStreamLoad create(
-                String hostPort,
-                TablePath tablePath,
-                DorisSinkConfig dorisSinkConfig,
-                LabelGenerator labelGenerator) {
-            createdHosts.add(hostPort);
-            RuntimeException createFailure = createFailures.get(hostPort);
-            if (createFailure != null) {
-                throw createFailure;
-            }
-            DorisStreamLoad streamLoad = streamLoads.get(hostPort);
-            if (streamLoad == null) {
-                throw new IllegalArgumentException("Unexpected host " + hostPort);
-            }
-            return streamLoad;
-        }
-
-        private List<String> getCreatedHosts() {
-            return createdHosts;
-        }
-    }
-
     @Test
     void testSubWritersWithTheSameSinkTableGetDistinctTwoPhaseCommitLabels() throws Exception {
         DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
@@ -678,6 +585,10 @@ public class DorisSinkWriterTest {
         }
     }
 
+    /**
+     * Detects unbounded prefixes and lost identity suffixes while preserving fitting labels and the
+     * existing character policy. Production writer state and generated labels provide the oracle.
+     */
     @Test
     void testLongAsciiPrefixesAreBoundedWithoutChangingOtherLabelPolicies() throws Exception {
         for (boolean enable2PC : new boolean[] {false, true}) {
@@ -712,6 +623,10 @@ public class DorisSinkWriterTest {
         }
     }
 
+    /**
+     * Requires legacy and active cleanup before each repeated old-state restore, then checks that
+     * newly saved active state needs only one cleanup before the next load is opened.
+     */
     @Test
     void testRepeatedRestoreCleansLegacyAndBoundedPrefixesBeforeStartingLoad() throws Exception {
         DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
@@ -772,6 +687,10 @@ public class DorisSinkWriterTest {
         }
     }
 
+    /**
+     * Fails if an active-prefix cleanup exception is skipped or a restored load starts afterward.
+     * The failed candidate handle must close while the exact legacy cleanup remains observable.
+     */
     @Test
     void testBoundedPrefixAbortFailurePreventsStartingRestoredLoad() throws Exception {
         DorisSinkConfig config = createSinkConfig(false, true);
@@ -954,6 +873,67 @@ public class DorisSinkWriterTest {
         Assertions.assertTrue(warnings.isEmpty(), warnings.toString());
     }
 
+    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
+        return createSinkConfig(directToBe, enable2PC, "json");
+    }
+
+    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC, String format) {
+        return createSinkConfig(directToBe, enable2PC, format, Collections.emptyMap());
+    }
+
+    private DorisSinkConfig createSinkConfig(
+            boolean directToBe,
+            boolean enable2PC,
+            String format,
+            Map<String, Object> extraOptions) {
+        Map<String, Object> options = new HashMap<>(extraOptions);
+        options.put("fenodes", "fe1:8030");
+        options.put("benodes", "be1:8040");
+        options.put("direct_to_be", directToBe);
+        options.put("sink.enable-2pc", enable2PC);
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "test_db");
+        options.put("table", "test_table");
+        options.put("sink.label-prefix", "test_job");
+        options.put("doris.config", createStreamLoadProperties(format));
+        return DorisSinkConfig.of(ReadonlyConfig.fromMap(options));
+    }
+
+    private Map<String, String> createStreamLoadProperties(String format) {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("format", format);
+        properties.put("read_json_by_line", "true");
+        return properties;
+    }
+
+    private CatalogTable mockCatalogTable() {
+        TableSchema tableSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.LONG_TYPE, (Long) null, true, null, null))
+                        .build();
+        CatalogTable catalogTable = mock(CatalogTable.class);
+        when(catalogTable.getTablePath()).thenReturn(TablePath.of("test_db", "test_table"));
+        when(catalogTable.getTableSchema()).thenReturn(tableSchema);
+        when(catalogTable.getSeaTunnelRowType()).thenReturn(tableSchema.toPhysicalRowDataType());
+        return catalogTable;
+    }
+
+    private AlterTableAddColumnEvent addColumnEvent() {
+        return AlterTableAddColumnEvent.add(
+                TableIdentifier.of("doris", "test_db", null, "test_table"),
+                PhysicalColumn.of("age", BasicType.INT_TYPE, (Long) null, true, null, null));
+    }
+
+    private RespContent successRespContent(long txnId) {
+        RespContent respContent = new RespContent();
+        respContent.setTxnId(txnId);
+        respContent.setStatus(LoadStatus.SUCCESS);
+        return respContent;
+    }
+
     private List<String> captureTimestampTzZoneWarnings(RunnableWithException action)
             throws Exception {
         List<String> warnings = Collections.synchronizedList(new ArrayList<>());
@@ -1039,6 +1019,46 @@ public class DorisSinkWriterTest {
             return writer.snapshotState(0).get(0).getLabelPrefix();
         } finally {
             writer.close();
+        }
+    }
+
+    /**
+     * Supplies deterministic native handles or construction failures without opening HTTP clients.
+     * Recorded host selection keeps routed and direct-to-BE initialization assertions observable.
+     */
+    private static final class RecordingStreamLoadFactory implements DorisStreamLoadFactory {
+        private final Map<String, DorisStreamLoad> streamLoads = new HashMap<>();
+        private final Map<String, RuntimeException> createFailures = new HashMap<>();
+        private final List<String> createdHosts = new ArrayList<>();
+
+        @Override
+        public DorisStreamLoad create(
+                String hostPort,
+                TablePath tablePath,
+                DorisSinkConfig dorisSinkConfig,
+                LabelGenerator labelGenerator) {
+            createdHosts.add(hostPort);
+            RuntimeException createFailure = createFailures.get(hostPort);
+            if (createFailure != null) {
+                throw createFailure;
+            }
+            DorisStreamLoad streamLoad = streamLoads.get(hostPort);
+            if (streamLoad == null) {
+                throw new IllegalArgumentException("Unexpected host " + hostPort);
+            }
+            return streamLoad;
+        }
+
+        private void register(String host, DorisStreamLoad streamLoad) {
+            streamLoads.put(host, streamLoad);
+        }
+
+        private void registerFailure(String host, RuntimeException exception) {
+            createFailures.put(host, exception);
+        }
+
+        private List<String> getCreatedHosts() {
+            return createdHosts;
         }
     }
 }
