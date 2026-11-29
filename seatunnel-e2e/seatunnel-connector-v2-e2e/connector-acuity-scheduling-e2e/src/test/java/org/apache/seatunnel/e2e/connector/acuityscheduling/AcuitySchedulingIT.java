@@ -29,6 +29,7 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -108,7 +109,12 @@ class AcuitySchedulingIT extends TestSuiteBase {
     private AcuityHttpsFixture trusted;
     private AcuityHttpsFixture untrusted;
     private RuntimeEngine engine;
-    private final ExecutorService jobs = Executors.newSingleThreadExecutor();
+    private final ExecutorService jobs = Executors.newFixedThreadPool(3);
+    // Every submission remains owned until both its remote generation and CLI have settled.
+    private final List<Job> ownedJobs = new ArrayList<>();
+    private final List<Future<?>> ownedCommands = new ArrayList<>();
+    private final List<CountDownLatch> ownedReleases = new ArrayList<>();
+    private Throwable unsettledCleanup;
 
     @BeforeAll
     void startFixtures() throws Exception {
@@ -119,14 +125,75 @@ class AcuitySchedulingIT extends TestSuiteBase {
         engine.startUp();
     }
 
+    /**
+     * Refuses to erase a peer scenario after a prior job or CLI could not be proved settled. The
+     * inherited PER_CLASS lifecycle and SAME_THREAD execution retain this ownership guard.
+     */
+    @BeforeEach
+    void requireSettledJobs() throws IOException {
+        if (unsettledCleanup != null
+                || ownedJobs.stream().anyMatch(job -> !job.settled)
+                || ownedCommands.stream().anyMatch(command -> !command.isDone())) {
+            throw new IOException(
+                    "prior Acuity job or CLI cleanup did not settle", unsettledCleanup);
+        }
+    }
+
+    /**
+     * Releases held peers first and attempts every owned job, CLI, engine and fixture cleanup.
+     * Actual failures are aggregated while the suite executor's termination is still observed.
+     */
     @AfterAll
     void stopFixtures() throws Exception {
+        ownedReleases.forEach(CountDownLatch::countDown);
+        Throwable failure = null;
+        for (Job job : ownedJobs) {
+            try {
+                finishHeld(job, new CountDownLatch(0), null);
+            } catch (Exception | AssertionError cleanup) {
+                failure = append(failure, cleanup);
+            }
+        }
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        for (Future<?> command : ownedCommands) {
+            try {
+                command.get(Math.max(1, until - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (Exception | AssertionError cleanup) {
+                failure = append(failure, cleanup);
+            }
+        }
         jobs.shutdownNow();
-        try (AcuityHttpsFixture allow = trusted;
-                AcuityHttpsFixture reject = untrusted) {
+        try {
             if (engine != null) {
                 engine.tearDown();
             }
+        } catch (Exception | AssertionError cleanup) {
+            failure = append(failure, cleanup);
+        }
+        try {
+            if (trusted != null) {
+                trusted.close();
+            }
+        } catch (Exception | AssertionError cleanup) {
+            failure = append(failure, cleanup);
+        }
+        try {
+            if (untrusted != null) {
+                untrusted.close();
+            }
+        } catch (Exception | AssertionError cleanup) {
+            failure = append(failure, cleanup);
+        }
+        try {
+            assertTrue(jobs.awaitTermination(30, TimeUnit.SECONDS));
+        } catch (Exception | AssertionError cleanup) {
+            failure = append(failure, cleanup);
+        }
+        if (failure instanceof Exception) {
+            throw (Exception) failure;
+        }
+        if (failure != null) {
+            throw (AssertionError) failure;
         }
     }
 
@@ -387,7 +454,7 @@ class AcuitySchedulingIT extends TestSuiteBase {
     @Test
     void enforcesTotalDeadlineAgainstTrickleResponses() throws Exception {
         CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch release = ownRelease(new CountDownLatch(1));
         AcuityHttpsFixture.Scenario held =
                 trusted.select(
                         (request, exchange, index) -> {
@@ -404,8 +471,10 @@ class AcuitySchedulingIT extends TestSuiteBase {
                             }
                             release.await(30, TimeUnit.SECONDS);
                         });
+        Job job = null;
+        Throwable primary = null;
         try {
-            Job job = startList("forms", 100, 4194304, 3000, 3);
+            job = startList("forms", 100, 4194304, 3000, 3);
             assertTrue(started.await(50, TimeUnit.SECONDS));
             long began = System.nanoTime();
             failed(
@@ -416,8 +485,15 @@ class AcuitySchedulingIT extends TestSuiteBase {
             assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(20));
             assertEquals(Arrays.asList(BASE + "forms"), targets(held));
             assertTrue(receipts(job.output).isEmpty());
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            release.countDown();
+            if (job == null) {
+                release.countDown();
+            } else {
+                finishHeld(job, release, primary);
+            }
         }
     }
 
@@ -426,7 +502,7 @@ class AcuitySchedulingIT extends TestSuiteBase {
         String first = dated("appointments", 100, DAY_ONE, DAY_ONE);
         String second = dated("appointments", 100, DAY_TWO, DAY_TWO);
         CountDownLatch nextRequest = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch release = ownRelease(new CountDownLatch(1));
         AtomicInteger secondAttempts = new AtomicInteger();
         AcuityHttpsFixture.Scenario fixture =
                 trusted.select(
@@ -473,6 +549,7 @@ class AcuitySchedulingIT extends TestSuiteBase {
         }
 
         String restored = nextId();
+        int restoreOffset = engine.getServerLogs().length();
         Future<Container.ExecResult> result =
                 jobs.submit(
                         () ->
@@ -480,12 +557,13 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                         DATED, original.id, restored, original.variables));
         List<JsonNode> rows =
                 completed(
-                        new Job(
-                                restored,
-                                original.output,
-                                original.variables,
-                                engine.getServerLogs().length(),
-                                result));
+                        ownJob(
+                                new Job(
+                                        restored,
+                                        original.output,
+                                        original.variables,
+                                        restoreOffset,
+                                        result)));
         assertEquals(Arrays.asList("101", "102"), ids(rows));
         assertEquals(Arrays.asList(first, second, second), targets(fixture));
     }
@@ -495,7 +573,7 @@ class AcuitySchedulingIT extends TestSuiteBase {
         String first = dated("appointments", 100, DAY_TWO, DAY_TWO);
         String next = BASE + "calendars";
         CountDownLatch nextRequest = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch release = ownRelease(new CountDownLatch(1));
         AtomicInteger attempts = new AtomicInteger();
         AcuityHttpsFixture.Scenario fixture =
                 trusted.select(
@@ -521,7 +599,10 @@ class AcuitySchedulingIT extends TestSuiteBase {
         Throwable primary = null;
         try {
             awaitHeldCheckpoint(original, nextRequest, "300");
-            Container.ExecResult savepoint = engine.savepointJob(original.id);
+            Future<Container.ExecResult> savepointCommand =
+                    jobs.submit(() -> engine.savepointJob(original.id));
+            ownedCommands.add(savepointCommand);
+            Container.ExecResult savepoint = savepointCommand.get(30, TimeUnit.SECONDS);
             assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
             awaitStatus(original.id, "SAVEPOINT_DONE");
             assertEquals(0, original.result.get(30, TimeUnit.SECONDS).getExitCode());
@@ -531,6 +612,7 @@ class AcuitySchedulingIT extends TestSuiteBase {
         } finally {
             finishHeld(original, release, primary);
         }
+        int restoreOffset = engine.getServerLogs().length();
         Future<Container.ExecResult> result =
                 jobs.submit(
                         () ->
@@ -540,12 +622,13 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                         original.variables.toArray(new String[0])));
         List<JsonNode> rows =
                 completed(
-                        new Job(
-                                original.id,
-                                original.output,
-                                original.variables,
-                                engine.getServerLogs().length(),
-                                result));
+                        ownJob(
+                                new Job(
+                                        original.id,
+                                        original.output,
+                                        original.variables,
+                                        restoreOffset,
+                                        result)));
         assertEquals(Arrays.asList("300", "301"), ids(rows));
         assertEquals(Arrays.asList(first, next, next), targets(fixture));
     }
@@ -632,7 +715,10 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                     assertTrue(accepted > 0 && accepted < clients.size());
                                     assertEquals(1, fixture.requests().size());
                                 });
-                Container.ExecResult saved = engine.savepointJob(original.id);
+                Future<Container.ExecResult> savepointCommand =
+                        jobs.submit(() -> engine.savepointJob(original.id));
+                ownedCommands.add(savepointCommand);
+                Container.ExecResult saved = savepointCommand.get(30, TimeUnit.SECONDS);
                 assertEquals(0, saved.getExitCode(), saved.getStderr());
                 awaitStatus(original.id, "SAVEPOINT_DONE");
                 assertEquals(0, original.result.get(30, TimeUnit.SECONDS).getExitCode());
@@ -657,7 +743,13 @@ class AcuitySchedulingIT extends TestSuiteBase {
                                             original.id,
                                             original.variables.toArray(new String[0])));
             Job resume =
-                    new Job(original.id, original.output, original.variables, offset, restored);
+                    ownJob(
+                            new Job(
+                                    original.id,
+                                    original.output,
+                                    original.variables,
+                                    offset,
+                                    restored));
             primary = null;
             try {
                 if (changedTail) {
@@ -757,23 +849,57 @@ class AcuitySchedulingIT extends TestSuiteBase {
     }
 
     /**
-     * Ends a held attempt before another fixture scenario can be installed. Preserve the primary
-     * assertion/CLI error and suppress cleanup errors rather than replacing its diagnostic.
+     * Releases a peer before proving both remote generation and its exact CLI have settled. No old
+     * completed handle can stand in for a distinct same-ID restore invocation.
      */
     private void finishHeld(Job job, CountDownLatch release, Throwable primary) throws Exception {
-        try {
-            if (!job.result.isDone()) {
-                engine.stopForCleanup(job.id);
-            }
-            job.result.get(45, TimeUnit.SECONDS);
-        } catch (Exception cleanup) {
-            if (primary == null) {
-                throw cleanup;
-            }
-            primary.addSuppressed(cleanup);
-        } finally {
-            release.countDown();
+        release.countDown();
+        if (job.settled) {
+            return;
         }
+        Throwable failure = null;
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        try {
+            engine.settle(job, until);
+        } catch (Exception | AssertionError cleanup) {
+            failure = cleanup;
+        }
+        try {
+            job.result.get(Math.max(1, until - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (Exception | AssertionError cleanup) {
+            failure = append(failure, cleanup);
+        }
+        if (failure == null) {
+            job.settled = true;
+            return;
+        }
+        unsettledCleanup = failure;
+        if (primary != null) {
+            primary.addSuppressed(failure);
+        } else if (failure instanceof Exception) {
+            throw (Exception) failure;
+        } else {
+            throw (AssertionError) failure;
+        }
+    }
+
+    private Job ownJob(Job job) {
+        ownedJobs.add(job);
+        ownedCommands.add(job.result);
+        return job;
+    }
+
+    private CountDownLatch ownRelease(CountDownLatch release) {
+        ownedReleases.add(release);
+        return release;
+    }
+
+    private static Throwable append(Throwable primary, Throwable cleanup) {
+        if (primary == null) {
+            return cleanup;
+        }
+        primary.addSuppressed(cleanup);
+        return primary;
     }
 
     private void awaitHeldCheckpoint(Job job, CountDownLatch held, String priorId)
@@ -832,14 +958,22 @@ class AcuitySchedulingIT extends TestSuiteBase {
         int offset = engine.getServerLogs().length();
         Future<Container.ExecResult> result =
                 jobs.submit(() -> engine.executeJob(config, id, args.toArray(new String[0])));
-        return new Job(id, id, args, offset, result);
+        return ownJob(new Job(id, id, args, offset, result));
     }
 
     private List<JsonNode> completed(Job job) throws Exception {
-        Container.ExecResult result = job.result.get(50, TimeUnit.SECONDS);
-        assertEquals(0, result.getExitCode(), result.getStderr());
-        awaitStatus(job.id, "FINISHED");
-        return receipts(job.output);
+        Throwable primary = null;
+        try {
+            Container.ExecResult result = job.result.get(50, TimeUnit.SECONDS);
+            assertEquals(0, result.getExitCode(), result.getStderr());
+            awaitStatus(job.id, "FINISHED");
+            return receipts(job.output);
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            finishHeld(job, new CountDownLatch(0), primary);
+        }
     }
 
     private void awaitStatus(String id, String status) {
@@ -849,19 +983,27 @@ class AcuitySchedulingIT extends TestSuiteBase {
     }
 
     private void failed(Job job, String... diagnostics) throws Exception {
-        Container.ExecResult result = job.result.get(30, TimeUnit.SECONDS);
-        assertTrue(result.getExitCode() != 0 || "FAILED".equals(engine.getJobStatus(job.id)));
-        String logs = engine.getServerLogs();
-        String output =
-                result.getStdout()
-                        + result.getStderr()
-                        + logs.substring(Math.min(logs.length(), job.logOffset));
-        assertTrue(
-                Arrays.stream(diagnostics).anyMatch(output::contains),
-                () -> "Expected a matching diagnostic from " + Arrays.toString(diagnostics));
-        assertFalse(output.contains(PASSWORD));
-        assertFalse(output.contains(BASIC_VALUE));
-        assertFalse(output.contains(PRIVATE_ERROR));
+        Throwable primary = null;
+        try {
+            Container.ExecResult result = job.result.get(30, TimeUnit.SECONDS);
+            assertTrue(result.getExitCode() != 0 || "FAILED".equals(engine.getJobStatus(job.id)));
+            String logs = engine.getServerLogs();
+            String output =
+                    result.getStdout()
+                            + result.getStderr()
+                            + logs.substring(Math.min(logs.length(), job.logOffset));
+            assertTrue(
+                    Arrays.stream(diagnostics).anyMatch(output::contains),
+                    () -> "Expected a matching diagnostic from " + Arrays.toString(diagnostics));
+            assertFalse(output.contains(PASSWORD));
+            assertFalse(output.contains(BASIC_VALUE));
+            assertFalse(output.contains(PRIVATE_ERROR));
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            finishHeld(job, new CountDownLatch(0), primary);
+        }
     }
 
     private List<JsonNode> receipts(String id) throws Exception {
@@ -961,6 +1103,8 @@ class AcuitySchedulingIT extends TestSuiteBase {
         final List<String> variables;
         final int logOffset;
         final Future<Container.ExecResult> result;
+        // Set only after this handle's own invocation and remote generation were observed ended.
+        private boolean settled;
 
         Job(
                 String id,
@@ -1006,54 +1150,117 @@ class AcuitySchedulingIT extends TestSuiteBase {
             return server.execInContainer(command);
         }
 
+        @Override
+        public String getJobStatus(String id) {
+            try {
+                return control("/job-info/" + id, null, id).path("jobStatus").asText();
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot read Acuity test job status", e);
+            }
+        }
+
+        @Override
+        public long getCompletedCheckpointCount(String id) {
+            try {
+                return control("/jobs/checkpoints/" + id, null, id)
+                        .path("pipelines")
+                        .path(0)
+                        .path("counts")
+                        .path("completed")
+                        .asLong();
+            } catch (IOException e) {
+                throw new IllegalStateException("Cannot read Acuity test checkpoints", e);
+            }
+        }
+
+        @Override
+        public void stopJob(String id) throws IOException, InterruptedException {
+            stopForCleanup(id);
+        }
+
         /**
-         * Sends the native force-stop request with owned finite I/O instead of abandoning a Future
-         * around the harness's unbounded default HTTP client. Response details stay test-private.
+         * Requires real terminal state and the exact submitted invocation's settlement together.
+         * Old SAVEPOINT_DONE or absent state cannot hide a newly admitted same-ID generation.
+         */
+        void settle(Job job, long until) throws Exception {
+            boolean stopped = false;
+            int absent = 0;
+            while (System.nanoTime() - until < 0) {
+                String status = getJobStatus(job.id);
+                boolean missing = status.isEmpty() || "UNKNOWABLE".equals(status);
+                boolean terminal =
+                        missing
+                                || Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE")
+                                        .contains(status);
+                if (terminal && job.result.isDone()) {
+                    if (!missing || ++absent >= 2) {
+                        return;
+                    }
+                } else {
+                    absent = 0;
+                }
+                if (terminal) {
+                    stopped = false;
+                } else if (!stopped) {
+                    stopForCleanup(job.id);
+                    stopped = true;
+                }
+                TimeUnit.MILLISECONDS.sleep(100);
+            }
+            throw new IOException("Acuity test job and its CLI did not settle");
+        }
+
+        /**
+         * Uses native force=true while verifying the exact jobId acknowledgement. An
+         * acknowledgement is followed by settle; it is not terminal or savepoint evidence.
          */
         void stopForCleanup(String id) throws IOException {
+            control("/stop-job", "{\"jobId\":\"" + id + "\",\"force\":true}", id);
+        }
+
+        /**
+         * Owns bounded native test control responses and identity checks for GET/POST. Per-read
+         * limits do not assert a universal wall-clock bound for progressing input.
+         */
+        private JsonNode control(String path, String body, String id) throws IOException {
             HttpURLConnection connection =
                     (HttpURLConnection)
-                            new URL(
-                                            "http",
-                                            server.getHost(),
-                                            server.getMappedPort(8080),
-                                            "/stop-job")
+                            new URL("http", server.getHost(), server.getMappedPort(8080), path)
                                     .openConnection(Proxy.NO_PROXY);
             connection.setConnectTimeout(2000);
             connection.setReadTimeout(2000);
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod("POST");
             connection.setRequestProperty("Connection", "close");
-            connection.setRequestProperty("Content-Type", "application/json");
-            byte[] request =
-                    ("{\"jobId\":\"" + id + "\",\"force\":true}").getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(request.length);
-            connection.setDoOutput(true);
             try {
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write(request);
-                }
-                int status = connection.getResponseCode();
-                try (InputStream input =
-                        status == 200 ? connection.getInputStream() : connection.getErrorStream()) {
-                    if (input == null) {
-                        throw new IOException("Cleanup stop returned no body");
+                if (body != null) {
+                    byte[] request = body.getBytes(StandardCharsets.UTF_8);
+                    connection.setRequestMethod("POST");
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    connection.setFixedLengthStreamingMode(request.length);
+                    connection.setDoOutput(true);
+                    try (OutputStream output = connection.getOutputStream()) {
+                        output.write(request);
                     }
-                    ByteArrayOutputStream body = new ByteArrayOutputStream();
+                }
+                if (connection.getResponseCode() != 200) {
+                    throw new IOException("Acuity test control did not return HTTP 200");
+                }
+                try (InputStream input = connection.getInputStream()) {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                     byte[] buffer = new byte[1024];
                     int read;
                     while ((read = input.read(buffer)) != -1) {
-                        if (read > 65536 - body.size()) {
-                            throw new IOException("Cleanup stop response exceeded 64 KiB");
+                        if (read > 65536 - bytes.size()) {
+                            throw new IOException("Acuity test control response exceeded 64 KiB");
                         }
-                        body.write(buffer, 0, read);
+                        bytes.write(buffer, 0, read);
                     }
-                    if (status != 200
-                            || !id.equals(
-                                    JSON.readTree(body.toByteArray()).path("jobId").asText())) {
-                        throw new IOException("Cleanup stop did not acknowledge the job");
+                    JsonNode response = JSON.readTree(bytes.toByteArray());
+                    if (response == null || !id.equals(response.path("jobId").asText())) {
+                        throw new IOException("Acuity test control returned another job");
                     }
+                    return response;
                 }
             } finally {
                 connection.disconnect();
