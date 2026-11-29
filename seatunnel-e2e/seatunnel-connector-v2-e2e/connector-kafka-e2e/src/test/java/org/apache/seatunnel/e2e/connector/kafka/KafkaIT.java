@@ -92,6 +92,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -1592,6 +1593,42 @@ public class KafkaIT extends AbstractKafkaIT {
                         null);
         generateTestData(row -> serializer.serializeRow(row), 0, 100);
         testKafkaGroupOffsetsToConsoleWithCommitOffset(container);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "Verifies Kafka timestamp bytes directly from the Zeta sink")
+    public void testFakeSourceToKafkaAvroTimestampTz(TestContainer container) throws Exception {
+        String topic = "test_avro_timestamp_tz_sink";
+        createKafkaTopic(topic);
+        Container.ExecResult result =
+                container.executeJob("/avro/fake_source_to_kafka_avro_timestamp_tz.conf");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+
+        List<SeaTunnelRow> rows =
+                getKafkaSTRow(
+                        topic,
+                        value -> {
+                            try {
+                                var decoder =
+                                        org.apache.avro.io.DecoderFactory.get()
+                                                .binaryDecoder(value, null);
+                                Assertions.assertEquals(1, decoder.readIndex());
+                                long positive = decoder.readLong();
+                                Assertions.assertEquals(1, decoder.readIndex());
+                                long negative = decoder.readLong();
+                                Assertions.assertEquals(0, decoder.readIndex());
+                                Assertions.assertTrue(decoder.isEnd());
+                                return new SeaTunnelRow(new Object[] {positive, negative});
+                            } catch (IOException e) {
+                                throw new UncheckedIOException(e);
+                            }
+                        });
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(1_700_000_000_123_456L, rows.get(0).getField(0));
+        Assertions.assertEquals(-1L, rows.get(0).getField(1));
     }
 
     @TestTemplate

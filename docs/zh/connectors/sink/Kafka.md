@@ -89,6 +89,10 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 
 如果 `${name}` 设置为 topic。因此，第一行发送到 Jack topic，第二行发送到 Mary topic。
 
+### Avro 时间戳
+
+使用 `format = avro` 时，Sink 将 `TIMESTAMP_TZ` 写为 Avro `timestamp-micros`。编码值表示自 Unix 纪元以来的微秒数，并向下取整到整微秒。纪元之前一纳秒编码为 `-1`。Avro 存储的是时间点，原始 UTC 偏移量不影响编码值。
+
 ### 语义
 
 在 EXACTLY_ONCE 中，生产者将在 Kafka 事务中写入所有消息，这些消息将在检查点上提交给 Kafka，该模式下能保证数据精确写入kafka一次，即使任务失败重试也不会出现数据重复和丢失

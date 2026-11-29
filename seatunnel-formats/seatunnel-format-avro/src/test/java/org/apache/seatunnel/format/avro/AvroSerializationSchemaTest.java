@@ -27,12 +27,14 @@ import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.format.avro.exception.SeaTunnelAvroFormatException;
 
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.generic.GenericRecordBuilder;
 import org.apache.avro.io.BinaryEncoder;
+import org.apache.avro.io.DecoderFactory;
 import org.apache.avro.io.EncoderFactory;
 
 import org.junit.jupiter.api.Assertions;
@@ -41,11 +43,16 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Random;
 
 class AvroSerializationSchemaTest {
 
@@ -53,6 +60,109 @@ class AvroSerializationSchemaTest {
     private static final BigDecimal bigDecimal =
             new BigDecimal("61592600349703735722.724745739637773662");
     private static final LocalDateTime localDateTime = LocalDateTime.of(2023, 1, 1, 6, 30, 40);
+
+    @Test
+    void writesOffsetTimestampsAsEpochMicroseconds() throws IOException {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"ts", "legacy"},
+                        new SeaTunnelDataType<?>[] {
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE, LocalTimeType.LOCAL_DATE_TIME_TYPE
+                        });
+        Schema schema = SeaTunnelRowTypeToAvroSchemaConverter.buildAvroSchemaWithRowType(type);
+        Assertions.assertEquals(
+                "timestamp-micros",
+                schema.getField("ts").schema().getTypes().get(1).getLogicalType().getName());
+        Assertions.assertEquals(
+                "local-timestamp-millis",
+                schema.getField("legacy").schema().getTypes().get(1).getLogicalType().getName());
+        AvroSerializationSchema serializer = new AvroSerializationSchema(type);
+        LocalDateTime localValue = LocalDateTime.of(1970, 1, 1, 0, 0, 0, 123_000_000);
+        long[] boundaries = {
+            Long.MIN_VALUE, -1_000_001L, -1L, 0L, 1L, 1_700_000_000_123_456L, Long.MAX_VALUE
+        };
+        Random random = new Random(9785L);
+        for (int i = 0; i < boundaries.length + 128; i++) {
+            long micros = i < boundaries.length ? boundaries[i] : random.nextLong();
+            OffsetDateTime value =
+                    Instant.EPOCH
+                            .plus(micros, ChronoUnit.MICROS)
+                            .plusNanos(999)
+                            .atOffset(ZoneOffset.ofHoursMinutes(5, 30));
+            byte[] bytes = serializer.serialize(new SeaTunnelRow(new Object[] {value, localValue}));
+            var decoder = DecoderFactory.get().binaryDecoder(bytes, null);
+            Assertions.assertEquals(1, decoder.readIndex());
+            Assertions.assertEquals(micros, decoder.readLong());
+            Assertions.assertEquals(1, decoder.readIndex());
+            Assertions.assertEquals(123L, decoder.readLong());
+            Assertions.assertTrue(decoder.isEnd());
+        }
+        byte[] bytes = serializer.serialize(new SeaTunnelRow(new Object[] {null, null}));
+        var decoder = DecoderFactory.get().binaryDecoder(bytes, null);
+        Assertions.assertEquals(0, decoder.readIndex());
+        Assertions.assertEquals(0, decoder.readIndex());
+        Assertions.assertTrue(decoder.isEnd());
+    }
+
+    @Test
+    void rejectsOutOfRangeOffsetTimestampsBeforeWriting() throws IOException {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"ts"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.OFFSET_DATE_TIME_TYPE});
+        AvroSerializationSchema serializer = new AvroSerializationSchema(type);
+        for (OffsetDateTime value : new OffsetDateTime[] {OffsetDateTime.MIN, OffsetDateTime.MAX}) {
+            SeaTunnelAvroFormatException error =
+                    Assertions.assertThrows(
+                            SeaTunnelAvroFormatException.class,
+                            () -> serializer.serialize(new SeaTunnelRow(new Object[] {value})));
+            Assertions.assertTrue(error.getMessage().contains("field 'ts'"));
+        }
+        byte[] bytes =
+                serializer.serialize(
+                        new SeaTunnelRow(new Object[] {Instant.EPOCH.atOffset(ZoneOffset.UTC)}));
+        var decoder = DecoderFactory.get().binaryDecoder(bytes, null);
+        Assertions.assertEquals(1, decoder.readIndex());
+        Assertions.assertEquals(0L, decoder.readLong());
+        Assertions.assertTrue(decoder.isEnd());
+    }
+
+    @Test
+    void writesMapTimestampValuesAndRejectsOffsetTimestampKeys() throws IOException {
+        OffsetDateTime utc = Instant.EPOCH.atOffset(ZoneOffset.UTC);
+        OffsetDateTime sameInstant = utc.withOffsetSameInstant(ZoneOffset.ofHours(1));
+        SeaTunnelRowType mapValueType =
+                new SeaTunnelRowType(
+                        new String[] {"entries"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(
+                                    BasicType.STRING_TYPE, LocalTimeType.OFFSET_DATE_TIME_TYPE)
+                        });
+        byte[] bytes =
+                new AvroSerializationSchema(mapValueType)
+                        .serialize(new SeaTunnelRow(new Object[] {Map.of("ts", sameInstant)}));
+        var decoder = DecoderFactory.get().binaryDecoder(bytes, null);
+        Assertions.assertEquals(1, decoder.readIndex());
+        Assertions.assertEquals(1L, decoder.readMapStart());
+        Assertions.assertEquals("ts", decoder.readString());
+        Assertions.assertEquals(1, decoder.readIndex());
+        Assertions.assertEquals(0L, decoder.readLong());
+        Assertions.assertEquals(0L, decoder.mapNext());
+        Assertions.assertTrue(decoder.isEnd());
+
+        SeaTunnelRowType mapKeyType =
+                new SeaTunnelRowType(
+                        new String[] {"entries"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(LocalTimeType.OFFSET_DATE_TIME_TYPE, BasicType.INT_TYPE)
+                        });
+        AvroSerializationSchema serializer = new AvroSerializationSchema(mapKeyType);
+        Assertions.assertThrows(
+                SeaTunnelAvroFormatException.class,
+                () ->
+                        serializer.serialize(
+                                new SeaTunnelRow(new Object[] {Map.of(utc, 1, sameInstant, 2)})));
+    }
 
     private SeaTunnelRow buildSeaTunnelRow() {
         SeaTunnelRow subSeaTunnelRow = new SeaTunnelRow(14);

@@ -93,6 +93,10 @@ Currently two formats are supported:
 
 If `${name}` is set as the topic. So the first row is sent to Jack topic, and the second row is sent to Mary topic.
 
+### Avro timestamps
+
+With `format = avro`, the sink writes `TIMESTAMP_TZ` as Avro `timestamp-micros`. The encoded value is the number of microseconds since the Unix epoch, rounded down to the nearest microsecond. One nanosecond before the epoch is encoded as `-1`. Avro stores the instant independently of the original UTC offset.
+
 ### Semantics
 
 In EXACTLY_ONCE, producer will write all messages in a Kafka transaction that will be committed to Kafka on a checkpoint.
