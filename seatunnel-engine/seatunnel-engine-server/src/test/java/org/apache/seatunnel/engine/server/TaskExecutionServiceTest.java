@@ -710,6 +710,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             TaskExecutionState failedState = failedFuture.join();
             assertEquals(FAILED, failedState.getExecutionState());
             assertTrue(failedState.getThrowableMsg().contains(publishFailure.getMessage()));
+            assertFailedGenerationAccounting(taskExecutionService, location, 1);
             Assertions.assertThrows(
                     TaskGroupContextNotFoundException.class,
                     () -> taskExecutionService.getActiveExecutionContext(location));
@@ -1115,6 +1116,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 };
         ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
         classLoaders.put(cooperative.getTaskID(), Thread.currentThread().getContextClassLoader());
+        CountDownLatch cooperativePollGate = new CountDownLatch(1);
+        service.cooperativeWorkerPollGateForTests = cooperativePollGate;
         try {
             service.getSeaTunnelConfig()
                     .getEngineConfig()
@@ -1162,7 +1165,193 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     "redeploy must execute after rollback survived cooperative close failure");
             service.cancelTaskGroup(location);
         } finally {
+            cooperativePollGate.countDown();
+            service.cooperativeWorkerPollGateForTests = null;
             CloseThrowingCooperativeTask.reset();
+            try {
+                service.cancelTaskGroup(location);
+            } catch (Exception ignored) {
+            }
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(previousMode);
+        }
+    }
+
+    /**
+     * When rollback marks a blocking task dropped before {@code init()}, the worker must not run
+     * {@code call()} on that task after the post-claim test gate is released.
+     */
+    @Test
+    public void testRollbackOwnershipDroppedBlockingSkipsCallAfterClaimGate() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        CountDownLatch holdAfterClaim = new CountDownLatch(1);
+        service.blockingWorkerAfterClaimGateForTests = holdAfterClaim;
+        TaskGroupLocation location = new TaskGroupLocation(System.currentTimeMillis(), 1, 1);
+        OwnershipProbeBlockingTask.reset();
+        Task blocking = new OwnershipProbeBlockingTask();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "ownership-claim-gate", Lists.newArrayList(blocking)) {
+                    @Override
+                    public void setTasksContext(Map<Long, TaskExecutionContext> contexts) {
+                        throw new IllegalStateException("fail after blocking worker claimed");
+                    }
+                };
+        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+        classLoaders.put(blocking.getTaskID(), Thread.currentThread().getContextClassLoader());
+        try {
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+            service.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(),
+                    group,
+                    classLoaders,
+                    new ConcurrentHashMap<>(),
+                    () -> {},
+                    unused -> {});
+
+            assertFailedGenerationAccounting(service, location, 1);
+            Assertions.assertFalse(
+                    OwnershipProbeBlockingTask.enteredCall(),
+                    "dropped generation must not reach call() after failed publish");
+        } finally {
+            holdAfterClaim.countDown();
+            service.blockingWorkerAfterClaimGateForTests = null;
+            OwnershipProbeBlockingTask.reset();
+            try {
+                service.cancelTaskGroup(location);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Test
+    public void testSuppressCleanupFailureSkipsSelfSuppression() {
+        RuntimeException root = new RuntimeException("deployment root");
+        TaskExecutionService.suppressCleanupFailure(root, root);
+        Assertions.assertEquals(0, root.getSuppressed().length);
+        RuntimeException other = new RuntimeException("cleanup");
+        TaskExecutionService.suppressCleanupFailure(root, other);
+        Assertions.assertEquals(1, root.getSuppressed().length);
+        Assertions.assertSame(other, root.getSuppressed()[0]);
+    }
+
+    /**
+     * Rollback must be able to claim a blocking task dropped before the worker reaches {@link
+     * TaskGroupExecutionTracker#tryMarkRunning(long)}.
+     */
+    @Test
+    public void testRollbackMarksDroppedBeforeBlockingOwnershipClaim() throws Exception {
+        TaskExecutionService realService = server.getTaskExecutionService();
+        CountDownLatch beforeClaim = new CountDownLatch(1);
+        realService.blockingWorkerBeforeClaimGateForTests = beforeClaim;
+        OwnershipProbeBlockingTask.reset();
+        Task firstBlocking = new OwnershipProbeBlockingTask(1L);
+        Task secondBlocking = new OwnershipProbeBlockingTask(2L);
+        TaskGroupLocation location = new TaskGroupLocation(System.currentTimeMillis(), 1, 1);
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location,
+                        "before-claim-rollback",
+                        Lists.newArrayList(firstBlocking, secondBlocking));
+        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+        classLoaders.put(1L, Thread.currentThread().getContextClassLoader());
+        classLoaders.put(2L, Thread.currentThread().getContextClassLoader());
+        AtomicInteger submitCount = new AtomicInteger();
+        ExecutorService rejecting =
+                new ThreadPoolExecutor(
+                        2, 2, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+                    @Override
+                    public Future<?> submit(Runnable task) {
+                        if (submitCount.getAndIncrement() >= 1) {
+                            throw new RejectedExecutionException(
+                                    "reject while first worker waits before claim");
+                        }
+                        return super.submit(task);
+                    }
+                };
+        try {
+            realService
+                    .getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+            setBlockingTaskExecutorOverride(realService, rejecting);
+            PassiveCompletableFuture<TaskExecutionState> failed =
+                    realService.deployLocalTask(
+                            FLAKE_ID_GENERATOR.newId(),
+                            group,
+                            classLoaders,
+                            new ConcurrentHashMap<>(),
+                            () -> {},
+                            unused -> {});
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertTrue(failed.isDone()));
+            assertEquals(FAILED, failed.get().getExecutionState());
+            assertFailedGenerationAccounting(realService, location, 2);
+            Assertions.assertFalse(
+                    OwnershipProbeBlockingTask.enteredCall(1L),
+                    "task dropped before RUNNING must not reach call()");
+            Assertions.assertFalse(
+                    OwnershipProbeBlockingTask.enteredInit(1L),
+                    "task dropped before RUNNING must not reach init()");
+            Assertions.assertFalse(OwnershipProbeBlockingTask.enteredCall(2L));
+        } finally {
+            beforeClaim.countDown();
+            realService.blockingWorkerBeforeClaimGateForTests = null;
+            setBlockingTaskExecutorOverride(realService, null);
+            OwnershipProbeBlockingTask.reset();
+            try {
+                realService.cancelTaskGroup(location);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Rollback accounting must not invoke {@link Task#close()} while a cooperative worker is still
+     * inside {@code call()}.
+     */
+    @Test
+    public void testRollbackDoesNotCloseCooperativeTaskDuringCall() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        ThreadShareMode previousMode =
+                service.getSeaTunnelConfig().getEngineConfig().getTaskExecutionThreadShareMode();
+        TaskGroupLocation location = new TaskGroupLocation(System.currentTimeMillis(), 1, 1);
+        InCallCooperativeTask.reset();
+        Task cooperative = new InCallCooperativeTask();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "in-call-rollback", Lists.newArrayList(cooperative)) {
+                    @Override
+                    public void setTasksContext(Map<Long, TaskExecutionContext> contexts) {
+                        await().atMost(10, TimeUnit.SECONDS)
+                                .untilAsserted(
+                                        () ->
+                                                Assertions.assertTrue(
+                                                        InCallCooperativeTask.inCall()));
+                        throw new IllegalStateException(
+                                "failed while cooperative worker in call()");
+                    }
+                };
+        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+        classLoaders.put(cooperative.getTaskID(), Thread.currentThread().getContextClassLoader());
+        try {
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(ThreadShareMode.PART);
+            service.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(),
+                    group,
+                    classLoaders,
+                    new ConcurrentHashMap<>(),
+                    () -> {},
+                    unused -> {});
+            assertFailedGenerationAccounting(service, location, 1);
+        } finally {
+            InCallCooperativeTask.releaseCall();
+            InCallCooperativeTask.reset();
             try {
                 service.cancelTaskGroup(location);
             } catch (Exception ignored) {
@@ -2053,12 +2242,108 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    private static class OwnershipProbeBlockingTask extends TestTask {
+
+        private static final Set<Long> TASKS_THAT_ENTERED_INIT = ConcurrentHashMap.newKeySet();
+        private static final Set<Long> TASKS_THAT_ENTERED_CALL = ConcurrentHashMap.newKeySet();
+
+        private final long taskId;
+
+        OwnershipProbeBlockingTask() {
+            this(1L);
+        }
+
+        OwnershipProbeBlockingTask(long taskId) {
+            super(new AtomicBoolean(false), 50, false);
+            this.taskId = taskId;
+        }
+
+        @Override
+        public Long getTaskID() {
+            return taskId;
+        }
+
+        static void reset() {
+            TASKS_THAT_ENTERED_INIT.clear();
+            TASKS_THAT_ENTERED_CALL.clear();
+        }
+
+        static boolean enteredCall() {
+            return !TASKS_THAT_ENTERED_CALL.isEmpty();
+        }
+
+        static boolean enteredCall(long taskId) {
+            return TASKS_THAT_ENTERED_CALL.contains(taskId);
+        }
+
+        static boolean enteredInit(long taskId) {
+            return TASKS_THAT_ENTERED_INIT.contains(taskId);
+        }
+
+        @Override
+        public void init() throws Exception {
+            TASKS_THAT_ENTERED_INIT.add(getTaskID());
+            super.init();
+        }
+
+        @Override
+        public ProgressState call() {
+            TASKS_THAT_ENTERED_CALL.add(getTaskID());
+            return super.call();
+        }
+    }
+
+    private static class InCallCooperativeTask extends TestTask {
+
+        private static final AtomicBoolean IN_CALL = new AtomicBoolean();
+        private static volatile CountDownLatch holdInCall = new CountDownLatch(1);
+        private static final CountDownLatch ENTERED_CALL = new CountDownLatch(1);
+
+        InCallCooperativeTask() {
+            super(new AtomicBoolean(false), 50, true);
+        }
+
+        static void reset() {
+            IN_CALL.set(false);
+            holdInCall = new CountDownLatch(1);
+        }
+
+        static void releaseCall() {
+            holdInCall.countDown();
+        }
+
+        static boolean inCall() {
+            return IN_CALL.get();
+        }
+
+        @Override
+        public ProgressState call() {
+            IN_CALL.set(true);
+            try {
+                holdInCall.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                IN_CALL.set(false);
+            }
+            return ProgressState.DONE;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (IN_CALL.get()) {
+                throw new AssertionError("must not close while call() is active");
+            }
+            super.close();
+        }
+    }
+
     private static class CloseThrowingCooperativeTask extends TestTask {
 
         private static final AtomicInteger CLOSE_ATTEMPTS = new AtomicInteger();
 
         CloseThrowingCooperativeTask() {
-            super(new AtomicBoolean(true), 50, true);
+            super(new AtomicBoolean(false), 50, true);
         }
 
         static void reset() {
