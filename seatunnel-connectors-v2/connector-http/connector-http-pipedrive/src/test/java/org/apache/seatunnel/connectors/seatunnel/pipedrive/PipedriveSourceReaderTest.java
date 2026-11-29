@@ -51,7 +51,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -384,7 +386,7 @@ class PipedriveSourceReaderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {401, 403, 404, 301, 302})
+    @ValueSource(ints = {204, 301, 302, 307, 308, 400, 401, 403, 404, 409})
     void failsPermanentErrorsAndNeverFollowsRedirect(int status) throws Exception {
         replaceReader(Map.of("retry", 2));
         server.enqueue(
@@ -410,6 +412,84 @@ class PipedriveSourceReaderTest {
         String path = server.takeRequest().getPath();
         assertEquals(path, server.takeRequest().getPath());
         assertEquals(path, server.takeRequest().getPath());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {302, 401, 429, 503})
+    void errorAndRedirectBodiesDoNotDelayFailureOrRetry(int status) throws Exception {
+        replaceReader(Map.of("retry", 1));
+        server.enqueue(
+                new MockResponse()
+                        .setResponseCode(status)
+                        .setHeader("Location", server.url("/leak"))
+                        .setHeader("Retry-After", "0")
+                        .setBody("secret-error-body")
+                        .throttleBody(1, 1, TimeUnit.SECONDS));
+        boolean retryable = status == 429 || status == 503;
+        if (retryable) {
+            server.enqueue(new MockResponse().setBody(page(null, deal(1))));
+        }
+        long started = System.nanoTime();
+        if (retryable) {
+            reader.pollNext(output);
+            assertEquals(1, rows.size());
+            assertEquals(2, server.getRequestCount());
+        } else {
+            IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+            assertEquals("Pipedrive request failed with HTTP " + status, error.getMessage());
+            assertTrue(rows.isEmpty());
+            assertEquals(1, server.getRequestCount());
+        }
+        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {500, 502, 504, 599})
+    void serverErrorsUseOnlyTheConfiguredAdditionalAttempts(int status) throws Exception {
+        replaceReader(Map.of("retry", 1));
+        server.enqueue(new MockResponse().setResponseCode(status));
+        server.enqueue(new MockResponse().setBody(page(null, deal(1))));
+        reader.pollNext(output);
+        assertEquals(2, server.getRequestCount());
+        assertEquals(1, rows.size());
+        verify(context).signalNoMoreElement();
+    }
+
+    @Test
+    void positiveRetryAfterIsNotRetriedEarly() throws Exception {
+        replaceReader(Map.of("retry", 1));
+        server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "1"));
+        server.enqueue(new MockResponse().setBody(page(null)));
+        long started = System.nanoTime();
+        reader.pollNext(output);
+        assertTrue(System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(1));
+        assertEquals(2, server.getRequestCount());
+        verify(context).signalNoMoreElement();
+    }
+
+    @Test
+    void doesNotReplayResponseCookiesOnLaterPages() throws Exception {
+        server.enqueue(
+                new MockResponse()
+                        .setHeader("Set-Cookie", "session=secret; Path=/")
+                        .setBody(page("next", deal(1))));
+        server.enqueue(new MockResponse().setBody(page(null, deal(2))));
+        reader.pollNext(output);
+        assertNull(server.takeRequest().getHeader("Cookie"));
+        assertNull(server.takeRequest().getHeader("Cookie"));
+        assertEquals(2, rows.size());
+    }
+
+    @Test
+    void detectsLongerCursorCyclesBeforeEmittingTheRepeatedPage() {
+        server.enqueue(new MockResponse().setBody(page("a", deal(1))));
+        server.enqueue(new MockResponse().setBody(page("b", deal(2))));
+        server.enqueue(new MockResponse().setBody(page("a", deal(3))));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertEquals("Pipedrive deals pagination repeated a cursor", error.getMessage());
+        assertEquals(List.of(1L, 2L), List.of(rows.get(0).getField(0), rows.get(1).getField(0)));
+        assertEquals(2, rows.size());
+        verify(context, never()).signalNoMoreElement();
     }
 
     @Test
@@ -476,6 +556,34 @@ class PipedriveSourceReaderTest {
     }
 
     @Test
+    void acceptsExactlyTheDecompressedPageLimit() throws Exception {
+        byte[] body = new byte[32 * 1024 * 1024];
+        java.util.Arrays.fill(body, (byte) ' ');
+        byte[] validPage = page(null, deal(1)).getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(validPage, 0, body, body.length - validPage.length, validPage.length);
+        server.enqueue(gzipResponse(body));
+        reader.pollNext(output);
+        assertEquals(1L, rows.get(0).getField(0));
+        verify(context).signalNoMoreElement();
+    }
+
+    @Test
+    void corruptedGzipFailsWithoutEmittingOrRetrying() throws Exception {
+        replaceReader(Map.of("retry", 2));
+        server.enqueue(
+                new MockResponse()
+                        .setHeader("Content-Encoding", "gzip")
+                        .setBody("secret-invalid-gzip"));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertFalse(error.toString().contains("secret"));
+        assertNull(error.getCause());
+        assertEquals(0, error.getSuppressed().length);
+        assertEquals(1, server.getRequestCount());
+        assertTrue(rows.isEmpty());
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
     void responseSizeLimitAppliesAfterDecompression() throws Exception {
         // The compressed entity is small; only a decompressed-byte limit rejects this page.
         byte[] body = new byte[32 * 1024 * 1024 + 1];
@@ -536,9 +644,11 @@ class PipedriveSourceReaderTest {
     }
 
     @Test
-    void cancellationInterruptsRetryWait() throws Exception {
-        replaceReader(Map.of("retry", 2));
-        server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "60"));
+    void cancellationAbortsBodyReadAfterHeadersWereReceived() throws Exception {
+        server.enqueue(
+                new MockResponse()
+                        .setBody(page(null, deal(1)))
+                        .throttleBody(1, 1, TimeUnit.SECONDS));
         CompletableFuture<Void> pending = new CompletableFuture<>();
         Thread polling =
                 new Thread(
@@ -547,6 +657,87 @@ class PipedriveSourceReaderTest {
                                 reader.pollNext(output);
                                 pending.complete(null);
                             } catch (Exception e) {
+                                pending.completeExceptionally(e);
+                            }
+                        },
+                        "pipedrive-body-read-test");
+        polling.start();
+        try {
+            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            boolean readingBody = false;
+            while (!pending.isDone() && System.nanoTime() < deadline) {
+                readingBody =
+                        java.util.Arrays.stream(polling.getStackTrace())
+                                .anyMatch(frame -> "readPage".equals(frame.getMethodName()));
+                if (readingBody) {
+                    break;
+                }
+                Thread.sleep(10);
+            }
+            assertTrue(readingBody, "Cancel only after receiving headers and entering body read");
+            assertFalse(pending.isDone());
+            reader.cancel();
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> pending.get(5, TimeUnit.SECONDS));
+            assertTrue(rows.isEmpty());
+            verify(context, never()).signalNoMoreElement();
+        } finally {
+            reader.close();
+            polling.join(5000);
+        }
+    }
+
+    @Test
+    void completionAcknowledgementDoesNotBlockCancellation() throws Exception {
+        server.enqueue(new MockResponse().setBody(page(null)));
+        CountDownLatch acknowledging = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(
+                        call -> {
+                            acknowledging.countDown();
+                            assertTrue(release.await(5, TimeUnit.SECONDS));
+                            return null;
+                        })
+                .when(context)
+                .signalNoMoreElement();
+        CompletableFuture<Void> polling =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                reader.pollNext(output);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        try {
+            assertTrue(acknowledging.await(5, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(reader::cancel).get(2, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            polling.get(5, TimeUnit.SECONDS);
+        }
+        reader.pollNext(output);
+        verify(context).signalNoMoreElement();
+        assertEquals(1, server.getRequestCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancellationAndInterruptionStopRetryWait(boolean interrupt) throws Exception {
+        replaceReader(Map.of("retry", 2));
+        server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "60"));
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        AtomicBoolean interruptPreserved = new AtomicBoolean();
+        Thread polling =
+                new Thread(
+                        () -> {
+                            try {
+                                reader.pollNext(output);
+                                pending.complete(null);
+                            } catch (Exception e) {
+                                interruptPreserved.set(Thread.currentThread().isInterrupted());
                                 pending.completeExceptionally(e);
                             }
                         },
@@ -562,10 +753,15 @@ class PipedriveSourceReaderTest {
                 Thread.sleep(10);
             }
             assertEquals(Thread.State.TIMED_WAITING, polling.getState());
-            reader.cancel();
+            if (interrupt) {
+                polling.interrupt();
+            } else {
+                reader.cancel();
+            }
             assertThrows(
                     java.util.concurrent.ExecutionException.class,
                     () -> pending.get(5, TimeUnit.SECONDS));
+            assertEquals(interrupt, interruptPreserved.get());
             assertEquals(1, server.getRequestCount());
             verify(context, never()).signalNoMoreElement();
         } finally {

@@ -31,6 +31,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -95,6 +99,39 @@ class PipedriveSourceFactoryTest {
         assertEquals("/api/v2/deals", cfg.dealsUri.getPath());
         values.put("updated_until", "2026-01-01T00:00:00Z");
         assertThrows(IllegalArgumentException.class, () -> new PipedriveConfig(config(values)));
+    }
+
+    @Test
+    void sourceSurvivesJobGraphSerialization() throws Exception {
+        PipedriveSource original = new PipedriveSource(config(options()));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(original);
+        }
+        PipedriveSource restored;
+        try (ObjectInputStream in =
+                new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            restored = (PipedriveSource) in.readObject();
+        }
+        assertEquals(original.getPluginName(), restored.getPluginName());
+        assertEquals(original.getBoundedness(), restored.getBoundedness());
+        assertEquals(
+                original.getProducedCatalogTables().get(0).getSeaTunnelRowType(),
+                restored.getProducedCatalogTables().get(0).getSeaTunnelRowType());
+        try (SourceReader<?, ?> reader = restored.createReader(mock(SourceReader.Context.class))) {
+            reader.open();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"https://host/api/v2/", "https://host:8443/api/v2", "https://[::1]/api/v2"})
+    void retainsExplicitAuthorityWhileNormalizingOnlyTheApiPath(String root) {
+        Map<String, Object> values = options();
+        values.put("base_url", root);
+        PipedriveConfig cfg = new PipedriveConfig(config(values));
+        assertEquals(java.net.URI.create(root).getRawAuthority(), cfg.dealsUri.getRawAuthority());
+        assertEquals("/api/v2/deals", cfg.dealsUri.getPath());
     }
 
     @ParameterizedTest
