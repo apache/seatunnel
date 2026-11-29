@@ -25,12 +25,14 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceFactory;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -53,6 +55,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -71,14 +74,22 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+/**
+ * Covers resource/transport contracts and source progress through fixture and engine lifecycles.
+ * Console output is observed data, not transactional checkpoint storage or live tenant acceptance.
+ */
 @Execution(ExecutionMode.SAME_THREAD)
 class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
     private static final ObjectMapper JSON =
@@ -95,6 +106,8 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
     private static final String NEXT = "another page+中/?=";
     private static final String LAST = "final&cursor/=?";
     private GenericContainer<?> fixture;
+    // A later case must not erase fixture evidence after an owned invocation failed to settle.
+    private Throwable unsettledCleanup;
 
     @BeforeAll
     @Override
@@ -435,14 +448,24 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         reset(mode("hold"));
         Path file = job(options("contacts").put("request_timeout_ms", 90000), false, false);
         String id = jobId();
-        ExecutorService submit = Executors.newSingleThreadExecutor();
+        ExecutorService submit = Executors.newFixedThreadPool(3);
+        AtomicReference<GenericContainer<?>> master = new AtomicReference<>();
+        List<Future<?>> commands = new ArrayList<>();
+        Map<String, Future<?>> submissions = new LinkedHashMap<>();
+        Throwable primary = null;
         try {
+            engine.executeExtraCommands(master::set);
+            Assertions.assertNotNull(master.get());
             Future<Container.ExecResult> running =
                     submit.submit(() -> engine.executeJob(resource(file), id));
+            commands.add(running);
+            submissions.put(id, running);
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .until(() -> calls().path(0).path("held").asBoolean());
-            successful(engine.cancelJob(id));
+            Future<Container.ExecResult> cancel = submit.submit(() -> engine.cancelJob(id));
+            commands.add(cancel);
+            successful(cancel.get(30, TimeUnit.SECONDS));
             waitForStatus(engine, id, "CANCELED");
             running.get(60, TimeUnit.SECONDS);
             Awaitility.await()
@@ -450,14 +473,11 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
                     .until(() -> calls().path(0).path("disconnect_ms").isNumber());
             Assertions.assertTrue(calls().path(0).path("disconnect_ms").asLong() < 90000);
             Assertions.assertEquals(1, calls().size());
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            try {
-                release();
-                stop(engine, id);
-            } finally {
-                submit.shutdownNow();
-                Files.deleteIfExists(file);
-            }
+            cleanupJobs(master.get(), submit, commands, submissions, primary, file);
         }
     }
 
@@ -474,11 +494,19 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         String first = jobId();
         String restored = jobId();
         String rejected = jobId();
-        ExecutorService jobs = Executors.newSingleThreadExecutor();
+        ExecutorService jobs = Executors.newFixedThreadPool(3);
+        AtomicReference<GenericContainer<?>> master = new AtomicReference<>();
+        List<Future<?>> commands = new ArrayList<>();
+        Map<String, Future<?>> submissions = new LinkedHashMap<>();
+        Throwable primary = null;
         try {
+            engine.executeExtraCommands(master::set);
+            Assertions.assertNotNull(master.get());
             String before = engine.getServerLogs();
             Future<Container.ExecResult> run =
                     jobs.submit(() -> engine.executeJob(resource(original), first));
+            commands.add(run);
+            submissions.put(first, run);
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .until(() -> calls().path(1).path("held").asBoolean());
@@ -486,15 +514,23 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
                     .atMost(20, TimeUnit.SECONDS)
                     .until(() -> fresh(engine, before).contains("contacts-first"));
             awaitCheckpoint(engine, first);
-            successful(engine.savepointJob(first));
+            Future<Container.ExecResult> savepoint = jobs.submit(() -> engine.savepointJob(first));
+            commands.add(savepoint);
+            successful(savepoint.get(30, TimeUnit.SECONDS));
             waitForStatus(engine, first, "SAVEPOINT_DONE");
             successful(run.get(60, TimeUnit.SECONDS));
             Assertions.assertEquals(2, calls().size());
             release();
 
             String failureLog = engine.getServerLogs();
-            Container.ExecResult bad =
-                    engine.restoreJobWithCheckpoint(resource(changed), first, rejected);
+            Future<Container.ExecResult> rejectedCommand =
+                    jobs.submit(
+                            () ->
+                                    engine.restoreJobWithCheckpoint(
+                                            resource(changed), first, rejected));
+            commands.add(rejectedCommand);
+            submissions.put(rejected, rejectedCommand);
+            Container.ExecResult bad = rejectedCommand.get(60, TimeUnit.SECONDS);
             Assertions.assertNotEquals(0, bad.getExitCode());
             Assertions.assertTrue(
                     merged(bad, fresh(engine, failureLog))
@@ -503,8 +539,14 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
             Assertions.assertEquals(2, calls().size());
 
             String resumeLog = engine.getServerLogs();
-            Container.ExecResult good =
-                    engine.restoreJobWithCheckpoint(resource(original), first, restored);
+            Future<Container.ExecResult> restoredCommand =
+                    jobs.submit(
+                            () ->
+                                    engine.restoreJobWithCheckpoint(
+                                            resource(original), first, restored));
+            commands.add(restoredCommand);
+            submissions.put(restored, restoredCommand);
+            Container.ExecResult good = restoredCommand.get(60, TimeUnit.SECONDS);
             successful(good);
             Assertions.assertEquals(
                     Collections.singletonList(CONTACT_B),
@@ -512,17 +554,11 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
             Assertions.assertEquals(4, calls().size());
             Assertions.assertEquals(NEXT, calls().path(2).at("/query/cursor/0").asText());
             Assertions.assertEquals(LAST, calls().path(3).at("/query/cursor/0").asText());
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            try {
-                release();
-                stop(engine, first);
-                stop(engine, restored);
-                stop(engine, rejected);
-            } finally {
-                jobs.shutdownNow();
-                Files.deleteIfExists(original);
-                Files.deleteIfExists(changed);
-            }
+            cleanupJobs(master.get(), jobs, commands, submissions, primary, original, changed);
         }
     }
 
@@ -536,16 +572,27 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         Path path = job(options("tasks"), true, true);
         String initial = jobId();
         String restored = jobId();
-        ExecutorService submit = Executors.newSingleThreadExecutor();
+        ExecutorService submit = Executors.newFixedThreadPool(3);
+        AtomicReference<GenericContainer<?>> master = new AtomicReference<>();
+        List<Future<?>> commands = new ArrayList<>();
+        Map<String, Future<?>> submissions = new LinkedHashMap<>();
+        Throwable primary = null;
         try {
+            engine.executeExtraCommands(master::set);
+            Assertions.assertNotNull(master.get());
             String before = engine.getServerLogs();
             Future<Container.ExecResult> first =
                     submit.submit(() -> engine.executeJob(resource(path), initial));
+            commands.add(first);
+            submissions.put(initial, first);
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .until(() -> fresh(engine, before).contains("tasks-one"));
             awaitCheckpoint(engine, initial);
-            successful(engine.savepointJob(initial));
+            Future<Container.ExecResult> savepoint =
+                    submit.submit(() -> engine.savepointJob(initial));
+            commands.add(savepoint);
+            successful(savepoint.get(30, TimeUnit.SECONDS));
             waitForStatus(engine, initial, "SAVEPOINT_DONE");
             successful(first.get(60, TimeUnit.SECONDS));
             Assertions.assertEquals(1, calls().size());
@@ -555,21 +602,22 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
                             () ->
                                     engine.restoreJobWithCheckpoint(
                                             resource(path), initial, restored));
+            commands.add(second);
+            submissions.put(restored, second);
             waitForStatus(engine, restored, "RUNNING");
             awaitCheckpoint(engine, restored);
             Assertions.assertEquals(1, calls().size());
-            successful(engine.cancelJob(restored));
+            Future<Container.ExecResult> cancel = submit.submit(() -> engine.cancelJob(restored));
+            commands.add(cancel);
+            successful(cancel.get(30, TimeUnit.SECONDS));
             waitForStatus(engine, restored, "CANCELED");
             second.get(60, TimeUnit.SECONDS);
             Assertions.assertEquals(1, calls().size());
+        } catch (Exception | AssertionError failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            try {
-                stop(engine, initial);
-                stop(engine, restored);
-            } finally {
-                submit.shutdownNow();
-                Files.deleteIfExists(path);
-            }
+            cleanupJobs(master.get(), submit, commands, submissions, primary, path);
         }
     }
 
@@ -594,6 +642,229 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         Assertions.assertTrue(read(engine, options("notes")).isEmpty());
         Assertions.assertEquals(1, calls().size());
         assertExchange(calls().path(0), "GET", "/contacts");
+    }
+
+    /**
+     * A real collector/snapshot boundary distinguishes a one-row poll from the old whole-page loop.
+     * Stable and changed prefixes exercise native serialized state, not private state accessors.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
+    void decodedPrefixSnapshotsRestoreExactlyAndKeepNativeByteParsing(TestContainer engine)
+            throws Exception {
+        reset(mode("repair_prefix"));
+        SourceSplit checkpoint;
+        List<SeaTunnelRow> firstRows = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch accepted = new CountDownLatch(1);
+        CountDownLatch releaseSecond = new CountDownLatch(1);
+        Object lock = new Object();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        Throwable failure = null;
+        try (ReaderHarness first = new ReaderHarness(directOptions(), null)) {
+            Collector<SeaTunnelRow> collector =
+                    new Collector<SeaTunnelRow>() {
+                        @Override
+                        public void collect(SeaTunnelRow row) {
+                            if (!firstRows.isEmpty()) {
+                                try {
+                                    Assertions.assertTrue(
+                                            releaseSecond.await(15, TimeUnit.SECONDS));
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new AssertionError(e);
+                                }
+                            }
+                            firstRows.add(row);
+                            accepted.countDown();
+                        }
+
+                        @Override
+                        public Object getCheckpointLock() {
+                            return lock;
+                        }
+                    };
+            Future<?> poll =
+                    workers.submit(
+                            () -> {
+                                while (firstRows.isEmpty()) {
+                                    first.reader.pollNext(collector);
+                                }
+                                return null;
+                            });
+            Assertions.assertTrue(accepted.await(10, TimeUnit.SECONDS));
+            Future<SourceSplit> snapshot =
+                    workers.submit(
+                            () -> {
+                                synchronized (lock) {
+                                    List<SourceSplit> states = first.reader.snapshotState(31);
+                                    Assertions.assertEquals(1, states.size());
+                                    return first.source
+                                            .getSplitSerializer()
+                                            .deserialize(
+                                                    first.source
+                                                            .getSplitSerializer()
+                                                            .serialize(states.get(0)));
+                                }
+                            });
+            // Old code is held in its second callback with both checkpoint/state locks occupied.
+            checkpoint = snapshot.get(3, TimeUnit.SECONDS);
+            poll.get(3, TimeUnit.SECONDS);
+            Assertions.assertEquals(1, firstRows.size());
+            Assertions.assertTrue(
+                    ((String) firstRows.get(0).getField(3)).contains("prefix-" + (char) 0xd800));
+        } catch (Exception | AssertionError e) {
+            failure = e;
+            throw e;
+        } finally {
+            releaseSecond.countDown();
+            workers.shutdownNow();
+            try {
+                Assertions.assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));
+            } catch (Exception | AssertionError cleanup) {
+                if (failure == null) {
+                    throw cleanup;
+                }
+                failure.addSuppressed(cleanup);
+            }
+        }
+        reset(mode("repair_prefix"));
+        try (ReaderHarness restored = new ReaderHarness(directOptions(), checkpoint)) {
+            List<SeaTunnelRow> tail = restored.readAll();
+            Assertions.assertEquals(63, tail.size());
+            List<String> identities = new ArrayList<>();
+            identities.add((String) firstRows.get(0).getField(1));
+            tail.forEach(row -> identities.add((String) row.getField(1)));
+            Assertions.assertEquals(expectedIds(1, 65), identities);
+            Assertions.assertEquals(64, new HashSet<>(identities).size());
+            Assertions.assertEquals(2, calls().size());
+            Assertions.assertFalse(calls().get(0).path("query").has("cursor"));
+            Assertions.assertEquals(
+                    NEXT, calls().get(1).path("query").path("cursor").get(0).asText());
+        }
+        for (String changed : Arrays.asList("repair_prefix_changed", "repair_prefix_missing")) {
+            reset(mode(changed));
+            try (ReaderHarness restored = new ReaderHarness(directOptions(), checkpoint)) {
+                Exception error = Assertions.assertThrows(Exception.class, restored::readAll);
+                Assertions.assertTrue(error.getMessage().contains("accepted prefix"));
+                Assertions.assertTrue(restored.rows.isEmpty());
+            }
+        }
+        String longKey = String.join("", Collections.nCopies(2048, "k"));
+        ObjectNode one = JSON.createObjectNode().put("id", "one").put(longKey + "a", "Café 中文");
+        one.put("exact", new BigDecimal("12345678901234567890.123456789012345678901"));
+        one.set("nested", JSON.readTree("{\"flag\":false,\"nothing\":null,\"order\":[1,\"x\"]}"));
+        ObjectNode two = JSON.createObjectNode().put("id", "two").put(longKey + "b", "second");
+        String document = JSON.createArrayNode().add(one).add(two).toString();
+        byte[] utf8 = document.getBytes(StandardCharsets.UTF_8);
+        byte[] bom = new byte[utf8.length + 3];
+        bom[0] = (byte) 0xef;
+        bom[1] = (byte) 0xbb;
+        bom[2] = (byte) 0xbf;
+        System.arraycopy(utf8, 0, bom, 3, utf8.length);
+        for (byte[] wire : Arrays.asList(bom, document.getBytes(StandardCharsets.UTF_16))) {
+            reset(mode("repair_bytes").put("wire", Base64.getEncoder().encodeToString(wire)));
+            try (ReaderHarness reader = new ReaderHarness(directOptions(), null)) {
+                List<SeaTunnelRow> rows = reader.readAll();
+                Assertions.assertEquals(2, rows.size());
+                Assertions.assertEquals(one, JSON.readTree((String) rows.get(0).getField(3)));
+                Assertions.assertEquals(two, JSON.readTree((String) rows.get(1).getField(3)));
+            }
+        }
+        byte[] malformed =
+                new byte[] {'[', '{', '"', 'x', '"', ':', '"', (byte) 0xc3, '(', '"', '}', ']'};
+        reset(mode("repair_bytes").put("wire", Base64.getEncoder().encodeToString(malformed)));
+        try (ReaderHarness reader = new ReaderHarness(directOptions(), null)) {
+            Exception error = Assertions.assertThrows(Exception.class, reader::readAll);
+            Assertions.assertTrue(error.getMessage().contains("invalid JSON"));
+            Assertions.assertTrue(reader.rows.isEmpty());
+        }
+    }
+
+    /**
+     * Two completed checkpoints during one throttled decoded page precede an actual savepoint and
+     * exact tail restore. Console observations are not transactional checkpoint receipts.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
+    void throttledDecodedPageCheckpointsAndRestoresItsAcceptedTail(TestContainer engine)
+            throws Exception {
+        reset(mode("repair_engine"));
+        Path path = job(options("contacts").put("page_size", 64), true, false);
+        AtomicReference<GenericContainer<?>> master = new AtomicReference<>();
+        String initial = jobId();
+        ExecutorService jobs = Executors.newFixedThreadPool(3);
+        List<Future<?>> commands = new ArrayList<>();
+        Map<String, Future<?>> submissions = new LinkedHashMap<>();
+        Throwable failure = null;
+        try {
+            String content = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+            Assertions.assertTrue(content.contains("checkpoint.interval = 1000"));
+            Files.write(
+                    path,
+                    content.replace(
+                                    "checkpoint.interval = 1000",
+                                    "checkpoint.interval = 1000\n  checkpoint.timeout = 5000\n  read_limit.rows_per_second = 1")
+                            .getBytes(StandardCharsets.UTF_8));
+            engine.executeExtraCommands(master::set);
+            Assertions.assertNotNull(master.get());
+            String before = engine.getServerLogs();
+            Future<Container.ExecResult> first =
+                    jobs.submit(() -> engine.executeJob(resource(path), initial));
+            commands.add(first);
+            submissions.put(initial, first);
+            Awaitility.await()
+                    .atMost(45, TimeUnit.SECONDS)
+                    .until(() -> !outputs(fresh(engine, before), "contacts").isEmpty());
+            long checkpoints = repairCompleted(master.get(), initial);
+            Awaitility.await()
+                    .atMost(20, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                int count = outputs(fresh(engine, before), "contacts").size();
+                                return repairCompleted(master.get(), initial) >= checkpoints + 2
+                                        && count > 0
+                                        && count < 64;
+                            });
+            Future<Container.ExecResult> savepoint =
+                    jobs.submit(() -> engine.savepointJob(initial));
+            commands.add(savepoint);
+            successful(savepoint.get(30, TimeUnit.SECONDS));
+            repairWaitStatus(master.get(), initial, "SAVEPOINT_DONE");
+            successful(first.get(60, TimeUnit.SECONDS));
+            List<Result> prefix = outputs(fresh(engine, before), "contacts");
+            Assertions.assertTrue(prefix.size() > 0 && prefix.size() < 64);
+            Assertions.assertEquals(expectedIds(1, prefix.size() + 1), ids(prefix));
+            Assertions.assertEquals(1, calls().size());
+
+            reset(mode("repair_engine"));
+            String after = engine.getServerLogs();
+            Future<Container.ExecResult> second =
+                    jobs.submit(() -> engine.restoreJob(resource(path), initial));
+            commands.add(second);
+            submissions.put(initial, second);
+            Container.ExecResult result = second.get(120, TimeUnit.SECONDS);
+            successful(result);
+            repairWaitStatus(master.get(), initial, "FINISHED");
+            List<Result> tail = outputs(result, fresh(engine, after), "contacts");
+            Assertions.assertEquals(expectedIds(prefix.size() + 1, 65), ids(tail));
+            List<String> all = new ArrayList<>(ids(prefix));
+            all.addAll(ids(tail));
+            Assertions.assertEquals(expectedIds(1, 65), all);
+            Assertions.assertEquals(64, new HashSet<>(all).size());
+            Assertions.assertEquals(2, calls().size());
+            Assertions.assertFalse(calls().get(0).path("query").has("cursor"));
+            Assertions.assertEquals(
+                    NEXT, calls().get(1).path("query").path("cursor").get(0).asText());
+        } catch (Exception | AssertionError e) {
+            failure = e;
+            throw e;
+        } finally {
+            cleanupJobs(master.get(), jobs, commands, submissions, failure, path);
+        }
     }
 
     /**
@@ -761,10 +1032,10 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
                 anotherSource
                         ? "\n  FakeSource {\n"
                                 + "    plugin_output = \"keepalive\"\n"
-                                + "    schema = { fields { keepalive = string } }\n"
+                                + "    schema = { columns = [{name = \"resource\", type = string}, {name = \"record_id\", type = string}, {name = \"parent_id\", type = string}, {name = \"payload\", type = string}] }\n"
                                 + "    row.num = 1\n"
                                 + "    split.read-interval = 150\n"
-                                + "    rows = [{kind = INSERT, fields = [\"unrelated-stream\"]}]\n"
+                                + "    rows = [{kind = INSERT, fields = [\"keepalive\", \"marker\", \"scope\", \"{}\"]}]\n"
                                 + "  }"
                         : "";
         ObjectNode target = opts.deepCopy().put("plugin_output", "selected");
@@ -801,6 +1072,9 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
     }
 
     private void reset(ObjectNode mode) throws IOException {
+        if (unsettledCleanup != null) {
+            throw new IOException("prior AgileCRM job cleanup did not settle", unsettledCleanup);
+        }
         fixtureControl("/control/reset", mode.toString());
     }
 
@@ -839,6 +1113,122 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    private ObjectNode directOptions() {
+        return options("contacts")
+                .put("base_url", "http://" + fixture.getHost() + ":" + fixture.getMappedPort(8080));
+    }
+
+    private static List<String> expectedIds(int first, int end) {
+        List<String> ids = new ArrayList<>();
+        for (int id = first; id < end; id++) {
+            ids.add(Integer.toString(id));
+        }
+        return ids;
+    }
+
+    /**
+     * Uses the injected engine's native REST endpoints with finite I/O and small response
+     * admission.
+     */
+    private static JsonNode repairRest(GenericContainer<?> master, String path, ObjectNode body)
+            throws IOException {
+        HttpURLConnection request =
+                (HttpURLConnection)
+                        new URL("http", master.getHost(), master.getMappedPort(8080), path)
+                                .openConnection();
+        request.setConnectTimeout(3000);
+        request.setReadTimeout(3000);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        try {
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                request.setRequestMethod("POST");
+                request.setDoOutput(true);
+                request.setFixedLengthStreamingMode(bytes.length);
+                request.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream output = request.getOutputStream()) {
+                    output.write(bytes);
+                }
+            }
+            Assertions.assertEquals(200, request.getResponseCode());
+            try (InputStream input = request.getInputStream();
+                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (System.nanoTime() - until >= 0 || count > 1024 * 1024 - output.size()) {
+                        throw new IOException("test engine REST response exceeded its budget");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                return JSON.readTree(output.toByteArray());
+            }
+        } finally {
+            request.disconnect();
+        }
+    }
+
+    private static long repairCompleted(GenericContainer<?> master, String id) throws IOException {
+        JsonNode pipelines = repairRest(master, "/jobs/checkpoints/" + id, null).path("pipelines");
+        Assertions.assertEquals(1, pipelines.size());
+        return pipelines.get(0).path("counts").path("completed").asLong();
+    }
+
+    private static void repairWaitStatus(GenericContainer<?> master, String id, String status) {
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                status.equals(
+                                        repairRest(master, "/job-info/" + id, null)
+                                                .path("jobStatus")
+                                                .asText()));
+    }
+
+    /**
+     * A force-stop acknowledgement is followed by terminal observation; it is not savepoint
+     * storage.
+     */
+    private static void repairSettle(GenericContainer<?> master, String id, Future<?> submission)
+            throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        boolean stopped = false;
+        int absent = 0;
+        while (System.nanoTime() - until < 0) {
+            JsonNode info = repairRest(master, "/job-info/" + id, null);
+            Assertions.assertEquals(id, info.path("jobId").asText());
+            String status = info.path("jobStatus").asText();
+            boolean missing = status.isEmpty() || "UNKNOWABLE".equals(status);
+            boolean terminal =
+                    missing
+                            || Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE")
+                                    .contains(status);
+            if (terminal && submission.isDone()) {
+                if (!missing || ++absent >= 2) {
+                    submission.get(1, TimeUnit.SECONDS);
+                    return;
+                }
+            } else {
+                absent = 0;
+            }
+            if (terminal) {
+                // SAVEPOINT restores reuse the ID: an old terminal observation cannot settle a
+                // newly submitted invocation. Keep polling through its actual admission/exit.
+                stopped = false;
+            } else if (!stopped) {
+                JsonNode ack =
+                        repairRest(
+                                master,
+                                "/stop-job",
+                                JSON.createObjectNode().put("jobId", id).put("force", true));
+                Assertions.assertEquals(id, ack.path("jobId").asText());
+                stopped = true;
+            }
+            TimeUnit.MILLISECONDS.sleep(100);
+        }
+        throw new IOException("test job and its submission did not settle");
+    }
+
     private static String resource(Path config) {
         return "/" + config.getFileName();
     }
@@ -847,23 +1237,133 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         return Long.toString(JobIdGenerator.newJobId());
     }
 
-    private static void awaitCheckpoint(TestContainer engine, String id) {
-        long before = engine.getCompletedCheckpointCount(id);
+    /**
+     * Observes a later ordinary checkpoint or a completed terminal lifecycle marker for this job.
+     * COMPLETED_POINT is not stored recovery state; successful savepoint/restore assertions remain.
+     */
+    private static void awaitCheckpoint(TestContainer engine, String id) throws IOException {
+        GenericContainer<?> master = repairMaster(engine);
+        JsonNode initial = repairRest(master, "/jobs/checkpoints/" + id, null);
+        Assertions.assertEquals(id, initial.path("jobId").asText());
+        long before = initial.path("pipelines").path(0).path("counts").path("completed").asLong();
         Awaitility.await()
                 .atMost(45, TimeUnit.SECONDS)
-                .until(() -> engine.getCompletedCheckpointCount(id) > before);
+                .until(
+                        () -> {
+                            JsonNode overview = repairRest(master, "/jobs/checkpoints/" + id, null);
+                            Assertions.assertEquals(id, overview.path("jobId").asText());
+                            JsonNode pipeline = overview.path("pipelines").path(0);
+                            JsonNode latest = pipeline.path("latestCompleted");
+                            return pipeline.path("counts").path("completed").asLong() > before
+                                    || ("completed-point"
+                                                    .equals(latest.path("checkpointType").asText())
+                                            && "COMPLETED".equals(latest.path("status").asText()));
+                        });
     }
 
     private static void waitForStatus(TestContainer engine, String id, String expected) {
+        GenericContainer<?> master = repairMaster(engine);
         Awaitility.await()
                 .atMost(60, TimeUnit.SECONDS)
-                .until(() -> expected.equals(engine.getJobStatus(id)));
+                .until(
+                        () -> {
+                            JsonNode info = repairRest(master, "/job-info/" + id, null);
+                            Assertions.assertEquals(id, info.path("jobId").asText());
+                            return expected.equals(info.path("jobStatus").asText());
+                        });
     }
 
-    private static void stop(TestContainer engine, String id) throws Exception {
-        String state = engine.getJobStatus(id);
-        if ("RUNNING".equals(state) || "SCHEDULED".equals(state)) {
-            engine.cancelJob(id);
+    private static GenericContainer<?> repairMaster(TestContainer engine) {
+        AtomicReference<GenericContainer<?>> master = new AtomicReference<>();
+        engine.executeExtraCommands(master::set);
+        Assertions.assertNotNull(master.get());
+        return master.get();
+    }
+
+    /**
+     * Releases peers, settles every remote generation and joins every owned CLI before fixture
+     * reuse. Failure stays attached to the original assertion and prevents a subsequent reset from
+     * hiding unproven resource settlement. Configs remain available to an unsettled invocation;
+     * after settlement, every owned config cleanup is attempted even if another deletion fails.
+     */
+    private void cleanupJobs(
+            GenericContainer<?> master,
+            ExecutorService jobs,
+            List<Future<?>> commands,
+            Map<String, Future<?>> submissions,
+            Throwable primary,
+            Path... configs)
+            throws Exception {
+        Throwable cleanup = null;
+        boolean unsettled = false;
+        try {
+            release();
+        } catch (Exception | AssertionError error) {
+            cleanup = error;
+            unsettled = true;
+        }
+        for (Map.Entry<String, Future<?>> submission : submissions.entrySet()) {
+            try {
+                repairSettle(master, submission.getKey(), submission.getValue());
+            } catch (Exception | AssertionError error) {
+                if (cleanup == null) {
+                    cleanup = error;
+                } else {
+                    cleanup.addSuppressed(error);
+                }
+                unsettled = true;
+            }
+        }
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        for (Future<?> command : commands) {
+            try {
+                command.get(Math.max(1, until - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (Exception | AssertionError error) {
+                if (cleanup == null) {
+                    cleanup = error;
+                } else {
+                    cleanup.addSuppressed(error);
+                }
+                unsettled = true;
+            }
+        }
+        commands.forEach(command -> command.cancel(true));
+        jobs.shutdownNow();
+        try {
+            Assertions.assertTrue(jobs.awaitTermination(30, TimeUnit.SECONDS));
+        } catch (Exception | AssertionError error) {
+            if (cleanup == null) {
+                cleanup = error;
+            } else {
+                cleanup.addSuppressed(error);
+            }
+            unsettled = true;
+        }
+        // Keep inputs/evidence while an invocation can still be reading or admitting the job.
+        if (!unsettled) {
+            for (Path config : configs) {
+                try {
+                    Files.deleteIfExists(config);
+                } catch (Exception | AssertionError error) {
+                    if (cleanup == null) {
+                        cleanup = error;
+                    } else {
+                        cleanup.addSuppressed(error);
+                    }
+                }
+            }
+        }
+        if (unsettled) {
+            unsettledCleanup = cleanup;
+        }
+        if (cleanup != null) {
+            if (primary != null) {
+                primary.addSuppressed(cleanup);
+            } else if (cleanup instanceof Exception) {
+                throw (Exception) cleanup;
+            } else {
+                throw (AssertionError) cleanup;
+            }
         }
     }
 
@@ -921,6 +1421,128 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
         Files.write(path, text.getBytes(StandardCharsets.US_ASCII));
     }
 
+    /**
+     * Drives the real source, returned/unassigned split copies and native serializers without
+     * engine scheduling. HTTP still goes through the owned fixture and the production
+     * transport/parser.
+     */
+    private static final class ReaderHarness implements AutoCloseable {
+        private final SeaTunnelSource<SeaTunnelRow, SourceSplit, Serializable> source;
+        private final SourceReader<SeaTunnelRow, SourceSplit> reader;
+        private final AtomicBoolean ended = new AtomicBoolean();
+        private final List<SeaTunnelRow> rows = new ArrayList<>();
+
+        @SuppressWarnings("unchecked")
+        private ReaderHarness(ObjectNode options, SourceSplit restored) throws Exception {
+            Map<String, Object> config =
+                    JSON.convertValue(options, new TypeReference<Map<String, Object>>() {});
+            source =
+                    (SeaTunnelSource<SeaTunnelRow, SourceSplit, Serializable>)
+                            (SeaTunnelSource<?, ?, ?>)
+                                    new AgileCrmSourceFactory()
+                                            .createSource(
+                                                    new TableSourceFactoryContext(
+                                                            ReadonlyConfig.fromMap(config),
+                                                            AgileCrmSourceIT.class
+                                                                    .getClassLoader()))
+                                            .createSource();
+            List<SourceSplit> assigned = new ArrayList<>();
+            SourceSplitEnumerator.Context<SourceSplit> context =
+                    (SourceSplitEnumerator.Context<SourceSplit>)
+                            Proxy.newProxyInstance(
+                                    AgileCrmSourceIT.class.getClassLoader(),
+                                    new Class<?>[] {SourceSplitEnumerator.Context.class},
+                                    (target, method, args) -> {
+                                        switch (method.getName()) {
+                                            case "currentParallelism":
+                                                return 1;
+                                            case "registeredReaders":
+                                                return Collections.singleton(0);
+                                            case "assignSplit":
+                                                assigned.add((SourceSplit) args[1]);
+                                                return null;
+                                            case "signalNoMoreSplits":
+                                                return null;
+                                            default:
+                                                throw new AssertionError(method.getName());
+                                        }
+                                    });
+            Serializable state;
+            try (SourceSplitEnumerator<SourceSplit, Serializable> enumerator =
+                    source.createEnumerator(context)) {
+                enumerator.open();
+                if (restored != null) {
+                    enumerator.addSplitsBack(Collections.singletonList(restored), 0);
+                }
+                state =
+                        source.getEnumeratorStateSerializer()
+                                .deserialize(
+                                        source.getEnumeratorStateSerializer()
+                                                .serialize(enumerator.snapshotState(1)));
+            }
+            try (SourceSplitEnumerator<SourceSplit, Serializable> enumerator =
+                    source.restoreEnumerator(context, state)) {
+                enumerator.open();
+                enumerator.run();
+            }
+            Assertions.assertEquals(1, assigned.size());
+            SourceReader.Context readerContext =
+                    (SourceReader.Context)
+                            Proxy.newProxyInstance(
+                                    AgileCrmSourceIT.class.getClassLoader(),
+                                    new Class<?>[] {SourceReader.Context.class},
+                                    (target, method, args) -> {
+                                        switch (method.getName()) {
+                                            case "getBoundedness":
+                                                return Boundedness.BOUNDED;
+                                            case "getIndexOfSubtask":
+                                                return 0;
+                                            case "signalNoMoreElement":
+                                                ended.set(true);
+                                                return null;
+                                            default:
+                                                throw new AssertionError(method.getName());
+                                        }
+                                    });
+            reader = source.createReader(readerContext);
+            reader.open();
+            reader.addSplits(assigned);
+            reader.handleNoMoreSplits();
+        }
+
+        @Override
+        public void close() throws IOException {
+            reader.close();
+        }
+
+        private List<SeaTunnelRow> readAll() throws Exception {
+            Object lock = new Object();
+            Collector<SeaTunnelRow> collector =
+                    new Collector<SeaTunnelRow>() {
+                        @Override
+                        public void collect(SeaTunnelRow row) {
+                            rows.add(row);
+                        }
+
+                        @Override
+                        public Object getCheckpointLock() {
+                            return lock;
+                        }
+                    };
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (!ended.get()) {
+                Assertions.assertTrue(System.nanoTime() - until < 0, "reader did not finish");
+                reader.pollNext(collector);
+            }
+            return rows;
+        }
+    }
+
+    /**
+     * Parsed Console observation keeps scoped identity and native JSON values for assertions.
+     *
+     * <p>It carries no claim of transactional checkpoint persistence.
+     */
     private static final class Result {
         private final String id;
         private final String parent;

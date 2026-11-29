@@ -23,7 +23,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Defines only the provider's list operations, including the read-only company POST. */
+/**
+ * Defines supported list routes and their provider-specific completeness policies. The company POST
+ * is read-only; scoped child requests use validated discovered parent IDs.
+ */
 enum AgileCrmResource {
     CONTACTS("/contacts", Paging.CURSOR, null),
     COMPANIES("/contacts/companies/list", Paging.FORM, null),
@@ -37,6 +40,12 @@ enum AgileCrmResource {
     TICKET_FILTERS("/tickets/filters", Paging.NONE, null),
     TICKETS("/tickets/filter", Paging.TICKET, TICKET_FILTERS);
 
+    /**
+     * Selects documented continuation, form encoding or conservative ticket completeness.
+     *
+     * <p>A full ticket page cannot be treated as complete without a documented continuation
+     * request.
+     */
     enum Paging {
         NONE,
         CURSOR,
@@ -69,6 +78,10 @@ enum AgileCrmResource {
         return paging == Paging.TICKET ? Math.min(25, config.pageSize) : config.pageSize;
     }
 
+    /**
+     * Combines fixed resource routes with validated scope and escaped opaque cursors. Ticket
+     * continuation is intentionally unsupported; company parameters remain form data.
+     */
     Request list(AgileCrmSettings config, Long parentId, String cursor) {
         String route =
                 "/dev/api"
@@ -106,6 +119,11 @@ enum AgileCrmResource {
         }
     }
 
+    /**
+     * Fixed-origin read target and optional company-list form; it never owns credentials.
+     *
+     * <p>A null form selects GET; only the read-only company list supplies a POST form.
+     */
     static final class Request {
         final AgileCrmResource resource;
         final String target;

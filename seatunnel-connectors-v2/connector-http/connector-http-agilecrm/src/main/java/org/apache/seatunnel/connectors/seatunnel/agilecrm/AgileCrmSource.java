@@ -32,7 +32,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import java.util.Collections;
 import java.util.List;
 
-/** Reads one bounded Agile CRM resource with its provider record and discovery scope. */
+/**
+ * Exposes one bounded resource with its fixed four-column catalog. Enumeration enforces parallelism
+ * one and preserves unassigned/terminal traversal state.
+ */
 public final class AgileCrmSource
         implements SeaTunnelSource<SeaTunnelRow, AgileCrmTraversal, AgileCrmEnumerator.State> {
     static final String IDENTIFIER = "AgileCRM";

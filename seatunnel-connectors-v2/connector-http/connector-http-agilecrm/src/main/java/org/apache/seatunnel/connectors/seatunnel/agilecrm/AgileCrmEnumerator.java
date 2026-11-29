@@ -22,11 +22,15 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import java.io.Serializable;
 import java.util.List;
 
-/** Assigns one complete resource traversal and retains unassigned work in coordinator state. */
+/**
+ * Owns the single traversal assignment and copied unassigned checkpoint state. Only reader zero may
+ * receive work; query identity and the unreleased state version must match.
+ */
 final class AgileCrmEnumerator
         implements SourceSplitEnumerator<AgileCrmTraversal, AgileCrmEnumerator.State> {
     private final Context<AgileCrmTraversal> context;
     private final String stateKey;
+    // Coordinator owns this copy until assignment; reader snapshots own assigned progress.
     private AgileCrmTraversal waiting;
     private boolean active;
 
@@ -91,6 +95,15 @@ final class AgileCrmEnumerator
         return new State(stateKey, waiting == null ? null : waiting.snapshot());
     }
 
+    /**
+     * Completion needs no provider acknowledgement: the checkpoint already owns traversal progress.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Transfers only the waiting copy to reader zero; snapshots retain unassigned work until then.
+     */
     private void handoff() {
         if (active && waiting != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, waiting);
@@ -99,6 +112,11 @@ final class AgileCrmEnumerator
         }
     }
 
+    /**
+     * Rejects a different query or temporary state format without echoing checkpoint values.
+     *
+     * <p>An unassigned split and an assigned reader must use the same target identity.
+     */
     private void verify(String restoredKey) {
         if (!stateKey.equals(restoredKey)) {
             throw AgileCrmSettings.invalid(
@@ -106,8 +124,11 @@ final class AgileCrmEnumerator
         }
     }
 
+    /**
+     * Copied coordinator envelope for unassigned v2 work; assignment never discards reader state.
+     */
     static final class State implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
         private final String stateKey;
         private final AgileCrmTraversal waiting;
 

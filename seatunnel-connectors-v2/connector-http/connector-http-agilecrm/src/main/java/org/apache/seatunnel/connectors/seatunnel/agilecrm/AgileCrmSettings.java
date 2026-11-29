@@ -36,6 +36,10 @@ import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceO
 import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceOptions.RESOURCE;
 import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceOptions.USERNAME;
 
+/**
+ * Validates trusted-origin credentials and immutable query scope for one scan. Credential rotation
+ * is allowed on restore; the accepted-prefix format and query fields must match.
+ */
 final class AgileCrmSettings implements Serializable {
     private static final long serialVersionUID = 1L;
     final URI origin;
@@ -79,8 +83,26 @@ final class AgileCrmSettings implements Serializable {
         }
     }
 
+    /**
+     * Rejects temporary old state and changed query scope, but permits credential rotation.
+     *
+     * <p>Origin, resource, page size and event range remain part of the recovery query.
+     */
     String stateKey() {
-        return origin + "|" + resource.name + "|" + pageSize + "|" + eventStart + "|" + eventEnd;
+        return "accepted-prefix-v2|"
+                + origin
+                + "|"
+                + resource.name
+                + "|"
+                + pageSize
+                + "|"
+                + eventStart
+                + "|"
+                + eventEnd;
+    }
+
+    static IllegalArgumentException invalid(String message) {
+        return new IllegalArgumentException("AgileCRM Source " + message);
     }
 
     private static boolean basicPart(String part) {
@@ -117,9 +139,5 @@ final class AgileCrmSettings implements Serializable {
             // Do not echo arbitrary input, which can include credentials.
         }
         throw invalid("base_url must be an HTTPS origin unless allow_insecure_http is enabled");
-    }
-
-    static IllegalArgumentException invalid(String message) {
-        return new IllegalArgumentException("AgileCRM Source " + message);
     }
 }

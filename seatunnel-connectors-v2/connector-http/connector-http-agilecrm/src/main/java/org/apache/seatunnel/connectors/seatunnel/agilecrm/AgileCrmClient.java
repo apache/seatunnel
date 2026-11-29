@@ -63,12 +63,19 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
-/** Covers only the fixed Agile CRM read routes with bounded, cancellable exchanges. */
+/**
+ * Owns fixed read routes, direct sockets and bounded response parsing. Response-local symbol roots
+ * must not retain provider names across pages; cancellation closes the active socket independently
+ * of the collector/checkpoint locks.
+ */
 final class AgileCrmClient implements AutoCloseable {
     private static final int MAX_BYTES = 8 * 1024 * 1024;
+    // Configuration template only: parsing copies it so response symbol tables die with the
+    // response.
     private static final ObjectMapper JSON =
             new ObjectMapper(
                             JsonFactory.builder()
+                                    .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                                     .streamReadConstraints(
                                             StreamReadConstraints.builder()
                                                     .maxNestingDepth(64)
@@ -93,12 +100,17 @@ final class AgileCrmClient implements AutoCloseable {
 
     private final AgileCrmSettings config;
     private boolean closed;
+    // Published before connect/handshake; close may abort it from another engine thread.
     private Socket active;
 
     AgileCrmClient(AgileCrmSettings config) {
         this.config = config;
     }
 
+    /**
+     * Retries only returned transient statuses within the original monotonic request budget.
+     * Company listing is the only POST here and is read-only; delays never create a new deadline.
+     */
     JsonNode retrieve(AgileCrmResource.Request page, long deadline)
             throws IOException, InterruptedException {
         for (int retry = 0; retry < config.attempts; retry++) {
@@ -125,6 +137,39 @@ final class AgileCrmClient implements AutoCloseable {
         throw new IllegalStateException("No Agile CRM read attempt was made");
     }
 
+    /**
+     * Uses elapsed monotonic time so trickled input and retry waits cannot renew the budget.
+     *
+     * <p>The original request deadline survives every returned-status retry.
+     */
+    static int timeRemaining(AgileCrmResource resource, long deadline) throws ReadFailure {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0L) {
+            throw fail(resource, "request deadline exceeded");
+        }
+        return (int) Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remaining));
+    }
+
+    @Override
+    public synchronized void close() {
+        closed = true;
+        if (active != null) {
+            try {
+                active.close();
+            } catch (IOException ignored) {
+                // The worker also closes its socket on exit.
+            }
+        }
+    }
+
+    static ReadFailure fail(AgileCrmResource resource, String message) {
+        return new ReadFailure("AgileCRM Source " + resource.name + ": " + message);
+    }
+
+    /**
+     * Publishes the direct socket before connect so cancellation can abort TLS or response I/O.
+     * Default trust and HTTPS peer checks are retained; arbitrary upstream errors stay private.
+     */
     private JsonNode exchange(AgileCrmResource.Request page, long deadline) throws IOException {
         try (Socket plain = new Socket(Proxy.NO_PROXY)) {
             setActive(plain, page.resource);
@@ -174,6 +219,11 @@ final class AgileCrmClient implements AutoCloseable {
         active = socket;
     }
 
+    /**
+     * Sends only the fixed-origin read request; no redirect, cookie or proxy chain is invoked.
+     *
+     * <p>Status handling precedes body parsing and never exposes an error payload.
+     */
     private JsonNode response(Socket socket, AgileCrmResource.Request page)
             throws HttpException, IOException {
         HttpRequest request;
@@ -212,6 +262,10 @@ final class AgileCrmClient implements AutoCloseable {
         return parse(reply, page.resource);
     }
 
+    /**
+     * Admits bounded encoded and decoded bodies before tree conversion. Each response owns native
+     * symbol roots while the template preserves parsing configuration.
+     */
     private static JsonNode parse(HttpResponse reply, AgileCrmResource resource)
             throws IOException {
         String len = header(reply, "Content-Length", resource);
@@ -237,7 +291,9 @@ final class AgileCrmClient implements AutoCloseable {
             }
         }
         try {
-            return JSON.readTree(bytes);
+            // A copied factory owns only this response; interning must also stay disabled
+            // because the native InternCache is process-wide. Keep native byte decoding.
+            return JSON.copy().readTree(bytes);
         } catch (IOException e) {
             throw fail(resource, "invalid JSON response");
         }
@@ -255,6 +311,11 @@ final class AgileCrmClient implements AutoCloseable {
         throw fail(resource, "unsupported response encoding");
     }
 
+    /**
+     * Caps one response representation; this is not a process-wide heap bound.
+     *
+     * <p>Compressed and decoded bodies pass through this same admission separately.
+     */
     private static byte[] bounded(InputStream source, AgileCrmResource resource)
             throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -278,6 +339,11 @@ final class AgileCrmClient implements AutoCloseable {
         return values.length == 0 ? null : values[0].getValue().trim();
     }
 
+    /**
+     * Honors valid provider delay lower bounds; arithmetic overflow must exceed the deadline.
+     *
+     * <p>An invalid date falls back to the ordinary bounded retry backoff.
+     */
     private static long retryTime(String value) {
         if (value == null) {
             return 0L;
@@ -297,30 +363,11 @@ final class AgileCrmClient implements AutoCloseable {
         }
     }
 
-    static int timeRemaining(AgileCrmResource resource, long deadline) throws ReadFailure {
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0L) {
-            throw fail(resource, "request deadline exceeded");
-        }
-        return (int) Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remaining));
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        if (active != null) {
-            try {
-                active.close();
-            } catch (IOException ignored) {
-                // The worker also closes its socket on exit.
-            }
-        }
-    }
-
-    static ReadFailure fail(AgileCrmResource resource, String message) {
-        return new ReadFailure("AgileCRM Source " + resource.name + ": " + message);
-    }
-
+    /**
+     * Public failure boundary omits upstream bodies, targets, credentials and throwable causes.
+     *
+     * <p>Only connector-owned constant diagnostics cross this exception boundary.
+     */
     static final class ReadFailure extends IOException {
         private static final long serialVersionUID = 1L;
 
@@ -329,6 +376,11 @@ final class AgileCrmClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Internal returned-status signal carries only the bounded delay and numeric status.
+     *
+     * <p>It is consumed by retry policy and never exposes an upstream error body.
+     */
     private static final class StatusRetry extends IOException {
         private static final long serialVersionUID = 1L;
         private final int status;

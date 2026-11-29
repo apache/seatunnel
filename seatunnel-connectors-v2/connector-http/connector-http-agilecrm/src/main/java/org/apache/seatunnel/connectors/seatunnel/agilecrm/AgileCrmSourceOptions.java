@@ -20,7 +20,10 @@ package org.apache.seatunnel.connectors.seatunnel.agilecrm;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 
-/** Agile CRM tenant, credential, resource and request options. */
+/**
+ * Declares credentials, query scope and finite request bounds for AgileCRM. Events require a fixed
+ * window; optional transport tuning does not change the recovery query.
+ */
 public final class AgileCrmSourceOptions {
     public static final Option<String> BASE_URL =
             Options.key("base_url")

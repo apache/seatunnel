@@ -29,7 +29,10 @@ import java.util.Set;
 
 import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmClient.fail;
 
-/** Validates the provider's record-list shape before it reaches the checkpoint boundary. */
+/**
+ * Materializes and validates a complete provider page before any row acceptance. Payload Strings
+ * retain native JSON values; discovered parent IDs remain separate from output.
+ */
 final class AgileCrmPage {
     private static final int MAX_RECORDS = 10000;
     final List<SeaTunnelRow> rows = new ArrayList<>();

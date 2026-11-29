@@ -271,9 +271,32 @@ class AgileFixture(BaseHTTPRequestHandler):
             event['disconnect_ms'] = milliseconds() - started
 
 
+class RepairFixture(AgileFixture):
+    """Delegates all original modes; adds small decoded-page and byte-compatibility responses."""
+
+    def answer(self, code, body=b'', extra=None):
+        with control:
+            mode = settings.get('mode', '') or ''
+            wire = settings.get('wire')
+        if code == 200 and self.path.startswith(ORIGIN + '/contacts') and mode.startswith('repair_'):
+            query = parse_qs(urlsplit(self.path).query)
+            if mode == 'repair_bytes':
+                body = base64.b64decode(wire)
+            elif 'cursor' in query or mode == 'repair_prefix_missing':
+                body = b'[]'
+            else:
+                marker = ('prefix-' + chr(0xd801 if mode == 'repair_prefix_changed' else 0xd800)
+                          if mode.startswith('repair_prefix') else 'engine')
+                rows = [{'id': str(i), 'marker': marker if i == 1 else 'row-' + str(i)}
+                        for i in range(1, 65)]
+                rows[-1]['cursor'] = NEXT
+                body = json.dumps(rows, ensure_ascii=True, separators=(',', ':')).encode('ascii')
+        super().answer(code, body, extra)
+
+
 if __name__ == '__main__':
-    api = ThreadingHTTPServer(('', 8080), AgileFixture)
-    secure_api = ThreadingHTTPServer(('', 8443), AgileFixture)
+    api = ThreadingHTTPServer(('', 8080), RepairFixture)
+    secure_api = ThreadingHTTPServer(('', 8443), RepairFixture)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain('/fixture.crt', '/fixture.key')
     secure_api.socket = tls.wrap_socket(secure_api.socket, server_side=True)

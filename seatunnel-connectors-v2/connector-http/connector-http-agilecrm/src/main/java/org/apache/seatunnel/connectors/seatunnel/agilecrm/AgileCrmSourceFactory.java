@@ -40,7 +40,10 @@ import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceO
 import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceOptions.RESOURCE;
 import static org.apache.seatunnel.connectors.seatunnel.agilecrm.AgileCrmSourceOptions.USERNAME;
 
-/** Exposes the AgileCRM source and its options through the factory SPI. */
+/**
+ * Registers the AgileCRM source and validates its declared configuration. Provider-specific routes
+ * and recovery remain inside this connector rather than shared HTTP code.
+ */
 @AutoService(Factory.class)
 public final class AgileCrmSourceFactory implements TableSourceFactory {
     @Override
