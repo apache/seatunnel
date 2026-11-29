@@ -254,7 +254,8 @@ public class CheckpointStorageWriteFailureIT {
             // completed (see observeStableCheckpoints), so a captured partial file cannot be
             // mistaken for a stored checkpoint.
             StorageObservation observation =
-                    observeStableCheckpoints(checkpointStorage, jobClient, jobId);
+                    observeStableCheckpoints(
+                            checkpointStorage, jobClient, jobId, new LinkedHashSet<>(rejectedIds));
             Set<Long> persistedIds = observation.persistedIds;
             long selectableId = observation.selectableId;
             for (Long rejectedId : rejectedIds) {
@@ -407,30 +408,33 @@ public class CheckpointStorageWriteFailureIT {
 
     /**
      * Observes the persisted checkpoints and the client's selectable checkpoint as one coherent
-     * snapshot, retrying the whole observation until it is stable.
+     * snapshot, retrying only an identified incomplete-publication condition.
      *
      * <p>{@code LocalFileStorage.storeCheckPoint} creates the final checkpoint file before it
      * writes the payload and its read helpers list those same names, while {@link
      * FailingCheckpointStorage} only records an id after the delegated write returned. A single
-     * listing can therefore deserialize a partially written file and its payload may then be
-     * captured as a real checkpoint. Every id returned by storage or selected by the client must
-     * already be present in the completed-write ledger, which is exactly the "the bytes and the
-     * write result are complete" condition; the check re-reads storage instead of re-reading only
-     * the ledger, so a partial file cannot be repaired away by a later ledger update.
+     * listing can therefore deserialize a partially written file, and an id can appear in storage
+     * before its write result is in the completed ledger. Those two conditions are the only ones
+     * retried here: the job keeps checkpointing during the observation, so a later coherent
+     * snapshot is expected.
      *
-     * <p>The job keeps checkpointing during the observation, so a listing may legitimately change
-     * between attempts. Only a snapshot in which every observed id has a completed write, has no
-     * duplicate, and where the client exposes exactly one selectable checkpoint is returned.
+     * <p>Everything else is fatal. A checkpoint id that storage rejected being listed or selected,
+     * a duplicate persisted id, or a client that does not expose exactly one checkpoint is a
+     * regression in the behavior under test and must fail immediately. Retrying those would let a
+     * forbidden observation be forgotten by a later correct one.
      */
     private static StorageObservation observeStableCheckpoints(
-            CheckpointStorage checkpointStorage, JobClient jobClient, long jobId)
+            CheckpointStorage checkpointStorage,
+            JobClient jobClient,
+            long jobId,
+            Set<Long> rejectedIds)
             throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STATE_TIMEOUT_SECONDS);
         Throwable lastFailure = null;
         while (System.nanoTime() < deadline) {
             try {
-                return readStableObservation(checkpointStorage, jobClient, jobId);
-            } catch (Throwable failure) {
+                return readStableObservation(checkpointStorage, jobClient, jobId, rejectedIds);
+            } catch (IncompletePublicationException failure) {
                 lastFailure = failure;
                 Thread.sleep(100L);
             }
@@ -445,27 +449,45 @@ public class CheckpointStorageWriteFailureIT {
     }
 
     private static StorageObservation readStableObservation(
-            CheckpointStorage checkpointStorage, JobClient jobClient, long jobId) {
-        List<PipelineState> persisted = getAllCheckpoints(checkpointStorage, jobId);
+            CheckpointStorage checkpointStorage,
+            JobClient jobClient,
+            long jobId,
+            Set<Long> rejectedIds) {
+        List<PipelineState> persisted;
+        try {
+            persisted = checkpointStorage.getAllCheckpoints(String.valueOf(jobId));
+        } catch (CheckpointStorageException e) {
+            // A listing can still read a file whose payload is being written.
+            throw new IncompletePublicationException(
+                    "failed to list checkpoints of job " + jobId, e);
+        }
         Assertions.assertFalse(persisted.isEmpty(), "storage holds no persisted checkpoint");
         Set<Long> persistedIds = new LinkedHashSet<>();
         for (PipelineState state : persisted) {
+            long persistedId = state.getCheckpointId();
+            Assertions.assertFalse(
+                    rejectedIds.contains(persistedId),
+                    "the rejected checkpoint "
+                            + persistedId
+                            + " must not be persisted; persisted ids: "
+                            + persistedIds);
             Assertions.assertTrue(
-                    persistedIds.add(state.getCheckpointId()),
+                    persistedIds.add(persistedId),
                     "a checkpoint must be persisted once, duplicate id "
-                            + state.getCheckpointId()
+                            + persistedId
                             + " in "
                             + persistedIds);
         }
         List<Long> storedIds = new ArrayList<>(FailingCheckpointStorage.storedCheckpointIds());
         for (Long persistedId : persistedIds) {
-            Assertions.assertTrue(
-                    storedIds.contains(persistedId),
-                    "storage listed checkpoint "
-                            + persistedId
-                            + " before its write completed (possibly a half-published file); "
-                            + "completed writes="
-                            + storedIds);
+            if (!storedIds.contains(persistedId)) {
+                throw new IncompletePublicationException(
+                        "storage listed checkpoint "
+                                + persistedId
+                                + " before its write completed (possibly a half-published file); "
+                                + "completed writes="
+                                + storedIds);
+            }
         }
         List<JobPipelineCheckpointData> selectable =
                 jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT);
@@ -474,14 +496,35 @@ public class CheckpointStorageWriteFailureIT {
                 selectable.size(),
                 "the job must expose exactly one checkpoint for its pipeline: " + selectable);
         long selectableId = selectable.get(0).getCheckpointId();
-        Assertions.assertTrue(
-                storedIds.contains(selectableId),
-                "the client selected checkpoint "
-                        + selectableId
-                        + " before its write completed; completed writes="
-                        + storedIds);
+        Assertions.assertFalse(
+                rejectedIds.contains(selectableId),
+                "a checkpoint rejected by storage must never become selectable: " + selectableId);
+        if (!storedIds.contains(selectableId)) {
+            throw new IncompletePublicationException(
+                    "the client selected checkpoint "
+                            + selectableId
+                            + " before its write completed; completed writes="
+                            + storedIds);
+        }
         return new StorageObservation(
                 persistedIds, selectableId, selectable.get(0).getCheckpointType());
+    }
+
+    /**
+     * A snapshot taken while a checkpoint file is still being published: the observation must be
+     * repeated, it is not evidence of a behavior regression.
+     */
+    private static final class IncompletePublicationException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        private IncompletePublicationException(String message) {
+            super(message);
+        }
+
+        private IncompletePublicationException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /** One coherent observation of what storage persisted and what the client can select. */
