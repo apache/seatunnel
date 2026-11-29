@@ -224,27 +224,43 @@ public class CoordinatorService {
     }
 
     /**
+     * Fails the caller-facing future of a submission whose coordinator generation may no longer
+     * publish its {@link JobMaster}.
+     *
+     * <p>The outcome is undetermined rather than failed: the admission may already have persisted
+     * its {@link JobInfo}, which the next active master restores the job from, so the message tells
+     * the caller to check the job status instead of resubmitting.
+     */
+    private static void failStaleSubmission(long jobId, CompletableFuture<Void> jobSubmitFuture) {
+        jobSubmitFuture.completeExceptionally(
+                new JobException(submissionNotCompletedMessage(jobId)));
+    }
+
+    /**
      * Generation of this coordinator's ownership of the active-master role, incremented when the
      * coordinator is cleared on step-down.
      *
      * <p>An admission task runs on the coordinator executor, so it can outlive the generation that
      * started it: {@code clearCoordinatorService()} does not wait for the admission before
      * releasing the pending queue. An admission captures the generation when it claims the job id
-     * and uses it to refuse publishing a {@link JobMaster} into a queue that already belongs to
-     * another generation, and to keep the persisted {@link JobInfo} of an admission that has been
-     * published already: the step-down fails only the caller-facing future, while that record is
-     * exactly what the next active master restores the job from.
+     * and re-checks it under {@link #coordinatorGenerationLock} in the same critical section that
+     * inserts its {@link PendingJobInfo} into the queue, so it cannot overwrite the entry the next
+     * activation restores for the same job id. It also uses the generation to keep the persisted
+     * {@link JobInfo} of an admission that has been published already: the step-down fails only the
+     * caller-facing future, while that record is exactly what the next active master restores the
+     * job from.
      */
     private final AtomicLong coordinatorGeneration = new AtomicLong();
 
     /**
-     * Guards the generation bump against the admission rollback decision.
+     * Guards the generation bump against the two admission decisions that depend on it: the
+     * pending-queue publication and the durable-record rollback.
      *
      * <p>{@code clearCoordinatorService()} holds the coordinator monitor while it waits up to 20
-     * seconds for the executor to terminate. An admission task that lost ownership also runs on
-     * that executor and takes this dedicated lock only around its generation re-check and the
-     * durable-record removal, so it cannot be delayed by that wait while the either/or guarantee
-     * with the bump is preserved.
+     * seconds for the executor to terminate. An admission task that has not published, or that lost
+     * ownership, also runs on that executor and takes this dedicated lock only around its short
+     * generation re-check plus the queue insertion or durable-record removal, so it cannot be
+     * delayed by that wait while the either/or guarantee with the bump is preserved.
      */
     private final Object coordinatorGenerationLock = new Object();
 
@@ -266,6 +282,29 @@ public class CoordinatorService {
      * Production code never installs it.
      */
     @VisibleForTesting static volatile Consumer<Long> admissionPauseGate;
+
+    /**
+     * Test-only gate invoked after an admission read a still-current coordinator generation, but
+     * before it publishes its {@link PendingJobInfo} and before it takes the generation fence.
+     *
+     * <p>It exists so a regression test can complete a real step-down and successor restore inside
+     * that exact window, then resume the stale attempt and assert that the re-read under the fence
+     * stops it from overwriting the restored entry's queue index. Production code never installs
+     * it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> admissionPublicationGate;
+
+    /**
+     * Test-only gate invoked after an admission published its {@link PendingJobInfo} under the
+     * generation fence, but before it completes the submission response.
+     *
+     * <p>It exists so a regression test can step the coordinator down in that window: the
+     * publication is still owned by the stepped-down generation, which must drop only its local
+     * queue entry and keep the durable {@link JobInfo} the next active master restores the job
+     * from. Publication itself is fenced, so the queue insertion can no longer be used as the
+     * interleaving point. Production code never installs it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> admissionPostPublicationGate;
 
     private final PeekBlockingQueue<PendingJobInfo> pendingJobQueue =
             new PeekBlockingQueue<>(PendingJobInfo::getJobId);
@@ -1649,14 +1688,47 @@ public class CoordinatorService {
                                     // job id. The caller is told the outcome is undetermined; the
                                     // durable JobInfo is kept below so the next active master can
                                     // still restore the job.
-                                    jobSubmitFuture.completeExceptionally(
-                                            new JobException(submissionNotCompletedMessage(jobId)));
+                                    failStaleSubmission(jobId, jobSubmitFuture);
                                 } else {
-                                    pendingJobQueue.put(pendingJobInfo);
-                                    admitted = true;
-                                    // We specify that when init is complete, the submitJob is
-                                    // complete.
-                                    jobSubmitFuture.complete(null);
+                                    // The read above is the optimistic fast path; the decision
+                                    // that actually gates the queue write is re-made under the
+                                    // generation fence below. That fence is required because a
+                                    // check-then-publish could read the still-current generation,
+                                    // pause, and then insert after clearCoordinatorService()
+                                    // cleared the queue and the next activation restored a fresh
+                                    // PendingJobInfo for the same job id. That insert would
+                                    // overwrite the successor's queue index
+                                    // (PeekBlockingQueue.put replaces its jobIdMap entry
+                                    // unconditionally), so the restored master would lose its
+                                    // getJobMaster() visibility and the stale identity-conditional
+                                    // removal could not give it back. Re-read the generation under
+                                    // the same lock that clearCoordinatorService() uses for the
+                                    // bump and publish in that same critical section. Only this
+                                    // short check-and-publish runs under the lock: deserialization,
+                                    // DAG construction, JobMaster.init and the response completion
+                                    // stay outside it.
+                                    Consumer<Long> publicationGate = admissionPublicationGate;
+                                    if (publicationGate != null) {
+                                        publicationGate.accept(jobId);
+                                    }
+                                    synchronized (coordinatorGenerationLock) {
+                                        if (admissionGeneration != coordinatorGeneration.get()) {
+                                            failStaleSubmission(jobId, jobSubmitFuture);
+                                        } else {
+                                            pendingJobQueue.put(pendingJobInfo);
+                                            admitted = true;
+                                        }
+                                    }
+                                    if (admitted) {
+                                        Consumer<Long> postPublicationGate =
+                                                admissionPostPublicationGate;
+                                        if (postPublicationGate != null) {
+                                            postPublicationGate.accept(jobId);
+                                        }
+                                        // We specify that when init is complete, the submitJob is
+                                        // complete.
+                                        jobSubmitFuture.complete(null);
+                                    }
                                 }
                             } catch (Throwable e) {
                                 String errorMsg = ExceptionUtils.getMessage(e);
