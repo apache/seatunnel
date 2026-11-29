@@ -234,6 +234,26 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testBatchSourceReadsMoreThanOnePull(TestContainer container) throws Exception {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_batch_paged_" + suffix;
+        waitForTopicRoute(topic);
+        MessageQueue queue = new MessageQueue(topic, RocketMqContainer.BROKER_NAME, 0);
+        for (int id = 0; id < 35; id++) {
+            producer.send(
+                    new Message(topic, Integer.toString(id).getBytes(StandardCharsets.UTF_8)),
+                    queue);
+        }
+
+        Container.ExecResult result =
+                container.executeJob(
+                        "/rocketmq-source_batch_paged.conf",
+                        Arrays.asList(
+                                "sourceTopic=" + topic, "consumerGroup=batch-paged-" + suffix));
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+    }
+
+    @TestTemplate
     public void testSourceRocketMqTextTagToConsole(TestContainer container)
             throws IOException, InterruptedException {
         final String uniqueSuffix = uniqueTestSuffix();

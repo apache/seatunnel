@@ -56,6 +56,10 @@ import ChangeLog from '../changelog/connector-rocketmq.md';
 
 ## 参数说明
 
+### 批量读取
+
+批处理模式下，每个队列读取到作业启动时记录的结束位点（不包含该位点）。`batch.size` 限制每次拉取的消息数。流式作业会继续读取新消息。
+
 ### 启动消费位置
 
 `start.mode` 用来控制从哪里开始读：
