@@ -118,6 +118,9 @@ class AircallSourceIT extends TestSuiteBase {
     private final List<OwnedExecution> commands = new ArrayList<>();
     // A later fixture reset must not erase failed remote-settlement evidence after host CLI exit.
     private Throwable unresolvedCleanup;
+    // Only direct current-thread cleanup wait/closer catches set this origin marker. Caller TWR
+    // boundaries consume it after their final body-and-all-closer aggregate is available.
+    private Thread cleanupInterruptedThread;
 
     @BeforeAll
     void startFixtures() throws Exception {
@@ -207,8 +210,14 @@ class AircallSourceIT extends TestSuiteBase {
                 AutoCloseable closeDeadlines =
                         () -> {
                             restDeadlines.shutdownNow();
-                            if (!restDeadlines.awaitTermination(5, TimeUnit.SECONDS)) {
-                                throw new IOException("Aircall REST watchdog did not terminate");
+                            try {
+                                if (!restDeadlines.awaitTermination(5, TimeUnit.SECONDS)) {
+                                    throw new IOException(
+                                            "Aircall REST watchdog did not terminate");
+                                }
+                            } catch (InterruptedException ex) {
+                                recordCleanupInterrupt();
+                                throw ex;
                             }
                         };
                 AutoCloseable closeSubmissions =
@@ -217,15 +226,31 @@ class AircallSourceIT extends TestSuiteBase {
                                 if (pending instanceof Future<?>)
                                     ((Future<?>) pending).cancel(true);
                             }
-                            if (!submissions.awaitTermination(5, TimeUnit.SECONDS)) {
-                                throw new IOException("Aircall execution thread did not terminate");
+                            try {
+                                if (!submissions.awaitTermination(5, TimeUnit.SECONDS)) {
+                                    throw new IOException(
+                                            "Aircall execution thread did not terminate");
+                                }
+                            } catch (InterruptedException ex) {
+                                recordCleanupInterrupt();
+                                throw ex;
                             }
                         };
                 AutoCloseable closeEngine =
                         () -> {
-                            if (engine != null) engine.tearDown();
+                            if (engine != null) {
+                                try {
+                                    engine.tearDown();
+                                } catch (InterruptedException ex) {
+                                    recordCleanupInterrupt();
+                                    throw ex;
+                                }
+                            }
                         }) {
             if (!invocations.isEmpty()) cleanup(invocations.keySet().toArray(new String[0]));
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
     }
 
@@ -571,6 +596,9 @@ class AircallSourceIT extends TestSuiteBase {
             running.get(45, TimeUnit.SECONDS);
             awaitClose(0, 45000);
             assertRows(Collections.emptyList());
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
     }
 
@@ -642,6 +670,9 @@ class AircallSourceIT extends TestSuiteBase {
                             120));
             assertRows(callRows(101, 104));
             assertEquals(Arrays.asList("1", "2", "2"), valuesFor("/v1/calls", "page"));
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
         select("other-account");
         List<String> otherAccount =
@@ -695,6 +726,9 @@ class AircallSourceIT extends TestSuiteBase {
                             "/v1/calls/101/transcription",
                             "/v1/calls/102/transcription"),
                     paths());
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
     }
 
@@ -738,6 +772,9 @@ class AircallSourceIT extends TestSuiteBase {
                             120));
             assertRows(callRows(101, 151));
             assertEquals(Arrays.asList("1", "1"), valuesFor("/v1/calls", "page"));
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
 
         // This family owns a fresh true SAVEPOINT and restores that same ID exactly once.
@@ -773,6 +810,9 @@ class AircallSourceIT extends TestSuiteBase {
                     "saved page changed while resuming");
             assertEquals(prefix, rows());
             assertEquals(Arrays.asList("1", "1"), valuesFor("/v1/calls", "page"));
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
     }
 
@@ -803,6 +843,9 @@ class AircallSourceIT extends TestSuiteBase {
                             120));
             assertEquals(Collections.singletonList("/v1/company"), paths());
             assertRows(Collections.singletonList(row("company", 200)));
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
     }
 
@@ -962,6 +1005,9 @@ class AircallSourceIT extends TestSuiteBase {
                     true,
                     () -> engine.executeJob(config, job, args.toArray(new String[0])),
                     120);
+        } catch (Exception | AssertionError failure) {
+            restoreCleanupInterrupt(failure);
+            throw failure;
         }
     }
 
@@ -1079,6 +1125,7 @@ class AircallSourceIT extends TestSuiteBase {
             try (AutoCloseable join = () -> settleCommands(job)) {
                 awaitTerminal(job, execution);
             } catch (Exception | AssertionError ex) {
+                if (ex instanceof InterruptedException) recordCleanupInterrupt();
                 if (failure == null) failure = ex;
                 else failure.addSuppressed(ex);
             }
@@ -1155,19 +1202,48 @@ class AircallSourceIT extends TestSuiteBase {
      * Stop/status failures still reach this bounded join, with cancellation only an unfinished
      * fallback.
      */
-    private static void settle(OwnedExecution execution) throws Exception {
+    private void settle(OwnedExecution execution) throws Exception {
         if (execution == null) return;
         try (AutoCloseable exited =
                 () -> {
-                    if (!execution.exited.await(5, TimeUnit.SECONDS)) {
-                        throw new IOException("Aircall invocation did not unwind");
+                    try {
+                        if (!execution.exited.await(5, TimeUnit.SECONDS)) {
+                            throw new IOException("Aircall invocation did not unwind");
+                        }
+                    } catch (InterruptedException ex) {
+                        recordCleanupInterrupt();
+                        throw ex;
                     }
                 }) {
             try {
                 execution.get(10, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                recordCleanupInterrupt();
+                throw ex;
             } finally {
                 if (!execution.isDone()) execution.cancel(true);
             }
+        }
+    }
+
+    /**
+     * Records interruption only at a direct current-thread owned cleanup wait or closer. A native
+     * background command's ExecutionException cause is never treated as this thread's signal.
+     */
+    private void recordCleanupInterrupt() {
+        cleanupInterruptedThread = Thread.currentThread();
+    }
+
+    /**
+     * Runs after the caller's entire TWR has formed its final body/close aggregate. A recorded
+     * interrupt beneath another primary is restored only after all that scope's cleanup; direct
+     * InterruptedException propagation remains the primary signal without resetting the flag.
+     */
+    private void restoreCleanupInterrupt(Throwable failure) {
+        Thread current = Thread.currentThread();
+        if (cleanupInterruptedThread == current) {
+            cleanupInterruptedThread = null;
+            if (!(failure instanceof InterruptedException)) current.interrupt();
         }
     }
 
