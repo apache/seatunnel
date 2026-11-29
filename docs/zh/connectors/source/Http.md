@@ -248,6 +248,18 @@ params={
 默认情况下，参数将添加到 url 路径中。
 如果您需要保持旧版本行为，请检查 keep_params_as_form。
 
+
+### 表单 Content-Type 参数
+
+`application/x-www-form-urlencoded` 支持 `; charset=UTF-8` 等参数，
+请求头名称和媒体类型不区分大小写。`{"filter":"active"}` 这样的显式对象请求体
+会进行表单编码，并使用声明的字符集（未声明时为 UTF-8），适用于文本和二进制响应。
+`keep_params_as_form = false` 时 params 保留在 URL 中；为 true 时合并到表单中，
+并覆盖请求体中的同名键。为保持兼容，带参数的表单头与
+`filter=active&name=A%2BB` 这样的非对象请求体配合使用时，若
+`keep_params_as_form = false`，请求体仍原样发送。需要转换时请使用显式对象；
+不带参数的表单头仍支持原有 HOCON 请求体。JSON 及其他非表单请求体保持不变。
+
 ### body
 HTTP body 用于在请求或响应中携带实际数据，包括 JSON、表单提交。
 

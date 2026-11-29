@@ -26,6 +26,8 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 
 import org.apache.commons.collections4.MapUtils;
+import org.apache.http.Header;
+import org.apache.http.HeaderElement;
 import org.apache.http.HttpStatus;
 import org.apache.http.NameValuePair;
 import org.apache.http.client.config.RequestConfig;
@@ -43,6 +45,7 @@ import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
+import org.apache.http.message.BasicHeader;
 import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.protocol.HTTP;
 import org.apache.http.util.EntityUtils;
@@ -57,6 +60,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -137,7 +142,7 @@ public class HttpClientProvider implements AutoCloseable {
         if (HttpPost.METHOD_NAME.equals(method)
                 && !keepParamsAsForm
                 && !Strings.isNullOrEmpty(body)
-                && !isFormContentType(headers)) {
+                && !shouldParseFormBody(headers, body)) {
             return doPost(url, headers, params, body);
         }
 
@@ -157,8 +162,7 @@ public class HttpClientProvider implements AutoCloseable {
         if (HttpPost.METHOD_NAME.equals(method) && keepParamsAsForm) {
             // Compatible with old versions
             if (MapUtils.isNotEmpty(params)) {
-                headers = MapUtils.isEmpty(headers) ? new HashMap<>() : headers;
-                headers.putIfAbsent(HTTP.CONTENT_TYPE, APPLICATION_FORM);
+                headers = formHeaders(headers);
             }
             if (MapUtils.isEmpty(bodyMap)) {
                 bodyMap = new HashMap<>();
@@ -275,7 +279,8 @@ public class HttpClientProvider implements AutoCloseable {
             }
             HttpPost httpPost = new HttpPost(uriBuilder.build());
             httpPost.setConfig(requestConfig);
-            if (keepParamsAsForm) {
+            if (keepParamsAsForm
+                    || (isFormContentType(getContentType(headers)) && isObjectBody(body))) {
                 Map<String, Object> bodyMap = new HashMap<>();
                 if (!Strings.isNullOrEmpty(body)) {
                     bodyMap =
@@ -286,14 +291,15 @@ public class HttpClientProvider implements AutoCloseable {
                                                     entry -> entry.getValue().unwrapped(),
                                                     (v1, v2) -> v2));
                 }
-                if (MapUtils.isNotEmpty(params)) {
-                    headers = MapUtils.isEmpty(headers) ? new HashMap<>() : headers;
-                    headers.putIfAbsent(HTTP.CONTENT_TYPE, APPLICATION_FORM);
+                if (keepParamsAsForm && MapUtils.isNotEmpty(params)) {
+                    headers = formHeaders(headers);
                 }
                 if (MapUtils.isEmpty(bodyMap)) {
                     bodyMap = new HashMap<>();
                 }
-                bodyMap.putAll(params);
+                if (keepParamsAsForm) {
+                    bodyMap.putAll(params);
+                }
                 addHeaders(httpPost, headers);
                 addBody(httpPost, bodyMap);
             } else {
@@ -638,15 +644,49 @@ public class HttpClientProvider implements AutoCloseable {
         headers.forEach(request::addHeader);
     }
 
-    private static boolean isFormContentType(Map<String, String> headers) {
+    private static Map<String, String> formHeaders(Map<String, String> headers) {
+        if (getContentType(headers) != null) {
+            return headers;
+        }
+        Map<String, String> result = headers == null ? new HashMap<>() : new HashMap<>(headers);
+        result.put(HTTP.CONTENT_TYPE, APPLICATION_FORM);
+        return result;
+    }
+
+    private static String getContentType(Map<String, String> headers) {
         if (MapUtils.isEmpty(headers)) {
-            return false;
+            return null;
         }
         return headers.entrySet().stream()
                 .filter(entry -> HTTP.CONTENT_TYPE.equalsIgnoreCase(entry.getKey()))
                 .map(Map.Entry::getValue)
                 .filter(Objects::nonNull)
-                .anyMatch(value -> APPLICATION_FORM.equalsIgnoreCase(value.trim()));
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static boolean isFormContentType(String value) {
+        // Header elements expose the media type independently of charset and other parameters.
+        if (value == null) {
+            return false;
+        }
+        HeaderElement[] elements = new BasicHeader(HTTP.CONTENT_TYPE, value).getElements();
+        return elements.length > 0 && APPLICATION_FORM.equalsIgnoreCase(elements[0].getName());
+    }
+
+    private static boolean shouldParseFormBody(Map<String, String> headers, String body) {
+        String contentType = getContentType(headers);
+        if (!isFormContentType(contentType)) {
+            return false;
+        }
+        // Bare form headers historically accept HOCON. Parameterized headers also accept
+        // already encoded bodies verbatim, so only convert an explicit object on that path.
+        return APPLICATION_FORM.equalsIgnoreCase(contentType.trim())
+                || isObjectBody(body);
+    }
+
+    private static boolean isObjectBody(String body) {
+        return body != null && body.trim().startsWith("{");
     }
 
     static void addBody(HttpEntityEnclosingRequestBase request, Map<String, Object> body)
@@ -654,12 +694,9 @@ public class HttpClientProvider implements AutoCloseable {
         if (MapUtils.isEmpty(body)) {
             body = new HashMap<>();
         }
-        boolean isFormSubmit =
-                request.getHeaders(HTTP.CONTENT_TYPE) != null
-                        && request.getHeaders(HTTP.CONTENT_TYPE).length > 0
-                        && APPLICATION_FORM.equalsIgnoreCase(
-                                request.getHeaders(HTTP.CONTENT_TYPE)[0].getValue());
-        if (isFormSubmit) {
+        Header contentTypeHeader = request.getFirstHeader(HTTP.CONTENT_TYPE);
+        String contentType = contentTypeHeader == null ? null : contentTypeHeader.getValue();
+        if (isFormContentType(contentType)) {
             if (MapUtils.isNotEmpty(body)) {
                 List<NameValuePair> parameters = new ArrayList<>();
                 Set<Map.Entry<String, Object>> entrySet = body.entrySet();
@@ -670,7 +707,13 @@ public class HttpClientProvider implements AutoCloseable {
                     parameters.add(pair);
                 }
                 // Set to the request's http object
-                request.setEntity(new UrlEncodedFormEntity(parameters, ENCODING));
+                Charset charset = ContentType.parse(contentType).getCharset();
+                request.setEntity(
+                        new UrlEncodedFormEntity(
+                                parameters,
+                                charset == null
+                                        ? StandardCharsets.UTF_8
+                                        : charset));
             }
         } else {
             // if user no define content-type, set default content-type
