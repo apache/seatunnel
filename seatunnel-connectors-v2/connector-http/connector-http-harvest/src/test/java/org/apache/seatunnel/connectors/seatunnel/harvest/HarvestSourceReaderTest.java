@@ -27,6 +27,7 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReader
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -36,8 +37,13 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -45,12 +51,15 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
+@Timeout(15)
 class HarvestSourceReaderTest {
     private static final Clock CLOCK =
             Clock.fixed(Instant.parse("2026-11-24T00:00:00Z"), ZoneOffset.UTC);
@@ -449,8 +458,10 @@ class HarvestSourceReaderTest {
         }
     }
 
-    @Test
-    void closeUnblocksAnOutstandingRequestWithoutCompletingTheSplit() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"close", "cancel", "cancel-interrupt"})
+    void terminationUnblocksAnOutstandingRequestWithoutCompletingTheSplit(String termination)
+            throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
@@ -461,9 +472,11 @@ class HarvestSourceReaderTest {
             try (HarvestSourceReader reader = reader(server, options, context, Thread::sleep)) {
                 reader.open();
                 Rows output = new Rows();
+                AtomicReference<Thread> pollingThread = new AtomicReference<>();
                 Future<?> read =
                         executor.submit(
                                 () -> {
+                                    pollingThread.set(Thread.currentThread());
                                     reader.pollNext(output);
                                     return null;
                                 });
@@ -478,14 +491,231 @@ class HarvestSourceReaderTest {
                                 });
                 Assertions.assertArrayEquals(
                         new byte[] {1, 0}, checkpoint.get(5, TimeUnit.SECONDS));
-                reader.close();
+                if ("close".equals(termination)) {
+                    reader.close();
+                } else {
+                    reader.cancel();
+                    if ("cancel-interrupt".equals(termination)) {
+                        pollingThread.get().interrupt();
+                    }
+                }
                 ExecutionException failure =
                         Assertions.assertThrows(
                                 ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
                 Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                Assertions.assertTrue(output.values.isEmpty());
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(2).get(0).getState());
                 Mockito.verify(context, Mockito.never()).signalNoMoreElement();
             }
             Assertions.assertEquals(1, server.getRequestCount());
+        } finally {
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void cancelUnblocksAnIncompleteResponseBody() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch bodyStarted = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        try (ServerSocket server = new ServerSocket(0)) {
+            Future<?> response =
+                    executor.submit(
+                            () -> {
+                                try (Socket socket = server.accept()) {
+                                    socket.setSoTimeout(5000);
+                                    BufferedReader input =
+                                            new BufferedReader(
+                                                    new InputStreamReader(
+                                                            socket.getInputStream(),
+                                                            StandardCharsets.US_ASCII));
+                                    String line;
+                                    while ((line = input.readLine()) != null && !line.isEmpty()) {}
+                                    socket.getOutputStream()
+                                            .write(
+                                                    ("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n"
+                                                                    + "Content-Type: application/json\r\n\r\n{")
+                                                            .getBytes(StandardCharsets.US_ASCII));
+                                    socket.getOutputStream().flush();
+                                    bodyStarted.countDown();
+                                    Assertions.assertTrue(releaseBody.await(10, TimeUnit.SECONDS));
+                                }
+                                return null;
+                            });
+            Map<String, Object> options = HarvestSourceFactoryTest.options();
+            options.put("base_url", "http://127.0.0.1:" + server.getLocalPort());
+            options.put("socket_timeout_ms", 30000);
+            ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    new HarvestSourceReader(
+                            new HarvestSourceConfig(config),
+                            CatalogTableUtil.buildWithConfig(config),
+                            new SingleSplitReaderContext(context))) {
+                reader.open();
+                Rows rows = new Rows();
+                Future<?> read =
+                        executor.submit(
+                                () -> {
+                                    reader.pollNext(rows);
+                                    return null;
+                                });
+                Assertions.assertTrue(bodyStarted.await(5, TimeUnit.SECONDS));
+                reader.cancel();
+                ExecutionException failure =
+                        Assertions.assertThrows(
+                                ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
+                Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                Assertions.assertTrue(rows.values.isEmpty());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+            } finally {
+                releaseBody.countDown();
+            }
+            response.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseBody.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void cancelDuringCollectionStopsThePageAndPreservesReplayState() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setBody(page(1, "null", entry(1) + "," + entry(2))));
+            server.start();
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    reader(server, HarvestSourceFactoryTest.options(), context, null)) {
+                reader.open();
+                List<SeaTunnelRow> rows = new ArrayList<>();
+                Collector<SeaTunnelRow> output =
+                        new Collector<SeaTunnelRow>() {
+                            @Override
+                            public void collect(SeaTunnelRow row) {
+                                rows.add(row);
+                                reader.cancel();
+                            }
+
+                            @Override
+                            public Object getCheckpointLock() {
+                                return this;
+                            }
+                        };
+                reader.pollNext(output);
+                reader.pollNext(output);
+                Assertions.assertEquals(1, rows.size());
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                Assertions.assertEquals(1, server.getRequestCount());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancelBeforeOpenDoesNotReopenOrSignalCompletion(boolean restoredFinished)
+            throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    reader(server, HarvestSourceFactoryTest.options(), context, null)) {
+                if (restoredFinished) {
+                    reader.restoreState(new byte[] {1, 1});
+                }
+                reader.cancel();
+                Assertions.assertThrows(IOException.class, reader::open);
+                reader.pollNext(new Rows());
+                reader.cancel();
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                Assertions.assertEquals(0, server.getRequestCount());
+            }
+        }
+    }
+
+    @Test
+    void concurrentOpenAndCancelNeverLeaveAUsableClient() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    reader(server, HarvestSourceFactoryTest.options(), context, null)) {
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> open =
+                        executor.submit(
+                                () -> {
+                                    start.await();
+                                    try {
+                                        reader.open();
+                                    } catch (IOException expected) {
+                                        Assertions.assertTrue(
+                                                expected.getMessage().contains("reader is closed"));
+                                    }
+                                    return null;
+                                });
+                Future<?> cancel =
+                        executor.submit(
+                                () -> {
+                                    start.await();
+                                    reader.cancel();
+                                    return null;
+                                });
+                start.countDown();
+                open.get(5, TimeUnit.SECONDS);
+                cancel.get(5, TimeUnit.SECONDS);
+                Assertions.assertThrows(IOException.class, reader::open);
+                reader.pollNext(new Rows());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+                Assertions.assertEquals(0, server.getRequestCount());
+            }
+        } finally {
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void cancelWakesProductionRetryWaitWithoutThreadInterrupt() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(429).addHeader("Retry-After", "60"));
+            server.start();
+            SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+            try (HarvestSourceReader reader =
+                    reader(server, HarvestSourceFactoryTest.options(), context, null)) {
+                reader.open();
+                AtomicReference<Thread> pollingThread = new AtomicReference<>();
+                Future<?> read =
+                        executor.submit(
+                                () -> {
+                                    pollingThread.set(Thread.currentThread());
+                                    reader.pollNext(new Rows());
+                                    return null;
+                                });
+                Assertions.assertNotNull(server.takeRequest(5, TimeUnit.SECONDS));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (pollingThread.get().getState() != Thread.State.TIMED_WAITING
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                Assertions.assertEquals(Thread.State.TIMED_WAITING, pollingThread.get().getState());
+                reader.cancel();
+                ExecutionException failure =
+                        Assertions.assertThrows(
+                                ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
+                Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                Assertions.assertEquals(1, server.getRequestCount());
+                Assertions.assertArrayEquals(
+                        new byte[] {1, 0}, reader.snapshotState(1).get(0).getState());
+                Mockito.verify(context, Mockito.never()).signalNoMoreElement();
+            }
         } finally {
             executor.shutdownNow();
             Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));

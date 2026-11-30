@@ -20,9 +20,12 @@ package org.apache.seatunnel.e2e.connector.harvest;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
@@ -36,7 +39,12 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * Exercises the registered source through the actual job engine with deterministic API responses.
@@ -44,6 +52,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class HarvestIT extends TestSuiteBase implements TestResource {
     private HttpServer server;
     private int port;
+    private volatile CountDownLatch blockedRequest;
+    private volatile CountDownLatch releaseRequest;
     private final AtomicInteger requests = new AtomicInteger();
 
     @BeforeAll
@@ -55,6 +65,22 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
         server.createContext(
                 "/v2/time_entries",
                 exchange -> {
+                    CountDownLatch blocked = blockedRequest;
+                    if (blocked != null) {
+                        blocked.countDown();
+                        try {
+                            if (!releaseRequest.await(2, TimeUnit.MINUTES)) {
+                                throw new IOException(
+                                        "Cancellation test did not release its request");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException("Cancellation test server interrupted", e);
+                        } finally {
+                            exchange.close();
+                        }
+                        return;
+                    }
                     int status = 200;
                     String body;
                     String query = exchange.getRequestURI().getQuery();
@@ -128,5 +154,43 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                         Collections.singletonList("harvest.test.port=" + port));
         Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
         Assertions.assertEquals(3, requests.get());
+    }
+    /** Cancels through the real Zeta entry while the vendor endpoint has not replied. */
+    @TestTemplate
+    public void cancelsAnOutstandingRequest(TestContainer container) throws Exception {
+        Assumptions.assumeTrue(container.identifier() == TestContainerId.SEATUNNEL);
+        blockedRequest = new CountDownLatch(1);
+        releaseRequest = new CountDownLatch(1);
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/harvest_cancel.conf", jobId, "harvest.test.port=" + port);
+                            } catch (IOException | InterruptedException e) {
+                                throw new java.util.concurrent.CompletionException(e);
+                            }
+                        });
+        try {
+            Assertions.assertTrue(
+                    blockedRequest.await(60, TimeUnit.SECONDS), "Reader did not request a page");
+            Assertions.assertFalse(job.isDone());
+            Container.ExecResult cancel = container.cancelJob(jobId);
+            Assertions.assertEquals(0, cancel.getExitCode(), cancel.getStderr());
+            // The endpoint remains blocked until finally: cancellation must abort the reader I/O.
+            await().atMost(20, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "CANCELED", container.getJobStatus(jobId)));
+            job.get(20, TimeUnit.SECONDS);
+        } finally {
+            releaseRequest.countDown();
+            if (!job.isDone()) {
+                container.cancelJob(jobId);
+            }
+            blockedRequest = null;
+        }
     }
 }

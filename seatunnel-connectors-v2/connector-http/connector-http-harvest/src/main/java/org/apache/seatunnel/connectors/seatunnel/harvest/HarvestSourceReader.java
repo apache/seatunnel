@@ -52,7 +52,11 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
     private final JsonDeserializationSchema deserializer;
     private final Clock clock;
     private final Sleeper sleeper;
-    private volatile CloseableHttpClient client;
+    // HTTP calls and collector callbacks never hold this monitor, so cancel can always proceed.
+    private final Object lifecycle = new Object();
+    private volatile boolean closed;
+    private CloseableHttpClient client;
+    private HttpGet activeRequest;
     // Page offsets are deliberately not checkpointed: mutable API pages cannot be resumed safely.
     private long page = 1;
     private final CatalogTable table;
@@ -61,7 +65,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
 
     HarvestSourceReader(
             HarvestSourceConfig config, CatalogTable table, SingleSplitReaderContext context) {
-        this(config, table, context, Clock.systemUTC(), Thread::sleep);
+        this(config, table, context, Clock.systemUTC(), null);
     }
 
     HarvestSourceReader(
@@ -75,25 +79,32 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         this.context = context;
         this.deserializer = new JsonDeserializationSchema(table, false, false);
         this.clock = clock;
-        this.sleeper = sleeper;
+        this.sleeper = sleeper == null ? this::awaitRetry : sleeper;
     }
 
     /** Creates a bounded HTTP client; redirects and implicit transport retries remain disabled. */
     @Override
-    public void open() {
-        RequestConfig request =
-                RequestConfig.custom()
-                        .setConnectTimeout(config.connectTimeout)
-                        .setConnectionRequestTimeout(config.connectTimeout)
-                        .setSocketTimeout(config.socketTimeout)
-                        .build();
-        // Never forward credentials to a redirect or retry an ambiguous transport failure.
-        client =
-                HttpClients.custom()
-                        .setDefaultRequestConfig(request)
-                        .disableRedirectHandling()
-                        .disableAutomaticRetries()
-                        .build();
+    public void open() throws IOException {
+        synchronized (lifecycle) {
+            if (closed) {
+                throw failure("reader is closed");
+            }
+            if (client == null) {
+                RequestConfig request =
+                        RequestConfig.custom()
+                                .setConnectTimeout(config.connectTimeout)
+                                .setConnectionRequestTimeout(config.connectTimeout)
+                                .setSocketTimeout(config.socketTimeout)
+                                .build();
+                // Never forward credentials to a redirect or retry an ambiguous transport failure.
+                client =
+                        HttpClients.custom()
+                                .setDefaultRequestConfig(request)
+                                .disableRedirectHandling()
+                                .disableAutomaticRetries()
+                                .build();
+            }
+        }
     }
 
     /**
@@ -103,13 +114,12 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
-        if (noMoreSplits) {
+        if (closed || noMoreSplits) {
             return;
         }
         if (restoredFinished) {
             synchronized (output.getCheckpointLock()) {
-                noMoreSplits = true;
-                context.signalNoMoreElement();
+                finish();
             }
             return;
         }
@@ -149,11 +159,16 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         }
         synchronized (output.getCheckpointLock()) {
             for (SeaTunnelRow row : rows) {
+                if (closed) {
+                    return;
+                }
                 output.collect(row);
             }
+            if (closed) {
+                return;
+            }
             if (next.isNull()) {
-                noMoreSplits = true;
-                context.signalNoMoreElement();
+                finish();
             } else {
                 page = next.longValue();
             }
@@ -199,8 +214,14 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
             request.setHeader("Harvest-Account-Id", config.accountId);
             request.setHeader("User-Agent", "Apache SeaTunnel (https://seatunnel.apache.org/)");
             request.setHeader("Accept", "application/json");
+            CloseableHttpClient current;
+            synchronized (lifecycle) {
+                ensureOpen();
+                activeRequest = request;
+                current = client;
+            }
             long delay;
-            try (CloseableHttpResponse response = client.execute(request)) {
+            try (CloseableHttpResponse response = current.execute(request)) {
                 int status = response.getStatusLine().getStatusCode();
                 if (status == 200) {
                     if (response.getEntity() == null) {
@@ -225,6 +246,11 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
                 if (delay > config.maxDelay) {
                     throw failure("Retry-After exceeds max_retry_delay_ms");
                 }
+            } finally {
+                synchronized (lifecycle) {
+                    activeRequest = null;
+                }
+                request.releaseConnection();
             }
             // Close each response before waiting so the connection is never held during backoff.
             try {
@@ -275,10 +301,58 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         return new IOException("Harvest time_entries page " + page + ": " + reason);
     }
 
-    /** Releases transport resources, including an outstanding request during cancellation. */
+    /** Records successful completion only while the reader is still active. */
+    private void finish() {
+        synchronized (lifecycle) {
+            if (closed) {
+                return;
+            }
+            noMoreSplits = true;
+        }
+        // A downstream acknowledgement must not prevent cancellation from acquiring lifecycle.
+        context.signalNoMoreElement();
+    }
+
+    private void ensureOpen() throws IOException {
+        if (closed || client == null) {
+            throw failure("reader is not open");
+        }
+    }
+
+    /** Waits without holding the checkpoint lock; close/cancel wakes this monitor immediately. */
+    private void awaitRetry(long millis) throws InterruptedException {
+        synchronized (lifecycle) {
+            long deadline = System.nanoTime() + millis * 1_000_000L;
+            long remaining;
+            while (!closed && (remaining = deadline - System.nanoTime()) > 0) {
+                lifecycle.wait(Math.max(1L, remaining / 1_000_000L));
+            }
+        }
+    }
+
+    /** Implements the engine's cancellation hook without marking the split as finished. */
+    @Override
+    public void cancel() {
+        try {
+            close();
+        } catch (IOException e) {
+            throw new IllegalStateException("Harvest reader could not close its HTTP client");
+        }
+    }
+
+    /** Aborts in-flight I/O and wakes retry waits; repeated cleanup cannot reopen the reader. */
     @Override
     public void close() throws IOException {
-        CloseableHttpClient current = client;
+        CloseableHttpClient current;
+        synchronized (lifecycle) {
+            closed = true;
+            if (activeRequest != null) {
+                activeRequest.abort();
+            }
+            lifecycle.notifyAll();
+            current = client;
+            client = null;
+        }
         if (current != null) {
             current.close();
         }

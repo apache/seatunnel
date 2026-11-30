@@ -88,3 +88,5 @@ sink { Console {} }
 - [Harvest rate limits](https://help.getharvest.com/api-v2/introduction/overview/general/)
 
 <ChangeLog />
+
+Cancellation aborts the active HTTP request and wakes retry backoff without marking the split finished. Cancelled unfinished splits retain the same replay-from-page-one checkpoint semantics.

@@ -88,3 +88,5 @@ sink { Console {} }
 - [Harvest 限流](https://help.getharvest.com/api-v2/introduction/overview/general/)
 
 <ChangeLog />
+
+取消任务会中止在途 HTTP 请求并唤醒重试等待，不会将未完成的 split 标记为完成。取消后的未完成 split 仍按原有 checkpoint 语义从第一页重放。
