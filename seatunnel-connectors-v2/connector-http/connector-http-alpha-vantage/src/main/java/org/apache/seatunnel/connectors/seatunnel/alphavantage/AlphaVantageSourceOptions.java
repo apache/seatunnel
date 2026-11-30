@@ -26,7 +26,7 @@ import java.util.List;
  * Declares job options and defaults for the equity data source. The factory uses these definitions
  * for validation and discovery.
  */
-final class AlphaVantageOptions {
+final class AlphaVantageSourceOptions {
     static final Option<String> API_URL =
             Options.key("api_url")
                     .stringType()
@@ -106,5 +106,5 @@ final class AlphaVantageOptions {
                     .withDescription(
                             "Maximum HTTPS attempts across all resources per reader execution.");
 
-    private AlphaVantageOptions() {}
+    private AlphaVantageSourceOptions() {}
 }

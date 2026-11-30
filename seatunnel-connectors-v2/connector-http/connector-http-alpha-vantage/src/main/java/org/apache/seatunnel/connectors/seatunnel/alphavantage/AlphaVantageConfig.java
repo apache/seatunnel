@@ -59,15 +59,15 @@ final class AlphaVantageConfig implements Serializable {
     final String fingerprint;
 
     AlphaVantageConfig(ReadonlyConfig input) {
-        origin = origin(input.get(AlphaVantageOptions.API_URL));
-        token = input.get(AlphaVantageOptions.TOKEN);
+        origin = origin(input.get(AlphaVantageSourceOptions.API_URL));
+        token = input.get(AlphaVantageSourceOptions.TOKEN);
         if (token == null
                 || token.isEmpty()
                 || token.length() > 4096
                 || token.chars().anyMatch(ch -> ch < 33 || ch > 126)) {
             throw invalid("token must be a nonempty API key");
         }
-        symbol = input.get(AlphaVantageOptions.SYMBOL);
+        symbol = input.get(AlphaVantageSourceOptions.SYMBOL);
         if (symbol == null
                 || symbol.isEmpty()
                 || symbol.length() > 128
@@ -80,7 +80,7 @@ final class AlphaVantageConfig implements Serializable {
             throw invalid("symbol must contain 1 to 128 characters without spaces or controls");
         }
         Set<AlphaVantageResource> selected = new LinkedHashSet<>();
-        for (String name : input.get(AlphaVantageOptions.RESOURCES)) {
+        for (String name : input.get(AlphaVantageSourceOptions.RESOURCES)) {
             AlphaVantageResource resource;
             try {
                 resource = AlphaVantageResource.valueOf(name.toUpperCase(Locale.ROOT));
@@ -95,24 +95,24 @@ final class AlphaVantageConfig implements Serializable {
             throw invalid("resources cannot be empty");
         }
         resources = Collections.unmodifiableList(new ArrayList<>(selected));
-        interval = input.get(AlphaVantageOptions.INTERVAL);
+        interval = input.get(AlphaVantageSourceOptions.INTERVAL);
         if (interval == null
                 || !Set.of("1min", "5min", "15min", "30min", "60min").contains(interval)) {
             throw invalid("interval must be 1min, 5min, 15min, 30min or 60min");
         }
-        adjusted = input.get(AlphaVantageOptions.ADJUSTED);
-        size = input.get(AlphaVantageOptions.OUTPUT_SIZE);
+        adjusted = input.get(AlphaVantageSourceOptions.ADJUSTED);
+        size = input.get(AlphaVantageSourceOptions.OUTPUT_SIZE);
         if (size == null || !Set.of("compact", "full").contains(size)) {
             throw invalid("outputsize must be compact or full");
         }
-        maxRecords = number(input, AlphaVantageOptions.MAX_RECORDS, 1, 100000);
-        maxResponse = number(input, AlphaVantageOptions.MAX_RESPONSE, 1024, 16777216);
-        connectTimeout = number(input, AlphaVantageOptions.CONNECT_TIMEOUT, 1, 300000);
-        readTimeout = number(input, AlphaVantageOptions.READ_TIMEOUT, 1, 300000);
-        requestTimeout = number(input, AlphaVantageOptions.REQUEST_TIMEOUT, 1, 300000);
-        requestInterval = number(input, AlphaVantageOptions.REQUEST_INTERVAL, 1, 60000);
-        maxAttempts = number(input, AlphaVantageOptions.MAX_ATTEMPTS, 1, 10);
-        maxRequests = number(input, AlphaVantageOptions.MAX_REQUESTS, 1, 80);
+        maxRecords = number(input, AlphaVantageSourceOptions.MAX_RECORDS, 1, 100000);
+        maxResponse = number(input, AlphaVantageSourceOptions.MAX_RESPONSE, 1024, 16777216);
+        connectTimeout = number(input, AlphaVantageSourceOptions.CONNECT_TIMEOUT, 1, 300000);
+        readTimeout = number(input, AlphaVantageSourceOptions.READ_TIMEOUT, 1, 300000);
+        requestTimeout = number(input, AlphaVantageSourceOptions.REQUEST_TIMEOUT, 1, 300000);
+        requestInterval = number(input, AlphaVantageSourceOptions.REQUEST_INTERVAL, 1, 60000);
+        maxAttempts = number(input, AlphaVantageSourceOptions.MAX_ATTEMPTS, 1, 10);
+        maxRequests = number(input, AlphaVantageSourceOptions.MAX_REQUESTS, 1, 80);
         // API keys can rotate without changing the query's identity or appearing in the checkpoint.
         fingerprint =
                 snapshotId(
@@ -130,6 +130,26 @@ final class AlphaVantageConfig implements Serializable {
                                         + "|"
                                         + size)
                                 .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Hashes validated query-scope bytes; response character identity is owned separately by the
+     * resource decoder.
+     */
+    static String snapshotId(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest().digest(bytes));
+    }
+
+    static MessageDigest digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    static IllegalArgumentException invalid(String detail) {
+        return new IllegalArgumentException("Alpha Vantage source: " + detail);
     }
 
     private static int number(ReadonlyConfig input, Option<Integer> key, int min, int max) {
@@ -157,21 +177,5 @@ final class AlphaVantageConfig implements Serializable {
         } catch (URISyntaxException | NullPointerException e) {
             throw invalid("api_url must be the HTTPS origin of www.alphavantage.co");
         }
-    }
-
-    static String snapshotId(byte[] bytes) {
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest().digest(bytes));
-    }
-
-    static MessageDigest digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
-    }
-
-    static IllegalArgumentException invalid(String detail) {
-        return new IllegalArgumentException("Alpha Vantage source: " + detail);
     }
 }

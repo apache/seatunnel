@@ -43,24 +43,28 @@ public final class AlphaVantageSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(AlphaVantageOptions.TOKEN, AlphaVantageOptions.SYMBOL)
+                .required(AlphaVantageSourceOptions.TOKEN, AlphaVantageSourceOptions.SYMBOL)
                 .optional(
-                        AlphaVantageOptions.API_URL,
-                        AlphaVantageOptions.RESOURCES,
-                        AlphaVantageOptions.INTERVAL,
-                        AlphaVantageOptions.ADJUSTED,
-                        AlphaVantageOptions.OUTPUT_SIZE,
-                        AlphaVantageOptions.MAX_RECORDS,
-                        AlphaVantageOptions.MAX_RESPONSE,
-                        AlphaVantageOptions.CONNECT_TIMEOUT,
-                        AlphaVantageOptions.READ_TIMEOUT,
-                        AlphaVantageOptions.REQUEST_TIMEOUT,
-                        AlphaVantageOptions.REQUEST_INTERVAL,
-                        AlphaVantageOptions.MAX_ATTEMPTS,
-                        AlphaVantageOptions.MAX_REQUESTS)
+                        AlphaVantageSourceOptions.API_URL,
+                        AlphaVantageSourceOptions.RESOURCES,
+                        AlphaVantageSourceOptions.INTERVAL,
+                        AlphaVantageSourceOptions.ADJUSTED,
+                        AlphaVantageSourceOptions.OUTPUT_SIZE,
+                        AlphaVantageSourceOptions.MAX_RECORDS,
+                        AlphaVantageSourceOptions.MAX_RESPONSE,
+                        AlphaVantageSourceOptions.CONNECT_TIMEOUT,
+                        AlphaVantageSourceOptions.READ_TIMEOUT,
+                        AlphaVantageSourceOptions.REQUEST_TIMEOUT,
+                        AlphaVantageSourceOptions.REQUEST_INTERVAL,
+                        AlphaVantageSourceOptions.MAX_ATTEMPTS,
+                        AlphaVantageSourceOptions.MAX_REQUESTS)
                 .build();
     }
 
+    /**
+     * Builds the fixed native catalog source from validated public options without changing its
+     * runtime Config identity.
+     */
     @Override
     @SuppressWarnings("unchecked")
     public <T, SplitT extends SourceSplit, StateT extends Serializable>
