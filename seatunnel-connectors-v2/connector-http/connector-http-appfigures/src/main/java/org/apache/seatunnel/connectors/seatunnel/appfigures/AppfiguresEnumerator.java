@@ -103,6 +103,10 @@ final class AppfiguresEnumerator
         return new State(fingerprint, pending);
     }
 
+    /** Split assignment requires no additional action after checkpoint completion. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void dispatch() {
         if (started && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);

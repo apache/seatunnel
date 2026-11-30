@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>Each source selects one API resource and uses a personal access token.
  */
-final class AppfiguresOptions {
+final class AppfiguresSourceOptions {
     static final Option<String> RESOURCE =
             Options.key("resource")
                     .stringType()
@@ -108,5 +108,5 @@ final class AppfiguresOptions {
                     .noDefaultValue()
                     .withDescription("Worker-local PEM trust anchor for the custom origin.");
 
-    private AppfiguresOptions() {}
+    private AppfiguresSourceOptions() {}
 }

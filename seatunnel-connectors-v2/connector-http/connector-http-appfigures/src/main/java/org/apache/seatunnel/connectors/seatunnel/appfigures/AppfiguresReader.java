@@ -196,6 +196,10 @@ final class AppfiguresReader implements SourceReader<SeaTunnelRow, AppfiguresSpl
         }
     }
 
+    /** Completion does not commit provider progress beyond the captured split state. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     @Override
     public void addSplits(List<AppfiguresSplit> splits) {
         if (splits.isEmpty()) {

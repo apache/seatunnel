@@ -37,22 +37,22 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.ENDPOINT;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.GROUP_BY;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.MAX_ROWS;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.REPORT_END_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.REPORT_START_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.REQUEST_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.SEARCH_STORE;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.TOKEN;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.USER_END_TIME;
-import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresOptions.USER_START_TIME;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.GROUP_BY;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.MAX_ROWS;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.REPORT_END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.REPORT_START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.REQUEST_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.SEARCH_STORE;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.USER_END_TIME;
+import static org.apache.seatunnel.connectors.seatunnel.appfigures.AppfiguresSourceOptions.USER_START_TIME;
 
 /**
  * Validated options and the immutable identity of one Appfigures read.
