@@ -320,7 +320,7 @@ final class JiraClient implements AutoCloseable {
     }
 
     /* A nominal 201 with malformed or contradictory content leaves the mutation outcome unknown. */
-    private void validateCreatedIssue(byte[] body) throws IOException {
+    void validateCreatedIssue(byte[] body) throws IOException {
         JsonNode issue;
         try {
             issue = JiraSinkWriter.JSON.readTree(body);
@@ -335,16 +335,55 @@ final class JiraClient implements AutoCloseable {
                 || !JiraSinkWriter.ISSUE_KEY.matcher(issue.path("key").asText()).matches()
                 || hasContent(issue.path("errors"))
                 || hasContent(issue.path("errorMessages"))
-                || hasContent(issue.path("transition"))
-                || hasContent(issue.path("watchers"))) {
+                || hasInvalidNestedOutcome(issue.path("transition"))
+                || hasInvalidNestedOutcome(issue.path("watchers"))) {
             throw uncertain("invalid or contradictory CREATE acknowledgement");
         }
     }
 
+    // Jira's CreatedIssue response can include successful transition/watcher metadata.
+    private static boolean hasInvalidNestedOutcome(JsonNode result) {
+        if (isAbsent(result)) {
+            return false;
+        }
+        if (!result.isObject()) {
+            return true;
+        }
+        if (result.isEmpty()) {
+            return false;
+        }
+        if (!isSuccessfulStatus(result.path("status"))) {
+            return true;
+        }
+
+        JsonNode collection = result.path("errorCollection");
+        if (isAbsent(collection)) {
+            return false;
+        }
+        if (!collection.isObject()) {
+            return true;
+        }
+        JsonNode messages = collection.path("errorMessages");
+        JsonNode fields = collection.path("errors");
+        JsonNode status = collection.path("status");
+        return (!isAbsent(messages) && (!messages.isArray() || !messages.isEmpty()))
+                || (!isAbsent(fields) && (!fields.isObject() || !fields.isEmpty()))
+                || (!isAbsent(status) && !isSuccessfulStatus(status));
+    }
+
+    private static boolean isSuccessfulStatus(JsonNode status) {
+        return status.isIntegralNumber()
+                && status.canConvertToInt()
+                && status.intValue() >= 200
+                && status.intValue() < 300;
+    }
+
     private static boolean hasContent(JsonNode node) {
-        return !node.isMissingNode()
-                && !node.isNull()
-                && (!node.isContainerNode() || !node.isEmpty());
+        return !isAbsent(node) && (!node.isContainerNode() || !node.isEmpty());
+    }
+
+    private static boolean isAbsent(JsonNode node) {
+        return node.isMissingNode() || node.isNull();
     }
 
     private String header(HttpResponse response, String name) throws IOException {

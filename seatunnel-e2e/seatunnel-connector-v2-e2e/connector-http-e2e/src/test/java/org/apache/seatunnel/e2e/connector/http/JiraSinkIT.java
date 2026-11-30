@@ -285,6 +285,44 @@ class JiraSinkIT extends TestSuiteBase implements TestResource {
     @DisabledOnContainer(
             value = {},
             type = {EngineType.FLINK, EngineType.SPARK})
+    void distinguishesSuccessfulAndFailedNestedCreateAcknowledgements(TestContainer container)
+            throws Exception {
+        reset(
+                step("ack_override")
+                        .put(
+                                "body",
+                                "{\"id\":\"100\",\"key\":\"DEMO-100\","
+                                        + "\"transition\":{\"status\":200,\"errorCollection\":{\"errorMessages\":[],\"errors\":{}}}}"),
+                step("ack_override")
+                        .put(
+                                "body",
+                                "{\"id\":\"101\",\"key\":\"DEMO-101\","
+                                        + "\"watchers\":{\"status\":400,\"errorCollection\":{\"errorMessages\":[\""
+                                        + ERROR_BODY_MARKER
+                                        + "\"]}}}"));
+
+        succeeds(container, options("CREATE"), rows(row("INSERT", CREATE_FIELDS)));
+        JsonNode succeeded = state();
+        Assertions.assertEquals(1, succeeded.path("requests").size());
+        Assertions.assertEquals(1, succeeded.path("issues").size());
+        assertRequest(succeeded, 0, "POST", ISSUE, CREATE_FIELDS);
+
+        fails(
+                container,
+                options("CREATE"),
+                rows(row("INSERT", NEXT_FIELDS), row("INSERT", CREATE_FIELDS)),
+                "invalid or contradictory CREATE acknowledgement");
+        JsonNode partial = state();
+        Assertions.assertEquals(2, partial.path("requests").size());
+        Assertions.assertEquals(2, partial.path("issues").size());
+        Assertions.assertEquals("101", partial.at("/issues/DEMO-101/id").asText());
+        assertRequest(partial, 1, "POST", ISSUE, NEXT_FIELDS);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
     void ambiguousCreateOutcomesNeverReplay(TestContainer container) throws Exception {
         reset(
                 step("ack_override").put("body", "{"),
