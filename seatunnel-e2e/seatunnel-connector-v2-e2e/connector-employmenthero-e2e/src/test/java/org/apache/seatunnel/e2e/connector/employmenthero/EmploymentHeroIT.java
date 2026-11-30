@@ -1280,7 +1280,7 @@ class EmploymentHeroIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "EmploymentHero")
                             .put("parallelism", 1)
-                            .put("result_table_name", "employmenthero_rows")
+                            .put("plugin_output", "employmenthero_rows")
                             .put("client_id", EmploymentHeroPeer.ACCESS_KEY)
                             .put("client_secret", secret)
                             .put("refresh_token", EmploymentHeroPeer.REFRESH_TOKEN)
