@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.appsflyer;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerResource.Report;
 
@@ -43,6 +42,24 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.API_URL;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.APP_ID;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.CONNECT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.DOWNLOAD_ORIGINS;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.MAX_BUFFER_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.MAX_FIELD_CHARS;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.MAX_WINDOW_RECORDS;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.READ_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.REQUEST_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.TIMEZONE;
+import static org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerSourceOptions.TOKEN;
+
 /**
  * Validates the App ID, timezone, endpoint policy and byte and row limits before requesting data.
  * Checkpoint identity binds the query selection and reporting window without the API token.
@@ -50,96 +67,6 @@ import java.util.TreeSet;
 final class AppsFlyerConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     static final String HOST = "hq1.appsflyer.com";
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("AppsFlyer Pull API v2 bearer token.");
-    static final Option<String> APP_ID =
-            Options.key("app_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("AppsFlyer application ID.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive report start date or raw report timestamp.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Exclusive report end date or raw report timestamp.");
-    static final Option<String> TIMEZONE =
-            Options.key("timezone")
-                    .stringType()
-                    .defaultValue("UTC")
-                    .withDescription("IANA timezone matching the AppsFlyer app setting.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .defaultValue(AppsFlyerResource.names())
-                    .withDescription("AppsFlyer resource views to emit.");
-    static final Option<String> API_URL =
-            Options.key("api_url")
-                    .stringType()
-                    .defaultValue("https://" + HOST)
-                    .withDescription("HTTPS origin of the AppsFlyer Pull API.");
-    static final Option<List<String>> DOWNLOAD_ORIGINS =
-            Options.key("download_origins")
-                    .listType()
-                    .defaultValue(Collections.emptyList())
-                    .withDescription("Explicit HTTPS origins for delegated report downloads.");
-    static final Option<Integer> MAX_WINDOW_RECORDS =
-            Options.key("max_window_records")
-                    .intType()
-                    .defaultValue(100000)
-                    .withDescription(
-                            "Threshold for splitting raw input or expanded output records within a request window.");
-    static final Option<Integer> MAX_RESPONSE_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(33554432)
-                    .withDescription(
-                            "Independent encoded and decoded byte limits per report response.");
-    static final Option<Integer> MAX_BUFFER_BYTES =
-            Options.key("max_buffer_bytes")
-                    .intType()
-                    .defaultValue(33554432)
-                    .withDescription("UTF-8 payload byte limit for one validated output batch.");
-    static final Option<Integer> MAX_FIELD_CHARS =
-            Options.key("max_field_chars")
-                    .intType()
-                    .defaultValue(262144)
-                    .withDescription("Maximum characters in a single CSV field.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(1000)
-                    .withDescription(
-                            "Maximum HTTP attempts including downloads and retries per reader execution.");
-    static final Option<Integer> CONNECT_TIMEOUT =
-            Options.key("connect_timeout_ms")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("TCP connection timeout in milliseconds.");
-    static final Option<Integer> READ_TIMEOUT =
-            Options.key("read_timeout_ms")
-                    .intType()
-                    .defaultValue(15000)
-                    .withDescription(
-                            "TLS handshake and response inactivity timeout in milliseconds.");
-    static final Option<Integer> REQUEST_TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(120000)
-                    .withDescription(
-                            "Total request budget including download redirects and retries.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(3)
-                    .withDescription("Maximum attempts per window including the first.");
 
     final URI origin;
     final Set<String> downloadOrigins;

@@ -228,6 +228,11 @@ final class AppsFlyerReader implements SourceReader<SeaTunnelRow, Cursor> {
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; no provider acknowledgement is required.
+    }
+
+    @Override
     public void addSplits(List<Cursor> splits) {
         synchronized (progress) {
             if (assigned || splits.size() != 1) {

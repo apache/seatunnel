@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.appsflyer;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
@@ -42,22 +43,25 @@ public final class AppsFlyerSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(AppsFlyerConfig.TOKEN, AppsFlyerConfig.APP_ID, AppsFlyerConfig.START_DATE)
+                .required(
+                        AppsFlyerSourceOptions.TOKEN,
+                        AppsFlyerSourceOptions.APP_ID,
+                        AppsFlyerSourceOptions.START_DATE)
                 .optional(
-                        AppsFlyerConfig.END_DATE,
-                        AppsFlyerConfig.TIMEZONE,
-                        AppsFlyerConfig.RESOURCES,
-                        AppsFlyerConfig.API_URL,
-                        AppsFlyerConfig.DOWNLOAD_ORIGINS,
-                        AppsFlyerConfig.MAX_WINDOW_RECORDS,
-                        AppsFlyerConfig.MAX_RESPONSE_BYTES,
-                        AppsFlyerConfig.MAX_BUFFER_BYTES,
-                        AppsFlyerConfig.MAX_FIELD_CHARS,
-                        AppsFlyerConfig.MAX_REQUESTS,
-                        AppsFlyerConfig.CONNECT_TIMEOUT,
-                        AppsFlyerConfig.READ_TIMEOUT,
-                        AppsFlyerConfig.REQUEST_TIMEOUT,
-                        AppsFlyerConfig.MAX_ATTEMPTS)
+                        AppsFlyerSourceOptions.END_DATE,
+                        AppsFlyerSourceOptions.TIMEZONE,
+                        AppsFlyerSourceOptions.RESOURCES,
+                        AppsFlyerSourceOptions.API_URL,
+                        AppsFlyerSourceOptions.DOWNLOAD_ORIGINS,
+                        AppsFlyerSourceOptions.MAX_WINDOW_RECORDS,
+                        AppsFlyerSourceOptions.MAX_RESPONSE_BYTES,
+                        AppsFlyerSourceOptions.MAX_BUFFER_BYTES,
+                        AppsFlyerSourceOptions.MAX_FIELD_CHARS,
+                        AppsFlyerSourceOptions.MAX_REQUESTS,
+                        AppsFlyerSourceOptions.CONNECT_TIMEOUT,
+                        AppsFlyerSourceOptions.READ_TIMEOUT,
+                        AppsFlyerSourceOptions.REQUEST_TIMEOUT,
+                        AppsFlyerSourceOptions.MAX_ATTEMPTS)
                 .build();
     }
 

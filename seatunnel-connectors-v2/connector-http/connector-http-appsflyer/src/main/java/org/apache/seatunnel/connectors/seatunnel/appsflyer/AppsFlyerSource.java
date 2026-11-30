@@ -205,6 +205,11 @@ public final class AppsFlyerSource
             return new State(fingerprint, pending);
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // Progress is captured in snapshotState; no provider acknowledgement is required.
+        }
+
         private void assign() {
             if (started && pending != null && context.registeredReaders().contains(0)) {
                 context.assignSplit(0, pending);
