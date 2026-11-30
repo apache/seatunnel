@@ -17,9 +17,10 @@
 
 package org.apache.seatunnel.connectors.seatunnel.kafka.sink;
 
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonFactory;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonGenerator;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonParser;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonToken;
 
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.common.utils.SerializationUtils;
@@ -28,6 +29,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.Arrays;
@@ -36,8 +38,7 @@ import java.util.function.Consumer;
 
 /** Owns at most one immutable before-image, including its routing, between writes/checkpoints. */
 final class KafkaCanalUpdateBuffer {
-    private final ObjectMapper mapper =
-            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private final JsonFactory jsonFactory = new JsonFactory();
     private final int subtask;
     private final int parallelism;
     private PendingRecord pending;
@@ -63,16 +64,13 @@ final class KafkaCanalUpdateBuffer {
                 if (kind == RowKind.UPDATE_AFTER
                         && Objects.equals(pending.tableId, tableId)
                         && sameRouteAndKey(before, record)) {
-                    ObjectNode after = (ObjectNode) mapper.readTree(record.value());
-                    after.set("old", mapper.readTree(before.value()).get("data"));
-                    after.put("type", "UPDATE");
                     send.accept(
                             new ProducerRecord<>(
                                     record.topic(),
                                     record.partition(),
                                     record.timestamp(),
                                     record.key(),
-                                    mapper.writeValueAsBytes(after),
+                                    merge(before.value(), record.value()),
                                     record.headers()));
                     pending = null;
                     return;
@@ -89,6 +87,79 @@ final class KafkaCanalUpdateBuffer {
         } catch (IOException e) {
             throw new IllegalStateException("Cannot combine Kafka Canal update records", e);
         }
+    }
+
+    /**
+     * Replaces only the Canal envelope fields. Copy numeric tokens as text so DECIMAL scale,
+     * floating-point exponent notation and large integer digits match the original serializer.
+     */
+    private byte[] merge(byte[] before, byte[] after) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (JsonParser parser = jsonFactory.createParser(after);
+                JsonGenerator generator = jsonFactory.createGenerator(bytes)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw new IOException("Expected a Canal object");
+            }
+            generator.writeStartObject();
+            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                String name = parser.currentName();
+                parser.nextToken();
+                generator.writeFieldName(name);
+                if ("old".equals(name)) {
+                    parser.skipChildren();
+                    copyBeforeData(before, generator);
+                } else if ("type".equals(name)) {
+                    parser.skipChildren();
+                    generator.writeString("UPDATE");
+                } else {
+                    copyValue(parser, generator);
+                }
+            }
+            generator.writeEndObject();
+        }
+        return bytes.toByteArray();
+    }
+
+    private void copyBeforeData(byte[] before, JsonGenerator generator) throws IOException {
+        try (JsonParser parser = jsonFactory.createParser(before)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw new IOException("Expected a Canal before-image object");
+            }
+            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                String name = parser.currentName();
+                parser.nextToken();
+                if ("data".equals(name)) {
+                    copyValue(parser, generator);
+                    return;
+                }
+                parser.skipChildren();
+            }
+            throw new IOException("Missing Canal before-image data");
+        }
+    }
+
+    private void copyValue(JsonParser parser, JsonGenerator generator) throws IOException {
+        int depth = 0;
+        do {
+            JsonToken token = parser.currentToken();
+            if (token == null) {
+                throw new IOException("Incomplete Canal value");
+            }
+            if (token.isNumeric()) {
+                generator.writeNumber(parser.getText());
+            } else {
+                generator.copyCurrentEvent(parser);
+            }
+            if (token.isStructStart()) {
+                depth++;
+            } else if (token.isStructEnd()) {
+                depth--;
+            }
+            if (depth == 0) {
+                return;
+            }
+        } while (parser.nextToken() != null);
+        throw new IOException("Incomplete Canal value");
     }
 
     private boolean sameRouteAndKey(

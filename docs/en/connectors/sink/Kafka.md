@@ -65,7 +65,7 @@ They can be downloaded via install-plugin.sh or from the Maven central repositor
 | kafka_message_value_fields | Array  | No       | -       | Configure which fields are used as the value of the kafka message. If not specified, all fields in the row (except those listed in `kafka_headers_fields`) will be used. Note: This option is not supported for `native`, `compatible_debezium_json`, and `compatible_kafka_connect_json` formats.                                                                       |
 | partition             | Int    | No       | -       | We can specify the partition, all messages will be sent to this partition.                                                                                                                                                                                                                                                                                                                                                                                   |
 | assign_partitions     | Array  | No       | -       | We can decide which partition to send based on the content of the message. The function of this parameter is to distribute information.                                                                                                                                                                                                                                                                                                                      |
-| transaction_prefix    | String | No       | -       | If `semantics` is `EXACTLY_ONCE`, the producer writes messages in Kafka transactions. Kafka distinguishes transactions by transaction id, so use a different prefix for each job.                                                                                                                                                                                                               |
+| transaction_prefix    | String | No       | -       | If `semantics` is `EXACTLY_ONCE`, the producer writes messages in Kafka transactions. Kafka distinguishes transactions by transaction id, so use a different prefix for each concurrently running sink, including sinks in the same job.                                                                                                                                                                                                               |
 | format                | String | No       | json    | Data format. The default format is json. Optional text, canal_json, debezium_json, compatible_debezium_json, ogg_json, maxwell_json, avro, protobuf and native. If you use json or text format. The default field separator is ",". If you customize the delimiter, add the "field_delimiter" option.If you use canal format, please refer to [canal-json](../formats/canal-json.md) for details.If you use debezium format, please refer to [debezium-json](../formats/debezium-json.md) for details. |
 | merge_update_event   | boolean | No      | false   | Requires `format = "canal_json"` and nonempty `partition_key_fields`. Emits adjacent images of the same source row as one Canal `UPDATE`. See the constraints below. |
 | field_delimiter       | String | No       | ,       | Customize the field delimiter for data format.                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -102,7 +102,11 @@ NON does not provide any guarantees: messages may be lost in case of issues on t
 
 For `EXACTLY_ONCE`, enable checkpoints and give every concurrently running Kafka sink a unique `transaction_prefix`, including separate sinks in the same job. Reusing a prefix across sinks can cause Kafka transaction conflicts.
 
-New parallel writers append their subtask index to a configured prefix; a single writer retains the configured prefix. Without a configured prefix, each new writer generates a UUID-based prefix. Restored writers reuse the prefix saved in their checkpoint so unfinished transactions are fenced using their original IDs.
+New parallel writers append their subtask index to a configured prefix; a single writer retains the configured prefix. Without a configured prefix, each new writer generates a UUID-based prefix. Restored writers reuse the prefix saved in their checkpoint so unfinished transactions are fenced using their original IDs. Old parallel writers with a shared configured prefix remain exposed to mutual fencing. Adopting the new IDs requires a planned restart without the old sink state and reconciliation of source offsets.
+
+### Canal metadata and projected values
+
+These corrections apply even when `merge_update_event = false`: field projection through `kafka_headers_fields` or `kafka_message_value_fields` preserves the row event time in the Canal `ts` field instead of dropping it. Missing database, table and event-time metadata is serialized as null rather than copied from the preceding row. Consumers should handle missing metadata explicitly.
 
 ### Merge Update Events
 
@@ -110,9 +114,23 @@ With `format = "canal_json"` and `merge_update_event = true`, configure nonempty
 
 The writer buffers serialized bytes and routing, so upstream row reuse cannot mutate the before-image. Checkpoints retain it in every semantics mode; existing checkpoints without a buffer still restore. Pending state requires the same writer assignment/parallelism and merging enabled; rescaling or disabling merging is rejected. This does not upgrade the configured delivery guarantee.
 
-Interleaving or key/topic/table changes retain DELETE/INSERT events instead of combining unrelated rows. Pair identity includes the source's full table ID, including schema. An unmatched AFTER is INSERT. Closing a writer with an unmatched BEFORE reports an error, including cancellation or stop-with-savepoint; any completed checkpoint that captured the image still retains it. It is never silently discarded or sent as a tombstone. Supply both images for completed updates.
+Interleaving or key/topic/table changes retain DELETE/INSERT events instead of combining unrelated rows. Pair identity includes the source's full table ID, including schema. An unmatched AFTER is INSERT. Closing a writer with an unmatched BEFORE reports an error unless a write/checkpoint operation already failed or was aborted. The writer API does not distinguish upstream cancellation or stop-with-savepoint from a normal close, so those paths can still report incomplete input; any completed checkpoint that captured the image still retains it. It is never silently discarded or sent as a tombstone. Supply both images for completed updates.
 
 All configured key fields must be non-null. With merging enabled, Kafka keys use the Canal envelope with a constant INSERT type and no event timestamp, keeping key bytes stable across change types. The value still carries the actual change type and event timestamp, including when `kafka_message_value_fields` projects its fields. Use Kafka's default key-based partitioner: `assign_partitions`, a custom `kafka.config.partitioner.class`, and `partitioner.ignore.keys=true` are rejected because they cannot preserve this routing guarantee.
+
+Example for an ordered CDC stream with primary key `id`:
+
+```hocon
+sink {
+  Kafka {
+    bootstrap.servers = "kafka:9092"
+    topic = "orders"
+    format = "canal_json"
+    merge_update_event = true
+    partition_key_fields = ["id"]
+  }
+}
+```
 
 ### Partition Key Fields
 
@@ -446,7 +464,7 @@ sink {
 }
 ```
 
-Important: pick a unique `transaction_prefix` per job. Kafka distinguishes transactions by the transactional id, and reusing the same prefix across concurrent jobs causes Kafka transaction conflicts.
+Important: pick a unique `transaction_prefix` for each concurrently running Kafka sink, including sinks in the same job. With parallelism greater than one, new writers use `<prefix>-subtask-<index>-<checkpoint>` transaction IDs; include that pattern in Kafka ACLs.
 
 ### Round-Trip Headers With NATIVE Format
 
@@ -490,7 +508,7 @@ This is suitable for load distribution but does **not** preserve ordering for re
 ### How do I achieve exactly-once delivery to Kafka?
 
 Set `semantics = EXACTLY_ONCE` to enable exactly-once delivery, and configure `transaction_prefix`
-so each job uses a distinct Kafka transactional ID prefix. SeaTunnel coordinates Kafka transactions
+so each concurrently running Kafka sink uses a distinct transactional ID prefix. SeaTunnel coordinates Kafka transactions
 with checkpoints to provide exactly-once semantics:
 
 ```hocon

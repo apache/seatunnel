@@ -54,12 +54,14 @@ import java.util.Properties;
 import static org.apache.seatunnel.api.table.type.CommonOptions.EVENT_TIME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/** Verifies opt-in Canal pairing, transport ownership and checkpoint recovery without a broker. */
 class KafkaCanalUpdateWriterTest {
     private static final SeaTunnelRowType TYPE =
             new SeaTunnelRowType(
@@ -445,6 +447,88 @@ class KafkaCanalUpdateWriterTest {
         Assertions.assertTrue(value.get("table").isNull());
         Assertions.assertTrue(value.get("ts").isNull());
         writer.close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"100.0", "3.0", "0.0000001", "1234567890123456.123456789012345678"})
+    void mergingPreservesDecimalWireText(String amount) {
+        KafkaProduceSender<byte[], byte[]> sender = sender("NON");
+        KafkaSinkWriter writer = writer(config("NON"), Collections.emptyList(), sender);
+        writer.write(row(RowKind.INSERT, 1, amount, "orders"));
+        writer.write(row(RowKind.UPDATE_BEFORE, 1, amount, "orders"));
+        writer.write(row(RowKind.UPDATE_AFTER, 1, amount, "orders"));
+        ArgumentCaptor<ProducerRecord> records = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(sender, times(2)).send(records.capture());
+        String numericField = "\"amount\":" + amount;
+        for (ProducerRecord record : records.getAllValues()) {
+            String value =
+                    new String((byte[]) record.value(), java.nio.charset.StandardCharsets.UTF_8);
+            Assertions.assertTrue(value.contains(numericField), value);
+        }
+        writer.close();
+    }
+
+    @Test
+    void mergePreservesAllNumericTokensIncludingNestedValues() {
+        String data =
+                "[{\"id\":1,\"numbers\":[100.0,3.0,1.0E-7,-0.0,9223372036854775808],"
+                        + "\"nested\":{\"amount\":1234567890123456.123456789012345678}}]";
+        String before = "{\"old\":null,\"data\":" + data + ",\"type\":\"DELETE\"}";
+        String after = "{\"old\":null,\"data\":" + data + ",\"type\":\"INSERT\"}";
+        KafkaCanalUpdateBuffer buffer = new KafkaCanalUpdateBuffer(0, 1);
+        List<ProducerRecord<byte[], byte[]>> sent = new ArrayList<>();
+        buffer.write(
+                RowKind.UPDATE_BEFORE,
+                "db.orders",
+                new ProducerRecord<>(
+                        "orders",
+                        new byte[] {1},
+                        before.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                sent::add);
+        buffer.write(
+                RowKind.UPDATE_AFTER,
+                "db.orders",
+                new ProducerRecord<>(
+                        "orders",
+                        new byte[] {1},
+                        after.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                sent::add);
+        Assertions.assertEquals(1, sent.size());
+        Assertions.assertEquals(
+                "{\"old\":" + data + ",\"data\":" + data + ",\"type\":\"UPDATE\"}",
+                new String(sent.get(0).value(), java.nio.charset.StandardCharsets.UTF_8));
+        buffer.checkComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"write", "prepare", "snapshot", "abort"})
+    void failureCleanupDoesNotReplaceTheOriginalError(String operation) throws Exception {
+        KafkaProduceSender<byte[], byte[]> sender = sender("EXACTLY_ONCE");
+        KafkaSinkWriter writer = writer(config("EXACTLY_ONCE"), Collections.emptyList(), sender);
+        writer.write(row(RowKind.UPDATE_BEFORE, 1, "1", "orders"));
+        IllegalStateException original = new IllegalStateException("original transport failure");
+        org.junit.jupiter.api.function.Executable action;
+        switch (operation) {
+            case "write":
+                doThrow(original).when(sender).send(any());
+                action = () -> writer.write(row(RowKind.UPDATE_AFTER, 1, "2", "orders"));
+                break;
+            case "prepare":
+                doThrow(original).when(sender).prepareCommit();
+                action = writer::prepareCommit;
+                break;
+            case "snapshot":
+                doThrow(original).when(sender).snapshotState(1L);
+                action = () -> writer.snapshotState(1L);
+                break;
+            default:
+                doThrow(original).when(sender).abortTransaction();
+                action = writer::abortPrepare;
+        }
+        Assertions.assertSame(
+                original, Assertions.assertThrows(IllegalStateException.class, action));
+        Assertions.assertDoesNotThrow(writer::close);
+        verify(sender).close();
     }
 
     private JsonNode payload(ProducerRecord record) throws Exception {

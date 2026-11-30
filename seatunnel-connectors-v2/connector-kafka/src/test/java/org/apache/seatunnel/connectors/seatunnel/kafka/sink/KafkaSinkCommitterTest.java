@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedConstruction;
@@ -29,6 +30,7 @@ import org.mockito.Mockito;
 import java.util.Collections;
 import java.util.Properties;
 
+/** Covers producer ownership and classloader restoration on transaction success and failure. */
 class KafkaSinkCommitterTest {
     @ParameterizedTest
     @CsvSource({"false,false", "true,false", "false,true", "true,true"})
@@ -90,8 +92,8 @@ class KafkaSinkCommitterTest {
                         expected, Assertions.assertThrows(IllegalStateException.class, action));
             } else {
                 Assertions.assertDoesNotThrow(action);
-                Mockito.verify(construction.constructed().get(0)).close();
             }
+            Mockito.verify(construction.constructed().get(0)).close();
             Assertions.assertSame(engine, Thread.currentThread().getContextClassLoader());
             Assertions.assertEquals(1, construction.constructed().size());
             if (abort) {
@@ -102,5 +104,56 @@ class KafkaSinkCommitterTest {
         } finally {
             Thread.currentThread().setContextClassLoader(original);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void failedCallbackClosesProducerAndDoesNotReuseIt(boolean abort) {
+        KafkaCommitInfo info = new KafkaCommitInfo("tx", new Properties(), 1L, (short) 0, true);
+        KafkaSinkCommitter committer =
+                new KafkaSinkCommitter(ReadonlyConfig.fromMap(Collections.emptyMap()));
+        IllegalStateException original = new IllegalStateException("operation failed");
+        IllegalStateException closeFailure = new IllegalStateException("close failed");
+        try (MockedConstruction<KafkaInternalProducer> construction =
+                Mockito.mockConstruction(
+                        KafkaInternalProducer.class,
+                        (producer, context) -> {
+                            if (context.getCount() == 1) {
+                                if (abort) {
+                                    Mockito.doThrow(original).when(producer).abortTransaction();
+                                } else {
+                                    Mockito.doThrow(original).when(producer).flush();
+                                }
+                                Mockito.doThrow(closeFailure).when(producer).close();
+                            }
+                        })) {
+            org.junit.jupiter.api.function.Executable action =
+                    () -> {
+                        if (abort) {
+                            committer.abort(Collections.singletonList(info));
+                        } else {
+                            committer.commit(Collections.singletonList(info));
+                        }
+                    };
+            Assertions.assertSame(
+                    original, Assertions.assertThrows(IllegalStateException.class, action));
+            Assertions.assertArrayEquals(new Throwable[] {closeFailure}, original.getSuppressed());
+            Assertions.assertDoesNotThrow(action);
+            Assertions.assertEquals(2, construction.constructed().size());
+            construction.constructed().forEach(p -> Mockito.verify(p).close());
+            Assertions.assertTrue(info.getKafkaProperties().isEmpty());
+        }
+    }
+
+    @Test
+    void commitInfoDoesNotExposeClientProperties() {
+        Properties properties = new Properties();
+        properties.put("sasl.jaas.config", "credential-canary");
+        properties.put("ssl.keystore.password", "password-canary");
+        String diagnostic = new KafkaCommitInfo("tx", properties, 1L, (short) 0, true).toString();
+        Assertions.assertFalse(diagnostic.contains("credential-canary"));
+        Assertions.assertFalse(diagnostic.contains("password-canary"));
+        Assertions.assertFalse(diagnostic.contains("kafkaProperties"));
+        Assertions.assertTrue(diagnostic.contains("transactionId=tx"));
     }
 }

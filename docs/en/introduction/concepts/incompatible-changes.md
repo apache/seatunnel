@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Kafka and Canal: projected event time and missing metadata
+
+Kafka field projection now retains event-time options in Canal values, including when `merge_update_event` is disabled. A projected row with event time 456 now emits `"ts":456` instead of null. All Canal serializer users now emit null for missing database/table/event time instead of reusing the previous row's metadata. Update downstream assertions and handle null metadata explicitly; do not depend on leaked values from preceding rows.
+
+Restoring an old parallel Kafka checkpoint retains its original transaction IDs for recovery fencing. If those writers shared the configured prefix, they still share it after upgrade and can fence each other; a warning identifies this case. To adopt unique subtask IDs, plan a restart without that old sink state, reconcile source offsets and downstream data, and adjust transactional-ID ACLs. Do not discard production checkpoints without a migration plan.
+
+
 ### Kafka sink: unique transaction IDs for parallel writers
 
 For a new `EXACTLY_ONCE` sink with parallelism greater than one, a configured

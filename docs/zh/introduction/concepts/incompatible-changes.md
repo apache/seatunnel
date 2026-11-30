@@ -4,6 +4,13 @@
 
 ## dev
 
+### Kafka 与 Canal：字段投影的事件时间和缺失元数据
+
+Kafka 字段投影现在保留 Canal value 的事件时间，即使未开启 `merge_update_event` 也生效。事件时间为 456 的投影记录现在输出 `"ts":456`，而不是 null。所有 Canal 序列化器使用方在缺少 database、table、事件时间时输出 null，不再沿用上一条记录的元数据。请更新下游断言并明确处理 null，不要依赖前一行遗留的值。
+
+旧的并行 Kafka checkpoint 恢复时保留原事务 ID，以隔离恢复前未完成的事务。如果原 writer 共用配置前缀，升级后仍会共用并可能相互隔离；日志会对此发出警告。采用子任务唯一 ID 需要计划不带该旧 Sink 状态的重启，核对源端位点、下游数据并调整事务 ID ACL。不要在没有迁移方案时直接丢弃生产 checkpoint。
+
+
 ### Kafka Sink：并行 writer 使用唯一事务 ID
 
 新建的 `EXACTLY_ONCE` Sink 在并行度大于一时，配置
