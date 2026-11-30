@@ -389,6 +389,58 @@ public class DorisCommitterTest {
         verify(successResponse, times(1)).close();
     }
 
+    @Test
+    void testRestoreCommitAcceptsATransactionCommittedBeforeTheRestore() throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse alreadyVisible =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of a visible transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [14] is already visible,"
+                                        + " not pre-committed.\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(alreadyVisible)
+                .thenReturn(loadStateResponse("VISIBLE"));
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        committer.restoreCommit(
+                Collections.singletonList(
+                        new DorisCommitInfo("fe1:8030", "test_db", 14L, "job_label")));
+
+        verify(httpClient, times(2)).execute(any(HttpUriRequest.class), any(HttpContext.class));
+    }
+
+    @Test
+    void testRestoreCommitFailsForATransactionDorisDoesNotReportCommitted() throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse notFound =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of an unknown transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [15] not found\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(notFound);
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        DorisConnectorException exception =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () ->
+                                committer.restoreCommit(
+                                        Collections.singletonList(
+                                                new DorisCommitInfo(
+                                                        "fe1:8030", "test_db", 15L, "job_label"))));
+        Assertions.assertTrue(exception.getMessage().contains("transaction [15] not found"));
+    }
+
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
         return createSinkConfig(directToBe, enable2PC, 3);
     }

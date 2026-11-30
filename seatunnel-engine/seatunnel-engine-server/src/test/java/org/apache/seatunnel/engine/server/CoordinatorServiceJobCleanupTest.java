@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.checkpoint.RestoreRunRecord;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -423,6 +424,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
         TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
         String checkpointStateKey = "checkpoint_state_" + jobId + "_1";
+        String restoreRunKey = checkpointStateKey + "_restore_run";
 
         IMap<Long, JobInfo> runningJobInfoIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
@@ -437,6 +439,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         runningJobStateIMap.put(pipelineLocation, "pipeline");
         runningJobStateIMap.put(taskGroupLocation, "task");
         runningJobStateIMap.put(checkpointStateKey, "checkpoint");
+        runningJobStateIMap.put(restoreRunKey, RestoreRunRecord.start(5L).withCompleted(6L));
 
         Long[] jobStateTimestamps = new Long[JobStatus.values().length];
         jobStateTimestamps[JobStatus.SCHEDULED.ordinal()] = 10L;
@@ -472,6 +475,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertFalse(runningJobStateIMap.containsKey(pipelineLocation));
         Assertions.assertFalse(runningJobStateIMap.containsKey(taskGroupLocation));
         Assertions.assertFalse(runningJobStateIMap.containsKey(checkpointStateKey));
+        Assertions.assertFalse(runningJobStateIMap.containsKey(restoreRunKey));
         Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(jobId));
         Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(pipelineLocation));
         Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(taskGroupLocation));

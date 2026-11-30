@@ -20,7 +20,7 @@ package org.apache.seatunnel.connectors.doris.sink.committer;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.apache.seatunnel.api.sink.SinkCommitter;
+import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorErrorCode;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
@@ -52,7 +52,7 @@ import java.util.Map;
 
 /** The committer to commit transaction. */
 @Slf4j
-public class DorisCommitter implements SinkCommitter<DorisCommitInfo> {
+public class DorisCommitter implements RestorableSinkCommitter<DorisCommitInfo> {
     private static final String COMMIT_PATTERN = "http://%s/api/%s/_stream_load_2pc";
     private static final String LOAD_STATE_PATTERN = "http://%s/api/%s/get_load_state?label=%s";
     private static final int HTTP_OK = 200;
@@ -91,6 +91,18 @@ public class DorisCommitter implements SinkCommitter<DorisCommitInfo> {
             commitTransaction(commitInfo);
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * Commits the pre-committed transactions of a restored checkpoint again.
+     *
+     * <p>{@link #commit(List)} already accepts a transaction that Doris reports as committed and
+     * then waits until its load label is VISIBLE, so a transaction committed before the restore
+     * passes. An aborted, cancelled or unknown transaction makes it throw.
+     */
+    @Override
+    public void restoreCommit(List<DorisCommitInfo> commitInfos) throws IOException {
+        commit(commitInfos);
     }
 
     @Override

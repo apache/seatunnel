@@ -18,11 +18,12 @@
 package org.apache.seatunnel.engine.server.dag.execution;
 
 import org.apache.seatunnel.engine.core.dag.actions.Action;
+import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 public class Pipeline {
 
@@ -51,11 +52,33 @@ public class Pipeline {
         return vertexes;
     }
 
+    /**
+     * Returns every checkpoint state key of this pipeline with the parallelism of its action. A
+     * sink with a restorable committer has a second key for its commit information, see {@link
+     * ActionStateKey#ofCommitInfo(Action)}.
+     */
     public Map<ActionStateKey, Integer> getActions() {
-        return vertexes.values().stream()
-                .map(ExecutionVertex::getAction)
-                .collect(
-                        Collectors.toMap(
-                                action -> ActionStateKey.of(action), Action::getParallelism));
+        Map<ActionStateKey, Integer> actions = new HashMap<>();
+        for (ExecutionVertex vertex : vertexes.values()) {
+            Action action = vertex.getAction();
+            putUnique(actions, ActionStateKey.of(action), action.getParallelism());
+            if (action instanceof SinkAction
+                    && ((SinkAction<?, ?, ?, ?>) action).hasRestorableCommitter()) {
+                putUnique(actions, ActionStateKey.ofCommitInfo(action), action.getParallelism());
+            }
+        }
+        return actions;
+    }
+
+    /** Keeps the duplicate-key failure of the former {@code Collectors.toMap} collection. */
+    private static void putUnique(
+            Map<ActionStateKey, Integer> actions, ActionStateKey key, Integer parallelism) {
+        Integer previous = actions.putIfAbsent(key, parallelism);
+        if (previous != null) {
+            throw new IllegalStateException(
+                    String.format(
+                            "Duplicate key %s (attempted merging values %s and %s)",
+                            key, previous, parallelism));
+        }
     }
 }

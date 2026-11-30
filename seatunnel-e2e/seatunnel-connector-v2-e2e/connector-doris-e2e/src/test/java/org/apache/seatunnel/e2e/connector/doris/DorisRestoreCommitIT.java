@@ -1,0 +1,181 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.e2e.connector.doris;
+
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
+import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfo;
+import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitter;
+
+import org.apache.http.HttpHeaders;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpPut;
+import org.apache.http.entity.StringEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * What {@link DorisCommitter#restoreCommit} does against a real Doris for each state the
+ * pre-committed transaction of a restored checkpoint can be in. Zeta calls it on automatic
+ * recovery: committed now or before must succeed with the rows visible once; aborted or unknown
+ * must fail.
+ *
+ * <p>The test runs on the host, and the BE of the all-in-one image advertises an address inside the
+ * container network, so the pre-commit and the committer go straight to the BE's mapped HTTP port,
+ * as a sink with {@code direct_to_be} does. The visibility check goes to the FE.
+ */
+@Slf4j
+public class DorisRestoreCommitIT extends AbstractDorisIT {
+
+    private static final String DATABASE = "restore_commit";
+    private static final String TABLE = "restore_commit_rows";
+    private static final Pattern TXN_ID = Pattern.compile("\"TxnId\"\\s*:\\s*(\\d+)");
+
+    private DorisCommitter committer;
+    private String backend;
+
+    @BeforeAll
+    public void createTableAndCommitter() throws Exception {
+        try (Statement statement = jdbcConnection.createStatement()) {
+            statement.execute("CREATE DATABASE IF NOT EXISTS " + DATABASE);
+            statement.execute(
+                    "CREATE TABLE IF NOT EXISTS "
+                            + DATABASE
+                            + "."
+                            + TABLE
+                            + " (k INT, v VARCHAR(32)) DUPLICATE KEY(k)"
+                            + " DISTRIBUTED BY HASH(k) BUCKETS 1"
+                            + " PROPERTIES (\"replication_num\" = \"1\")");
+        }
+        backend = container.getHost() + ":" + container.getMappedPort(BE_HTTP_PORT);
+        Map<String, Object> options = new HashMap<>();
+        options.put("fenodes", container.getHost() + ":" + container.getMappedPort(HTTP_PORT));
+        options.put("benodes", backend);
+        options.put("direct_to_be", true);
+        options.put("sink.enable-2pc", true);
+        options.put("sink.max-retries", 1);
+        options.put("username", USERNAME);
+        options.put("password", PASSWORD);
+        options.put("database", DATABASE);
+        options.put("table", TABLE);
+        options.put("sink.label-prefix", "restore_commit_it");
+        committer = new DorisCommitter(DorisSinkConfig.of(ReadonlyConfig.fromMap(options)));
+    }
+
+    @Test
+    public void testOpenTransactionIsCommittedOnRestore() throws Exception {
+        DorisCommitInfo info = preCommit("restore_open", 1, 2);
+        // The commit after checkpoint completion never ran (failed or lost with its worker).
+        committer.restoreCommit(Collections.singletonList(info));
+        Assertions.assertEquals(2, rowsBetween(1, 2));
+    }
+
+    @Test
+    public void testCommittedTransactionIsCommittedAgainAndVisibleOnce() throws Exception {
+        DorisCommitInfo info = preCommit("restore_committed", 10, 12);
+        committer.commit(Collections.singletonList(info));
+        committer.restoreCommit(Collections.singletonList(info));
+        committer.restoreCommit(Collections.singletonList(info));
+        Assertions.assertEquals(3, rowsBetween(10, 12));
+    }
+
+    @Test
+    public void testAbortedTransactionFailsTheRestore() throws Exception {
+        DorisCommitInfo info = preCommit("restore_aborted", 20, 21);
+        committer.abort(Collections.singletonList(info));
+        Exception e =
+                Assertions.assertThrows(
+                        Exception.class,
+                        () -> committer.restoreCommit(Collections.singletonList(info)));
+        log.info("restoreCommit of an aborted transaction failed with: {}", e.toString());
+        Assertions.assertEquals(0, rowsBetween(20, 21));
+    }
+
+    @Test
+    public void testUnknownTransactionFailsTheRestore() {
+        DorisCommitInfo info =
+                new DorisCommitInfo(backend, DATABASE, 987654321L, "restore_unknown_label");
+        Exception e =
+                Assertions.assertThrows(
+                        Exception.class,
+                        () -> committer.restoreCommit(Collections.singletonList(info)));
+        log.info("restoreCommit of an unknown transaction failed with: {}", e.toString());
+    }
+
+    /** A 2PC stream load of keys from..to, left pre-committed like a checkpoint's transaction. */
+    private DorisCommitInfo preCommit(String label, int from, int to) throws Exception {
+        StringBuilder rows = new StringBuilder();
+        for (int k = from; k <= to; k++) {
+            rows.append(k).append(",v").append(k).append('\n');
+        }
+        HttpPut put =
+                new HttpPut(
+                        String.format(
+                                "http://%s/api/%s/%s/_stream_load", backend, DATABASE, TABLE));
+        put.setHeader(
+                HttpHeaders.AUTHORIZATION,
+                "Basic "
+                        + Base64.getEncoder()
+                                .encodeToString(
+                                        (USERNAME + ":" + PASSWORD)
+                                                .getBytes(StandardCharsets.UTF_8)));
+        put.setHeader(HttpHeaders.EXPECT, "100-continue");
+        put.setHeader("label", label);
+        put.setHeader("two_phase_commit", "true");
+        put.setHeader("column_separator", ",");
+        put.setEntity(new StringEntity(rows.toString(), StandardCharsets.UTF_8));
+        try (CloseableHttpClient client = HttpClients.createDefault();
+                CloseableHttpResponse response = client.execute(put)) {
+            String body = EntityUtils.toString(response.getEntity());
+            log.info("pre-commit {}: {}", label, body);
+            Matcher matcher = TXN_ID.matcher(body);
+            Assertions.assertTrue(matcher.find(), "no TxnId in " + body);
+            Assertions.assertTrue(body.contains("\"Success\""), body);
+            return new DorisCommitInfo(backend, DATABASE, Long.parseLong(matcher.group(1)), label);
+        }
+    }
+
+    private int rowsBetween(int from, int to) throws Exception {
+        try (Statement statement = jdbcConnection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery(
+                                String.format(
+                                        "SELECT COUNT(*) FROM %s.%s WHERE k BETWEEN %d AND %d",
+                                        DATABASE, TABLE, from, to))) {
+            resultSet.next();
+            return resultSet.getInt(1);
+        }
+    }
+}

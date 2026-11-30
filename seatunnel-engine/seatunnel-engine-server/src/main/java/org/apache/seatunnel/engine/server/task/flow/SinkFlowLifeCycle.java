@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.event.StainTraceEvent;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.signal.Signal;
+import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SinkWriter.Context;
@@ -127,6 +128,13 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     private Optional<SinkCommitter<CommitInfoT>> committer;
 
     private Optional<CommitInfoT> lastCommitInfo;
+
+    /**
+     * Whether this sink stores its commit information in each checkpoint and commits it again on
+     * restore; the same predicate as {@link SinkAction#hasRestorableCommitter()}, which the master
+     * used to register the state key.
+     */
+    private boolean restorableCommitter;
 
     private final boolean containAggCommitter;
 
@@ -238,6 +246,10 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         this.writerStateSerializer = sinkAction.getSink().getWriterStateSerializer();
         this.committer = sinkAction.getSink().createCommitter();
         this.lastCommitInfo = Optional.empty();
+        this.restorableCommitter =
+                committer.isPresent()
+                        && committer.get() instanceof RestorableSinkCommitter
+                        && commitInfoSerializer.isPresent();
     }
 
     /**
@@ -373,15 +385,28 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
      * list creates a new writer; otherwise the states are passed to the sink's restore path. The
      * writer context and row-error handling are initialized before writer creation.
      *
+     * <p>For a sink with a restorable committer the list can also hold the commit information of
+     * the restored checkpoint (key {@link ActionStateKey#ofCommitInfo}). It is committed again
+     * through {@link RestorableSinkCommitter#restoreCommit(List)} before the writer is created, as
+     * the aggregated committer does on restore, so a commit that failed or never ran after that
+     * checkpoint completed is not lost. A failure fails this restore attempt.
+     *
      * @param actionStateList checkpoint state assigned to this sink action
-     * @throws Exception if state deserialization or writer creation fails
+     * @throws Exception if state deserialization, the restored commit or writer creation fails
      */
     @Override
     public void restoreState(List<ActionSubtaskState> actionStateList) throws Exception {
+        ActionStateKey writerStateKey = ActionStateKey.of(sinkAction);
+        ActionStateKey commitInfoKey = ActionStateKey.ofCommitInfo(sinkAction);
+        restoreCommitInfo(
+                actionStateList.stream()
+                        .filter(state -> commitInfoKey.equals(state.getStateKey()))
+                        .collect(Collectors.toList()));
         List<StateT> states = new ArrayList<>();
         if (writerStateSerializer.isPresent()) {
             states =
                     actionStateList.stream()
+                            .filter(state -> writerStateKey.equals(state.getStateKey()))
                             .map(ActionSubtaskState::getState)
                             .flatMap(Collection::stream)
                             .filter(Objects::nonNull)
@@ -409,6 +434,34 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         }
         this.deferTerminalWriteOutcomes = writerContext.isDeferredTerminalWriteOutcomesEnabled();
         wrapWriterIfNeed();
+    }
+
+    /**
+     * Commits the commit information restored from the checkpoint again, when this sink stored it.
+     * Nothing happens for a checkpoint without that state, for example one taken before the sink
+     * stored it: such a restore behaves as before.
+     */
+    @SuppressWarnings("unchecked")
+    private void restoreCommitInfo(List<ActionSubtaskState> commitInfoStates) throws Exception {
+        if (!restorableCommitter || commitInfoStates.isEmpty()) {
+            return;
+        }
+        List<CommitInfoT> commitInfos =
+                commitInfoStates.stream()
+                        .map(ActionSubtaskState::getState)
+                        .flatMap(Collection::stream)
+                        .filter(Objects::nonNull)
+                        .map(bytes -> sneaky(() -> commitInfoSerializer.get().deserialize(bytes)))
+                        .collect(Collectors.toList());
+        if (commitInfos.isEmpty()) {
+            return;
+        }
+        log.info(
+                "Committing {} restored commit info(s) of sink {} again, task {}",
+                commitInfos.size(),
+                sinkAction.getName(),
+                taskLocation);
+        ((RestorableSinkCommitter<CommitInfoT>) committer.get()).restoreCommit(commitInfos);
     }
 
     @SuppressWarnings("unchecked")
@@ -830,6 +883,18 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                             barrier,
                             ActionStateKey.of(sinkAction),
                             serializeStates(writerStateSerializer.get(), states));
+                }
+                if (restorableCommitter) {
+                    // The commit information of this checkpoint, so a restore from it can commit
+                    // it again when the commit after completion fails or never runs.
+                    runningTask.addState(
+                            barrier,
+                            ActionStateKey.ofCommitInfo(sinkAction),
+                            lastCommitInfo.isPresent()
+                                    ? serializeStates(
+                                            commitInfoSerializer.get(),
+                                            Collections.singletonList(lastCommitInfo.get()))
+                                    : Collections.emptyList());
                 }
                 if (containAggCommitter) {
                     CommitInfoT commitInfoT = null;

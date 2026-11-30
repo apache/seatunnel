@@ -689,6 +689,8 @@ sink {
 
 `sink.label-prefix` 必须全局唯一，以避免重试或重启时出现 label 冲突；同一作业的多个 sub-writer 由连接器自动区分。
 
+在 Zeta 引擎上，每个 checkpoint 还会保存其 pre-committed 事务的提交信息。如果 checkpoint 完成后的提交失败，或者 worker 在提交前停止，从该 checkpoint 自动恢复时会在继续写入之前再次提交该事务。Doris 报告为已提交或已可见的事务视为已提交。已中止或已取消的事务会使本次恢复失败，`job.retry.times` 用尽后作业失败。由用户发起的恢复（`-r`）永远不会再次提交其恢复所用 checkpoint 的事务，该次运行之后的自动恢复只会再次提交本次运行自己完成的 checkpoint。
+
 ### 为什么出现"Label already exists"错误？
 
 Doris 通过 Stream Load label 去重，防止重复提交。连接器会为每个 sub-writer 追加一个基于源表的稳定区分段，非 2PC label 还会包含时间戳和进程内的序号。这样多表作业的各 sub-writer 不会冲突，重启后的 writer 也能中止自己遗留的 pre-committed 事务。Doris 的 label 最长 128 个字符，请尽量保持 `sink.label-prefix` 和库表名简短。如果仍然发生冲突，可以在重启前中止未提交的事务：`CANCEL LOAD WHERE LABEL LIKE 'your-prefix%'`。

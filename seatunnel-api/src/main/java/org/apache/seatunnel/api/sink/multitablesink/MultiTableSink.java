@@ -305,7 +305,7 @@ public class MultiTableSink
         if (committers.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new MultiTableSinkCommitter(committers));
+        return Optional.of(RestorableMultiTableSinkCommitter.of(committers));
     }
 
     @Override

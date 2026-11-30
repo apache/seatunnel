@@ -692,6 +692,8 @@ sink {
 
 The `sink.label-prefix` must be unique per job to avoid label conflicts when retrying or restarting. Sub-writers of one job are disambiguated automatically by the connector.
 
+On the Zeta engine, each checkpoint also stores the commit information of its pre-committed transaction. If the commit after a checkpoint completed fails, or the worker stops before it runs, the automatic recovery from that checkpoint commits the transaction again before writing continues. A transaction that Doris reports as already committed or visible counts as committed. An aborted or cancelled transaction makes the recovery attempt fail, and the job fails once `job.retry.times` is used up. When you restore a job yourself with `-r`, the transaction of the checkpoint you restore from is never committed again, and the automatic recoveries of that run commit again only the checkpoints the run completed itself.
+
 ### Why do I get a "Label already exists" error?
 
 Doris uses Stream Load labels to detect and reject duplicate submissions. The connector appends a stable per-source-table discriminator to every sub-writer's label, and non-2PC labels also include a timestamp and a process-wide sequence. This keeps the sub-writers of a multi-table job distinct and lets a restarted writer abort its own pre-committed transactions. Labels are limited to 128 characters by Doris, so keep `sink.label-prefix` and the database/table names reasonably short. If a conflict still occurs, abort uncommitted transactions in Doris before restarting: `CANCEL LOAD WHERE LABEL LIKE 'your-prefix%'`.

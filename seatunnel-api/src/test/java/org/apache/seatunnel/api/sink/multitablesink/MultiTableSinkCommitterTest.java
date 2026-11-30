@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.api.sink.multitablesink;
 
+import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 
 import org.junit.jupiter.api.Assertions;
@@ -64,6 +65,49 @@ class MultiTableSinkCommitterTest {
         multiTableSinkCommitter.abort(allCommitInfos);
         Assertions.assertIterableEquals(Arrays.asList("t1-c0", "t1-c1"), table1Committer.aborted);
         Assertions.assertIterableEquals(Arrays.asList("t2-c0", "t2-c1"), table2Committer.aborted);
+    }
+
+    @Test
+    void testRestorableOnlyWhenEveryTableCommitterIsRestorable() throws IOException {
+        String table1 = "catalog.db.table1";
+        String table2 = "catalog.db.table2";
+        RecordingRestorableSinkCommitter table1Committer = new RecordingRestorableSinkCommitter();
+        RecordingRestorableSinkCommitter table2Committer = new RecordingRestorableSinkCommitter();
+        Map<String, SinkCommitter<?>> restorable = new HashMap<>();
+        restorable.put(table1, table1Committer);
+        restorable.put(table2, table2Committer);
+
+        MultiTableSinkCommitter committer = RestorableMultiTableSinkCommitter.of(restorable);
+        Assertions.assertTrue(committer instanceof RestorableSinkCommitter);
+
+        MultiTableCommitInfo commitInfo = new MultiTableCommitInfo(new ConcurrentHashMap<>());
+        commitInfo.getCommitInfo().put(SinkIdentifier.of(table1, 0), "t1-c0");
+        commitInfo.getCommitInfo().put(SinkIdentifier.of(table2, 0), "t2-c0");
+        ((RestorableMultiTableSinkCommitter) committer)
+                .restoreCommit(Collections.singletonList(commitInfo));
+        Assertions.assertIterableEquals(
+                Collections.singletonList("t1-c0"), table1Committer.restored);
+        Assertions.assertIterableEquals(
+                Collections.singletonList("t2-c0"), table2Committer.restored);
+        // restoreCommit, not commit, received the restored information.
+        Assertions.assertTrue(((RecordingSinkCommitter) table1Committer).committed.isEmpty());
+
+        Map<String, SinkCommitter<?>> mixed = new HashMap<>();
+        mixed.put(table1, new RecordingRestorableSinkCommitter());
+        mixed.put(table2, new RecordingSinkCommitter());
+        Assertions.assertFalse(
+                RestorableMultiTableSinkCommitter.of(mixed) instanceof RestorableSinkCommitter);
+    }
+
+    private static class RecordingRestorableSinkCommitter extends RecordingSinkCommitter
+            implements RestorableSinkCommitter<Object> {
+
+        private List<Object> restored = Collections.emptyList();
+
+        @Override
+        public void restoreCommit(List<Object> commitInfos) {
+            this.restored = commitInfos;
+        }
     }
 
     private static class RecordingSinkCommitter implements SinkCommitter<Object> {

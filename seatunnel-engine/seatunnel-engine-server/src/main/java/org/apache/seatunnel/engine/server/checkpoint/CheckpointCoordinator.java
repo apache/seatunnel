@@ -210,7 +210,18 @@ public class CheckpointCoordinator {
 
     private final String readyToCloseImapKey;
 
-    @SneakyThrows
+    /** Key of this pipeline's {@link RestoreRunRecord} in the job state IMap. */
+    private final String restoreRunImapKey;
+
+    /**
+     * Whether this pipeline keeps a {@link RestoreRunRecord}: the user started the job with {@code
+     * -r} and the pipeline stores the commit information of a restorable sink committer (keys of
+     * {@link ActionStateKey#ofCommitInfo}). Such a run replays that information only for a
+     * checkpoint its record lists, so the checkpoint the user chose is never committed again. Other
+     * runs replay it on every automatic recovery, and pipelines without it keep no record.
+     */
+    private final boolean trackRestoreRun;
+
     public CheckpointCoordinator(
             CheckpointManager manager,
             CheckpointStorage checkpointStorage,
@@ -223,6 +234,46 @@ public class CheckpointCoordinator {
             IMap<Object, Object> runningJobStateIMap,
             boolean isStartWithSavePoint,
             CheckpointMonitorService checkpointMonitorService) {
+        this(
+                manager,
+                checkpointStorage,
+                checkpointConfig,
+                jobId,
+                plan,
+                checkpointIdCounter,
+                pipelineState,
+                executorService,
+                runningJobStateIMap,
+                isStartWithSavePoint,
+                false,
+                false,
+                checkpointMonitorService);
+    }
+
+    /**
+     * @param masterFailoverRestore true when a new master rebuilds this coordinator for a running
+     *     job; the {@link RestoreRunRecord} of an explicit restore run is then kept, not rewritten
+     * @param explicitRestoreRun true when the user started the job with {@code -r}
+     */
+    @SneakyThrows
+    public CheckpointCoordinator(
+            CheckpointManager manager,
+            CheckpointStorage checkpointStorage,
+            CheckpointConfig checkpointConfig,
+            long jobId,
+            CheckpointPlan plan,
+            CheckpointIDCounter checkpointIdCounter,
+            PipelineState pipelineState,
+            ExecutorService executorService,
+            IMap<Object, Object> runningJobStateIMap,
+            boolean isStartWithSavePoint,
+            boolean masterFailoverRestore,
+            boolean explicitRestoreRun,
+            CheckpointMonitorService checkpointMonitorService) {
+        this.trackRestoreRun =
+                explicitRestoreRun
+                        && plan.getPipelineActions().keySet().stream()
+                                .anyMatch(ActionStateKey::isCommitInfoKey);
 
         this.executorService = executorService;
         this.checkpointManager = manager;
@@ -231,6 +282,7 @@ public class CheckpointCoordinator {
         this.pipelineId = plan.getPipelineId();
         this.checkpointStateImapKey = "checkpoint_state_" + jobId + "_" + pipelineId;
         this.readyToCloseImapKey = checkpointStateImapKey + "_ready_to_close";
+        this.restoreRunImapKey = checkpointStateImapKey + "_restore_run";
         this.runningJobStateIMap = runningJobStateIMap;
         this.plan = plan;
         this.coordinatorConfig = checkpointConfig;
@@ -265,6 +317,22 @@ public class CheckpointCoordinator {
                     latestCompletedCheckpoint);
         }
         this.checkpointCoordinatorFuture = new CompletableFuture();
+
+        // A new -r run: record its baseline before the job is deployed. A master that takes over
+        // keeps the record of the run, since it lists the checkpoints the run completed.
+        if (trackRestoreRun && !masterFailoverRestore) {
+            RestoreRunRecord record =
+                    RestoreRunRecord.start(
+                            latestCompletedCheckpoint == null
+                                    ? RestoreRunRecord.NO_BASELINE
+                                    : latestCompletedCheckpoint.getCheckpointId());
+            writeRestoreRunRecord(record);
+            LOG.info(
+                    "Recorded the restore baseline of job {} pipeline {}: {}",
+                    jobId,
+                    pipelineId,
+                    record);
+        }
 
         // For job restore from master node active switch
         CheckpointCoordinatorStatus checkpointCoordinatorStatus =
@@ -404,6 +472,10 @@ public class CheckpointCoordinator {
             if (!latestCompletedCheckpoint.isRestored()) {
                 latestCompletedCheckpoint.setRestored(true);
             }
+            final boolean replayCommitInfo =
+                    plan.getSubtaskActions().get(taskLocation).stream()
+                                    .noneMatch(tuple -> ActionStateKey.isCommitInfoKey(tuple.f0()))
+                            || isCommitInfoReplayable(latestCompletedCheckpoint.getCheckpointId());
             plan.getSubtaskActions()
                     .get(taskLocation)
                     .forEach(
@@ -415,6 +487,16 @@ public class CheckpointCoordinator {
                                             "Not found task({}) state for key({})",
                                             taskLocation,
                                             tuple.f0());
+                                    return;
+                                }
+                                if (ActionStateKey.isCommitInfoKey(tuple.f0())
+                                        && !replayCommitInfo) {
+                                    LOG.info(
+                                            "Not replaying the commit info ({}) of checkpoint {} for task({}):"
+                                                    + " the job was restored with -r and this run did not complete that checkpoint",
+                                            tuple.f0(),
+                                            latestCompletedCheckpoint.getCheckpointId(),
+                                            taskLocation);
                                     return;
                                 }
                                 if (COORDINATOR_INDEX.equals(tuple.f1())) {
@@ -1440,6 +1522,11 @@ public class CheckpointCoordinator {
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
+                if (trackRestoreRun) {
+                    // Before the store: every stored checkpoint of the run must be listed, or a
+                    // master switch right after the store would not replay its commit info.
+                    recordRunCheckpoint(checkpointId);
+                }
                 checkpointStorage.storeCheckPoint(
                         PipelineState.builder()
                                 .checkpointId(checkpointId)
@@ -1447,6 +1534,9 @@ public class CheckpointCoordinator {
                                 .pipelineId(pipelineId)
                                 .states(states)
                                 .build());
+                if (trackRestoreRun) {
+                    pruneRunCheckpoints(checkpointId);
+                }
             }
             if (completedCheckpointIds.size()
                                     % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
@@ -1695,6 +1785,96 @@ public class CheckpointCoordinator {
 
     public String getReadyToCloseImapKey() {
         return readyToCloseImapKey;
+    }
+
+    public String getRestoreRunImapKey() {
+        return restoreRunImapKey;
+    }
+
+    /**
+     * Whether a restore from the given checkpoint replays the commit information of restorable sink
+     * committers: always for a run the user did not start with {@code -r}, otherwise only when the
+     * run's {@link RestoreRunRecord} lists the checkpoint. A missing record never matches.
+     */
+    private boolean isCommitInfoReplayable(long checkpointId) {
+        if (!trackRestoreRun) {
+            return true;
+        }
+        Object stored = runningJobStateIMap.get(restoreRunImapKey);
+        boolean replayable =
+                stored instanceof RestoreRunRecord
+                        && ((RestoreRunRecord) stored).isCompletedByRun(checkpointId);
+        LOG.info(
+                "Commit info of checkpoint {} of job {} pipeline {} is {}replayed, restore record: {}",
+                checkpointId,
+                jobId,
+                pipelineId,
+                replayable ? "" : "not ",
+                stored);
+        return replayable;
+    }
+
+    /**
+     * Adds a completed checkpoint of this run to its record; called before the checkpoint is
+     * stored.
+     */
+    private void recordRunCheckpoint(long checkpointId) {
+        Object stored = runningJobStateIMap.get(restoreRunImapKey);
+        RestoreRunRecord record;
+        if (stored instanceof RestoreRunRecord) {
+            record = (RestoreRunRecord) stored;
+        } else {
+            LOG.warn(
+                    "No restore record under {} for job {} pipeline {}; starting one at checkpoint {}",
+                    restoreRunImapKey,
+                    jobId,
+                    pipelineId,
+                    checkpointId);
+            record = RestoreRunRecord.start(RestoreRunRecord.NO_BASELINE);
+        }
+        writeRestoreRunRecord(record.withCompleted(checkpointId));
+    }
+
+    /**
+     * Drops the checkpoints older than a stored one from the record. Best effort: a failure only
+     * leaves older ids listed, which no restore can pick anymore.
+     */
+    private void pruneRunCheckpoints(long storedCheckpointId) {
+        try {
+            Object stored = runningJobStateIMap.get(restoreRunImapKey);
+            if (stored instanceof RestoreRunRecord) {
+                runningJobStateIMap.set(
+                        restoreRunImapKey,
+                        ((RestoreRunRecord) stored).retainFrom(storedCheckpointId));
+            }
+        } catch (Exception e) {
+            LOG.warn(
+                    "Failed to prune the restore record {} after checkpoint {}",
+                    restoreRunImapKey,
+                    storedCheckpointId,
+                    e);
+        }
+    }
+
+    private void writeRestoreRunRecord(RestoreRunRecord record) {
+        try {
+            RetryUtils.retryWithException(
+                    () -> {
+                        runningJobStateIMap.set(restoreRunImapKey, record);
+                        return null;
+                    },
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    String.format(
+                            "Failed to write the restore record %s of job %s pipeline %s: %s",
+                            restoreRunImapKey, jobId, pipelineId, record),
+                    e);
+        }
     }
 
     /** Only for test */

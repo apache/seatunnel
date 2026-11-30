@@ -440,8 +440,19 @@ public abstract class SeaTunnelTask extends AbstractTask {
         return getFlowInfo((action, set) -> set.addAll(action.getConnectorJarIdentifiers()));
     }
 
+    /**
+     * Returns the checkpoint state keys this task reports: one per action, plus the commit
+     * information key of a sink with a restorable committer.
+     */
     public Set<ActionStateKey> getActionStateKeys() {
-        return getFlowInfo((action, set) -> set.add(ActionStateKey.of(action)));
+        return getFlowInfo(
+                (action, set) -> {
+                    set.add(ActionStateKey.of(action));
+                    if (action instanceof SinkAction
+                            && ((SinkAction<?, ?, ?, ?>) action).hasRestorableCommitter()) {
+                        set.add(ActionStateKey.ofCommitInfo(action));
+                    }
+                });
     }
 
     private <T> Set<T> getFlowInfo(BiConsumer<Action, Set<T>> function) {
@@ -632,10 +643,20 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 .forEach(
                         actionFlowLifeCycle -> {
                             try {
-                                actionFlowLifeCycle.restoreState(
-                                        stateMap.getOrDefault(
-                                                ActionStateKey.of(actionFlowLifeCycle.getAction()),
-                                                Collections.emptyList()));
+                                Action action = actionFlowLifeCycle.getAction();
+                                List<ActionSubtaskState> states =
+                                        new ArrayList<>(
+                                                stateMap.getOrDefault(
+                                                        ActionStateKey.of(action),
+                                                        Collections.emptyList()));
+                                if (actionFlowLifeCycle instanceof SinkFlowLifeCycle) {
+                                    // The sink separates its commit information by key.
+                                    states.addAll(
+                                            stateMap.getOrDefault(
+                                                    ActionStateKey.ofCommitInfo(action),
+                                                    Collections.emptyList()));
+                                }
+                                actionFlowLifeCycle.restoreState(states);
                             } catch (Exception e) {
                                 sneakyThrow(e);
                             }
