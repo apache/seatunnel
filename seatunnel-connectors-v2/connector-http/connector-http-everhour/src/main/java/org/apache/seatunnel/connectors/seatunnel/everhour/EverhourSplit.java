@@ -34,6 +34,11 @@ final class EverhourSplit implements SourceSplit {
     int resourceIndex, parentIndex, pageCount, row;
     String digest;
 
+    @Override
+    public String splitId() {
+        return "everhour-0";
+    }
+
     EverhourSplit(String scope) {
         this.scope = scope;
     }
