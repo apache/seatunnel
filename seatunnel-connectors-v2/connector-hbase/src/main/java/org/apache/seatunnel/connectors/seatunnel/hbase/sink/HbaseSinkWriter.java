@@ -286,7 +286,14 @@ public class HbaseSinkWriter
         if (!hbaseParameters.isWalWrite()) {
             put.setDurability(Durability.SKIP_WAL);
         }
+        // The cached indexes are resolved from the declared schema width, but a caller may still
+        // supply a narrower row that carries the required key/version fields. Stop at the actual
+        // row width so a short row keeps the previous behavior instead of failing on getField.
+        int arity = row.getArity();
         for (int columnIndex : payloadColumnIndexes) {
+            if (columnIndex >= arity) {
+                break;
+            }
             byte[] family = familyBytes[columnIndex];
             byte[] qualifier = qualifierBytes[columnIndex];
             byte[] bytes = convertColumnToBytes(row, columnIndex);

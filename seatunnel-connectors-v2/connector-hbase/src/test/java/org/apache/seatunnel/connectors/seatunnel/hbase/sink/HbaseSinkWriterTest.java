@@ -373,6 +373,39 @@ class HbaseSinkWriterTest {
         assertEquals(10L, Bytes.toLong(valueOfBytes(put, "info", "version")));
     }
 
+    @Test
+    void testShortRowWritesOnlyItsSuppliedPayloadColumns() throws Exception {
+        HbaseClient hbaseClient = Mockito.mock(HbaseClient.class);
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "version", "name", "optional"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            BasicType.LONG_TYPE,
+                            BasicType.STRING_TYPE,
+                            BasicType.STRING_TYPE
+                        });
+        HbaseSinkWriter writer =
+                new HbaseSinkWriter(
+                        rowType,
+                        HbaseParameters.builder()
+                                .familyNames(Collections.singletonMap("all_columns", "info"))
+                                .build(),
+                        Collections.singletonList(0),
+                        1,
+                        hbaseClient);
+
+        // The row carries the row key, the version column and the first payload column, but not
+        // the trailing optional payload column. It used to fail on getField(3).
+        writer.write(new SeaTunnelRow(new Object[] {1, 10L, "a"}));
+
+        ArgumentCaptor<Mutation> captor = ArgumentCaptor.forClass(Mutation.class);
+        Mockito.verify(hbaseClient).mutate(captor.capture());
+        Put put = (Put) captor.getValue();
+        assertEquals("a", valueOf(put, "info", "name"));
+        assertEquals(new HashSet<>(Collections.singletonList("info")), familiesOf(put));
+    }
+
     private static String valueOf(Put put, String family, String qualifier) {
         return Bytes.toString(valueOfBytes(put, family, qualifier));
     }
