@@ -1241,7 +1241,8 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
      * Observes a later ordinary checkpoint or a completed terminal lifecycle marker for this job.
      * COMPLETED_POINT is not stored recovery state; successful savepoint/restore assertions remain.
      */
-    private static void awaitCheckpoint(TestContainer engine, String id) throws IOException {
+    private static void awaitCheckpoint(TestContainer engine, String id)
+            throws IOException, InterruptedException {
         GenericContainer<?> master = repairMaster(engine);
         JsonNode initial = repairRest(master, "/jobs/checkpoints/" + id, null);
         Assertions.assertEquals(id, initial.path("jobId").asText());
@@ -1261,7 +1262,8 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
                         });
     }
 
-    private static void waitForStatus(TestContainer engine, String id, String expected) {
+    private static void waitForStatus(TestContainer engine, String id, String expected)
+            throws IOException, InterruptedException {
         GenericContainer<?> master = repairMaster(engine);
         Awaitility.await()
                 .atMost(60, TimeUnit.SECONDS)
@@ -1273,7 +1275,8 @@ class AgileCrmSourceIT extends TestSuiteBase implements TestResource {
                         });
     }
 
-    private static GenericContainer<?> repairMaster(TestContainer engine) {
+    private static GenericContainer<?> repairMaster(TestContainer engine)
+            throws IOException, InterruptedException {
         AtomicReference<GenericContainer<?>> master = new AtomicReference<>();
         engine.executeExtraCommands(master::set);
         Assertions.assertNotNull(master.get());
