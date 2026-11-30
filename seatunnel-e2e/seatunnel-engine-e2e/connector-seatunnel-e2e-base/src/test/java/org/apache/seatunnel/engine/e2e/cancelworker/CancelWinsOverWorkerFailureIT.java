@@ -87,7 +87,7 @@ import java.util.stream.Collectors;
  *       the live {@code JobMaster} completion future (with no failure error) and, once the
  *       coordinator has released the JobMaster, through finished-job history;
  *   <li>the cancelled job must release every slot it still owned, so a capacity probe that needs
- *       the two surviving fixed slots can start.
+ *       one fixed slot on each of the two surviving workers can start.
  * </ol>
  *
  * <p><b>Why this is a boundary with real regression risk.</b> The pipeline end state is computed
