@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
@@ -37,6 +39,7 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -404,6 +407,190 @@ public class SeaTunnelSlotIT {
                 }
             }
         }
+    }
+
+    /**
+     * Guards the boundary between the pending-job queue and the stop-with-savepoint path: a job
+     * that is still queued for fixed slots must keep its {@code PENDING} state when it is asked for
+     * a savepoint, and the refusal must leave it dispatchable and savepointable.
+     *
+     * <p><b>Why this is a boundary with real regression risk.</b> A stop-with-savepoint request
+     * enters {@code JobMaster#savePoint()}, which moves the job to {@code DOING_SAVEPOINT} before
+     * it asks every pipeline checkpoint coordinator for a final checkpoint. A queued job has no
+     * deployed task, so its coordinator reports {@code TASK_NOT_ALL_READY_WHEN_SAVEPOINT}; the only
+     * thing that decides whether the job is rolled back to its previous state or left in a state
+     * nobody can leave is the start-precondition recovery in {@code
+     * JobMaster#restoreRunningAfterSavepointStartFailure()}, which writes {@code RUNNING}
+     * unconditionally. A queued job that is silently reported {@code RUNNING} owns no slot and runs
+     * no task: the operator's stop request does nothing, the CLI and REST views call the job
+     * healthy, and the pending scheduler has lost the entry it was supposed to hand the released
+     * slots to. The same recovery also walks the coordinator out of its rejected savepoint, so a
+     * wrong verdict can additionally leave the job unable to take a savepoint once it does run.
+     *
+     * <p><b>Why the existing coverage does not reach it.</b> {@link
+     * #testCanceledQueuedJobIsNeverDispatchedAfterCapacityIsReleased()} covers the cancel side of a
+     * queued job and never sends a savepoint; {@code
+     * SplitClusterPendingJobLifecycleFailoverIT#testSavepointStopReleasesFixedSlotsSoQueuedJobRuns}
+     * takes the savepoint for the <i>running</i> holder and only observes that the queued job is
+     * dispatched afterwards; {@code SavepointPreconditionRecoveryIT} races a savepoint against the
+     * deployment of a job that was already dispatched. None of them sends a stop-with-savepoint
+     * request for a job that is still waiting for slots.
+     *
+     * <p><b>How the contract is pinned.</b> The fixture pipeline needs three slots, so a fixed
+     * three-slot pool holds exactly one such job. The holder fills the pool and the victim is
+     * queued. The victim is asked for a savepoint, which must fail and must leave it {@code
+     * PENDING} (and still reading no rows) for longer than a full scheduler retry cycle. The holder
+     * is then cancelled, so the untouched victim has to be dispatched and really read rows. Finally
+     * a real stop-with-savepoint for the now running victim has to complete, ending it in {@code
+     * SAVEPOINT_DONE}: that is what proves the refused request did not poison the checkpoint
+     * machinery it walked through.
+     */
+    @Test
+    public void testStopWithSavepointOnQueuedJobKeepsItQueuedAndSchedulable() throws Exception {
+        HazelcastInstanceImpl node1 = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy holder = null;
+        ClientJobProxy queuedJob = null;
+        ExecutorService cancelExecutor =
+                Executors.newCachedThreadPool(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "seatunnel-slot-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        ExecutorService savepointExecutor =
+                Executors.newCachedThreadPool(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "seatunnel-slot-savepoint");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+
+        try {
+            String testClusterName = "testStopWithSavepointOnQueuedJobKeepsItQueuedAndSchedulable";
+            SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+            seaTunnelConfig.getHazelcastConfig().setClusterName(testClusterName);
+            seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+            seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+            seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(3);
+            seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+
+            node1 = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(testClusterName);
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            holder = submitStreamingJob(engineClient, seaTunnelConfig, "savepoint-queued-holder");
+            awaitJobStatus(holder, JobStatus.RUNNING);
+            awaitSourceRowsRead(engineClient, holder.getJobId());
+
+            queuedJob =
+                    submitStreamingJob(engineClient, seaTunnelConfig, "savepoint-queued-victim");
+            final long queuedJobId = queuedJob.getJobId();
+            final ClientJobProxy victim = queuedJob;
+            awaitJobStatus(victim, JobStatus.PENDING);
+
+            // There is nothing to snapshot for a job that never deployed a task, so the request
+            // must be refused as a failed savepoint instead of being reported as completed.
+            final SeaTunnelClient savepointClient = engineClient;
+            CompletionException savepointFailure =
+                    Assertions.assertThrows(
+                            CompletionException.class,
+                            () -> savepointClient.savePointJob(queuedJobId),
+                            "Stop-with-savepoint of a queued job must fail instead of being"
+                                    + " reported as a completed savepoint");
+            assertSavePointRejected(savepointFailure, queuedJobId);
+
+            // The refusal must leave the queued job exactly where it was: still waiting for slots,
+            // not moved to DOING_SAVEPOINT/RUNNING, and with no task deployed.
+            Awaitility.await()
+                    .atMost(20, TimeUnit.SECONDS)
+                    .during(5, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.PENDING,
+                                        victim.getJobStatus(),
+                                        "A refused stop-with-savepoint must not change the status"
+                                                + " of a queued job");
+                                Assertions.assertEquals(
+                                        0,
+                                        savepointClient
+                                                .getJobMetricsSummary(queuedJobId)
+                                                .getSourceReadCount(),
+                                        "A refused stop-with-savepoint must not deploy the tasks"
+                                                + " of a queued job");
+                            });
+
+            // Releasing the capacity must dispatch the untouched job, which proves the refused
+            // request did not strand it outside the pending queue.
+            cancelJobOrFail(cancelExecutor, holder);
+            awaitJobStatus(holder, JobStatus.CANCELED);
+            awaitJobStatus(victim, JobStatus.RUNNING);
+            awaitSourceRowsRead(savepointClient, queuedJobId);
+
+            // And the job must still support a real savepoint: the earlier refusal has to be
+            // harmless for the checkpoint machinery it walked through.
+            Future<?> savepointRequest =
+                    savepointExecutor.submit(() -> savepointClient.savePointJob(queuedJobId));
+            savepointRequest.get(180, TimeUnit.SECONDS);
+            awaitJobStatus(victim, JobStatus.SAVEPOINT_DONE);
+        } finally {
+            try {
+                cancelQuietly(cancelExecutor, holder);
+                cancelQuietly(cancelExecutor, queuedJob);
+            } finally {
+                try {
+                    if (engineClient != null) {
+                        engineClient.close();
+                    }
+                } finally {
+                    try {
+                        if (node1 != null) {
+                            node1.shutdown();
+                        }
+                    } finally {
+                        cancelExecutor.shutdownNow();
+                        savepointExecutor.shutdownNow();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Asserts that a savepoint request for a job that is not running is refused with the dedicated
+     * savepoint failure for that job, instead of any arbitrary error.
+     */
+    private void assertSavePointRejected(CompletionException failure, long jobId) {
+        Assertions.assertTrue(
+                hasSavePointFailureCause(failure),
+                "A queued job must be refused by the savepoint path with SavePointFailedException,"
+                        + " but the failure was: "
+                        + ExceptionUtils.getMessage(failure));
+        Throwable rootCause = ExceptionUtils.getRootException(failure);
+        String message = rootCause == null ? null : rootCause.getMessage();
+        Assertions.assertNotNull(message, "A refused savepoint must explain why it failed");
+        Assertions.assertTrue(
+                message.contains(String.valueOf(jobId)),
+                "The refusal must name the job it refused to savepoint, but the message was: "
+                        + message);
+    }
+
+    private boolean hasSavePointFailureCause(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof SavePointFailedException) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                return false;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private ClientJobProxy submitStreamingJob(
