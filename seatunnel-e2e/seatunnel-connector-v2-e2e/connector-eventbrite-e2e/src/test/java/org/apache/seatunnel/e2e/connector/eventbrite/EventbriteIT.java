@@ -1224,7 +1224,7 @@ class EventbriteIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Eventbrite")
                             .put("parallelism", 1)
-                            .put("result_table_name", "eventbrite_rows")
+                            .put("plugin_output", "eventbrite_rows")
                             .put("private_token", EventbritePeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("start_date", start)
