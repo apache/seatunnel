@@ -118,6 +118,10 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+An explicit savepoint is restorable even when a BATCH job omits `env.checkpoint.interval`. The
+manual request is a user-triggered checkpoint, so the restore path still loads the stored state;
+only periodic checkpoints are tied to that interval, and they stay disabled for the job.
+
 ### Restoring from the latest completed checkpoint
 
 ```bash

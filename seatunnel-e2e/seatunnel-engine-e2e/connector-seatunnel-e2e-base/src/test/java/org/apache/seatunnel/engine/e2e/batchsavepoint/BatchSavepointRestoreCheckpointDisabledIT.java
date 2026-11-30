@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.e2e.batchsavepoint;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
-import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -44,12 +43,10 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -144,8 +141,11 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
         SeaTunnelConfig masterConfig = getSeaTunnelConfig(testClusterName);
         SeaTunnelConfig workerConfig = getSeaTunnelConfig(testClusterName);
         SeaTunnelConfig jobSeaTunnelConfig = getSeaTunnelConfig(testClusterName);
-        Path outputDir = Paths.get("/tmp/seatunnel", testCaseName);
-        FileUtils.createNewDir(outputDir.toString());
+        // A per-invocation directory keeps simultaneous or interrupted runs from deleting each
+        // other's output and generated config.
+        Path invocationDir = Files.createTempDirectory("batch-savepoint-" + testCaseName + "-");
+        Path outputDir = invocationDir.resolve("sink-output");
+        Files.createDirectories(outputDir);
 
         try {
             masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
@@ -181,16 +181,6 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
                                     Assertions.assertEquals(
                                             JobStatus.RUNNING, originalJob.getJobStatus()));
 
-            // The job is provably emitting rows before the savepoint is requested.
-            Awaitility.await()
-                    .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(200, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            rowsWritten(outputDir) > 0,
-                                            "The original job has not written any row yet"));
-
             // Checkpointing is disabled for this BATCH job: the running job has no periodic
             // checkpoint at all.
             Assertions.assertTrue(
@@ -203,18 +193,33 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
                                                             == CheckpointType.COMPLETED_POINT_TYPE),
                     "A BATCH job without env.checkpoint.interval must not complete periodic checkpoints");
 
-            // Stop with a savepoint while the split still has unread rows.
+            // Stop with a savepoint while the split still has unread rows. The request is armed
+            // before the first observation poll so that no test-thread work sits between seeing a
+            // written row and asking for the savepoint; the main thread only waits for the terminal
+            // status, which is the completion signal.
             SeaTunnelClient savepointClient = engineClient;
             CompletableFuture<Void> savepoint =
-                    CompletableFuture.runAsync(() -> savepointClient.savePointJob(jobId));
-            savepoint.get(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    CompletableFuture.runAsync(
+                            () -> {
+                                Awaitility.await()
+                                        .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                        .pollInterval(50, TimeUnit.MILLISECONDS)
+                                        .untilAsserted(
+                                                () ->
+                                                        Assertions.assertTrue(
+                                                                rowsWritten(outputDir) > 0,
+                                                                "The original job has not written"
+                                                                        + " any row yet"));
+                                savepointClient.savePointJob(jobId);
+                            });
 
             Awaitility.await()
-                    .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .atMost(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () ->
                                     Assertions.assertEquals(
                                             JobStatus.SAVEPOINT_DONE, originalJob.getJobStatus()));
+            savepoint.get(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
             List<JobPipelineCheckpointData> savepoints =
                     jobClient.getCheckpointData(jobId, RestoreMode.SAVEPOINT);
@@ -277,9 +282,13 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
                             + restoredRows
                             + ", source rows="
                             + TEST_ROW_NUM);
-            Assertions.assertTrue(
-                    originalRunRows + restoredRows >= TEST_ROW_NUM,
-                    "The savepoint restore lost rows: original="
+            // The savepoint is taken at a record boundary and the sink writes every row before the
+            // split offset advances, so the two incarnations must cover the split exactly: a
+            // smaller sum means lost rows, a larger one means the restored run replayed a prefix.
+            Assertions.assertEquals(
+                    TEST_ROW_NUM,
+                    originalRunRows + restoredRows,
+                    "The two incarnations must cover the split exactly: original="
                             + originalRunRows
                             + ", restored="
                             + restoredRows
@@ -321,15 +330,7 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
         valueMap.put(DYNAMIC_TEST_PARALLELISM, String.valueOf(TEST_PARALLELISM));
 
         String targetConfigFilePath =
-                File.separator
-                        + "tmp"
-                        + File.separator
-                        + "test_conf"
-                        + File.separator
-                        + "batch-savepoint-checkpoint-disabled"
-                        + File.separator
-                        + testCaseName
-                        + ".conf";
+                outputDir.getParent().resolve(testCaseName + ".conf").toString();
         TestUtils.createTestConfigFileFromTemplate(
                 TEST_TEMPLATE_FILE_NAME, valueMap, targetConfigFilePath);
         return targetConfigFilePath;

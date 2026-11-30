@@ -112,6 +112,9 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+BATCH 作业即使没有配置 `env.checkpoint.interval`，手动触发的 Savepoint 仍然可以恢复。手动请求属于
+用户触发的 Checkpoint，恢复路径仍会加载已保存的状态；只有周期性 Checkpoint 受该间隔控制，并保持关闭。
+
 ### 从最新成功完成的 Checkpoint 恢复
 
 ```bash
