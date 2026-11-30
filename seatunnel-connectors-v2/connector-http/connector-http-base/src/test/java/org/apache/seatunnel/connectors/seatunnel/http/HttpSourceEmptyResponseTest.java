@@ -53,6 +53,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Exercises response-level termination and row publication using bounded loopback requests. Empty
+ * pages finish, full multiline pages continue, and malformed records remain failures.
+ */
 @Timeout(15)
 class HttpSourceEmptyResponseTest {
     private HttpServer server;

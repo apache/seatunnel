@@ -474,6 +474,7 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         }
     }
 
+    /** Deserializes one payload; publication failures propagate before pagination can advance. */
     private String collect(Collector<SeaTunnelRow> output, String data) throws IOException {
         String contentData = data;
         if (contentJson != null) {
@@ -487,7 +488,11 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         return contentData;
     }
 
-    /** Updates progress once per response, after all of its records have been emitted. */
+    /**
+     * Advances progress once per complete response after all rows have been published. Multiline
+     * pages use the last nonblank line for the cursor and the total number of collected rows for
+     * page-size termination, so repeated cursors inside one response cannot stop it prematurely.
+     */
     private void updatePaginationState(String data, long readSize) throws IOException {
         if (pageInfoOptional.isPresent()) {
             PageInfo pageInfo = pageInfoOptional.get();
@@ -527,6 +532,10 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         }
     }
 
+    /**
+     * Counts only successfully published rows and delegates the checkpoint lock to the real
+     * collector.
+     */
     private static class CountingCollector implements Collector<SeaTunnelRow> {
         private final Collector<SeaTunnelRow> output;
         private long count;
