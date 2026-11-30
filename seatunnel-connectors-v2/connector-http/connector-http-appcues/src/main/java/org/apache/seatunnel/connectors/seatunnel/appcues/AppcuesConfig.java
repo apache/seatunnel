@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.appcues;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 
 import java.io.Serializable;
@@ -36,88 +35,29 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.ACCOUNT_ID;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.API_URL;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.CONNECT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.MAX_RECORDS;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.MAX_RESPONSE;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.PASSWORD;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.READ_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.REQUEST_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.appcues.AppcuesSourceOptions.USERNAME;
+
 /**
  * Holds a validated account query, including the explicit window settings used for restoration.
  * Credentials are only needed for the HTTP authorization header and stay out of the query hash.
  */
 final class AppcuesConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-    private static final String US_HOST = "api.appcues.com";
+    static final String US_HOST = "api.appcues.com";
     private static final String EU_HOST = "api.eu.appcues.com";
     private static final String HEX = "0123456789ABCDEF";
-
-    static final Option<String> USERNAME =
-            Options.key("username")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Appcues API key, used as the Basic authentication username.");
-    static final Option<String> PASSWORD =
-            Options.key("password")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Appcues API secret, used as the Basic authentication password.");
-    static final Option<String> ACCOUNT_ID =
-            Options.key("account_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Appcues account ID.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Inclusive start of the local date filter as an ISO-8601 timestamp.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Exclusive end of the local date filter. Defaults to the job's initial scan time.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .defaultValue(AppcuesResource.names())
-                    .withDescription("Ordered list of Appcues resources.");
-    static final Option<String> API_URL =
-            Options.key("api_url")
-                    .stringType()
-                    .defaultValue("https://" + US_HOST)
-                    .withDescription("Appcues US or EU HTTPS origin.");
-    static final Option<Integer> MAX_RECORDS =
-            Options.key("max_records")
-                    .intType()
-                    .defaultValue(50000)
-                    .withDescription(
-                            "Maximum entries in a resource response before local date filtering.");
-    static final Option<Integer> MAX_RESPONSE =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(16777216)
-                    .withDescription(
-                            "Independent limits on encoded and decoded HTTP response bytes.");
-    static final Option<Integer> CONNECT_TIMEOUT =
-            Options.key("connect_timeout_ms")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("TCP connection timeout in milliseconds.");
-    static final Option<Integer> READ_TIMEOUT =
-            Options.key("read_timeout_ms")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("TLS and read inactivity timeout in milliseconds.");
-    static final Option<Integer> REQUEST_TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Total timeout per resource including retry delays and HTTP requests.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per resource including the initial attempt.");
 
     final URI origin;
     final String authorization;

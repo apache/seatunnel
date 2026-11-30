@@ -214,6 +214,11 @@ public final class AppcuesSource
             return new State(fingerprint, end, unassigned);
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // Progress is captured in snapshotState; no provider acknowledgement is required.
+        }
+
         private void assign() {
             if (started && unassigned != null && context.registeredReaders().contains(0)) {
                 context.assignSplit(0, unassigned);

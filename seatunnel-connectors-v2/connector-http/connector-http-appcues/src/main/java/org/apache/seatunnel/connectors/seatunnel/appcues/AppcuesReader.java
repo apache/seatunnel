@@ -208,6 +208,11 @@ final class AppcuesReader implements SourceReader<SeaTunnelRow, Split> {
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; no provider acknowledgement is required.
+    }
+
+    @Override
     public void addSplits(List<Split> splits) {
         if (splits.size() != 1 || !position.compareAndSet(null, splits.get(0))) {
             throw AppcuesConfig.invalid("expected one assigned scan");

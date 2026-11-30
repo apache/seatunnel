@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.appcues;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
@@ -43,20 +44,20 @@ public final class AppcuesSourceFactory implements TableSourceFactory {
     public OptionRule optionRule() {
         return OptionRule.builder()
                 .required(
-                        AppcuesConfig.USERNAME,
-                        AppcuesConfig.PASSWORD,
-                        AppcuesConfig.ACCOUNT_ID,
-                        AppcuesConfig.START_DATE)
+                        AppcuesSourceOptions.USERNAME,
+                        AppcuesSourceOptions.PASSWORD,
+                        AppcuesSourceOptions.ACCOUNT_ID,
+                        AppcuesSourceOptions.START_DATE)
                 .optional(
-                        AppcuesConfig.END_DATE,
-                        AppcuesConfig.RESOURCES,
-                        AppcuesConfig.API_URL,
-                        AppcuesConfig.MAX_RECORDS,
-                        AppcuesConfig.MAX_RESPONSE,
-                        AppcuesConfig.CONNECT_TIMEOUT,
-                        AppcuesConfig.READ_TIMEOUT,
-                        AppcuesConfig.REQUEST_TIMEOUT,
-                        AppcuesConfig.MAX_ATTEMPTS)
+                        AppcuesSourceOptions.END_DATE,
+                        AppcuesSourceOptions.RESOURCES,
+                        AppcuesSourceOptions.API_URL,
+                        AppcuesSourceOptions.MAX_RECORDS,
+                        AppcuesSourceOptions.MAX_RESPONSE,
+                        AppcuesSourceOptions.CONNECT_TIMEOUT,
+                        AppcuesSourceOptions.READ_TIMEOUT,
+                        AppcuesSourceOptions.REQUEST_TIMEOUT,
+                        AppcuesSourceOptions.MAX_ATTEMPTS)
                 .build();
     }
 
