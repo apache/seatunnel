@@ -1154,7 +1154,7 @@ class DwollaIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Dwolla")
                             .put("parallelism", 1)
-                            .put("result_table_name", "dwolla_rows")
+                            .put("plugin_output", "dwolla_rows")
                             .put("access_key", DwollaPeer.ACCESS_KEY)
                             .put("secret_key", DwollaPeer.SECRET)
                             .put("environment", environment)
