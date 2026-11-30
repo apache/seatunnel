@@ -17,12 +17,9 @@
 
 package org.apache.seatunnel.engine.e2e.multipipeline;
 
-import lombok.extern.slf4j.Slf4j;
-
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -34,20 +31,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  * thread that owns the reader. A reader that already emitted every row of its splits but withholds
  * {@code signalNoMoreElement()} keeps its pipeline {@code RUNNING} without any timing assumption
  * about how long a finite read delay lasts: the pipeline cannot finish on its own until the test
- * releases the gate. Because the reader waits outside the {@code checkpointLock}, a checkpoint or
- * savepoint barrier can still be injected and acknowledged while the pipeline is held.
+ * releases the gate. Because the reader keeps polling instead of parking its task thread, a
+ * checkpoint or savepoint barrier can still be injected and acknowledged while the pipeline is
+ * held, and the task can always be closed.
  *
  * <p>{@link #release(String)} lets the held readers finish their input, while {@link
  * #clear(String)} aborts the hold for teardown: a reader released by teardown must not report the
- * end of its input to a job that is already being stopped. An interrupt ends the hold as well,
- * because it is delivered while the job that owns the pipeline is stopping. A hard deadline
- * additionally guarantees that a broken test can never hold a task thread forever.
+ * end of its input to a job that is already being stopped. The reader only polls the gate and never
+ * parks, so a hold can never block the task thread that has to process a barrier or close.
  */
-@Slf4j
 public final class SavepointPipelineHoldGate {
-
-    /** Upper bound for a single hold so that a broken test cannot block a task thread forever. */
-    private static final long MAX_HOLD_MILLIS = TimeUnit.MINUTES.toMillis(5);
 
     /** Armed holds keyed by hold key; a missing entry means "never hold". */
     private static final Map<String, Hold> HOLDS = new ConcurrentHashMap<>();
@@ -89,14 +82,15 @@ public final class SavepointPipelineHoldGate {
     }
 
     /**
-     * Aborts the hold and forgets the key: held readers return without reporting the end of their
-     * input, which is what teardown needs once the job is already being stopped. Intended for test
-     * teardown so that a rerun with the same key starts from a clean registry.
+     * Aborts the hold: held readers stop holding without reporting the end of their input, which is
+     * what teardown needs once the job is already being stopped. The aborted entry stays in the
+     * registry so a reader that polls after the teardown still learns that it was aborted instead
+     * of reading a missing key as "never held"; arming the same key again replaces the entry.
      *
      * @param holdKey the key passed to {@link #arm(String)}
      */
     public static void clear(String holdKey) {
-        Hold hold = HOLDS.remove(holdKey);
+        Hold hold = HOLDS.get(holdKey);
         if (hold == null) {
             return;
         }
@@ -117,38 +111,58 @@ public final class SavepointPipelineHoldGate {
     }
 
     /**
-     * Blocks the calling reader until the key is released, aborted or the hold deadline passes.
+     * Records that a reader reached the end of its input and is now held by the key.
      *
-     * <p>Returns immediately when the key was never armed or is no longer held, so a reader that is
-     * not meant to be held can always finish its input.
+     * <p>The reader reports the hold once and keeps polling, so the task thread is never parked
+     * while held: a checkpoint or savepoint barrier can be injected and acknowledged on the
+     * coordinator thread between two polls, and a task teardown can still run.
      *
      * @param holdKey the key configured on the source
-     * @return whether the reader may still report the end of its input
-     * @throws InterruptedException when the job that owns the reader is being stopped
+     * @return whether this call registered a hold; false when the key is not armed
      */
-    static boolean awaitRelease(String holdKey) throws InterruptedException {
+    static boolean beginHold(String holdKey) {
         Hold hold = HOLDS.get(holdKey);
         if (hold == null) {
-            return true;
+            return false;
         }
         hold.holdingReaders.incrementAndGet();
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_HOLD_MILLIS);
-        try {
-            while (true) {
-                long remainingNanos = deadlineNanos - System.nanoTime();
-                if (remainingNanos <= 0) {
-                    log.warn(
-                            "Hold key {} was not released within {} ms, letting the reader finish",
-                            holdKey,
-                            MAX_HOLD_MILLIS);
-                    return true;
-                }
-                if (hold.latch.await(remainingNanos, TimeUnit.NANOSECONDS)) {
-                    return hold.finishInputAllowed;
-                }
-            }
-        } finally {
+        return true;
+    }
+
+    /**
+     * Records that a held reader gave up its hold, either because the key was released/aborted or
+     * because the poll loop is ending.
+     *
+     * @param holdKey the key configured on the source
+     */
+    static void endHold(String holdKey) {
+        Hold hold = HOLDS.get(holdKey);
+        if (hold != null) {
             hold.holdingReaders.decrementAndGet();
         }
+    }
+
+    /**
+     * Returns whether the key was released or aborted, i.e. whether a held reader must stop holding
+     * on its next poll.
+     *
+     * @param holdKey the key configured on the source
+     * @return whether the hold is over; true when the key is unknown as well, because a reader that
+     *     is not meant to be held must not stay in the poll loop forever
+     */
+    static boolean isReleased(String holdKey) {
+        Hold hold = HOLDS.get(holdKey);
+        return hold == null || hold.latch.getCount() == 0;
+    }
+
+    /**
+     * Returns whether a reader that stopped holding may report the end of its input.
+     *
+     * @param holdKey the key configured on the source
+     * @return false when the hold was aborted for teardown, true otherwise
+     */
+    static boolean mayFinishInput(String holdKey) {
+        Hold hold = HOLDS.get(holdKey);
+        return hold == null || hold.finishInputAllowed;
     }
 }

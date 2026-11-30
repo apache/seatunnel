@@ -53,6 +53,9 @@ public class SavepointPipelineHoldSourceReader
 
     private volatile boolean endSignalled;
 
+    /** Whether this reader already reported its hold, so the poll loop accounts it exactly once. */
+    private boolean holding;
+
     public SavepointPipelineHoldSourceReader(
             Context context, String holdKey, int recordsPerPoll, long idleSleepMs) {
         this.context = context;
@@ -74,11 +77,24 @@ public class SavepointPipelineHoldSourceReader
             if (noMoreSplits && !endSignalled) {
                 // Every row was read. Keep the pipeline active until the test releases the gate,
                 // then signal the end of the input so the pipeline can trigger its final
-                // checkpoint. The wait must stay outside the checkpoint lock.
-                endSignalled = true;
-                if (SavepointPipelineHoldGate.awaitRelease(holdKey)) {
-                    context.signalNoMoreElement();
+                // checkpoint. The reader polls instead of parking its task thread: a checkpoint or
+                // savepoint barrier is injected on the coordinator thread between two polls, and a
+                // task teardown can still run.
+                if (!holding) {
+                    holding = SavepointPipelineHoldGate.beginHold(holdKey);
                 }
+                if (SavepointPipelineHoldGate.isReleased(holdKey)) {
+                    if (holding) {
+                        holding = false;
+                        SavepointPipelineHoldGate.endHold(holdKey);
+                    }
+                    if (SavepointPipelineHoldGate.mayFinishInput(holdKey)) {
+                        endSignalled = true;
+                        context.signalNoMoreElement();
+                    }
+                    return;
+                }
+                pauseOutsideCheckpointLock();
                 return;
             }
             // Wait for splits, still outside the checkpoint lock so barriers can be injected.
