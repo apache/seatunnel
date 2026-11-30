@@ -395,12 +395,26 @@ public class CancelDuringMasterFailoverIT {
                 handedToTestOwner = true;
                 return new CancelledAttempt(jobId);
             } catch (Exception e) {
+                // Release the armed gate before the cleanup cancellation: the gate resists
+                // interrupts, so a cancel issued while this attempt still holds the writer would
+                // wait for the very finally step that releases it.
+                releaseArmedHoldGate();
                 if (jobProxy != null) {
-                    try {
-                        jobProxy.cancelJob();
-                    } catch (Exception ignored) {
-                        // Best effort cleanup between attempts.
-                    }
+                    // Cleanup cancel of an already failing attempt, owned by the test and bounded
+                    // by the shared observer budget during teardown instead of blocking here.
+                    ClientJobProxy cleanupProxy = jobProxy;
+                    cancelObservers.add(
+                            CompletableFuture.runAsync(
+                                    () -> {
+                                        try {
+                                            cleanupProxy.cancelJob();
+                                        } catch (Throwable t) {
+                                            log.info(
+                                                    "Cleanup cancelJob() of a failed attempt did "
+                                                            + "not return cleanly",
+                                                    t);
+                                        }
+                                    }));
                 }
                 throw e;
             } finally {
