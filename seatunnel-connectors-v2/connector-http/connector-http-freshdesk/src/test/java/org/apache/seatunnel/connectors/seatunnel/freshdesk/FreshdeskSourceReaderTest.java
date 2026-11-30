@@ -42,12 +42,13 @@ import okhttp3.mockwebserver.RecordedRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -271,18 +272,50 @@ class FreshdeskSourceReaderTest {
     @Test
     void cancellationWakesRateLimitWait() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(429).setHeader("Retry-After", "60"));
-        CompletableFuture<Void> reading =
-                CompletableFuture.runAsync(
+        FutureTask<Void> reading =
+                new FutureTask<>(
                         () -> {
-                            try {
-                                reader.pollNext(output);
-                            } catch (Exception e) {
-                                throw new IllegalStateException(e);
-                            }
+                            reader.pollNext(output);
+                            return null;
                         });
-        assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
-        reader.cancel();
-        assertThrows(ExecutionException.class, () -> reading.get(3, TimeUnit.SECONDS));
+        Thread thread = new Thread(reading, "freshdesk-retry-test");
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            boolean waitingForRetry = false;
+            do {
+                waitingForRetry =
+                        thread.getState() == Thread.State.TIMED_WAITING
+                                && Arrays.stream(thread.getStackTrace())
+                                        .anyMatch(
+                                                frame ->
+                                                        frame.getClassName()
+                                                                        .equals(
+                                                                                FreshdeskSourceReader
+                                                                                        .class
+                                                                                        .getName())
+                                                                && frame.getMethodName()
+                                                                        .equals("waitForRetry"));
+                if (!waitingForRetry) {
+                    Thread.sleep(10);
+                }
+            } while (!waitingForRetry && !reading.isDone() && System.nanoTime() < deadline);
+            assertTrue(waitingForRetry, "The reader did not enter the rate-limit retry wait");
+            reader.cancel();
+            ExecutionException failure =
+                    assertThrows(ExecutionException.class, () -> reading.get(3, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IOException);
+        } finally {
+            try {
+                reader.close();
+            } finally {
+                thread.interrupt();
+                thread.join(TimeUnit.SECONDS.toMillis(3));
+            }
+        }
+        assertFalse(thread.isAlive(), "Retry reader did not exit on cancel");
         assertEquals(1, server.getRequestCount());
         verify(context, never()).signalNoMoreElement();
     }

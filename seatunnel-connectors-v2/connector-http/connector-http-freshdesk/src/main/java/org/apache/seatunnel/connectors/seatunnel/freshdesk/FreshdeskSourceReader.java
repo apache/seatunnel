@@ -51,7 +51,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class FreshdeskSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
+    /**
+     * Upper bound for deep pagination. A full final page is ambiguous, so fail before emitting it
+     * when the service may have omitted a continuation link.
+     */
     private static final int MAX_PAGES = 300;
+
     private static final int MAX_PAGE_BYTES = 32 * 1024 * 1024;
     private static final long MAX_RETRY_DELAY_MS = 60000;
     private static final Pattern NEXT_LINK =
@@ -64,7 +69,12 @@ final class FreshdeskSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
     private final JsonDeserializationSchema deserializer;
     private final String tableId;
     private final String authorization;
+    /**
+     * Owns the HTTP client, active request and retry waits. Row emission uses the engine checkpoint
+     * lock independently.
+     */
     private final Object monitor = new Object();
+
     private final ObjectMapper mapper =
             new ObjectMapper()
                     .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
@@ -111,7 +121,10 @@ final class FreshdeskSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
         }
     }
 
-    // The single split carries no cursor. A retry or restore starts the ticket scan over.
+    /**
+     * Reads the finite ticket scan and signals completion only after the final page. The split
+     * carries no cursor, so engine recovery replays the scan from page one.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         if (noMoreSplits) {
@@ -141,6 +154,10 @@ final class FreshdeskSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
         }
     }
 
+    /**
+     * Reads one page with bounded backoff for rate limits and retryable server responses. Each
+     * retry makes a new request for the same page.
+     */
     private Page readPage(int number) throws IOException, URISyntaxException {
         URI uri =
                 new URIBuilder(config.ticketsUri)
@@ -343,6 +360,7 @@ final class FreshdeskSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
         }
     }
 
+    /** Aborts the active request, wakes retry waiters and releases the reader-owned HTTP client. */
     @Override
     public void close() throws IOException {
         synchronized (monitor) {
