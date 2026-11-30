@@ -105,11 +105,13 @@ public class FinishedJobHistoryRetentionIT {
     private static final long RETENTION_MILLIS = TimeUnit.MINUTES.toMillis(RETENTION_MINUTES);
 
     /**
-     * A finished-job entry is read a few seconds after the job ends, so its remaining TTL must
+     * A finished-job entry is read a few seconds after the job ends, so its entry TTL metadata must
      * still be well above half the configured window. This rejects a unit change (for example
-     * seconds instead of minutes) that a plain "TTL is positive and finite" check would accept.
+     * seconds instead of minutes) that a plain "TTL is positive and finite" check would accept. The
+     * value is the configured entry TTL reported by the map, not a countdown of remaining
+     * wall-clock time.
      */
-    private static final long MIN_REMAINING_TTL_MILLIS = RETENTION_MILLIS / 2;
+    private static final long MIN_ENTRY_TTL_MILLIS = RETENTION_MILLIS / 2;
 
     /**
      * Delay before the coordinator removes the terminal job's own running-state entries. Kept far
@@ -288,17 +290,37 @@ public class FinishedJobHistoryRetentionIT {
                             });
 
             // Each finished-job store must report the eviction through its expiration listener.
-            Map<String, Long> cleanupTotals =
-                    coordinator.getJobHistoryService().getFinishedJobCleanupTotals();
-            Assertions.assertTrue(
-                    cleanupTotals.getOrDefault(Constant.IMAP_FINISHED_JOB_STATE, 0L) >= 1L,
-                    "evicting the finished job state must be counted: " + cleanupTotals);
-            Assertions.assertTrue(
-                    cleanupTotals.getOrDefault(Constant.IMAP_FINISHED_JOB_METRICS, 0L) >= 1L,
-                    "evicting the finished job metrics must be counted: " + cleanupTotals);
-            Assertions.assertTrue(
-                    cleanupTotals.getOrDefault(Constant.IMAP_FINISHED_JOB_VERTEX_INFO, 0L) >= 1L,
-                    "evicting the finished job DAG must be counted: " + cleanupTotals);
+            // The listener runs asynchronously: the final get above may itself detect the expiry
+            // and only enqueue the event, so poll a fresh snapshot instead of reading the counters
+            // once.
+            Awaitility.await()
+                    .atMost(HISTORY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Map<String, Long> cleanupTotals =
+                                        coordinator
+                                                .getJobHistoryService()
+                                                .getFinishedJobCleanupTotals();
+                                Assertions.assertTrue(
+                                        cleanupTotals.getOrDefault(
+                                                        Constant.IMAP_FINISHED_JOB_STATE, 0L)
+                                                >= 1L,
+                                        "evicting the finished job state must be counted: "
+                                                + cleanupTotals);
+                                Assertions.assertTrue(
+                                        cleanupTotals.getOrDefault(
+                                                        Constant.IMAP_FINISHED_JOB_METRICS, 0L)
+                                                >= 1L,
+                                        "evicting the finished job metrics must be counted: "
+                                                + cleanupTotals);
+                                Assertions.assertTrue(
+                                        cleanupTotals.getOrDefault(
+                                                        Constant.IMAP_FINISHED_JOB_VERTEX_INFO, 0L)
+                                                >= 1L,
+                                        "evicting the finished job DAG must be counted: "
+                                                + cleanupTotals);
+                            });
 
             // After the window the terminal job is gone from the engine's view, and nothing else
             // was evicted with it.
@@ -400,9 +422,9 @@ public class FinishedJobHistoryRetentionIT {
     }
 
     /**
-     * A history entry must expire inside the configured window and must not expire much earlier
-     * than it: the entry is read a few seconds after the job ended, so its remaining TTL is still
-     * close to the full window.
+     * A history entry must carry an entry TTL inside the configured window and must not be much
+     * shorter than it: the entry is read a few seconds after the job ended, so its TTL metadata is
+     * still close to the full window.
      */
     private static void assertBoundedRetention(long ttlMillis, String what) {
         Assertions.assertTrue(
@@ -412,11 +434,11 @@ public class FinishedJobHistoryRetentionIT {
                                 + " TTL was %dms",
                         what, RETENTION_MINUTES, ttlMillis));
         Assertions.assertTrue(
-                ttlMillis > MIN_REMAINING_TTL_MILLIS,
+                ttlMillis > MIN_ENTRY_TTL_MILLIS,
                 String.format(
-                        "%s must keep almost the whole %d minute window, but only %dms remained;"
-                                + " a shorter TTL means the configured retention window is not"
-                                + " applied in minutes",
+                        "%s must carry almost the whole %d minute window, but its entry TTL was"
+                                + " only %dms; a shorter TTL means the configured retention window"
+                                + " is not applied in minutes",
                         what, RETENTION_MINUTES, ttlMillis));
     }
 
@@ -432,9 +454,9 @@ public class FinishedJobHistoryRetentionIT {
     }
 
     /**
-     * Cancels the job on a test-owned daemon thread and fails if the master-bound RPC does not
-     * return within {@link #CANCEL_TIMEOUT_SECONDS}; a wedged master must not hang the suite before
-     * teardown.
+     * Cancels the job on the test-owned executor and fails if the master-bound RPC does not return
+     * within {@link #CANCEL_TIMEOUT_SECONDS}; a wedged master must not hang the suite before
+     * teardown. The single-thread executor creates a non-daemon thread, so teardown shuts it down.
      */
     private static void cancelJobWithinDeadline(ClientJobProxy job, ExecutorService executor)
             throws Exception {
