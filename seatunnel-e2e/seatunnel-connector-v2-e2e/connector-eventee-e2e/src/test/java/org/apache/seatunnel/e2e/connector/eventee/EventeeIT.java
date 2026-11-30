@@ -913,7 +913,7 @@ class EventeeIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Eventee")
                             .put("parallelism", 1)
-                            .put("result_table_name", "eventee_rows")
+                            .put("plugin_output", "eventee_rows")
                             .put("api_token", EventeePeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("max_rows_per_response", maxRows)
