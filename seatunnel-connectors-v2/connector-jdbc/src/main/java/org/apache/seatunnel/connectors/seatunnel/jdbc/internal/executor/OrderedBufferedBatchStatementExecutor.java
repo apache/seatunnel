@@ -116,7 +116,9 @@ public class OrderedBufferedBatchStatementExecutor
             }
             buffer.clear();
             flushFailed = false;
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
+            // Binding wraps a closed statement in a runtime exception. Closing during a
+            // reconnect must not send the buffered rows again on that statement.
             flushFailed = true;
             throw e;
         }

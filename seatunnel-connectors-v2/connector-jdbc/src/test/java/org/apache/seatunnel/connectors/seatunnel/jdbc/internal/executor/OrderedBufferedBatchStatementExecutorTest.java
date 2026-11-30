@@ -264,6 +264,32 @@ public class OrderedBufferedBatchStatementExecutorTest extends BufferExecutorTes
     }
 
     @Test
+    void testCloseDoesNotResendRowsAfterABindingFailure() throws SQLException {
+        List<String> log = new ArrayList<>();
+        FlakyExecutor upserts = new FlakyExecutor(log);
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new OrderedBufferedBatchStatementExecutor(
+                        upserts,
+                        new LoggingExecutor("delete", log),
+                        keyById(),
+                        Function.identity(),
+                        false);
+        executor.addToBatch(row(RowKind.INSERT, 1, "a", 1));
+        // Binding wraps a closed statement in a runtime exception, not an SQLException.
+        upserts.failNextAdd = true;
+        Assertions.assertThrows(IllegalStateException.class, executor::executeBatch);
+
+        // A reconnect closes the statements, and the buffered rows stay for the next attempt.
+        log.clear();
+        executor.closeStatements();
+        Assertions.assertEquals(Collections.singletonList("close delete"), log);
+
+        log.clear();
+        executor.executeBatch();
+        Assertions.assertEquals(Arrays.asList("clear", "upsert[1, a, 1]", "execute upsert"), log);
+    }
+
+    @Test
     void testClearBatchDropsBufferedRows() throws SQLException {
         List<String> log = new ArrayList<>();
         JdbcBatchStatementExecutor<SeaTunnelRow> executor = newExecutor(log);
@@ -342,6 +368,7 @@ public class OrderedBufferedBatchStatementExecutorTest extends BufferExecutorTes
         private final List<SeaTunnelRow> pending = new ArrayList<>();
         private final List<SeaTunnelRow> executed = new ArrayList<>();
         private boolean failNextExecute;
+        private boolean failNextAdd;
 
         FlakyExecutor(List<String> log) {
             this.log = log;
@@ -352,6 +379,10 @@ public class OrderedBufferedBatchStatementExecutorTest extends BufferExecutorTes
 
         @Override
         public void addToBatch(SeaTunnelRow record) {
+            if (failNextAdd) {
+                failNextAdd = false;
+                throw new IllegalStateException("statement closed");
+            }
             log.add("upsert" + Arrays.toString(record.getFields()));
             pending.add(record);
         }
