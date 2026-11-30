@@ -181,6 +181,27 @@ public class JettyService {
         return megabytes <= 0 ? -1L : megabytes * 1024L * 1024L;
     }
 
+    /**
+     * Static file servlet for {@code <configDir>/branding/}. It is mapped on {@code /branding/*},
+     * so only that sub folder of the config directory is reachable, and files are never cached.
+     */
+    static ServletHolder createBrandingServlet(File configDir) {
+        ServletHolder holder = new ServletHolder("branding", DefaultServlet.class);
+        // Resolve symlinks (for example /opt/seatunnel -> /opt/seatunnel-<version>): Jetty answers
+        // 404 for files whose path goes through a symlink.
+        File base;
+        try {
+            base = configDir.getCanonicalFile();
+        } catch (IOException e) {
+            base = configDir.getAbsoluteFile();
+        }
+        holder.setInitParameter("resourceBase", base.toURI().toString());
+        holder.setInitParameter("dirAllowed", "false");
+        holder.setInitParameter("cacheControl", "no-cache");
+        holder.setInitParameter("useFileMappedBuffer", "false");
+        return holder;
+    }
+
     public void createJettyServer() {
 
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
@@ -222,12 +243,7 @@ public class JettyService {
                 new File(
                         System.getProperty(SeaTunnelProperties.SEATUNNEL_HOME.getName(), ""),
                         "config");
-        ServletHolder brandingServlet = new ServletHolder("branding", DefaultServlet.class);
-        brandingServlet.setInitParameter("resourceBase", configDir.toURI().toString());
-        brandingServlet.setInitParameter("dirAllowed", "false");
-        brandingServlet.setInitParameter("cacheControl", "no-cache");
-        brandingServlet.setInitParameter("useFileMappedBuffer", "false");
-        context.addServlet(brandingServlet, "/branding/*");
+        context.addServlet(createBrandingServlet(configDir), "/branding/*");
 
         ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeEngine));
         ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(nodeEngine));

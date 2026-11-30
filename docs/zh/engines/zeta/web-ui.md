@@ -55,6 +55,7 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 | Job Detail | 查看 DAG、作业指标、异常文本、作业配置、日志，以及开启后的实时可观测指标 |
 | Workers | 查看 worker 节点系统监控信息 |
 | Master | 查看 master 节点系统监控信息 |
+| 品牌与主题 | 通过 `config/branding/` 配置可选的 Logo、名称、颜色和字体,并提供浅色/深色模式切换 |
 
 ## 作业
 
@@ -147,6 +148,63 @@ Web UI 不负责提交作业，也不提供 cancel、stop、savepoint、restore 
 “管理节点”模块展示 master 节点的系统监控信息。可以用它查看当前 master 侧运行状态和引擎暴露的资源信号。
 
 ![master.png](../../../images/ui/master.png)
+
+## 品牌与主题
+
+### 浅色与深色模式
+
+页面顶部的太阳/月亮按钮可在浅色和深色模式之间切换,选择会保存在浏览器中,默认为浅色模式。
+
+### 品牌定制
+
+无需重新构建 Web UI,即可用自己的应用名称、Logo、标签页图标、颜色和字体替换 Apache SeaTunnel 的默认外观。引擎会把目录 `<seatunnel.home>/config/branding/` 通过 `/branding/` 对外提供,Web UI 从中读取 `branding.json`。请把该文件以及其中引用的图片放在这个目录下:
+
+```text
+config/
+  seatunnel.yaml
+  branding/
+    branding.json
+    acme-logo.svg
+```
+
+```json
+{
+  "token": {
+    "brandAppName": "Acme Data Platform",
+    "brandLogoUrl": "acme-logo.svg",
+    "brandLogoAlt": "Acme",
+    "brandLogoHeight": "36px",
+    "brandLogoMargin": "14px 0",
+    "brandLogoHref": "/",
+    "brandFaviconUrl": "acme-logo.svg",
+    "colorPrimary": "#2f6fed",
+    "fontFamily": "Helvetica, Arial, sans-serif"
+  }
+}
+```
+
+配置项沿用 Apache Superset 的主题 token(`THEME_DEFAULT`)命名,未知的键会被忽略。
+
+| 配置项 | 说明 |
+|--------|------|
+| `brandAppName` | 显示在页头和浏览器标签页标题中的名称。 |
+| `brandLogoUrl` | 页头 Logo。可以是 `config/branding/` 内的文件名、`https://` 地址、`data:` URI 或绝对路径。 |
+| `brandLogoAlt` | Logo 的替代文本。 |
+| `brandLogoHeight`、`brandLogoMargin` | Logo 的 CSS 高度和外边距。页头自身保留左侧间距。 |
+| `brandLogoHref` | 点击 Logo 时打开的链接。 |
+| `brandFaviconUrl` | 浏览器标签页图标,取值形式与 `brandLogoUrl` 相同。 |
+| `colorPrimary` | 主色,同时用于页头。 |
+| `colorInfo`、`colorSuccess`、`colorWarning`、`colorError` | 状态颜色。 |
+| `fontUrls` | 需要加载的字体样式表地址列表。 |
+| `fontFamily` | CSS 字体族。 |
+
+说明:
+
+- 没有 `config/branding/` 目录或 `branding.json` 时,Web UI 保持默认外观。
+- 品牌文件不会被缓存,修改后刷新页面即可生效,无需重启引擎。
+- 只有 `branding/` 目录对外提供,`config/` 下的其他文件无法访问,也不会列出目录内容。
+- 使用外部 URL 配置的 Logo、图标或字体由每位用户的浏览器加载,浏览器需要能访问互联网;放在 `config/branding/` 中的文件则不需要。
+- 如果启用了[基本认证](./security.md),品牌文件同样受其保护。
 
 ## 下一步
 

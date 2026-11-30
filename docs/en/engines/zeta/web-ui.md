@@ -57,6 +57,7 @@ The Web UI does not submit jobs or provide lifecycle control actions such as can
 | Job Detail | View DAG, job metrics, exception text, job configuration, logs, and realtime observability data |
 | Workers | View worker-node system monitoring information |
 | Master | View master-node system monitoring information |
+| Branding and theme | Optional logo, name, colours and font from `config/branding/`, and a light/dark mode toggle |
 
 ## Jobs
 
@@ -158,6 +159,63 @@ inspect the slot summary or reach Details.
 The "Master" section displays system monitoring information for master nodes. Use it to inspect the current master-side runtime state and resource signals exposed by the engine.
 
 ![master.png](../../../images/ui/master.png)
+
+## Branding and Theme
+
+### Light and dark mode
+
+The sun/moon button in the header switches between light and dark mode. The choice is remembered in the browser. The default is light mode.
+
+### Branding
+
+You can show your own application name, logo, tab icon, colours and font instead of the Apache SeaTunnel defaults, without rebuilding the Web UI. The engine serves the folder `<seatunnel.home>/config/branding/` at `/branding/`; the Web UI reads `branding.json` from it. Put the file and the images it refers to in that folder:
+
+```text
+config/
+  seatunnel.yaml
+  branding/
+    branding.json
+    acme-logo.svg
+```
+
+```json
+{
+  "token": {
+    "brandAppName": "Acme Data Platform",
+    "brandLogoUrl": "acme-logo.svg",
+    "brandLogoAlt": "Acme",
+    "brandLogoHeight": "36px",
+    "brandLogoMargin": "14px 0",
+    "brandLogoHref": "/",
+    "brandFaviconUrl": "acme-logo.svg",
+    "colorPrimary": "#2f6fed",
+    "fontFamily": "Helvetica, Arial, sans-serif"
+  }
+}
+```
+
+The keys follow the theme tokens used by Apache Superset (`THEME_DEFAULT`). Unknown keys are ignored.
+
+| Key | Description |
+|-----|-------------|
+| `brandAppName` | Name shown in the header and as the browser tab title. |
+| `brandLogoUrl` | Header logo. A file name inside `config/branding/`, an `https://` URL, a `data:` URI, or an absolute path. |
+| `brandLogoAlt` | Alternative text of the logo. |
+| `brandLogoHeight`, `brandLogoMargin` | CSS height and margin of the logo. The header keeps its own left gap. |
+| `brandLogoHref` | Link opened when the logo is clicked. |
+| `brandFaviconUrl` | Browser tab icon. Same forms as `brandLogoUrl`. |
+| `colorPrimary` | Primary colour, also used for the header. |
+| `colorInfo`, `colorSuccess`, `colorWarning`, `colorError` | Status colours. |
+| `fontUrls` | List of font stylesheet URLs to load. |
+| `fontFamily` | CSS font family. |
+
+Notes:
+
+- Without a `config/branding/` folder or a `branding.json`, the Web UI keeps its default look.
+- The branding files are served without caching. Edit them and reload the page; no engine restart is needed.
+- Only the `branding/` folder is served. Other files in `config/` are not reachable, and directory listings are off.
+- A logo, icon or font given as an external URL is loaded by each user's browser, so it needs internet access from the browser. Files in `config/branding/` do not.
+- If you use [basic authentication](./security.md), the branding files are protected by it as well.
 
 ## Next Steps
 
