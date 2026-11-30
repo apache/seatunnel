@@ -23,13 +23,18 @@ package org.apache.seatunnel.engine.checkpoint.storage.localfile;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 
+import org.apache.commons.io.FileUtils;
+
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.condition.OS.LINUX;
 import static org.junit.jupiter.api.condition.OS.MAC;
@@ -80,6 +85,81 @@ public class LocalFileStorageTest {
     public void testGetCheckpointsByJobIdAndPipelineId() throws CheckpointStorageException {
         List<PipelineState> state = STORAGE.getCheckpointsByJobIdAndPipelineId(JOB_ID, "1");
         Assertions.assertEquals(2, state.size());
+    }
+
+    @Test
+    public void testFailedWriteDoesNotLeaveACandidateFile() throws Exception {
+        String jobId = "failed-write-job";
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    void writeCheckPointData(File file, byte[] datas) throws IOException {
+                        // A write that fails after the file was created and partially filled.
+                        FileUtils.writeByteArrayToFile(file, new byte[] {1, 2, 3});
+                        throw new IOException("injected write failure");
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        PipelineState state =
+                PipelineState.builder()
+                        .jobId(jobId)
+                        .pipelineId(1)
+                        .checkpointId(1)
+                        .states(new byte[0])
+                        .build();
+
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+
+        Assertions.assertTrue(
+                failure.getMessage().startsWith("Failed to write checkpoint data to file"));
+        Assertions.assertEquals("injected write failure", failure.getCause().getMessage());
+        Assertions.assertEquals(0, jobDir.listFiles().length);
+        FileUtils.deleteDirectory(jobDir);
+    }
+
+    @Test
+    public void testFailedWriteKeepsEarlierCheckpoints() throws Exception {
+        String jobId = "failed-write-keeps-earlier";
+        AtomicBoolean failNextWrite = new AtomicBoolean(false);
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    void writeCheckPointData(File file, byte[] datas) throws IOException {
+                        if (failNextWrite.get()) {
+                            FileUtils.writeByteArrayToFile(file, new byte[] {9});
+                            throw new IOException("injected write failure");
+                        }
+                        super.writeCheckPointData(file, datas);
+                    }
+                };
+        FileUtils.forceMkdir(new File(storage.getStorageParentDirectory() + jobId));
+        PipelineState stored =
+                PipelineState.builder()
+                        .jobId(jobId)
+                        .pipelineId(1)
+                        .checkpointId(1)
+                        .states(new byte[0])
+                        .build();
+        storage.storeCheckPoint(stored);
+
+        failNextWrite.set(true);
+        PipelineState failed =
+                PipelineState.builder()
+                        .jobId(jobId)
+                        .pipelineId(1)
+                        .checkpointId(2)
+                        .states(new byte[0])
+                        .build();
+        Assertions.assertThrows(
+                CheckpointStorageException.class, () -> storage.storeCheckPoint(failed));
+
+        List<PipelineState> remaining = storage.getAllCheckpoints(jobId);
+        Assertions.assertEquals(1, remaining.size());
+        Assertions.assertEquals(1, remaining.get(0).getCheckpointId());
+        storage.deleteCheckpoint(jobId);
     }
 
     @AfterAll
