@@ -27,6 +27,7 @@ import {
 } from 'naive-ui'
 import { useSettingStore } from '@/store/setting'
 import { useI18n } from 'vue-i18n'
+import { branding } from '@/utils/branding'
 
 const App = defineComponent({
   setup() {
@@ -41,14 +42,8 @@ const App = defineComponent({
       }
     )
 
-    const themeOverrides = {
-      common: {
-        primaryColor: settingStore.primaryColor
-      }
-    }
     return {
-      settingStore,
-      themeOverrides
+      settingStore
     }
   },
   render() {
@@ -56,7 +51,9 @@ const App = defineComponent({
       <NConfigProvider
         date-locale={this.settingStore.getLocales === 'zh_CN' ? dateZhCN : dateEnUS}
         locale={this.settingStore.getLocales === 'zh_CN' ? zhCN : enUS}
-        themeOverrides={this.themeOverrides}
+        themeOverrides={{
+          common: { primaryColor: branding.primaryColor || this.settingStore.primaryColor }
+        }}
       >
         <NMessageProvider>
           <NDialogProvider>

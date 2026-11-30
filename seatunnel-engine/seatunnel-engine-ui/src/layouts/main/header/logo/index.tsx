@@ -18,13 +18,14 @@
 import { defineComponent } from 'vue'
 import { NSpace } from 'naive-ui'
 import logo from '@/assets/logo.png'
+import { branding } from '@/utils/branding'
 
 const Logo = defineComponent({
   setup() {
     return () => (
       <NSpace justify="start" align="center" class="h-16">
-        <img src={logo} class="h-12 w-12 ml-6" />
-        <h2 class="text-2xl font-bold">Apache SeaTunnel</h2>
+        <img src={branding.logo || logo} class="h-12 w-12 ml-6 object-contain" />
+        <h2 class="text-2xl font-bold">{branding.appName || 'Apache SeaTunnel'}</h2>
       </NSpace>
     )
   }

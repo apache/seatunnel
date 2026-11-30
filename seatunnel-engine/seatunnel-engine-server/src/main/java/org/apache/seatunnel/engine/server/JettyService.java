@@ -26,6 +26,7 @@ import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletHolder;
 import org.apache.seatunnel.shade.org.eclipse.jetty.util.ssl.SslContextFactory;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelProperties;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
@@ -63,6 +64,7 @@ import shade.org.apache.commons.lang3.StringUtils;
 import javax.servlet.DispatcherType;
 import javax.servlet.MultipartConfigElement;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.ServerSocket;
@@ -212,6 +214,20 @@ public class JettyService {
         }
 
         context.addServlet(defaultServlet, "/");
+
+        // Optional UI branding: serves <seatunnel.home>/config/branding/ (branding.json plus the
+        // logo and favicon files it names). A missing folder just answers 404 and the UI keeps
+        // its default look.
+        File configDir =
+                new File(
+                        System.getProperty(SeaTunnelProperties.SEATUNNEL_HOME.getName(), ""),
+                        "config");
+        ServletHolder brandingServlet = new ServletHolder("branding", DefaultServlet.class);
+        brandingServlet.setInitParameter("resourceBase", configDir.toURI().toString());
+        brandingServlet.setInitParameter("dirAllowed", "false");
+        brandingServlet.setInitParameter("cacheControl", "no-cache");
+        brandingServlet.setInitParameter("useFileMappedBuffer", "false");
+        context.addServlet(brandingServlet, "/branding/*");
 
         ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeEngine));
         ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(nodeEngine));
