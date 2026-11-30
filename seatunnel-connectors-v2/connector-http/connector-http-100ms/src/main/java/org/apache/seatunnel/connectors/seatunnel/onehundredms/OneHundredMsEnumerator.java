@@ -109,6 +109,11 @@ final class OneHundredMsEnumerator
         return new State(fingerprint, pending == null ? null : new OneHundredMsProgress(pending));
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Snapshot state captures progress; completion does not acknowledge the provider.
+    }
+
     private void assign() {
         if (running && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);

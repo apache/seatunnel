@@ -176,6 +176,11 @@ final class OneHundredMsReader implements SourceReader<SeaTunnelRow, OneHundredM
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Snapshot state captures progress; completion does not acknowledge the provider.
+    }
+
+    @Override
     public void addSplits(List<OneHundredMsProgress> splits) {
         if (splits.size() != 1) {
             throw OneHundredMsConfig.invalid("expected one crawl split");
