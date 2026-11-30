@@ -43,6 +43,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -51,11 +52,13 @@ public class PhysicalPlan {
 
     /**
      * How long a normal cancellation of a pending job waits for its retained worker executions to
-     * confirm termination before it stops claiming their capacity. The budget matches the retry
-     * policy used elsewhere ({@link Constant#OPERATION_RETRY_TIME} attempts) so a cancel request
-     * stays bounded while a slow connector still gets time to leave its slot.
+     * confirm termination before it stops claiming their capacity. The budget is derived from the
+     * retry policy used elsewhere ( {@link Constant#OPERATION_RETRY_TIME} attempts spaced by {@link
+     * Constant#OPERATION_RETRY_SLEEP} milliseconds), so a cancel request stays bounded while a slow
+     * connector still gets time to leave its slot.
      */
-    private static final long PENDING_CANCEL_TERMINATION_TIMEOUT_MILLIS = 60_000L;
+    private static final long PENDING_CANCEL_TERMINATION_TIMEOUT_MILLIS =
+            (long) Constant.OPERATION_RETRY_TIME * Constant.OPERATION_RETRY_SLEEP;
 
     /** Delay between two worker termination checks of a cancelled pending job. */
     private static final long PENDING_CANCEL_TERMINATION_POLL_INTERVAL_MILLIS = 200L;
@@ -223,8 +226,10 @@ public class PhysicalPlan {
         }
 
         if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
-            // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
-            // the 'CANCELLED' state because it has not yet started running
+            // A pending job normally has not started running, so it can be set directly to
+            // CANCELED. A job restored after a master switch is the exception: it is pending only
+            // from the coordinator's point of view while its worker task groups still run, so its
+            // reclamation has to be confirmed before the state is published.
             if (!cancelDeployedTasksOfPendingJob()) {
                 // The retained worker execution did not confirm termination within the budget.
                 // Reporting CANCELED here would drop the coordinator bookkeeping while its slots
@@ -264,8 +269,15 @@ public class PhysicalPlan {
      * slow or interrupt-resistant task can never write into a slot that was already handed to
      * another job; the failed reclamation is logged instead of being reported as freed capacity.
      *
-     * @return {@code true} when nothing is left to reclaim, {@code false} when at least one
-     *     retained execution did not confirm termination and its slots are still owned
+     * <p>A caller that receives {@code false} must not publish a terminal state: it keeps the job
+     * in {@link JobStatus#CANCELING}, calls {@link #schedulePendingCancellationReclaimRetry()} and
+     * returns, so this plan stays the owner of the retained slots until they are confirmed
+     * quiescent. Both {@link #cancelJob()} and {@link #stopJob()} follow that contract.
+     *
+     * @return {@code true} when nothing is left to reclaim and the caller may publish {@link
+     *     JobStatus#CANCELED}; {@code false} when at least one retained execution did not confirm
+     *     termination, in which case its slots are still owned and the caller must keep the job in
+     *     {@link JobStatus#CANCELING} and retry the reclamation
      */
     private boolean cancelDeployedTasksOfPendingJob() {
         if (pipelineList.stream()
@@ -312,6 +324,11 @@ public class PhysicalPlan {
                                 if (getJobStatus().isEndState()) {
                                     return;
                                 }
+                                // forceStop() published CANCELED on the vertices during the first
+                                // attempt, so only this retry can still ask the worker to stop. Do
+                                // it before polling, otherwise a task whose first cancel never
+                                // reached the worker would keep running forever.
+                                pipelineList.forEach(SubPlan::renewCancelRequestsOfRetainedTasks);
                                 if (cancelDeployedTasksOfPendingJob()) {
                                     updateJobState(JobStatus.CANCELED);
                                     jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
@@ -347,18 +364,21 @@ public class PhysicalPlan {
      * @return {@code true} when no retained worker execution is left, {@code false} on timeout
      */
     private boolean awaitDeployedTasksTerminated() {
-        long deadlineMillis =
-                System.currentTimeMillis() + PENDING_CANCEL_TERMINATION_TIMEOUT_MILLIS;
+        // A monotonic clock keeps the budget stable when the master's wall clock is adjusted
+        // while the wait is running.
+        long deadlineNanos =
+                System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(PENDING_CANCEL_TERMINATION_TIMEOUT_MILLIS);
         for (SubPlan pipeline : pipelineList) {
             for (PhysicalVertex vertex : pipeline.getCoordinatorVertexList()) {
                 if (!vertex.awaitExecutionTerminated(
-                        deadlineMillis, PENDING_CANCEL_TERMINATION_POLL_INTERVAL_MILLIS)) {
+                        deadlineNanos, PENDING_CANCEL_TERMINATION_POLL_INTERVAL_MILLIS)) {
                     return false;
                 }
             }
             for (PhysicalVertex vertex : pipeline.getPhysicalVertexList()) {
                 if (!vertex.awaitExecutionTerminated(
-                        deadlineMillis, PENDING_CANCEL_TERMINATION_POLL_INTERVAL_MILLIS)) {
+                        deadlineNanos, PENDING_CANCEL_TERMINATION_POLL_INTERVAL_MILLIS)) {
                     return false;
                 }
             }
@@ -404,10 +424,11 @@ public class PhysicalPlan {
         }
 
         if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
-            // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
-            // the 'CANCELLED' state because it has not yet started running. A retained worker
-            // execution that does not confirm termination keeps its slots, so the stop must stay
-            // owned exactly like the pending cancel path instead of reporting freed capacity.
+            // A pending job normally has not started running, so it can be set directly to
+            // CANCELED. A job restored after a master switch is the exception: it is pending only
+            // from the coordinator's point of view while its worker task groups still run, and a
+            // retained execution that does not confirm termination keeps its slots, so the stop
+            // stays owned exactly like the pending cancel path instead of reporting freed capacity.
             if (!cancelDeployedTasksOfPendingJob()) {
                 updateJobState(JobStatus.CANCELING);
                 schedulePendingCancellationReclaimRetry();

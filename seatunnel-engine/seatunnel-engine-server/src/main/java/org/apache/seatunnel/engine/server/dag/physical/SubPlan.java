@@ -506,6 +506,19 @@ public class SubPlan {
         physicalVertexList.forEach(PhysicalVertex::forceStop);
     }
 
+    /**
+     * Re-sends the cancel request of every task group this pipeline still retains on a worker.
+     *
+     * <p>{@link #forceStopPipeline()} publishes a local terminal state on each vertex, so a
+     * repeated force stop does not reach the worker again. A cancellation retry that still observes
+     * running worker executions therefore re-sends the cancel through this method before it polls
+     * again.
+     */
+    public void renewCancelRequestsOfRetainedTasks() {
+        coordinatorVertexList.forEach(PhysicalVertex::renewCancelRequest);
+        physicalVertexList.forEach(PhysicalVertex::renewCancelRequest);
+    }
+
     private void cancelCheckpointCoordinator() {
         if (jobMaster.getCheckpointManager() != null) {
             jobMaster.getCheckpointManager().cancelCheckpoint(pipelineId).join();

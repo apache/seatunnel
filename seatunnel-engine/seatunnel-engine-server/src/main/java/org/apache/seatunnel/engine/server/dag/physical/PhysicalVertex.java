@@ -64,6 +64,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -127,6 +128,12 @@ public class PhysicalVertex {
 
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
+
+    /**
+     * Number of failed worker liveness checks of this vertex, used to report the first failure with
+     * its stack trace and later ones without flooding the log.
+     */
+    private final AtomicInteger workerExecutionQueryFailures = new AtomicInteger();
 
     public PhysicalVertex(
             int subTaskGroupIndex,
@@ -286,11 +293,21 @@ public class PhysicalVertex {
                             taskGroupLocation),
                     e);
         } catch (ExecutionException e) {
-            log.error(
-                    String.format(
-                            "Execution of CheckTaskGroupIsExecutingOperation %s failed, the worker execution state is unknown. ",
-                            taskGroupLocation),
-                    e);
+            // The wait polls every few hundred milliseconds, so only the first failure carries its
+            // stack trace; the rest are counted and summarized instead of flooding the log.
+            int failures = workerExecutionQueryFailures.incrementAndGet();
+            if (failures == 1) {
+                log.error(
+                        String.format(
+                                "Execution of CheckTaskGroupIsExecutingOperation %s failed, the worker execution state is unknown. ",
+                                taskGroupLocation),
+                        e);
+            } else if (failures % 25 == 0) {
+                log.warn(
+                        String.format(
+                                "Execution of CheckTaskGroupIsExecutingOperation %s failed %s times, the worker execution state is still unknown (last error: %s)",
+                                taskGroupLocation, failures, ExceptionUtils.getMessage(e)));
+            }
         }
         return null;
     }
@@ -306,15 +323,15 @@ public class PhysicalVertex {
      * that the previous execution can still use, so a slow or interrupt-resistant task could keep
      * writing while replacement work already runs on the "freed" slot.
      *
-     * @param deadlineMillis {@link System#currentTimeMillis()} based deadline shared by the whole
-     *     cancel operation
+     * @param deadlineNanos {@link System#nanoTime()} based deadline shared by the whole cancel
+     *     operation, so a wall-clock change cannot shorten or stretch the budget
      * @param pollIntervalMillis delay between two worker checks
      * @return {@code true} when the worker execution has terminated or its worker is gone, {@code
      *     false} when the deadline passed while it was still active or the wait was interrupted
      */
-    public boolean awaitExecutionTerminated(long deadlineMillis, long pollIntervalMillis) {
+    public boolean awaitExecutionTerminated(long deadlineNanos, long pollIntervalMillis) {
         while (true) {
-            long remainingMillis = deadlineMillis - System.currentTimeMillis();
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             if (remainingMillis <= 0) {
                 log.warn(
                         "{} did not confirm termination on the worker before the cancel deadline, its slot must not be reused.",
@@ -325,7 +342,7 @@ public class PhysicalVertex {
                     queryWorkerExecutionActive(taskGroupLocation, remainingMillis))) {
                 return true;
             }
-            remainingMillis = deadlineMillis - System.currentTimeMillis();
+            remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             if (remainingMillis <= 0) {
                 log.warn(
                         "{} did not confirm termination on the worker before the cancel deadline, its slot must not be reused.",
@@ -551,10 +568,47 @@ public class PhysicalVertex {
     private void noticeTaskExecutionServiceCancel() {
         // Check whether the node exists, and whether the Task on the node exists. If there is no
         // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        Boolean workerExecutionActive = queryWorkerExecutionActive(taskGroupLocation);
+        if (isExplicitlyNotExecuting(workerExecutionActive)) {
+            // Only an explicit "the task group is not executing" answer allows the vertex to be
+            // published as CANCELED without asking the worker to stop. A null answer means the
+            // liveness check itself failed or was interrupted, which is not proof that user code
+            // stopped: sending the cancel anyway is the only way to make sure the retained
+            // execution ends, and cancelling an already finished task group is a no-op.
             updateTaskState(ExecutionState.CANCELED);
             return;
         }
+        sendCancelToWorker();
+        if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
+            log.warn(
+                    "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
+                    taskFullName,
+                    getCurrentExecutionAddress());
+            updateTaskState(ExecutionState.CANCELED);
+        }
+    }
+
+    /**
+     * Whether the worker explicitly reported that the retained task group is not executing.
+     *
+     * <p>An unknown answer is not a negative one: a failed, interrupted or timed-out liveness check
+     * must not be read as "user code stopped", because that would publish CANCELED locally while
+     * the task keeps running and its slot stays owned.
+     */
+    @VisibleForTesting
+    static boolean isExplicitlyNotExecuting(Boolean workerExecutionActive) {
+        return Boolean.FALSE.equals(workerExecutionActive);
+    }
+
+    /**
+     * Asks the worker that runs the retained task group to cancel it.
+     *
+     * <p>The request is retried until the worker accepts it, the task group reports a terminal
+     * state through its callback, or the worker leaves the cluster; the ownership of the slot is
+     * kept until one of those happens. A caller that already published a terminal state locally can
+     * use this to re-send the cancel of a still running execution.
+     */
+    private void sendCancelToWorker() {
         int i = 0;
         // In order not to generate uncontrolled tasks, We will try again until the taskFuture is
         // completed
@@ -590,14 +644,22 @@ public class PhysicalVertex {
             }
             executionAddress = getCurrentExecutionAddress();
         }
+    }
 
-        if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
-            log.warn(
-                    "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
-                    taskFullName,
-                    executionAddress);
-            updateTaskState(ExecutionState.CANCELED);
+    /**
+     * Re-sends the cancel request of a worker execution this vertex still retains, without changing
+     * the local vertex state.
+     *
+     * <p>{@link #forceStop()} publishes {@code CANCELED} on the vertex during the first attempt, so
+     * it returns early on every later attempt. A cancellation that could not confirm termination
+     * therefore has to send the cancel again itself; otherwise a worker whose first liveness probe
+     * failed would keep running while the job stayed {@code CANCELING} and kept owning its slots.
+     */
+    public void renewCancelRequest() {
+        if (taskFuture.isDone() || getCurrentExecutionAddress() == null) {
+            return;
         }
+        sendCancelToWorker();
     }
 
     private void updateStateTimestamps(@NonNull ExecutionState targetState) {
