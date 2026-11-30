@@ -1029,7 +1029,7 @@ class ElasticEmailIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "ElasticEmail")
                             .put("parallelism", 1)
-                            .put("result_table_name", "elasticemail_rows")
+                            .put("plugin_output", "elasticemail_rows")
                             .put("api_key", ElasticEmailPeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("page_size", page)
