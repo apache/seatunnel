@@ -559,7 +559,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
             running.get(30, TimeUnit.SECONDS);
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(s.name + ".disconnected"));
+                    .until(() -> engine.exists(s.name + ".disconnect"));
         } finally {
             engine.touch(s.name + ".release");
             if (!running.isDone()) {
@@ -580,7 +580,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
             fails(body, List.of(quote(FIRST, false, "{}").put("mode", "trickle")), "deadline");
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(body.name + ".disconnected"));
+                    .until(() -> engine.exists(body.name + ".disconnect"));
         } finally {
             engine.touch(body.name + ".release");
         }
@@ -929,7 +929,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "ExchangeRatesApi")
                             .put("parallelism", 1)
-                            .put("result_table_name", "exchangeratesapi_rows")
+                            .put("plugin_output", "exchangeratesapi_rows")
                             .put("access_key", ExchangeRatesApiPeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("mode", mode)
