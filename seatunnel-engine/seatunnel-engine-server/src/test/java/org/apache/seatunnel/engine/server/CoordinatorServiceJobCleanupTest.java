@@ -59,8 +59,10 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doThrow;
@@ -643,6 +645,61 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 coordinatorService.getPendingJobQueue().contains(jobId)
                         || getRunningJobMasterMap(coordinatorService).containsKey(jobId));
+    }
+
+    /**
+     * The bounded cleanup path belongs to one coordinator activation and is re-established after
+     * it.
+     *
+     * <p>Stepping down shuts the cleanup pool down. A re-activated coordinator must create its own
+     * bounded path: keeping the shut-down pool runs every Worker release join on the caller, which
+     * is the monitor timer shared by the monitoring and the delayed cleanup of every job, so one
+     * unreachable Worker would delay unrelated cleanup again.
+     */
+    @Test
+    void testSlotCleanupPathIsRecreatedAfterCoordinatorReactivation() {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        await().atMost(30, TimeUnit.SECONDS).until(coordinatorService::isCoordinatorActive);
+        Assertions.assertTrue(
+                runCleanupProbe(coordinatorService).startsWith("seatunnel-slot-cleanup-"),
+                "The active coordinator must run slot cleanup on its bounded cleanup path");
+
+        // A master role switch: this node stops being the active master and becomes it again.
+        coordinatorService.clearCoordinatorService();
+        await().atMost(30, TimeUnit.SECONDS).until(coordinatorService::isCoordinatorActive);
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        runCleanupProbe(coordinatorService)
+                                                .startsWith("seatunnel-slot-cleanup-"),
+                                        "The re-activated coordinator must run slot cleanup on its"
+                                                + " own bounded cleanup path instead of the caller"));
+    }
+
+    /**
+     * Runs one probe through {@link CoordinatorService#runSlotCleanup(Runnable)} and reports the
+     * thread that executed it.
+     *
+     * @param coordinatorService coordinator service under test
+     * @return name of the thread that ran the cleanup
+     */
+    private String runCleanupProbe(CoordinatorService coordinatorService) {
+        CountDownLatch ran = new CountDownLatch(1);
+        AtomicReference<String> threadName = new AtomicReference<>();
+        coordinatorService.runSlotCleanup(
+                () -> {
+                    threadName.set(Thread.currentThread().getName());
+                    ran.countDown();
+                });
+        try {
+            Assertions.assertTrue(
+                    ran.await(10, TimeUnit.SECONDS), "The slot cleanup probe did not run");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Assertions.fail("The slot cleanup probe was interrupted");
+        }
+        return threadName.get();
     }
 
     @SuppressWarnings("unchecked")

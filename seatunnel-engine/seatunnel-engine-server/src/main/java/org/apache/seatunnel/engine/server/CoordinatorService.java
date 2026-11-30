@@ -114,6 +114,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -121,6 +122,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -144,6 +146,19 @@ public class CoordinatorService {
      * keeps a failing attempt from turning the cleanup into a tight retry loop.
      */
     private static final long TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS = 5000L;
+
+    /** Threads of the bounded slot-cleanup path of one master. */
+    private static final int SLOT_CLEANUP_THREAD_NUM = 2;
+
+    /**
+     * Capacity of the slot-cleanup queue.
+     *
+     * <p>A fixed thread count bounds the work a master does at once, not the work it remembers: one
+     * terminal job contributes one queued cleanup, so the queue is what bounds the memory a burst
+     * of terminal jobs can occupy while a Worker is unreachable. A cleanup that cannot be queued
+     * runs on the caller instead of being dropped.
+     */
+    private static final int SLOT_CLEANUP_QUEUE_CAPACITY = 1024;
 
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
@@ -250,8 +265,14 @@ public class CoordinatorService {
      * RPCs, and the monitor scheduler is shared by the monitoring and delayed cleanup of every job
      * on this master. Running that work here keeps one slow or unreachable Worker from delaying
      * unrelated cleanup, while the small fixed size keeps the cost of a master bounded.
+     *
+     * <p>The pool belongs to one coordinator activation: it is shut down when this node stops being
+     * the active master and recreated when it becomes the active master again, so the bounded
+     * cleanup path never silently degrades into running release joins on the caller (which is the
+     * shared monitor timer). It is volatile because both the activation cycle and the scheduling
+     * path read it from different threads.
      */
-    private final ExecutorService slotCleanupExecutor;
+    private volatile ExecutorService slotCleanupExecutor;
 
     private final SeaTunnelServer seaTunnelServer;
 
@@ -314,13 +335,7 @@ public class CoordinatorService {
         this.seaTunnelServer = seaTunnelServer;
         // Two threads keep one unreachable Worker from blocking every other job's release while
         // still bounding the cost of a master. Threads are created on demand.
-        this.slotCleanupExecutor =
-                Executors.newFixedThreadPool(
-                        2,
-                        new ThreadFactoryBuilder()
-                                .setNameFormat("seatunnel-slot-cleanup-%d")
-                                .setDaemon(true)
-                                .build());
+        this.slotCleanupExecutor = createSlotCleanupExecutor();
         masterActiveListener = Executors.newSingleThreadScheduledExecutor();
         masterActiveListener.scheduleAtFixedRate(
                 this::checkNewActiveMaster, 0, 100, TimeUnit.MILLISECONDS);
@@ -349,6 +364,55 @@ public class CoordinatorService {
                         .setNameFormat("seatunnel-coordinator-service-%d")
                         .build(),
                 new ThreadPoolStatus.RejectionCountingHandler());
+    }
+
+    /**
+     * Creates the bounded slot-cleanup path of one coordinator activation.
+     *
+     * <p>The pool is intentionally recreated for every activation: it is shut down when this node
+     * stops being the active master, and the next activation must not reuse a shut-down pool or
+     * degrade into running release joins on the monitor timer.
+     *
+     * @return a fresh bounded cleanup executor for this coordinator generation
+     */
+    private ExecutorService createSlotCleanupExecutor() {
+        ThreadFactory slotCleanupThreadFactory =
+                new ThreadFactoryBuilder()
+                        .setNameFormat("seatunnel-slot-cleanup-%d")
+                        .setDaemon(true)
+                        .build();
+        ClassLoader serviceClassLoader = CoordinatorService.class.getClassLoader();
+        return new ThreadPoolExecutor(
+                SLOT_CLEANUP_THREAD_NUM,
+                SLOT_CLEANUP_THREAD_NUM,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(SLOT_CLEANUP_QUEUE_CAPACITY),
+                runnable -> {
+                    Thread thread = slotCleanupThreadFactory.newThread(runnable);
+                    // These are service threads of this node, not threads of the job that happens
+                    // to own the cleanup: pin their context class loader to the engine's, so an
+                    // idle cleanup thread never retains the connector class loader of a finished
+                    // job and a thread dump attributes it to the engine service.
+                    thread.setContextClassLoader(serviceClassLoader);
+                    return thread;
+                },
+                new ThreadPoolStatus.RejectionCountingHandler());
+    }
+
+    /**
+     * Starts the cleanup threads of the current activation before any job cleanup needs them.
+     *
+     * <p>The cleanup work is created on demand otherwise, which means the first terminal job of an
+     * activation also creates the engine threads that own it. Creating them during activation keeps
+     * the set of engine service threads stable for the lifetime of that activation instead of
+     * changing while a job runs.
+     */
+    private void startSlotCleanupThreads() {
+        ExecutorService cleanupExecutor = slotCleanupExecutor;
+        if (cleanupExecutor instanceof ThreadPoolExecutor) {
+            ((ThreadPoolExecutor) cleanupExecutor).prestartAllCoreThreads();
+        }
     }
 
     /**
@@ -960,6 +1024,11 @@ public class CoordinatorService {
         try {
             cleanupExecutor.execute(cleanup);
         } catch (RejectedExecutionException e) {
+            // A saturated or shut-down cleanup path still owes the release: run it here instead of
+            // dropping the cleanup obligation of the job.
+            logger.warning(
+                    "Slot cleanup path rejected a cleanup task, running it on the caller instead: "
+                            + ExceptionUtils.getMessage(e));
             cleanup.run();
         }
     }
@@ -1524,6 +1593,14 @@ public class CoordinatorService {
                 if (this.executorService.isShutdown() || this.executorService.isTerminated()) {
                     this.executorService = createCoordinatorExecutor();
                 }
+                if (this.slotCleanupExecutor.isShutdown()
+                        || this.slotCleanupExecutor.isTerminated()) {
+                    // The cleanup pool is shut down on step-down, so a re-activated coordinator
+                    // needs its own bounded cleanup path. Keeping the shut-down pool would make
+                    // every delayed cleanup run on the monitor timer that also drives monitoring.
+                    this.slotCleanupExecutor = createSlotCleanupExecutor();
+                }
+                startSlotCleanupThreads();
                 initCoordinatorService();
                 pendingJobScheduleEpoch.incrementAndGet();
                 isActive = true;
