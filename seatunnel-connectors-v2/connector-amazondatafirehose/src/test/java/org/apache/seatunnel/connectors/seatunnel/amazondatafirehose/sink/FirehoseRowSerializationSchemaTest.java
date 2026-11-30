@@ -80,6 +80,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * service acceptance.
  */
 class FirehoseRowSerializationSchemaTest {
+    private static final String FIXTURE_ACCESS_KEY = "FixtureFirehoseKey";
+
     @Test
     void rejectsExpansionBeforeVisitingAllEntriesAndBeforeAnyServiceCall() throws Exception {
         SeaTunnelRowType type =
@@ -280,7 +282,7 @@ class FirehoseRowSerializationSchemaTest {
                                 .credentialsProvider(
                                         StaticCredentialsProvider.create(
                                                 AwsBasicCredentials.create(
-                                                        "fixture-key", "fixture-secret")))
+                                                        FIXTURE_ACCESS_KEY, "fixture-secret")))
                                 .endpointOverride(
                                         URI.create(
                                                 "http://127.0.0.1:"
@@ -505,7 +507,8 @@ class FirehoseRowSerializationSchemaTest {
                             "us-east-1",
                             URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
                             StaticCredentialsProvider.create(
-                                    AwsBasicCredentials.create("fixture-key", "fixture-secret")),
+                                    AwsBasicCredentials.create(
+                                            FIXTURE_ACCESS_KEY, "fixture-secret")),
                             5000,
                             0);
             return new AmazonDataFirehoseSinkWriter(
