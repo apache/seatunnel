@@ -43,6 +43,11 @@ final class EZOfficeInventorySplit implements SourceSplit {
         this.upper = upper;
     }
 
+    @Override
+    public String splitId() {
+        return "ezofficeinventory-0";
+    }
+
     List<String> parents(EZOfficeInventoryResource resource) {
         return parents.getOrDefault(resource.key, List.of());
     }

@@ -37,7 +37,7 @@ import java.util.concurrent.TimeoutException;
  * group.
  */
 final class EZOfficeInventoryReader implements SourceReader<SeaTunnelRow, EZOfficeInventorySplit> {
-    private static final int ROWS_PER_POLL = 4;
+    private static final int ROWS_PER_POLL = 1;
 
     private final EZOfficeInventoryConfig config;
     private final Context context;
@@ -85,9 +85,10 @@ final class EZOfficeInventoryReader implements SourceReader<SeaTunnelRow, EZOffi
     }
 
     /**
-     * Publishes a validated page chunk and advances its exact page state under the output lock.
+     * Publishes at most one validated row and advances its exact page state under the output lock.
      *
-     * <p>Pending HTTPS work never holds the engine checkpoint lock.
+     * <p>Pending HTTPS work never holds the engine checkpoint lock. Yielding between rows lets a
+     * checkpoint acquire the lock without waiting for a second rate-limited collect call.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {

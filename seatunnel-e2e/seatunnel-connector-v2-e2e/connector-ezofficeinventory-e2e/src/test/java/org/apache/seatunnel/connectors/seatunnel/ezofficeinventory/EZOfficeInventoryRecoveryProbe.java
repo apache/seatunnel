@@ -97,12 +97,17 @@ public final class EZOfficeInventoryRecoveryProbe {
                     "assignment and snapshot maps are isolated");
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (before.values.size() < 4 && System.nanoTime() - until < 0) {
+                int prior = before.values.size();
                 reader.pollNext(before);
+                require(before.values.size() - prior <= 1, "each poll publishes at most one row");
                 Thread.sleep(5);
             }
             require(before.values.size() == 4, "exactly four rows published from five-record page");
             for (int i = 0; i < 4; i++) exact(before.values.get(i), i + 1, history);
             saved = roundTrip(reader.snapshotState(1).get(0));
+            require(
+                    assigned.splitId().equals(saved.splitId()),
+                    "the single split ID survives recovery");
             require(
                     saved.row == 4
                             && saved.digest != null
