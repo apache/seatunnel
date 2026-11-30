@@ -35,6 +35,11 @@ final class EventzillaSplit implements SourceSplit {
     long offset;
     String digest;
 
+    @Override
+    public String splitId() {
+        return "eventzilla-0";
+    }
+
     EventzillaSplit(String scope) {
         this.scope = scope;
     }
