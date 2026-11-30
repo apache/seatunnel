@@ -83,7 +83,7 @@ Optional trust is one source-local inline PEM or Base64 DER X.509 certificate, a
 
 ## Recovery and limitations
 
-One active reader traverses resources/projects; extra subtasks finish idle. State stores scope hashes binding key/resources/page_size/explicit dates, resource/parent index, committed full-page count, published row count, bounded project IDs and a complete raw-array digest. It excludes keys, raw records and certificates. Lists are deep-copied for assignments/snapshots. Project discovery commits only after selected page publication completes.
+One active reader traverses resources/projects; extra subtasks finish idle. The reader yields the checkpoint lock between accepted records. State stores scope hashes binding key/resources/page_size/explicit dates, resource/parent index, committed full-page count, published row count, bounded project IDs and a complete raw-array digest. It excludes keys, raw records and certificates. Lists are deep-copied for assignments/snapshots. Project discovery commits only after selected page publication completes.
 
 Partial replay validates the whole array before suffix output. Object-key reordering is accepted; changed records, array order or page length fails. Completed discovery, project and page transitions are not repeated; terminal recovery makes zero HTTP requests. Live data is not a transaction snapshot and no shared cross-job incremental watermark is provided. Account access, service availability and real-account interoperability remain external constraints; authored fixtures do not establish runtime acceptance.
 

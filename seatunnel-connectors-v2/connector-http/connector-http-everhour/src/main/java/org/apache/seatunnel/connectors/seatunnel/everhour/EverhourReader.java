@@ -37,7 +37,7 @@ import java.util.concurrent.TimeoutException;
  * group.
  */
 final class EverhourReader implements SourceReader<SeaTunnelRow, EverhourSplit> {
-    private static final int ROWS_PER_POLL = 32;
+    private static final int ROWS_PER_POLL = 1;
 
     private final EverhourConfig config;
     private final Context context;
