@@ -836,7 +836,7 @@ class EmailOctopusIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "EmailOctopus")
                             .put("parallelism", 1)
-                            .put("result_table_name", "emailoctopus_rows")
+                            .put("plugin_output", "emailoctopus_rows")
                             .put("api_key", EmailOctopusPeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("page_size", page)
