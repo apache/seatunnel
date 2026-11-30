@@ -61,6 +61,7 @@ import static org.apache.seatunnel.e2e.connector.confluence.ConfluenceFixture.st
 @Execution(ExecutionMode.SAME_THREAD)
 class ConfluenceIT extends TestSuiteBase {
     private static final String CONF = "/confluence_to_console.conf";
+    private static final String THROTTLED_CONF = "/confluence_throttled_to_console.conf";
     private static final String PAGE = "/wiki/api/v2/pages?limit=2&body-format=storage";
     private static final String FIRST =
             "{\"id\":\"first\",\"body\":{\"storage\":{\"value\":\"<p>雪🦊</p>\"}},\"null\":null,\"empty\":\"\"}";
@@ -509,7 +510,6 @@ class ConfluenceIT extends TestSuiteBase {
      */
     @Test
     void checkpointsThrottledDecodedRowsAndRestoresTheSavepointTail() throws Exception {
-        String config = "/confluence_throttled_to_console.conf";
         List<String> payloads = new ArrayList<>();
         List<String> expected = new ArrayList<>();
         for (int i = 0; i < 32; i++) {
@@ -525,23 +525,9 @@ class ConfluenceIT extends TestSuiteBase {
         String[] arguments = variables("pages", 32, 120000, 4, 16777216, 10000, 0, "storage");
         begin(script);
         Future<Container.ExecResult> original =
-                commands.submit(() -> engine.executeJob(config, job, arguments));
+                commands.submit(() -> engine.executeJob(THROTTLED_CONF, job, arguments));
         try {
-            Awaitility.await().atMost(45, TimeUnit.SECONDS).until(() -> !rows().isEmpty());
-            long baseline = engine.getCompletedCheckpointCount(job);
-            // Two later completions exclude a checkpoint already injected before the first row.
-            Awaitility.await()
-                    .atMost(10, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () -> {
-                                Assertions.assertTrue(
-                                        engine.getCompletedCheckpointCount(job) >= baseline + 2);
-                                Assertions.assertTrue(rows().size() < 16);
-                                Assertions.assertEquals(
-                                        Collections.singletonList(
-                                                PAGE.replace("limit=2", "limit=32")),
-                                        script.requests());
-                            });
+            awaitCheckpointInsideSinglePage(job, script, 32);
             success(engine.savepointJob(job));
             assertJobStatus(job, "SAVEPOINT_DONE");
             success(original.get(40, TimeUnit.SECONDS));
@@ -552,7 +538,7 @@ class ConfluenceIT extends TestSuiteBase {
                     Collections.singletonList(PAGE.replace("limit=2", "limit=32")),
                     script.requests());
             markLogs();
-            success(engine.restoreJob(config, job, arguments));
+            success(engine.restoreJob(THROTTLED_CONF, job, arguments));
             assertJobStatus(job, "FINISHED");
             joined.addAll(rows());
             Assertions.assertEquals(expected, joined);
@@ -587,10 +573,12 @@ class ConfluenceIT extends TestSuiteBase {
                                                 : payload));
         String job = nextJob();
         begin(script);
+        String[] arguments = variables("pages", 100, 120000, 4, 16777216, 10000, 0, "storage");
+        // Pace the source, not the Console sink: sink delay can hold up the checkpoint barrier.
         Future<Container.ExecResult> original =
-                launch(job, variables("pages", 100, 120000, 4, 16777216, 10000, 250, "storage"));
+                commands.submit(() -> engine.executeJob(THROTTLED_CONF, job, arguments));
         try {
-            Awaitility.await().atMost(45, TimeUnit.SECONDS).until(() -> !rows().isEmpty());
+            awaitCheckpointInsideSinglePage(job, script, 100);
             success(engine.savepointJob(job));
             assertJobStatus(job, "SAVEPOINT_DONE");
             success(original.get(40, TimeUnit.SECONDS));
@@ -602,11 +590,8 @@ class ConfluenceIT extends TestSuiteBase {
                     Collections.singletonList(PAGE.replace("limit=2", "limit=100")),
                     script.requests());
             markLogs();
-            Container.ExecResult restored =
-                    engine.restoreJob(
-                            CONF,
-                            job,
-                            variables("pages", 100, 120000, 4, 16777216, 10000, 0, "storage"));
+            // The restore keeps the same one-source/two-sink topology without pacing the tail.
+            Container.ExecResult restored = engine.restoreJob(CONF, job, arguments);
             if (changePrefix) {
                 assertJobStatus(job, "FAILED");
                 Assertions.assertTrue(
@@ -624,6 +609,25 @@ class ConfluenceIT extends TestSuiteBase {
         } finally {
             cancelIfRunning(job, original);
         }
+    }
+
+    private void awaitCheckpointInsideSinglePage(
+            String job, ConfluenceFixture.Scenario script, int pageSize) {
+        Awaitility.await().atMost(45, TimeUnit.SECONDS).until(() -> !rows().isEmpty());
+        long baseline = engine.getCompletedCheckpointCount(job);
+        // Two later completions exclude a checkpoint already injected before the first row.
+        Awaitility.await()
+                .atMost(10, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(
+                                    engine.getCompletedCheckpointCount(job) >= baseline + 2);
+                            Assertions.assertTrue(rows().size() < pageSize / 2);
+                            Assertions.assertEquals(
+                                    Collections.singletonList(
+                                            PAGE.replace("limit=2", "limit=" + pageSize)),
+                                    script.requests());
+                        });
     }
 
     /**
