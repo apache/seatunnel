@@ -115,6 +115,16 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 BATCH 作业即使没有配置 `env.checkpoint.interval`，手动触发的 Savepoint 仍然可以恢复。手动请求属于
 用户触发的 Checkpoint，恢复路径仍会加载已保存的状态；只有周期性 Checkpoint 受该间隔控制，并保持关闭。
 
+手动触发的 Savepoint 会一直保留，恢复后的运行结束也不会删除。作业结束时的清理只会删除开启了周期性
+Checkpoint 的作业的 Checkpoint 数据，因此未配置间隔的 BATCH 作业的 Savepoint 仍留在存储中，并继续作为
+该 jobId 的恢复基点。再次恢复同一个 jobId 会从同一个位点继续，从而重复写入其后的数据。需要整体重跑时
+请不带 `--restore` 重新提交；如需删除该 Savepoint，请删除 Checkpoint 存储中该作业的目录
+`<namespace>/<job-id>/`。
+
+在本行为引入之前，未配置间隔的 BATCH 作业执行 `--restore <job-id>` 总是整体重跑：恢复路径要求开启周期性
+Checkpoint，因此已保存的 Savepoint 被忽略。升级后，这类作业遗留在存储中的 Savepoint（包括升级前写入的）
+会被加载并从此位点继续。依赖整体重跑的作业请在升级后不带 `--restore` 提交。
+
 ### 从最新成功完成的 Checkpoint 恢复
 
 ```bash

@@ -4,6 +4,13 @@
 
 ## dev
 
+### Zeta：`--restore` 会从已保存的 Savepoint 恢复未配置 Checkpoint 间隔的 BATCH 作业
+
+- **影响组件**：`seatunnel-engine`（状态存储与恢复）。
+- **变更说明**：未配置 `env.checkpoint.interval` 的 BATCH 作业仍可通过 Savepoint 停止，引擎会将其保存。此前 `--restore <job-id>` 会忽略该 Savepoint（恢复路径要求开启周期性 Checkpoint），从而整体重跑源端；现在只要提交时指定了恢复源作业，恢复路径就会加载 Savepoint，从保存的位点继续执行。
+- **兼容性影响**：这类作业写入的 Savepoint（包括旧版本引擎写入且仍留在存储中的 Savepoint）会成为该 jobId 的恢复基点。恢复该 jobId 时只会写入保存位点之后的数据，而不再整体重跑；并且恢复后的运行结束后 Savepoint 仍会保留，因为作业结束时的清理只删除开启周期性 Checkpoint 的作业的 Checkpoint 数据。因此对同一个 jobId 恢复两次会重复写入保存位点之后的数据。
+- **迁移指南**：如需整体重跑，请不带 `--restore` 提交作业。如需丢弃已保存的 Savepoint，请删除 Checkpoint 存储中该作业的目录 `<namespace>/<job-id>/`。详见 `docs/zh/engines/zeta/state-storage-and-recovery.md`。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

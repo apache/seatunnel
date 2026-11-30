@@ -47,6 +47,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,11 +66,11 @@ import java.util.stream.Stream;
  * JobMaster#createJobCheckpointConfig} turns periodic checkpointing off: the coordinator never
  * schedules a checkpoint by itself. A client stop-with-savepoint request is still a user-triggered
  * checkpoint, so the engine accepts it and stores the savepoint (the coordinator has no enable gate
- * in {@code startSavepoint}). The restore path, however, is gated on the same {@code
- * checkpointConfig.isCheckpointEnable()} flag in {@code CheckpointManager}: it skips loading the
- * stored savepoint, every task is started without restore state, and the restored job silently
- * re-reads the source from the beginning. The user asked for a recovery point and got a replay
- * instead, which duplicates every row that the original run had already written.
+ * in {@code startSavepoint}). Before this fix the restore path was gated on the same {@code
+ * checkpointConfig.isCheckpointEnable()} flag in {@code CheckpointManager}: it skipped loading the
+ * stored savepoint, every task was started without restore state, and the restored job silently
+ * re-read the source from the beginning. The user asked for a recovery point and got a replay
+ * instead, which duplicated every row that the original run had already written.
  *
  * <p>The job under test is a plain BATCH {@code FakeSource -> test sink} pipeline (source and sink
  * are only fixtures; no Transform, SQL, connector or format behaviour is involved) that writes 6000
@@ -87,8 +89,9 @@ import java.util.stream.Stream;
  *       cover the whole split.
  * </ol>
  *
- * <p>On the current engine the restored incarnation re-reads all 6000 rows, so assertion 4 fails
- * with the restored sink having consumed the full row count.
+ * <p>On an engine without this fix the restored incarnation re-reads all 6000 rows, so assertion 4
+ * fails with the restored sink having consumed the full row count. The test guards the restore
+ * branch that loads the savepoint even though periodic checkpointing is disabled.
  */
 @Slf4j
 public class BatchSavepointRestoreCheckpointDisabledIT {
@@ -183,15 +186,7 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
 
             // Checkpointing is disabled for this BATCH job: the running job has no periodic
             // checkpoint at all.
-            Assertions.assertTrue(
-                    jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT).stream()
-                            .noneMatch(
-                                    data ->
-                                            data.getCheckpointType()
-                                                            == CheckpointType.CHECKPOINT_TYPE
-                                                    || data.getCheckpointType()
-                                                            == CheckpointType.COMPLETED_POINT_TYPE),
-                    "A BATCH job without env.checkpoint.interval must not complete periodic checkpoints");
+            assertNoPeriodicCheckpoint(jobClient, jobId, "while the original job is running");
 
             // Stop with a savepoint while the split still has unread rows. The request is armed
             // before the first observation poll so that no test-thread work sits between seeing a
@@ -216,9 +211,24 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
             Awaitility.await()
                     .atMost(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            JobStatus.SAVEPOINT_DONE, originalJob.getJobStatus()));
+                            () -> {
+                                // Surface the failure of the asynchronous trigger instead of
+                                // waiting out the whole budget and reporting only a status
+                                // mismatch; a non-AssertionError also stops the polling at once.
+                                if (savepoint.isCompletedExceptionally()) {
+                                    savepoint.join();
+                                }
+                                JobStatus statusAfterStop = originalJob.getJobStatus();
+                                if (statusAfterStop != null
+                                        && statusAfterStop.isEndState()
+                                        && !JobStatus.SAVEPOINT_DONE.equals(statusAfterStop)) {
+                                    throw new IllegalStateException(
+                                            "The original job reached "
+                                                    + statusAfterStop
+                                                    + " before the savepoint request completed");
+                                }
+                                Assertions.assertEquals(JobStatus.SAVEPOINT_DONE, statusAfterStop);
+                            });
             savepoint.get(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
             List<JobPipelineCheckpointData> savepoints =
@@ -232,9 +242,12 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
                                     CheckpointType.SAVEPOINT_TYPE,
                                     savepointData.getCheckpointType(),
                                     "Unexpected checkpoint type: " + savepointData));
+            // Repeated after the savepoint: the engine-level interval is short enough that a job
+            // which inherited it instead of disabling checkpointing would have stored a periodic
+            // checkpoint by now, so the precondition above cannot pass silently on such a job.
+            assertNoPeriodicCheckpoint(jobClient, jobId, "by the time the savepoint completed");
 
-            long rowsBeforeRestore = rowsWritten(outputDir);
-            long originalRunRows = rowsBeforeRestore;
+            long originalRunRows = rowsWritten(outputDir);
             Set<String> filesBeforeRestore = sinkFiles(outputDir);
             Assertions.assertTrue(
                     originalRunRows > 0, "The original job must have written rows before the stop");
@@ -269,7 +282,7 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
             restoredFiles.keySet().removeAll(filesBeforeRestore);
             long restoredRows = restoredFiles.values().stream().mapToLong(Long::longValue).sum();
 
-            log.warn(
+            log.info(
                     "Original run wrote {} rows, restored run wrote {} rows (job {})",
                     originalRunRows,
                     restoredRows,
@@ -309,6 +322,11 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
             if (masterNode != null) {
                 masterNode.shutdown();
             }
+            try {
+                deleteRecursively(invocationDir);
+            } catch (IOException e) {
+                log.warn("Failed to delete the invocation directory {}", invocationDir, e);
+            }
         }
     }
 
@@ -318,6 +336,10 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
                 .getHazelcastConfig()
                 .setClusterName(TestUtils.getClusterName(testClusterName));
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        // Lower the engine-level interval so the "checkpointing is disabled" precondition is
+        // observable: a job that inherited this default instead of disabling checkpointing would
+        // complete a periodic checkpoint within these seconds-long runs.
+        seaTunnelConfig.getEngineConfig().getCheckpointConfig().setCheckpointInterval(1_000L);
         return seaTunnelConfig;
     }
 
@@ -336,6 +358,36 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
         return targetConfigFilePath;
     }
 
+    /**
+     * Asserts that the job stored no periodic checkpoint entry.
+     *
+     * @param when short description of the point in the test, used in the failure message
+     */
+    private static void assertNoPeriodicCheckpoint(
+            @NonNull JobClient jobClient, long jobId, @NonNull String when) {
+        Assertions.assertTrue(
+                jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT).stream()
+                        .noneMatch(
+                                data ->
+                                        data.getCheckpointType() == CheckpointType.CHECKPOINT_TYPE
+                                                || data.getCheckpointType()
+                                                        == CheckpointType.COMPLETED_POINT_TYPE),
+                "A BATCH job without env.checkpoint.interval must not complete periodic checkpoints "
+                        + when);
+    }
+
+    /** Removes the per-invocation directory that holds the generated config and the sink output. */
+    private static void deleteRecursively(@NonNull Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(root)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {
+                Files.deleteIfExists(path);
+            }
+        }
+    }
+
     /** Sums the rows written by every sink writer file in the output directory. */
     private static long rowsWritten(@NonNull Path outputDir) throws IOException {
         return countRowsByFile(outputDir).values().stream().mapToLong(Long::longValue).sum();
@@ -343,7 +395,7 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
 
     private static Set<String> sinkFiles(@NonNull Path outputDir) throws IOException {
         if (!Files.isDirectory(outputDir)) {
-            return java.util.Collections.emptySet();
+            return Collections.emptySet();
         }
         try (Stream<Path> files = Files.list(outputDir)) {
             return files.filter(Files::isRegularFile)
@@ -354,7 +406,7 @@ public class BatchSavepointRestoreCheckpointDisabledIT {
 
     private static Map<String, Long> countRowsByFile(@NonNull Path outputDir) throws IOException {
         if (!Files.isDirectory(outputDir)) {
-            return java.util.Collections.emptyMap();
+            return Collections.emptyMap();
         }
         Map<String, Long> counts = new HashMap<>();
         try (Stream<Path> files = Files.list(outputDir)) {
