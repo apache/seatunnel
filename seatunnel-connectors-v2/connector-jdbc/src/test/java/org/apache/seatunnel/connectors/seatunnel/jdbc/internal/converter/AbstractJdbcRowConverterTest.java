@@ -24,6 +24,8 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.ObjectStreamClass;
+
 public class AbstractJdbcRowConverterTest {
 
     @Test
@@ -66,6 +68,15 @@ public class AbstractJdbcRowConverterTest {
         // An equal but different schema instance is still a cache miss.
         Assertions.assertNotSame(
                 thirdMetadata, converter.resolveWriteMetadata(schema("id", "name", "age"), third));
+    }
+
+    @Test
+    public void testSerializationIdentifierIsPinned() {
+        // The converter is Serializable through JdbcRowConverter. An explicit identifier keeps the
+        // wire form of a serialized converter independent of the member list, so the metadata
+        // caches and the package-private seam cannot break a caller that serializes one directly.
+        Assertions.assertEquals(
+                1L, ObjectStreamClass.lookup(AbstractJdbcRowConverter.class).getSerialVersionUID());
     }
 
     private static TableSchema schema(String... columnNames) {

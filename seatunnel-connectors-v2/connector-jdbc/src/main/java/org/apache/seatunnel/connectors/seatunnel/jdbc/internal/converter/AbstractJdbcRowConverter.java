@@ -65,6 +65,13 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
     protected static final LocalDate[] TYPE_ARRAY_LOCAL_DATE = new LocalDate[0];
     protected static final LocalDateTime[] TYPE_ARRAY_LOCAL_DATETIME = new LocalDateTime[0];
 
+    /**
+     * Explicit serialization identifier. The converter is {@link java.io.Serializable} through
+     * {@link JdbcRowConverter}, and the metadata caches below add state to subclasses, so pin the
+     * identifier instead of letting the compiler derive one from the current member list.
+     */
+    private static final long serialVersionUID = 1L;
+
     // Remember only the last schema in each direction. A different schema instance, including
     // one produced by schema evolution, always gets its own conversion metadata.
     private transient volatile ReadMetadata readMetadata;
@@ -245,6 +252,10 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
      * Returns the write metadata of the given schema pair, reusing one of the two cached entries
      * when the schema identities match. A hit on the second entry promotes it, so an alternating
      * key/value schema binding keeps both entries warm instead of rebuilding metadata per row.
+     *
+     * <p>Package-private so the cache can be asserted directly; the public behaviour is the binding
+     * of {@link #toExternal(TableSchema, TableSchema, SeaTunnelRow, PreparedStatement)}. The class
+     * pins its serialization identifier explicitly, so this seam does not change it.
      */
     WriteMetadata resolveWriteMetadata(
             TableSchema tableSchema, @Nullable TableSchema databaseTableSchema) {

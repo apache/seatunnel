@@ -193,17 +193,15 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                                                             : "*";
                                             String select = "SELECT " + fields + " FROM %s.%s";
                                             return () ->
-                                                    Assertions.assertIterableEquals(
-                                                            query(
-                                                                    String.format(
-                                                                            select,
-                                                                            SOURCE_DATABASE,
-                                                                            table)),
-                                                            query(
-                                                                    String.format(
-                                                                            select,
-                                                                            SINK_DATABASE,
-                                                                            table)));
+                                                    assertSameRows(
+                                                            String.format(
+                                                                    select,
+                                                                    SOURCE_DATABASE,
+                                                                    table),
+                                                            String.format(
+                                                                    select,
+                                                                    SINK_DATABASE,
+                                                                    table));
                                         })
                         .collect(Collectors.toList());
         Assertions.assertAll(asserts);
@@ -400,6 +398,20 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                 statement.executeBatch();
             }
         }
+    }
+
+    /**
+     * Asserts that two queries return the same rows. Neither the projection nor the writer of the
+     * sink table guarantees a row order, so the comparison sorts the rows by value instead of
+     * comparing the access order. The distinct projections of the tables still make the comparison
+     * sensitive to a wrong column layout.
+     */
+    private void assertSameRows(String sourceSql, String sinkSql) {
+        Assertions.assertIterableEquals(sortedRows(query(sourceSql)), sortedRows(query(sinkSql)));
+    }
+
+    private static List<String> sortedRows(List<List<Object>> rows) {
+        return rows.stream().map(String::valueOf).sorted().collect(Collectors.toList());
     }
 
     private List<List<Object>> query(String sql) {
