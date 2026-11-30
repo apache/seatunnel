@@ -82,7 +82,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -314,19 +313,36 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
             disabledReason = "flink and spark won't commit offset when batch job finished")
     public void testSourceRocketMqTextToConsoleWithOffsetCheck(TestContainer container)
             throws IOException, InterruptedException {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_topic_text_offset_check_" + suffix;
+        String consumerGroup = "offset-check-" + suffix;
         DefaultSeaTunnelRowSerializer serializer =
                 new DefaultSeaTunnelRowSerializer(
-                        "test_topic_text_offset_check",
+                        topic,
                         null,
                         SEATUNNEL_ROW_TYPE,
                         SchemaFormat.TEXT,
                         DEFAULT_FIELD_DELIMITER);
-        generateTestData(
-                row -> serializer.serializeRow(row), "test_topic_text_offset_check", 0, 10);
+        // The producer seeds only queue 0; sibling queues have no messages to commit.
+        int rows = 10;
+        generateTestData(serializer::serializeRow, topic, 0, rows);
+        Assertions.assertEquals(rows, awaitTopicMaxOffset(topic, rows, Duration.ofMinutes(1)));
+        Map<MessageQueue, TopicOffset> seededOffsets =
+                RocketMqAdminUtil.flatOffsetTopics(
+                        newConfiguration(), Collections.singletonList(topic));
+        Assertions.assertEquals(RocketMqContainer.DEFAULT_TOPIC_QUEUE_NUMS, seededOffsets.size());
+        Assertions.assertEquals(
+                rows, seededOffsets.values().stream().mapToLong(TopicOffset::getMaxOffset).sum());
+        Assertions.assertTrue(
+                seededOffsets.values().stream().anyMatch(offset -> offset.getMaxOffset() == 0),
+                "The topic should have an empty sibling queue");
+
         Container.ExecResult execResult =
-                container.executeJob("/rocketmq-source_tex_with_offset_check.conf");
+                container.executeJob(
+                        "/rocketmq-source_tex_with_offset_check.conf",
+                        Arrays.asList("sourceTopic=" + topic, "consumerGroup=" + consumerGroup));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
-        checkOffsetNoDiff("test_topic_text_offset_check", "SeaTunnel-Consumer-Group");
+        checkCommittedOffsets(consumerGroup, seededOffsets);
     }
 
     @TestTemplate
@@ -684,45 +700,38 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                         });
     }
 
-    private void checkOffsetNoDiff(String topicName, String consumerGroup) {
+    private void checkCommittedOffsets(
+            String consumerGroup, Map<MessageQueue, TopicOffset> expectedOffsets) {
         RocketMqBaseConfiguration config = newConfiguration();
         config.setGroupId(consumerGroup);
-        // Confirms the route for the offsetTopics read below. currentOffsets resolves
-        // %RETRY%<group> rather than this topic, which the call does not create or check, but the
-        // name server drops routes per broker rather than per topic, so a resolvable route here
-        // means the broker registration is live and the retry topic's route with it. That topic
-        // exists by this point because the job has already consumed with this group.
-        // This covers a brief gap, not a long one: waitForTopicRoute gives up after a minute, so
-        // the 4m24s outage measured in CI would still fail, just with a route message instead of
-        // an opaque assertion timeout. The 30 second assertion window is deliberately left alone
-        // so a genuine offset mismatch keeps failing fast.
-        waitForTopicRoute(topicName);
+        // Query each queue directly. The admin stats API relies on the group's retry topic,
+        // which a bounded LitePull assignment need not create.
         Awaitility.await()
-                .ignoreExceptions()
+                .ignoreException(MQClientException.class)
                 .atMost(30, TimeUnit.SECONDS)
                 .pollInterval(1, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
-                            List<Map<MessageQueue, TopicOffset>> offsetTopics =
-                                    RocketMqAdminUtil.offsetTopics(
-                                            config, Arrays.asList(topicName));
-                            Map<MessageQueue, TopicOffset> offsetMap = offsetTopics.get(0);
-                            Set<MessageQueue> messageQueues = offsetMap.keySet();
-                            Map<MessageQueue, Long> currentOffsets =
-                                    RocketMqAdminUtil.currentOffsets(
-                                            config, Arrays.asList(topicName), messageQueues);
-                            for (Map.Entry<MessageQueue, TopicOffset> offsetEntry :
-                                    offsetMap.entrySet()) {
-                                MessageQueue messageQueue = offsetEntry.getKey();
-                                long maxOffset = offsetEntry.getValue().getMaxOffset();
-                                Long consumeOffset = currentOffsets.get(messageQueue);
-                                Assertions.assertEquals(
-                                        maxOffset,
-                                        consumeOffset,
-                                        "Offset different,maxOffset="
-                                                + maxOffset
-                                                + ",consumeOffset="
-                                                + consumeOffset);
+                            // committed() caches successful reads, so each retry uses a fresh
+                            // observer with no assignments and automatic commits disabled.
+                            DefaultLitePullConsumer observer =
+                                    RocketMqAdminUtil.initDefaultLitePullConsumer(config, false);
+                            try {
+                                observer.start();
+                                for (Map.Entry<MessageQueue, TopicOffset> entry :
+                                        expectedOffsets.entrySet()) {
+                                    long maxOffset = entry.getValue().getMaxOffset();
+                                    long committedOffset = observer.committed(entry.getKey());
+                                    if (maxOffset == 0 && committedOffset == -1) {
+                                        continue; // The broker has no offset for an unused queue.
+                                    }
+                                    Assertions.assertEquals(
+                                            maxOffset,
+                                            committedOffset,
+                                            "Wrong committed offset for " + entry.getKey());
+                                }
+                            } finally {
+                                observer.shutdown();
                             }
                         });
     }

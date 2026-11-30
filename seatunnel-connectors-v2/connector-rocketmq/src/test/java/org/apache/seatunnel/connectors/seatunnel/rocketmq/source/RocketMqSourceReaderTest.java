@@ -39,8 +39,10 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -58,6 +60,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/** Covers poll-to-checkpoint handoff, bounded offset ranges and reader cancellation. */
 class RocketMqSourceReaderTest {
     private static final MessageQueue QUEUE = new MessageQueue("topic", "broker", 0);
 
@@ -88,7 +91,7 @@ class RocketMqSourceReaderTest {
                 RocketMqSourceReader reader = reader(Boundedness.BOUNDED, List.of())) {
             reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 35)));
             reader.handleNoMoreSplits();
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 34; i++) {
                 reader.pollNext(output);
                 verify(context, never()).signalNoMoreElement();
             }
@@ -116,7 +119,9 @@ class RocketMqSourceReaderTest {
             assertEquals(35L, snapshot.get(0).getEndOffset());
 
             reader.handleNoMoreSplits();
-            reader.pollNext(output);
+            for (int i = 0; i < 5; i++) {
+                reader.pollNext(output);
+            }
             assertEquals(List.of(30, 31, 32, 33, 34), ids);
             assertEquals(35L, reader.snapshotState(2).get(0).getEndOffset());
             verify(context).signalNoMoreElement();
@@ -134,7 +139,7 @@ class RocketMqSourceReaderTest {
                 RocketMqSourceReader reader = reader(Boundedness.BOUNDED, List.of("keep"))) {
             reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 8)));
             reader.handleNoMoreSplits();
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 reader.pollNext(output);
                 verify(context, never()).signalNoMoreElement();
             }
@@ -189,16 +194,23 @@ class RocketMqSourceReaderTest {
             reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 1)));
             reader.handleNoMoreSplits();
             reader.pollNext(output);
-            CompletableFuture<Void> pending =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                try {
+            ExecutorService poller = Executors.newSingleThreadExecutor();
+            try (AutoCloseable cleanup =
+                    () -> {
+                        finishPoll.countDown();
+                        poller.shutdown();
+                        try {
+                            assertTrue(poller.awaitTermination(5, TimeUnit.SECONDS));
+                        } finally {
+                            poller.shutdownNow();
+                        }
+                    }) {
+                Future<?> pending =
+                        poller.submit(
+                                () -> {
                                     reader.pollNext(output);
-                                } catch (Exception e) {
-                                    throw new AssertionError(e);
-                                }
-                            });
-            try {
+                                    return null;
+                                });
                 assertTrue(pollStarted.await(5, TimeUnit.SECONDS));
                 reader.cancel();
                 pending.get(5, TimeUnit.SECONDS);
@@ -206,8 +218,84 @@ class RocketMqSourceReaderTest {
                 assertTrue(ids.isEmpty());
                 verify(context, never()).signalNoMoreElement();
                 verify(consumer, times(2)).poll(anyLong());
-            } finally {
-                finishPoll.countDown();
+            }
+        }
+    }
+
+    @Test
+    void checkpointCanEnterBeforeTheRestOfAPolledPageIsCollected() throws Exception {
+        when(consumer.poll(anyLong())).thenReturn(page(0, 3, "keep"));
+        try (MockedStatic<RocketMqAdminUtil> ignored = mockAdmin();
+                RocketMqSourceReader reader = reader(Boundedness.UNBOUNDED, List.of())) {
+            reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 3)));
+            reader.pollNext(output);
+
+            // Zeta can hand off to a waiting barrier once pollNext returns.
+            synchronized (output.getCheckpointLock()) {
+                assertEquals(List.of(0), ids);
+                assertEquals(1L, reader.snapshotState(1).get(0).getStartOffset());
+            }
+
+            reader.pollNext(output);
+            reader.pollNext(output);
+            assertEquals(List.of(0, 1, 2), ids);
+            assertEquals(3L, reader.snapshotState(2).get(0).getStartOffset());
+            verify(consumer).poll(anyLong());
+        }
+    }
+
+    @Test
+    void rotatesQueuesAfterDrainingOnePage() throws Exception {
+        MessageQueue secondQueue = new MessageQueue(QUEUE.getTopic(), QUEUE.getBrokerName(), 1);
+        DefaultLitePullConsumer secondConsumer = mock(DefaultLitePullConsumer.class);
+        when(consumer.poll(anyLong())).thenReturn(page(0, 2, "keep"), page(2, 4, "keep"));
+        when(secondConsumer.poll(anyLong())).thenReturn(page(secondQueue, 10, 11, "keep"));
+        try (MockedStatic<RocketMqAdminUtil> admin = mockAdmin();
+                RocketMqSourceReader reader = reader(Boundedness.BOUNDED, List.of())) {
+            admin.when(() -> RocketMqAdminUtil.initDefaultLitePullConsumer(any(), anyBoolean()))
+                    .thenReturn(consumer, secondConsumer);
+
+            reader.addSplits(
+                    List.of(
+                            new RocketMqSourceSplit(QUEUE, 0, 4),
+                            new RocketMqSourceSplit(secondQueue, 10, 11)));
+            reader.handleNoMoreSplits();
+            for (int i = 0; i < 5; i++) {
+                reader.pollNext(output);
+            }
+
+            assertEquals(List.of(0, 1, 10, 2, 3), ids);
+            verify(context).signalNoMoreElement();
+            verify(consumer, times(2)).poll(anyLong());
+            verify(secondConsumer).poll(anyLong());
+        }
+    }
+
+    @Test
+    void restoresFromTheFirstMessageStillBufferedAtCheckpoint() throws Exception {
+        when(consumer.poll(anyLong()))
+                .thenReturn(page(0, 3, "keep"))
+                .thenReturn(page(1, 3, "keep"));
+        try (MockedStatic<RocketMqAdminUtil> ignored = mockAdmin()) {
+            List<RocketMqSourceSplit> snapshot;
+            try (RocketMqSourceReader reader = reader(Boundedness.BOUNDED, List.of())) {
+                reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 3)));
+                reader.handleNoMoreSplits();
+                reader.pollNext(output);
+                snapshot = reader.snapshotState(1);
+                assertEquals(List.of(0), ids);
+                assertEquals(1L, snapshot.get(0).getStartOffset());
+                verify(context, never()).signalNoMoreElement();
+            }
+
+            try (RocketMqSourceReader restored = reader(Boundedness.BOUNDED, List.of())) {
+                restored.addSplits(snapshot);
+                restored.handleNoMoreSplits();
+                restored.pollNext(output);
+                restored.pollNext(output);
+                assertEquals(List.of(0, 1, 2), ids);
+                assertEquals(3L, restored.snapshotState(2).get(0).getStartOffset());
+                verify(context).signalNoMoreElement();
             }
         }
     }
@@ -222,7 +310,7 @@ class RocketMqSourceReaderTest {
                 RocketMqSourceReader reader = reader(Boundedness.UNBOUNDED, List.of())) {
             reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 2)));
             reader.handleNoMoreSplits();
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 6; i++) {
                 reader.pollNext(output);
             }
             assertEquals(List.of(0, 1, 2, 3, 4), ids);
@@ -267,13 +355,17 @@ class RocketMqSourceReaderTest {
     }
 
     private static List<MessageExt> page(int start, int end, String tag) {
+        return page(QUEUE, start, end, tag);
+    }
+
+    private static List<MessageExt> page(MessageQueue queue, int start, int end, String tag) {
         return IntStream.range(start, end)
                 .mapToObj(
                         id -> {
                             MessageExt message = new MessageExt();
-                            message.setTopic(QUEUE.getTopic());
-                            message.setBrokerName(QUEUE.getBrokerName());
-                            message.setQueueId(QUEUE.getQueueId());
+                            message.setTopic(queue.getTopic());
+                            message.setBrokerName(queue.getBrokerName());
+                            message.setQueueId(queue.getQueueId());
                             message.setQueueOffset(id);
                             message.setTags(tag);
                             message.setBody(ByteBuffer.allocate(Integer.BYTES).putInt(id).array());

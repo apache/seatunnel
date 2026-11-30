@@ -32,8 +32,11 @@ import org.apache.rocketmq.common.message.MessageQueue;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,11 +74,20 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
 
     private final LinkedBlockingQueue<RocketMqSourceSplit> pendingPartitionsQueue;
 
+    // Reader-thread state. Only the first split can own prefetched records, so retained
+    // messages are bounded by one native poll. Checkpoints store next offsets, not this page.
+    private final Deque<RocketMqSourceSplit> pollableSplits = new ArrayDeque<>();
+    private Iterator<MessageExt> pendingRecords = Collections.emptyIterator();
+
+    // Coordinates consumer registration and in-flight polls with cancellation.
     private final Object lifecycleLock = new Object();
     private volatile boolean running = false;
     private volatile boolean closed;
+    // The enumerator queues a reader's final assignments before setting this signal.
     private volatile boolean noMoreSplits;
+    // Reader-thread terminal flag set before signalling completion.
     private boolean batchFinished;
+    // Guarded by lifecycleLock. Closing completes this future to unblock the reader thread.
     private CompletableFuture<List<MessageExt>> activePoll;
 
     public RocketMqSourceReader(
@@ -164,14 +176,17 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
         }
     }
 
+    /**
+     * Emits at most one RocketMQ message per call so Zeta can hand off the checkpoint lock before
+     * downstream backpressure or rate limiting on the next message.
+     */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
         if (closed || batchFinished) {
             return;
         }
         boolean bounded = Boundedness.BOUNDED.equals(context.getBoundedness());
-        // Capture the signal before draining the queue. Assignments queued before the signal
-        // must be visible before we can declare the batch complete.
+        // Capture the signal before draining the queue so final assignments are visible.
         boolean assignmentsFinished = bounded && noMoreSplits;
         if (!running && !assignmentsFinished) {
             Thread.sleep(THREAD_WAIT_TIME);
@@ -183,31 +198,43 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
                 List<RocketMqSourceSplit> pending = new ArrayList<>();
                 pendingPartitionsQueue.drainTo(pending);
                 for (RocketMqSourceSplit split : pending) {
-                    sourceSplits.putIfAbsent(split.getMessageQueue(), split);
+                    if (sourceSplits.putIfAbsent(split.getMessageQueue(), split) == null
+                            && (!bounded || !isExhausted(split))) {
+                        pollableSplits.addLast(split);
+                    }
                 }
             }
         }
-        boolean rangesExhausted = true;
-        for (RocketMqSourceSplit split : sourceSplits.values()) {
-            if (closed) {
-                return;
-            }
-            if (bounded && isExhausted(split)) {
-                continue;
-            }
+
+        RocketMqSourceSplit split = pollableSplits.peekFirst();
+        if (split != null) {
             RocketMqConsumerThread consumer = getOrStartConsumer(split.getMessageQueue());
             if (consumer == null) {
                 return;
             }
-            List<MessageExt> records = pollSplit(consumer, split);
-            synchronized (checkpointLock) {
-                consumePage(consumer, split, records, output, bounded);
+            if (!pendingRecords.hasNext()) {
+                List<MessageExt> records = pollSplit(consumer, split);
+                if (records.isEmpty() && !closed) {
+                    log.warn(
+                            "Rocketmq consumer can not pull data, split {}, start offset {}, end offset {}",
+                            split.getMessageQueue(),
+                            split.getStartOffset(),
+                            split.getEndOffset());
+                }
+                pendingRecords = records.iterator();
             }
-            if (bounded && !isExhausted(split)) {
-                rangesExhausted = false;
+            consumeNextMessage(consumer, split, output, checkpointLock, bounded);
+
+            boolean exhausted = bounded && isExhausted(split);
+            if (exhausted || !pendingRecords.hasNext()) {
+                pendingRecords = Collections.emptyIterator();
+                pollableSplits.removeFirst();
+                if (!exhausted) {
+                    pollableSplits.addLast(split);
+                }
             }
         }
-        if (assignmentsFinished && rangesExhausted) {
+        if (assignmentsFinished && pollableSplits.isEmpty()) {
             synchronized (lifecycleLock) {
                 if (closed) {
                     return;
@@ -222,6 +249,7 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
         return split.getStartOffset() >= split.getEndOffset();
     }
 
+    /** Starts a native consumer only while the reader still owns its lifecycle. */
     private RocketMqConsumerThread getOrStartConsumer(MessageQueue queue) {
         RocketMqConsumerThread existing = consumerThreads.get(queue);
         if (existing != null || closed) {
@@ -239,6 +267,10 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
         return null;
     }
 
+    /**
+     * Polls on the native consumer thread without holding the checkpoint lock. The reader thread
+     * alone publishes consumed offsets, and cancellation can release its pending wait.
+     */
     private List<MessageExt> pollSplit(RocketMqConsumerThread thread, RocketMqSourceSplit split) {
         CompletableFuture<List<MessageExt>> completion = new CompletableFuture<>();
         synchronized (lifecycleLock) {
@@ -271,60 +303,64 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
         }
     }
 
-    private void consumePage(
+    /**
+     * Advances to the next matching message or the end of the page. Collection and its next offset
+     * move together under the checkpoint lock. Bounded tag mismatches advance progress too, and the
+     * captured end offset is exclusive.
+     */
+    private void consumeNextMessage(
             RocketMqConsumerThread thread,
             RocketMqSourceSplit split,
-            List<MessageExt> records,
             Collector<SeaTunnelRow> output,
+            Object checkpointLock,
             boolean bounded)
             throws Exception {
-        if (records.isEmpty() && !closed) {
-            log.warn(
-                    "Rocketmq consumer can not pull data, split {}, start offset {}, end offset {}",
-                    split.getMessageQueue(),
-                    split.getStartOffset(),
-                    split.getEndOffset());
-        }
-        long lastOffset = -1;
-        for (MessageExt record : records) {
-            if (closed) {
-                return;
-            }
+        while (!closed && pendingRecords.hasNext()) {
+            MessageExt record = pendingRecords.next();
             if (!isQueueMatch(split.getMessageQueue(), record)) {
                 continue;
             }
             long offset = record.getQueueOffset();
-            if (bounded) {
-                if (offset >= split.getEndOffset()) {
-                    // The broker may have prefetched messages appended after the batch started.
-                    lastOffset = split.getEndOffset() - 1;
-                    break;
+            if (bounded && offset < split.getStartOffset()) {
+                continue;
+            }
+
+            boolean atBatchEnd = bounded && offset >= split.getEndOffset();
+            boolean matchesTag = false;
+            TopicTableConfig topic = null;
+            if (!atBatchEnd) {
+                topic = topicConfigs.get(record.getTopic());
+                if (topic == null) {
+                    throw new RocketMqConnectorException(
+                            RocketMqConnectorErrorCode.CONSUME_DATA_FAILED,
+                            "No config found for topic: " + record.getTopic());
                 }
-                if (offset < split.getStartOffset() || offset <= lastOffset) {
+                matchesTag =
+                        topic.getTags().isEmpty() || topic.getTags().contains(record.getTags());
+                if (!matchesTag && !bounded) {
                     continue;
                 }
             }
-            TopicTableConfig topic = topicConfigs.get(record.getTopic());
-            if (topic == null) {
-                throw new RocketMqConnectorException(
-                        RocketMqConnectorErrorCode.CONSUME_DATA_FAILED,
-                        "No config found for topic: " + record.getTopic());
+
+            synchronized (checkpointLock) {
+                if (closed) {
+                    return;
+                }
+                if (matchesTag) {
+                    topic.getDeserializationSchema().deserialize(record.getBody(), output);
+                }
+                if (!closed) {
+                    // Native prefetch can pass the startup bound if producers append mid-batch.
+                    long consumedOffset = atBatchEnd ? split.getEndOffset() - 1 : offset;
+                    split.setStartOffset(consumedOffset + 1);
+                    thread.markLastPolledOffset(consumedOffset);
+                    if (!bounded && consumedOffset >= split.getEndOffset()) {
+                        split.setEndOffset(consumedOffset);
+                    }
+                }
             }
-            boolean matchesTag =
-                    topic.getTags().isEmpty() || topic.getTags().contains(record.getTags());
-            if (matchesTag) {
-                topic.getDeserializationSchema().deserialize(record.getBody(), output);
-            }
-            if (matchesTag || bounded) {
-                // In batch mode, filtered records still advance queue progress.
-                lastOffset = offset;
-            }
-        }
-        if (lastOffset >= 0 && !closed) {
-            split.setStartOffset(lastOffset + 1);
-            thread.markLastPolledOffset(lastOffset);
-            if (!bounded && lastOffset >= split.getEndOffset()) {
-                split.setEndOffset(lastOffset);
+            if (matchesTag || atBatchEnd) {
+                return;
             }
         }
     }

@@ -61,6 +61,8 @@ public class RocketMqSourceSplitEnumerator
     private final Context<RocketMqSourceSplit> context;
     private final Map<MessageQueue, RocketMqSourceSplit> pendingSplit;
     private final boolean bounded;
+    // An empty captured batch is distinct from legacy/restored state with no captured bounds.
+    // Accessed under lock, or during construction before the enumerator is published.
     private boolean batchSnapshotCaptured;
     private ScheduledExecutorService executor;
     private ScheduledFuture scheduledFuture;
@@ -519,6 +521,7 @@ public class RocketMqSourceSplitEnumerator
                 metadata.getBaseConfig(), metadata.getTopics(), new HashSet<>(messageQueues));
     }
 
+    /** Sends this reader's frozen ranges before signalling that no more assignments will arrive. */
     private void assignBoundedSplits(int subtaskId) {
         List<RocketMqSourceSplit> splits =
                 pendingSplit.values().stream()
