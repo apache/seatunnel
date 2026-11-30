@@ -336,6 +336,11 @@ final class BrazeReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; no provider acknowledgement is required.
+    }
+
     /**
      * Accepts the only active split and restores its next unread position.
      *
