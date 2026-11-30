@@ -98,7 +98,11 @@ public final class EventzillaRecoveryProbe {
                     "assignment and snapshot deep copies isolate all publication and discovery fields");
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (before.values.size() < 32 && System.nanoTime() - until < 0) {
+                int previous = before.values.size();
                 reader.pollNext(before);
+                require(
+                        before.values.size() - previous <= 1,
+                        "each poll publishes at most one row");
                 Thread.sleep(5);
             }
             require(before.values.size() == 32, "exactly one of 33 records remains unpublished");

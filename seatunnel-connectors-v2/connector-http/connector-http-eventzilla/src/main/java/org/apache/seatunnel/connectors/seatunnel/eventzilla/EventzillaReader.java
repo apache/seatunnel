@@ -37,7 +37,7 @@ import java.util.concurrent.TimeoutException;
  * group.
  */
 final class EventzillaReader implements SourceReader<SeaTunnelRow, EventzillaSplit> {
-    private static final int ROWS_PER_POLL = 32;
+    private static final int ROWS_PER_POLL = 1;
 
     private final EventzillaConfig config;
     private final Context context;

@@ -173,6 +173,43 @@ class EventzillaIT extends TestSuiteBase {
     }
 
     @Test
+    void readsTransactionListReferencesAndRejectsInvalidPrimaryReferences() throws Exception {
+        Settings s = new Settings("transaction-references");
+        s.resources = "transactions";
+        String documented = "{\"transaction_ref\":\"native-1\",\"event_id\":1}";
+        String legacy = "{\"refno\":\"legacy-2\",\"event_id\":1}";
+        String both = "{\"transaction_ref\":\"native-3\",\"refno\":\"legacy-3\",\"event_id\":1}";
+        program(
+                s.name,
+                List.of(
+                        page("events", null, 0, 100, 100, 1, numeric("1", "")),
+                        page("transactions", "1", 0, 100, 100, 3, documented, legacy, both)));
+        success(run(s));
+        consumed(s.name, 2);
+        assertRows(
+                s.name,
+                List.of(
+                        expected("transactions", "1", "native-1", documented),
+                        expected("transactions", "1", "legacy-2", legacy),
+                        expected("transactions", "1", "native-3", both)));
+        int i = 0;
+        for (String invalid :
+                List.of(
+                        "{}",
+                        "{\"transaction_ref\":null,\"refno\":\"legacy\"}",
+                        "{\"transaction_ref\":1,\"refno\":\"legacy\"}")) {
+            Settings bad = new Settings("invalid-transaction-reference-" + i++);
+            bad.resources = "transactions";
+            fails(
+                    bad,
+                    List.of(
+                            page("events", null, 0, 100, 100, 1, numeric("1", "")),
+                            page("transactions", "1", 0, 100, 100, 2, documented, invalid)),
+                    "Eventzilla");
+        }
+    }
+
+    @Test
     void discoversHiddenDistinctEventsAndReadsFullArraysBeyondThePagingLimit() throws Exception {
         Settings s = new Settings("hidden-events");
         s.resources = "tickets";

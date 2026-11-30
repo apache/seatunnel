@@ -30,7 +30,7 @@ import ChangeLog from '../changelog/connector-http-eventzilla.md';
 | categories | categories | category string | Complete returned array |
 | tickets | events/{event}/tickets | numeric id | Complete returned array |
 | users | users | numeric id | offset/limit |
-| transactions | events/{event}/transactions | refno string | offset/limit |
+| transactions | events/{event}/transactions | transaction_ref string (fallback refno) | offset/limit |
 
 默认全选，资源必须非空无重复，按表格固定顺序读取。选择参会人、票种、交易时自动发现events，未选事件只发现不输出。被选中时重复事件记录仍输出，但不同原生事件ID只展开一次子资源，不组合无关配置ID。tickets输出原生tickets数组，根级donation不是新增的可选资源。
 
@@ -42,10 +42,10 @@ import ChangeLog from '../changelog/connector-http-eventzilla.md';
 | --- | --- | --- |
 | resource | STRING | 资源族名称。 |
 | event_id | STRING | 事件自身ID或发现的父事件，分类/用户为空。 |
-| id | STRING | 精确原生数值ID、分类文本或交易refno。 |
+| id | STRING | 精确原生数值ID、分类文本或交易引用。 |
 | record | STRING | 完整原生JSON，保留嵌套、null和数值精度。 |
 
-数值标识不经double，规范十进制字符串最多128字符，展开指数前检查精度和scale；父路径标识还须为规范整数。category/refno须为最多4096字符的字符串，保留上游空字符串。不将id列视为唯一性保证，不按id或email去重。非null event_id归属必须与实际请求父事件一致，上下文列不覆盖原记录字段。
+数值标识不经double，规范十进制字符串最多128字符，展开指数前检查精度和scale；父路径标识还须为规范整数。分类和交易引用须为最多4096字符的字符串，保留上游空字符串。交易优先使用transaction_ref，仅在该字段缺失时回退到refno；字段存在但无效时直接报错。不将id列视为唯一性保证，不按id或email去重。非null event_id归属必须与实际请求父事件一致，上下文列不覆盖原记录字段。
 
 ## 配置
 

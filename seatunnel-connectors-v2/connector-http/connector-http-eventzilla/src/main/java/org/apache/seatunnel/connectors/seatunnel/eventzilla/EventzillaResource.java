@@ -29,7 +29,7 @@ enum EventzillaResource {
     CATEGORIES("categories", false, false, false, "category"),
     TICKETS("tickets", true, false, true, "id"),
     USERS("users", false, true, true, "id"),
-    TRANSACTIONS("transactions", true, true, false, "refno");
+    TRANSACTIONS("transactions", true, true, false, "transaction_ref");
     final String key, idField;
     final boolean child, paged, numeric;
 

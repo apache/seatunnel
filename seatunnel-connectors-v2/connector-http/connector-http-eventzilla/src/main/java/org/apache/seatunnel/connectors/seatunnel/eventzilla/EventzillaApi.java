@@ -82,6 +82,9 @@ final class EventzillaApi {
             http.remaining(deadline);
             if (!record.isObject()) throw resource.failure("non-object native record");
             JsonNode value = record.path(resource.idField);
+            if (resource == EventzillaResource.TRANSACTIONS && value.isMissingNode()) {
+                value = record.path("refno");
+            }
             String id;
             if (resource.numeric) {
                 if (!value.isNumber()) throw resource.failure("invalid numeric id");

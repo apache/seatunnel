@@ -30,7 +30,7 @@ Reads six native resource families from fixed `https://www.eventzillaapi.net/api
 | categories | categories | category string | Complete returned array |
 | tickets | events/{event}/tickets | numeric id | Complete returned array |
 | users | users | numeric id | offset/limit |
-| transactions | events/{event}/transactions | refno string | offset/limit |
+| transactions | events/{event}/transactions | transaction_ref string (fallback refno) | offset/limit |
 
 All six are selected by default. Resources must be nonempty and distinct; their canonical order is the table order. Selecting attendees, tickets or transactions automatically discovers events even if events are not selected for output. Duplicate event records remain output when selected, but each distinct native event ID expands children once. No Cartesian product of unrelated configured IDs is used. Ticket output reads the native tickets array; the separate root-level donation collection is not an additional selected resource.
 
@@ -42,10 +42,10 @@ The current per-endpoint schemas declare offset/limit and pagination metadata fo
 | --- | --- | --- |
 | resource | STRING | Resource family. |
 | event_id | STRING | Event's own ID or discovered parent; null for categories/users. |
-| id | STRING | Exact native numeric ID, category text or transaction refno. |
+| id | STRING | Exact native numeric ID, category text or transaction reference. |
 | record | STRING | Complete native record JSON, retaining nested/null fields and numeric precision. |
 
-Numeric IDs are normalized exactly without conversion through double. Canonical decimal identities are limited to 128 characters, with precision/scale checks before exponent expansion. Parent path IDs additionally require canonical integers. Category/refno values must be strings of at most 4096 characters; returned empty strings are preserved. Identity columns do not establish uniqueness and records are not deduplicated by id or email. Returned nonnull event_id ownership must agree with the actual request parent. Context columns do not overwrite payload fields.
+Numeric IDs are normalized exactly without conversion through double. Canonical decimal identities are limited to 128 characters, with precision/scale checks before exponent expansion. Parent path IDs additionally require canonical integers. Category and transaction reference values must be strings of at most 4096 characters; returned empty strings are preserved. Transactions use transaction_ref when present, falling back to refno only when transaction_ref is absent; an invalid present value fails. Identity columns do not establish uniqueness and records are not deduplicated by id or email. Returned nonnull event_id ownership must agree with the actual request parent. Context columns do not overwrite payload fields.
 
 ## Options
 
