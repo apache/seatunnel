@@ -36,6 +36,11 @@ final class ExchangeRatesApiSplit implements SourceSplit {
 
     boolean done;
 
+    @Override
+    public String splitId() {
+        return "exchangeratesapi-0";
+    }
+
     ExchangeRatesApiSplit(String scope, LocalDate today, LocalDate end, LocalDate next) {
         this.scope = scope;
         this.today = today;
