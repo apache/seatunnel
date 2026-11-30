@@ -166,16 +166,11 @@ public class SavepointAfterPipelineRestoreIT {
             // restore point and the pipeline would be redeployed from scratch.
             awaitSnapshotCount(recorder, 1, SNAPSHOTS_BEFORE_FAILURE);
             long rowsWhenArmed = recorder.currentRows();
-            long lastSnapshotIdBeforeFailure = lastSnapshot(recorder).getCheckpointId();
             Assertions.assertTrue(
                     rowsWhenArmed > 0,
                     "The pipeline must have written rows before the failure is armed, but wrote "
                             + rowsWhenArmed);
-            log.warn(
-                    "Job {} wrote {} rows and snapshotted checkpoints up to {}",
-                    jobId,
-                    rowsWhenArmed,
-                    lastSnapshotIdBeforeFailure);
+            log.warn("Job {} wrote {} rows before the failure was armed", jobId, rowsWhenArmed);
 
             sampler = new StatusSampler(node, jobId);
             sampler.start();
@@ -187,6 +182,20 @@ public class SavepointAfterPipelineRestoreIT {
             sampler.assertOnlyRunning();
 
             // Phase 1: the failed attempt must have been restored in place from a real checkpoint.
+            // The upper bound of the restore point is the snapshot cursor the failing generation
+            // recorded when it raised the failure, not a sample the test thread took before arming:
+            // periodic checkpoints keep completing in that window, and any of them is a legitimate
+            // restore point as long as the failed writer had already snapshotted it.
+            long failureSnapshotId = recorder.failedSnapshotId();
+            Assertions.assertEquals(
+                    1,
+                    recorder.failedGeneration(),
+                    "The injected failure must be taken by the initial writer generation");
+            Assertions.assertTrue(
+                    failureSnapshotId >= 0L,
+                    "The failing writer must have snapshotted at least one checkpoint before it"
+                            + " raised the failure, but its cursor is "
+                            + failureSnapshotId);
             List<RestoreSavepointProbe.OpenRecord> opens = recorder.opens();
             RestoreSavepointProbe.OpenRecord restored = opens.get(1);
             long restorePointId = restored.getRestoredCheckpointId();
@@ -212,12 +221,12 @@ public class SavepointAfterPipelineRestoreIT {
                     "The restored row counter must be exactly the state snapshotted at checkpoint "
                             + restorePointId);
             Assertions.assertTrue(
-                    restorePointId <= lastSnapshotIdBeforeFailure,
+                    restorePointId <= failureSnapshotId,
                     "The restore point ("
                             + restorePointId
-                            + ") must not be a checkpoint created after the failure window (last"
-                            + " pre-failure snapshot "
-                            + lastSnapshotIdBeforeFailure
+                            + ") must be a checkpoint the failing writer had already snapshotted"
+                            + " when it raised the failure (writer-side cursor "
+                            + failureSnapshotId
                             + ")");
             Assertions.assertTrue(
                     restoredRows <= recorder.failedRows(),
@@ -408,13 +417,6 @@ public class SavepointAfterPipelineRestoreIT {
         Assertions.assertFalse(
                 jobMaster.getPhysicalPlan().getPipelineList().isEmpty(), "The job has no pipeline");
         return jobMaster.getPhysicalPlan().getPipelineList().get(0).getPipelineRestoreNum();
-    }
-
-    private static RestoreSavepointProbe.SnapshotRecord lastSnapshot(
-            RestoreSavepointProbe.Recorder recorder) {
-        List<RestoreSavepointProbe.SnapshotRecord> snapshots = recorder.snapshots();
-        Assertions.assertFalse(snapshots.isEmpty(), "The pipeline never snapshotted a checkpoint");
-        return snapshots.get(snapshots.size() - 1);
     }
 
     private static void awaitJobStatus(

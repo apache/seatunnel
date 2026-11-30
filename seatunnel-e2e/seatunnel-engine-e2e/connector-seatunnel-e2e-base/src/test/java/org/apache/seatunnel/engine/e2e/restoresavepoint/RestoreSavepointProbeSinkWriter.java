@@ -69,7 +69,7 @@ public class RestoreSavepointProbeSinkWriter
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
-        if (recorder.markFailure(rows)) {
+        if (recorder.markFailure(generation, rows)) {
             log.warn(
                     "Probe writer generation {} of subtask {} injecting the task failure after {}"
                             + " rows",

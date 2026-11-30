@@ -61,6 +61,8 @@ public final class RestoreSavepointProbe {
         private final AtomicInteger generations = new AtomicInteger();
         private final AtomicBoolean armed = new AtomicBoolean();
         private final AtomicLong failedRows = new AtomicLong(-1L);
+        private final AtomicLong failedSnapshotId = new AtomicLong(-1L);
+        private final AtomicInteger failedGeneration = new AtomicInteger(-1);
         private final AtomicLong currentRows = new AtomicLong();
         private final List<OpenRecord> opens = Collections.synchronizedList(new ArrayList<>());
         private final List<SnapshotRecord> snapshots =
@@ -98,10 +100,23 @@ public final class RestoreSavepointProbe {
         /**
          * Records the injected failure.
          *
+         * <p>The writer calls this from its own {@code write} call, so it also freezes the snapshot
+         * boundary of the failing generation at the moment the failure fires: every snapshot this
+         * generation recorded before the failure is already in the log, and no snapshot of that
+         * generation can be recorded afterwards because the task dies with this call. A restore
+         * point selected later therefore cannot be above that cursor without coming from state this
+         * writer never produced. Sampling the cursor on the test thread before arming instead would
+         * let an unrelated periodic checkpoint slip in between the sample and the failure.
+         *
+         * @param generation the writer generation that raises the failure
+         * @param rows the row counter the failing writer holds
          * @return {@code true} exactly once, for the write call that must fail the attempt
          */
-        public boolean markFailure(long rows) {
+        public boolean markFailure(int generation, long rows) {
             if (armed.compareAndSet(true, false)) {
+                failedSnapshotId.set(lastSnapshotId(generation));
+                failedGeneration.set(generation);
+                // Published last: a test thread that observes hasFailed() also observes the cursor.
                 failedRows.set(rows);
                 return true;
             }
@@ -114,6 +129,26 @@ public final class RestoreSavepointProbe {
 
         public long failedRows() {
             return failedRows.get();
+        }
+
+        /** The last snapshot the failed generation recorded, or {@code -1} if it recorded none. */
+        public long failedSnapshotId() {
+            return failedSnapshotId.get();
+        }
+
+        /** The writer generation that took the injected failure. */
+        public int failedGeneration() {
+            return failedGeneration.get();
+        }
+
+        private long lastSnapshotId(int generation) {
+            long cursor = -1L;
+            for (SnapshotRecord snapshot : snapshots()) {
+                if (snapshot.getGeneration() == generation) {
+                    cursor = Math.max(cursor, snapshot.getCheckpointId());
+                }
+            }
+            return cursor;
         }
 
         public long currentRows() {
@@ -166,6 +201,10 @@ public final class RestoreSavepointProbe {
                     + snapshots()
                     + ", failedRows="
                     + failedRows.get()
+                    + ", failedGeneration="
+                    + failedGeneration.get()
+                    + ", failedSnapshotId="
+                    + failedSnapshotId.get()
                     + "}";
         }
     }
