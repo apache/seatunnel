@@ -412,20 +412,87 @@ public class SystemFunctionTest {
     }
 
     @Test
-    public void testImplicitDecimalConversionRejectsOverflow() {
+    public void testImplicitDecimalConversionPreservesWiderFallback() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
                         new String[] {"narrow_value", "wide_value"},
                         new SeaTunnelDataType[] {new DecimalType(2, 1), new DecimalType(3, 2)});
         for (String function : Arrays.asList("COALESCE", "IFNULL")) {
             String query = "SELECT " + function + "(narrow_value, wide_value) AS r FROM dual";
-            Assertions.assertThrows(
-                    TransformException.class,
-                    () -> runSql(query, rowType, null, new BigDecimal("-9.95")));
+            Assertions.assertEquals(
+                    new BigDecimal("-10.0"),
+                    runSql(query, rowType, null, new BigDecimal("-9.95")).getField(0));
             Assertions.assertEquals(
                     new BigDecimal("-9.9"),
                     runSql(query, rowType, null, new BigDecimal("-9.94")).getField(0));
         }
+    }
+
+    @Test
+    public void testImplicitDecimalArithmeticCarryAndFallbackViaSqlEngine() {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"a", "b", "rate"},
+                        new SeaTunnelDataType[] {
+                            new DecimalType(5, 2), new DecimalType(5, 2), new DecimalType(3, 2)
+                        });
+        for (String function : Arrays.asList("IFNULL", "COALESCE")) {
+            Assertions.assertEquals(
+                    new BigDecimal("1999.98"),
+                    runSql(
+                                    "SELECT " + function + "(a + b, 0) AS r FROM dual",
+                                    type,
+                                    new BigDecimal("999.99"),
+                                    new BigDecimal("999.99"),
+                                    null)
+                            .getField(0));
+            Assertions.assertEquals(
+                    new BigDecimal("100.00"),
+                    runSql(
+                                    "SELECT " + function + "(rate, 100) AS r FROM dual",
+                                    type,
+                                    new BigDecimal("999.99"),
+                                    new BigDecimal("999.99"),
+                                    null)
+                            .getField(0));
+        }
+    }
+
+    @Test
+    public void testInferredDecimalConversionBoundsScaleAdjustment() {
+        DecimalType target = new DecimalType(5, 2);
+        BigDecimal enormous = new BigDecimal("1E+500000000");
+        Assertions.assertThrows(
+                TransformException.class, () -> SystemFunction.castCaseResult(enormous, target));
+        Assertions.assertThrows(
+                TransformException.class,
+                () -> SystemFunction.coalesce(Arrays.asList(null, enormous), target));
+        Assertions.assertThrows(
+                TransformException.class,
+                () -> SystemFunction.ifnull(Arrays.asList(null, enormous), target));
+        BigDecimal boundary =
+                (BigDecimal) SystemFunction.castCaseResult(new BigDecimal("1E+9998"), target);
+        Assertions.assertEquals(2, boundary.scale());
+        Assertions.assertEquals(10001, boundary.precision());
+        Assertions.assertThrows(
+                TransformException.class,
+                () -> SystemFunction.castCaseResult(new BigDecimal("1E+9999"), target));
+        Assertions.assertEquals(
+                new BigDecimal("0.00"),
+                SystemFunction.castCaseResult(new BigDecimal("1E-2147483647"), target));
+        Assertions.assertEquals(
+                new BigDecimal("0.00"),
+                SystemFunction.castCaseResult(new BigDecimal("0E+2147483647"), target));
+    }
+
+    @Test
+    public void testDecimalOverflowDoesNotDiscloseSourceValue() {
+        String value = "1234567890123456789012345678901234567890";
+        TransformException failure =
+                Assertions.assertThrows(TransformException.class, () -> castAsDecimal(value, 2, 1));
+        Assertions.assertFalse(failure.getMessage().contains(value));
+        Assertions.assertFalse(failure.getMessage().contains("rounded"));
+        Assertions.assertTrue(failure.getMessage().contains("DECIMAL(2,1)"));
     }
 
     private static Object castAsDecimal(Object value, int precision, int scale) {

@@ -43,6 +43,10 @@ import java.util.List;
 import java.util.Locale;
 
 public class SystemFunction {
+    // Limit materialization independently of inferred precision; ordinary SQL decimals are far
+    // smaller. This also protects CASE/COALESCE values whose inferred precision is understated.
+    private static final int MAX_DECIMAL_SCALE_ADJUSTMENT = 10_000;
+
     /**
      * Enhanced version of coalesce function that takes a target type parameter. This ensures that
      * the result is always converted to the expected type regardless of which argument is non-null.
@@ -53,7 +57,9 @@ public class SystemFunction {
      */
     public static Object coalesce(List<Object> args, SeaTunnelDataType<?> targetType) {
         Object result = coalesce(args);
-        return castAs(result, targetType);
+        // Inference uses only the first non-null-literal argument and may miss arithmetic carries
+        // or a wider fallback. Keep implicit conversion compatible until inference is widened.
+        return castAs(result, targetType, false);
     }
 
     private static Object coalesce(List<Object> args) {
@@ -263,12 +269,12 @@ public class SystemFunction {
                         value, targetType, bounds.min, bounds.max));
     }
 
-    private static TransformException decimalOverflow(Object value, int precision, int scale) {
+    private static TransformException decimalOverflow(int precision, int scale) {
         return new TransformException(
                 CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
                 String.format(
-                        "Value %s cannot be converted to DECIMAL(%d,%d): rounded value exceeds precision",
-                        value, precision, scale));
+                        "Cannot convert to DECIMAL(%d,%d): value exceeds target precision",
+                        precision, scale));
     }
 
     public static Object castAs(List<Object> args) {
@@ -407,8 +413,8 @@ public class SystemFunction {
                 if (v1 instanceof BigDecimal) {
                     bigDecimal = (BigDecimal) v1;
                 } else if (v1 instanceof Float) {
-                    // Translate the exact binary value, mirroring CAST semantics in
-                    // databases (e.g. MySQL). Float.toString() returns the shortest
+                    // Translate the exact binary value. This is not a promise of equivalence
+                    // with database-specific CAST behavior. Float.toString() returns the shortest
                     // round-trip representation and drops the hidden binary digits
                     // (126.752251f -> "126.75225"), which would turn CAST(... AS
                     // DECIMAL(20,10)) into 126.7522500000 instead of the exact
@@ -426,7 +432,7 @@ public class SystemFunction {
                 if (checkDecimalPrecision
                         && bigDecimal.signum() != 0
                         && integerDigits > (long) precision - scale) {
-                    throw decimalOverflow(v1, precision, scale);
+                    throw decimalOverflow(precision, scale);
                 }
                 // Round half away from zero for every source type: 1.21 -> 1.2,
                 // 1.25 -> 1.3, -1.25 -> -1.3. FLOAT and DOUBLE are rounded from their exact
@@ -434,13 +440,23 @@ public class SystemFunction {
                 // STRING or DECIMAL (1.15d is 1.1499999..., which gives 1.1 at scale 1).
                 // Values below one tenth of the smallest target unit round to zero. Avoid
                 // constructing a huge power of ten for inputs such as 1E-2147483647.
-                BigDecimal rounded =
-                        bigDecimal.signum() == 0 || integerDigits < -(long) scale
-                                ? BigDecimal.ZERO.setScale(scale)
-                                : bigDecimal.setScale(scale, RoundingMode.HALF_UP);
+                BigDecimal rounded;
+                if (bigDecimal.signum() == 0 || integerDigits < -(long) scale) {
+                    rounded = BigDecimal.ZERO.setScale(scale);
+                } else {
+                    long adjustment = (long) scale - bigDecimal.scale();
+                    if (Math.abs(adjustment) > MAX_DECIMAL_SCALE_ADJUSTMENT) {
+                        throw new TransformException(
+                                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                                "DECIMAL scale adjustment exceeds "
+                                        + MAX_DECIMAL_SCALE_ADJUSTMENT
+                                        + " digits; normalize the input exponent before conversion");
+                    }
+                    rounded = bigDecimal.setScale(scale, RoundingMode.HALF_UP);
+                }
                 // A carry during rounding can exceed the declared precision.
                 if (checkDecimalPrecision && rounded.precision() > precision) {
-                    throw decimalOverflow(v1, precision, scale);
+                    throw decimalOverflow(precision, scale);
                 }
                 return rounded;
             case "BOOLEAN":

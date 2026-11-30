@@ -1285,12 +1285,14 @@ because no cast is involved.
 
 NOTE:
 Casting to `DECIMAL(p,s)` rounds to scale `s` half away from zero, whatever the source type:
-`CAST(1.21 AS DECIMAL(10,1))` gives `1.2`, `CAST(1.25 AS DECIMAL(10,1))` gives `1.3` and
-`CAST(-1.25 AS DECIMAL(10,1))` gives `-1.3`. A `FLOAT` or `DOUBLE` source is converted from its
+`CAST('1.21' AS DECIMAL(10,1))` gives `1.2`, `CAST('1.25' AS DECIMAL(10,1))` gives `1.3` and
+`CAST('-1.25' AS DECIMAL(10,1))` gives `-1.3`. The same applies to DECIMAL columns containing these values. A `FLOAT` or `DOUBLE` source is converted from its
 exact binary value before rounding. `COALESCE` and `IFNULL` round the same way when the inferred
 type of their result is a `DECIMAL` with fewer decimal places than the value.
 
-After rounding, the value must fit precision `p`. For example, `CAST('-9.95' AS DECIMAL(2,1))` fails because `-10.0` needs three digits; `TRY_CAST` returns `NULL`, while `CAST('-9.94' AS DECIMAL(2,1))` returns `-9.9`. The same precision check applies to implicit DECIMAL conversions in `COALESCE` and `IFNULL`. `CASE` retains its existing inferred-type conversion without this precision check; explicit CAST expressions within its branches still validate their declared target. Use a wider target precision when the rounded value must be retained.
+After rounding, the value must fit precision `p`. For example, `CAST('-9.95' AS DECIMAL(2,1))` fails because `-10.0` needs three digits; `TRY_CAST` returns `NULL`, while `CAST('-9.94' AS DECIMAL(2,1))` returns `-9.9`. Implicit DECIMAL conversions in `CASE`, `COALESCE` and `IFNULL` retain their existing behavior: they round to the inferred scale without enforcing its precision, because inference can understate arithmetic carries or wider fallback values. Explicit CAST expressions within their arguments still validate the declared target. For example, `IFNULL(a + b, 0)` with two `DECIMAL(5,2)` values of `999.99` returns `1999.98`, and `COALESCE(rate, 100)` with a NULL `DECIMAL(3,2)` rate returns `100.00`. Output type inference is unchanged; a downstream sink can still reject a value wider than that schema. Use an explicit sufficiently wide CAST when the sink requires matching precision. Use a wider target precision when the rounded value must be retained.
+
+To bound exponent expansion, DECIMAL conversion rejects a nonzero value requiring a scale adjustment of more than 10,000 digits, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. This is a resource bound, not the declared precision limit. Zero and values small enough to round directly to zero do not require expansion. For example, a DECIMAL value `1E+500000000` fails before materialization. Normalize such exponents upstream; an outer `TRY_CAST` cannot catch an error while evaluating its argument.
 
 ### TRY_CAST
 
@@ -1310,7 +1312,7 @@ TRY_CAST(NAME AS INT)
 
 Returns the first value that is not null. If subsequent arguments have different data types from the first argument, they will be automatically converted to the type of the first argument.
 
-Because the target type comes from the first argument rather than the widest, a later argument is narrowed to it, so an out-of-range value now fails instead of wrapping. To keep the widest type, write the cast yourself: `COALESCE(CAST(int_col AS BIGINT), bigint_col)`. A `DECIMAL` or `DOUBLE` argument cannot be cast to `BIGINT` at all, so for those put the wider argument first instead, as in `COALESCE(decimal_col, bigint_col)`. Reordering is not a drop-in change though: it also changes which argument wins when both are non-null.
+For an integral target, the type comes from the first argument rather than the widest; an out-of-range later argument fails instead of wrapping. Implicit DECIMAL conversions follow the scale and resource rules described under CAST, without enforcing inferred precision. To keep the widest type, write the cast yourself: `COALESCE(CAST(int_col AS BIGINT), bigint_col)`. A `DECIMAL` or `DOUBLE` argument cannot be cast to `BIGINT` at all, so for those put the wider argument first instead, as in `COALESCE(decimal_col, bigint_col)`. Reordering is not a drop-in change though: it also changes which argument wins when both are non-null.
 
 Example:
 
@@ -1330,7 +1332,7 @@ SELECT COALESCE(A, B) as result FROM my_table
 
 Returns the first value that is not null. If subsequent arguments have different data types from the first argument, they will be automatically converted to the type of the first argument.
 
-Because the target type comes from the first argument rather than the widest, a later argument is narrowed to it, so an out-of-range value now fails instead of wrapping. To keep the widest type, write the cast yourself: `IFNULL(CAST(int_col AS BIGINT), bigint_col)`. A `DECIMAL` or `DOUBLE` argument cannot be cast to `BIGINT` at all, so for those put the wider argument first instead, as in `IFNULL(decimal_col, bigint_col)`. Reordering is not a drop-in change though: it also changes which argument wins when both are non-null.
+For an integral target, the type comes from the first argument rather than the widest; an out-of-range later argument fails instead of wrapping. Implicit DECIMAL conversions follow the scale and resource rules described under CAST, without enforcing inferred precision. To keep the widest type, write the cast yourself: `IFNULL(CAST(int_col AS BIGINT), bigint_col)`. A `DECIMAL` or `DOUBLE` argument cannot be cast to `BIGINT` at all, so for those put the wider argument first instead, as in `IFNULL(decimal_col, bigint_col)`. Reordering is not a drop-in change though: it also changes which argument wins when both are non-null.
 
 Example:
 
