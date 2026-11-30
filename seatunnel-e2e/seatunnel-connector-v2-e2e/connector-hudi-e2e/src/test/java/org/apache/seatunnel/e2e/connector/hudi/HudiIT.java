@@ -166,8 +166,8 @@ public class HudiIT extends TestSuiteBase {
     }
 
     /**
-     * Requires all three keyless BULK_INSERT rows to reach persisted Parquet with distinct generated
-     * identities, detecting both the original null-key failure and accidental key reuse.
+     * Requires all three keyless BULK_INSERT rows to reach persisted Parquet with distinct
+     * generated identities, detecting both the original null-key failure and accidental key reuse.
      */
     @TestTemplate
     @DisabledOnContainer(
