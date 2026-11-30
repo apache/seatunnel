@@ -230,6 +230,33 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    /** A full multiline page advances once; an empty 200/204 page terminates the packaged job. */
+    @TestTemplate
+    public void testMultilineEmptyPage(TestContainer container)
+            throws IOException, InterruptedException {
+        for (int status : new int[] {200, 204}) {
+            String path = "/regression/empty-" + status;
+            mockServerClient.clear(request().withPath(path), ClearType.LOG);
+            mockServerClient
+                    .when(request().withPath(path).withQueryStringParameter("page", "1"))
+                    .respond(
+                            org.mockserver.model.HttpResponse.response()
+                                    .withStatusCode(200)
+                                    .withBody("{\"id\":1}\n{\"id\":2}\n"));
+            mockServerClient
+                    .when(request().withPath(path).withQueryStringParameter("page", "2"))
+                    .respond(org.mockserver.model.HttpResponse.response().withStatusCode(status));
+            Container.ExecResult result =
+                    container.executeJob("/http_multiline_empty_" + status + ".conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            org.mockserver.model.HttpRequest[] requests =
+                    mockServerClient.retrieveRecordedRequests(request().withPath(path));
+            Assertions.assertEquals(2, requests.length);
+            Assertions.assertEquals("1", requests[0].getFirstQueryStringParameter("page"));
+            Assertions.assertEquals("2", requests[1].getFirstQueryStringParameter("page"));
+        }
+    }
+
     private Long queryCount(String sql) {
         try (Connection connection = getJdbcConnection()) {
             ResultSet resultSet = connection.createStatement().executeQuery(sql);
@@ -380,33 +407,6 @@ public class HttpIT extends TestSuiteBase implements TestResource {
             throws IOException, InterruptedException {
         Container.ExecResult execResult = container.executeJob("/http_binary_to_assert.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
-    }
-
-    /** A full multiline page advances once; an empty 200/204 page terminates the packaged job. */
-    @TestTemplate
-    public void testMultilineEmptyPage(TestContainer container)
-            throws IOException, InterruptedException {
-        for (int status : new int[] {200, 204}) {
-            String path = "/regression/empty-" + status;
-            mockServerClient.clear(request().withPath(path), ClearType.LOG);
-            mockServerClient
-                    .when(request().withPath(path).withQueryStringParameter("page", "1"))
-                    .respond(
-                            org.mockserver.model.HttpResponse.response()
-                                    .withStatusCode(200)
-                                    .withBody("{\"id\":1}\n{\"id\":2}\n"));
-            mockServerClient
-                    .when(request().withPath(path).withQueryStringParameter("page", "2"))
-                    .respond(org.mockserver.model.HttpResponse.response().withStatusCode(status));
-            Container.ExecResult result =
-                    container.executeJob("/http_multiline_empty_" + status + ".conf");
-            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
-            org.mockserver.model.HttpRequest[] requests =
-                    mockServerClient.retrieveRecordedRequests(request().withPath(path));
-            Assertions.assertEquals(2, requests.length);
-            Assertions.assertEquals("1", requests[0].getFirstQueryStringParameter("page"));
-            Assertions.assertEquals("2", requests[1].getFirstQueryStringParameter("page"));
-        }
     }
 
     @TestTemplate
