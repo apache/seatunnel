@@ -567,7 +567,7 @@ class EventzillaIT extends TestSuiteBase {
             running.get(30, TimeUnit.SECONDS);
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(s.name + ".disconnected"));
+                    .until(() -> engine.exists(s.name + ".disconnect"));
         } finally {
             engine.touch(s.name + ".release");
             if (!running.isDone()) {
@@ -588,7 +588,7 @@ class EventzillaIT extends TestSuiteBase {
             fails(body, List.of(array("categories", null).put("mode", "trickle")), "deadline");
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(body.name + ".disconnected"));
+                    .until(() -> engine.exists(body.name + ".disconnect"));
         } finally {
             engine.touch(body.name + ".release");
         }
@@ -1022,7 +1022,7 @@ class EventzillaIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Eventzilla")
                             .put("parallelism", 1)
-                            .put("result_table_name", "eventzilla_rows")
+                            .put("plugin_output", "eventzilla_rows")
                             .put("api_key", EventzillaPeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("page_size", page)
