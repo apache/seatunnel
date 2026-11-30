@@ -42,7 +42,8 @@ import static org.apache.seatunnel.connectors.seatunnel.hudi.sink.convert.RowDat
 
 /**
  * Builds the Avro payload and HoodieKey consumed by the native Hudi Java writer. Configured keys
- * retain their field-derived identity; append operations can generate identities when keys are omitted.
+ * retain their field-derived identity; append operations can generate identities when keys are
+ * omitted.
  */
 public class HudiRecordConverter implements Serializable {
 
@@ -74,8 +75,8 @@ public class HudiRecordConverter implements Serializable {
 
     /**
      * Generates a fresh append key only when key fields are omitted for INSERT or BULK_INSERT.
-     * Explicit keys keep their existing validation and partition extraction. Generated identities are
-     * not stable across replay, so retrying an append can create another record.
+     * Explicit keys keep their existing validation and partition extraction. Generated identities
+     * are not stable across replay, so retrying an append can create another record.
      */
     public HoodieKey getHoodieKey(
             SeaTunnelRow element,

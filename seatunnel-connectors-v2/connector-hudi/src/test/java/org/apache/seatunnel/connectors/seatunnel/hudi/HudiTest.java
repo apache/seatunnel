@@ -91,8 +91,9 @@ import static org.apache.seatunnel.connectors.seatunnel.hudi.sink.convert.AvroSc
 import static org.apache.seatunnel.connectors.seatunnel.hudi.sink.convert.RowDataToAvroConverters.createConverter;
 
 /**
- * Checks Hudi schema and row conversion alongside the production append-key selection. The generated
- * key regression calls the connector converter rather than the local keyed-write fixture helpers.
+ * Checks Hudi schema and row conversion alongside the production append-key selection. The
+ * generated key regression calls the connector converter rather than the local keyed-write fixture
+ * helpers.
  */
 public class HudiTest {
 
@@ -218,8 +219,8 @@ public class HudiTest {
     }
 
     /**
-     * Rejects the omitted-key BULK_INSERT null dereference and reused append identities by requiring
-     * distinct keys from the production converter for both supported append operations.
+     * Rejects the omitted-key BULK_INSERT null dereference and reused append identities by
+     * requiring distinct keys from the production converter for both supported append operations.
      */
     @Test
     void testGeneratedKeysForAppendOperationsWithoutConfiguredKey() {
