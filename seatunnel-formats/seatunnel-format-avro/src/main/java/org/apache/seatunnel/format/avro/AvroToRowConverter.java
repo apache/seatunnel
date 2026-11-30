@@ -216,6 +216,11 @@ public class AvroToRowConverter implements Serializable {
         }
     }
 
+    /**
+     * Indicates whether a value needs its writer schema for instant conversion. Array elements and
+     * map values inherit the enclosing writer schema. Nested records supply their own field
+     * schemas. Other arrays still use the protected conversion hook.
+     */
     private static boolean needsWriterSchema(SeaTunnelDataType<?> dataType) {
         switch (dataType.getSqlType()) {
             case TIMESTAMP_TZ:
@@ -230,6 +235,10 @@ public class AvroToRowConverter implements Serializable {
         }
     }
 
+    /**
+     * Selects the actual writer union branch for a non-null value. Null values are handled before
+     * schema resolution.
+     */
     private static Schema resolveWriterSchema(Schema writerSchema, Object val) {
         if (writerSchema == null || writerSchema.getType() != Schema.Type.UNION) {
             return writerSchema;
@@ -237,6 +246,10 @@ public class AvroToRowConverter implements Serializable {
         return writerSchema.getTypes().get(GenericData.get().resolveUnion(writerSchema, val));
     }
 
+    /**
+     * Reads an Avro instant as a UTC offset timestamp. Plain longs and local-timestamp logical
+     * types do not identify an instant and are rejected.
+     */
     private static OffsetDateTime convertTimestampTz(Object val, Schema writerSchema) {
         // Keep the raw long in Avro's reader so that fields declared as BIGINT still get longs.
         LogicalType logicalType = writerSchema == null ? null : writerSchema.getLogicalType();
