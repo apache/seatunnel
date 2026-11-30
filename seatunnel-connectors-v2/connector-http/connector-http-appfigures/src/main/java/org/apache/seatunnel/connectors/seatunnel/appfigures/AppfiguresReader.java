@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  * transport lock, so a blocked read cannot keep the engine from stopping it.
  */
 final class AppfiguresReader implements SourceReader<SeaTunnelRow, AppfiguresSplit> {
-    private static final int OUTPUT_BATCH = 256;
+    private static final int OUTPUT_BATCH = 1;
     private final Context context;
     private final AppfiguresSettings settings;
     private final String tableId;

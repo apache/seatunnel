@@ -80,7 +80,7 @@ Grouped keys containing an isolated UTF-16 surrogate use a `u16:`-prefixed diges
 
 ## Recovery and failures
 
-Zeta checkpoints store the current page or report selection and the offset and digest of a partly emitted response. On restore, a changed partial response, changed read configuration, or inconsistent pagination fails the job. Appfigures can change account records during a scan. Older checkpoints can replay output.
+Zeta checkpoints store the current page or report selection and the offset and digest of a partly emitted response. The reader yields the checkpoint lock between accepted rows. On restore, a changed partial response, changed read configuration, or inconsistent pagination fails the job. Appfigures can change account records during a scan. Older checkpoints can replay output.
 
 A denied scope, depleted Public Data credits, malformed payload or exhausted daily quota fails explicitly. HTTP 420 is the daily API limit. Temporary HTTP 429 and server errors use bounded retries within the request deadline. HTTPS requests stay on the configured origin. Diagnostics omit credentials and response bodies. [Rate Limits](https://docs.appfigures.com/rate-limits/)
 

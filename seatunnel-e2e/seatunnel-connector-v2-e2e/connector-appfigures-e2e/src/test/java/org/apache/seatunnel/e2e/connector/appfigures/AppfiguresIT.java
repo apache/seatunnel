@@ -53,6 +53,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -74,6 +76,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class AppfiguresIT extends TestSuiteBase {
     private static final String ONE = "/appfigures-one.conf";
+    private static final String THROTTLED = "/appfigures-throttled.conf";
     private static final String USERS = "/appfigures-users.conf";
     private static final String PRODUCTS = "/appfigures-products.conf";
     private static final String GROUPED = "/appfigures-grouped.conf";
@@ -113,6 +116,7 @@ class AppfiguresIT extends TestSuiteBase {
     private Engine engine;
     private Future<Container.ExecResult> peer;
     private String active;
+    private volatile boolean unsettledCommand;
 
     @BeforeAll
     void startEngineAndIndependentHttpsPeer() throws Exception {
@@ -596,6 +600,88 @@ class AppfiguresIT extends TestSuiteBase {
     }
 
     @Test
+    void checkpointsAndRestoresAThrottledDecodedPage() throws Exception {
+        String name = "throttled-checkpoint";
+        List<String> items = new ArrayList<>();
+        Map<String, List<String>> expectedRows = new HashMap<>();
+        for (int id = 1; id <= 64; id++) {
+            String value = entity(id, "");
+            items.add("\"" + id + "\":" + value);
+            expectedRows.put(Integer.toString(id), expected("[\"" + id + "\"]", value));
+        }
+        String body = "{" + String.join(",", items) + "}";
+        try (TrackedCommand<Void> setup =
+                new TrackedCommand<>(
+                        () -> {
+                            program(
+                                    name,
+                                    List.of(
+                                            ok("/v2/data/categories", "", body),
+                                            ok("/v2/data/categories", "", body)));
+                            return null;
+                        })) {
+            setup.result(30);
+        }
+        Settings options = new Settings(name, "data_categories");
+        String job = jobId();
+        try (TrackedCommand<Container.ExecResult> initial =
+                new TrackedCommand<>(
+                        () -> engine.executeJob(THROTTLED, job, options.throttled(1)))) {
+            try {
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(() -> !boundedRows(name).isEmpty());
+                JsonNode overview = engine.checkpointOverview(job);
+                assertEquals(job, overview.path("jobId").asText());
+                long clock = overview.path("generatedAt").asLong(-1);
+                assertTrue(clock > 0);
+                long first = awaitStoredPartialCheckpoint(job, name, clock, -1);
+                awaitStoredPartialCheckpoint(job, name, clock, first);
+                try (TrackedCommand<Container.ExecResult> savepoint =
+                        new TrackedCommand<>(() -> engine.savepointJob(job))) {
+                    success(savepoint.result(30));
+                }
+                success(initial.result(30));
+                Awaitility.await()
+                        .atMost(20, TimeUnit.SECONDS)
+                        .until(() -> "SAVEPOINT_DONE".equals(engine.boundedJobStatus(job)));
+                int prefix = boundedRows(name).size();
+                assertTrue(prefix > 0 && prefix < 64, "savepoint must retain a partial page");
+                try (TrackedCommand<Container.ExecResult> restored =
+                        new TrackedCommand<>(
+                                () ->
+                                        engine.restoreJob(
+                                                THROTTLED, job, options.throttled(100000)))) {
+                    try {
+                        success(restored.result(90));
+                    } finally {
+                        cancelIfActive(job, restored);
+                    }
+                }
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(() -> "FINISHED".equals(engine.boundedJobStatus(job)));
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(() -> boundedRows(name).size() == 64);
+                try (TrackedCommand<Void> checks =
+                        new TrackedCommand<>(
+                                () -> {
+                                    assertRows(name, "data_categories", expectedRows);
+                                    assertEquals(
+                                            List.of("/v2/data/categories", "/v2/data/categories"),
+                                            requests(name));
+                                    return null;
+                                })) {
+                    checks.result(30);
+                }
+            } finally {
+                cancelIfActive(job, initial);
+            }
+        }
+    }
+
+    @Test
     void restoresCompletedSourceWithoutQueryingAgainWhileAnotherPipelineRuns() throws Exception {
         String name = "resume-terminal";
         String usage = "{\"api_requests\":{\"remaining\":8}}";
@@ -675,6 +761,7 @@ class AppfiguresIT extends TestSuiteBase {
     }
 
     private void program(String name, List<String> lines) throws Exception {
+        assertFalse(unsettledCommand, "an earlier command did not exit; fixture cannot be reused");
         rejectsUnexpectedProviderTraffic();
         Path script = Files.createTempFile(directory, "steps-", ".txt");
         Files.write(script, lines, StandardCharsets.UTF_8);
@@ -697,6 +784,119 @@ class AppfiguresIT extends TestSuiteBase {
         Awaitility.await()
                 .atMost(15, TimeUnit.SECONDS)
                 .until(() -> engine.exists(name + ".disconnect"));
+    }
+
+    private long awaitStoredPartialCheckpoint(String job, String name, long clock, long after) {
+        long[] accepted = {-1};
+        Awaitility.await()
+                .atMost(20, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            int count = boundedRows(name).size();
+                            JsonNode overview = engine.checkpointOverview(job);
+                            if (!job.equals(overview.path("jobId").asText())
+                                    || count <= 0
+                                    || count >= 20) {
+                                return false;
+                            }
+                            for (JsonNode pipeline : overview.path("pipelines")) {
+                                JsonNode checkpoint = pipeline.path("latestCompleted");
+                                long id = checkpoint.path("checkpointId").asLong(-1);
+                                if ("checkpoint".equals(checkpoint.path("checkpointType").asText())
+                                        && "COMPLETED".equals(checkpoint.path("status").asText())
+                                        && checkpoint.path("triggerTimestamp").asLong(-1) > clock
+                                        && id > after) {
+                                    accepted[0] = id;
+                                    return true;
+                                }
+                            }
+                            return false;
+                        });
+        return accepted[0];
+    }
+
+    private List<String> boundedRows(String name) throws Exception {
+        try (TrackedCommand<List<String>> command = new TrackedCommand<>(() -> engine.rows(name))) {
+            return command.result(10);
+        }
+    }
+
+    private void cancelIfActive(String job, TrackedCommand<?> command) throws Exception {
+        if (!command.exited()) {
+            try (TrackedCommand<Container.ExecResult> cancel =
+                    new TrackedCommand<>(() -> engine.cancelJob(job))) {
+                success(cancel.result(30));
+            }
+        }
+    }
+
+    /** Owns the command's actual thread exit separately from its result. */
+    private final class TrackedCommand<T> implements AutoCloseable {
+        private final CountDownLatch exit = new CountDownLatch(1);
+        private final Thread worker;
+        private volatile T value;
+        private volatile Throwable failure;
+        private boolean observed;
+
+        private TrackedCommand(Callable<T> task) {
+            worker =
+                    new Thread(
+                            () -> {
+                                try {
+                                    value = task.call();
+                                } catch (Throwable error) {
+                                    failure = error;
+                                } finally {
+                                    exit.countDown();
+                                }
+                            },
+                            "appfigures-e2e-command");
+            worker.setDaemon(true);
+            worker.start();
+        }
+
+        private boolean exited() {
+            return exit.getCount() == 0;
+        }
+
+        private T result(int seconds) throws Exception {
+            assertTrue(exit.await(seconds, TimeUnit.SECONDS), "command did not exit");
+            observed = true;
+            rethrowFailure();
+            return value;
+        }
+
+        private void rethrowFailure() throws Exception {
+            if (failure instanceof Exception) {
+                throw (Exception) failure;
+            }
+            if (failure != null) {
+                throw new AssertionError("command failed", failure);
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            if (!exited()) {
+                worker.interrupt();
+                try {
+                    if (!exit.await(30, TimeUnit.SECONDS)) {
+                        unsettledCommand = true;
+                        throw new AssertionError("command thread did not exit");
+                    }
+                } catch (InterruptedException interrupted) {
+                    unsettledCommand = true;
+                    Thread.currentThread().interrupt();
+                    throw interrupted;
+                }
+            }
+            if (!observed) {
+                rethrowFailure();
+                if (value instanceof Container.ExecResult) {
+                    success((Container.ExecResult) value);
+                }
+            }
+        }
     }
 
     private void savepoint(String job, Future<Container.ExecResult> running) throws Exception {
@@ -855,6 +1055,13 @@ class AppfiguresIT extends TestSuiteBase {
             }
             return values.toArray(new String[0]);
         }
+
+        private String[] throttled(int rate) {
+            List<String> values = new ArrayList<>();
+            Collections.addAll(values, variables());
+            values.add("app.rate=" + rate);
+            return values.toArray(new String[0]);
+        }
     }
 
     /**
@@ -929,6 +1136,34 @@ class AppfiguresIT extends TestSuiteBase {
                 }
             } catch (IOException e) {
                 throw new IllegalStateException("Cannot inspect the test job's checkpoints", e);
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }
+
+        private JsonNode checkpointOverview(String jobId) throws IOException {
+            return boundedJson("/jobs/checkpoints/" + jobId);
+        }
+
+        private String boundedJobStatus(String jobId) throws IOException {
+            return boundedJson("/job-info/" + jobId).path("jobStatus").asText();
+        }
+
+        private JsonNode boundedJson(String path) throws IOException {
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL("http", server.getHost(), server.getMappedPort(8080), path);
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(5000);
+                connection.setReadTimeout(5000);
+                if (connection.getResponseCode() != 200) {
+                    return JSON.createObjectNode();
+                }
+                try (InputStream input = connection.getInputStream()) {
+                    return JSON.readTree(input);
+                }
             } finally {
                 if (connection != null) {
                     connection.disconnect();

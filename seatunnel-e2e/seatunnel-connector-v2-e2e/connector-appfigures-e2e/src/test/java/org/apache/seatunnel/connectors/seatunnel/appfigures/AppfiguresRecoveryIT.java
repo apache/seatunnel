@@ -219,7 +219,13 @@ class AppfiguresRecoveryIT {
                     .atMost(10, TimeUnit.SECONDS)
                     .until(
                             () -> {
-                                first.pollNext(output);
+                                for (int i = 0; i < 256 && output.values.size() < 256; i++) {
+                                    int previous = output.values.size();
+                                    first.pollNext(output);
+                                    assertTrue(
+                                            output.values.size() - previous <= 1,
+                                            "each poll must release the lock after one row");
+                                }
                                 return output.values.size() >= 256;
                             });
             assertEquals(256, output.values.size());
@@ -237,7 +243,9 @@ class AppfiguresRecoveryIT {
                     .atMost(10, TimeUnit.SECONDS)
                     .until(
                             () -> {
-                                second.pollNext(output);
+                                for (int i = 0; i < 45 && !resumed.done; i++) {
+                                    second.pollNext(output);
+                                }
                                 return resumed.done;
                             });
             assertTrue(second.snapshotState(3L).get(0).done);
@@ -266,7 +274,9 @@ class AppfiguresRecoveryIT {
                     .atMost(10, TimeUnit.SECONDS)
                     .until(
                             () -> {
-                                first.pollNext(prefix);
+                                for (int i = 0; i < 256 && prefix.values.size() < 256; i++) {
+                                    first.pollNext(prefix);
+                                }
                                 return prefix.values.size() == 256;
                             });
             saved = serialized(first.snapshotState(1L).get(0));
