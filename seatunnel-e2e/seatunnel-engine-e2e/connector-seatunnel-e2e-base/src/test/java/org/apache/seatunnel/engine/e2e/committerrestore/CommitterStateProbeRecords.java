@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.e2e.committerrestore;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -52,6 +54,16 @@ public final class CommitterStateProbeRecords {
 
     private static volatile boolean armed;
 
+    /** Safety bound of the completion-notification hold, so a broken fixture cannot park a task. */
+    private static final long COMMIT_HOLD_TIMEOUT_MILLIS = 60_000L;
+
+    private static final Object COMMIT_HOLD = new Object();
+
+    private static boolean nextCommitHeld;
+    private static boolean commitHeld;
+    private static boolean commitHoldReleased;
+    private static long heldCommitCheckpointId = -1L;
+
     private CommitterStateProbeRecords() {}
 
     public static synchronized void reset() {
@@ -61,6 +73,102 @@ public final class CommitterStateProbeRecords {
         WRITTEN_ROWS.set(0L);
         FAILURE_TIMESTAMP_NANOS.set(-1L);
         armed = false;
+        synchronized (COMMIT_HOLD) {
+            nextCommitHeld = false;
+            commitHeld = false;
+            commitHoldReleased = false;
+            heldCommitCheckpointId = -1L;
+            COMMIT_HOLD.notifyAll();
+        }
+    }
+
+    /**
+     * Parks the completion notification of the next aggregated commit call.
+     *
+     * <p>The coordinator installs a checkpoint as {@code latestCompletedCheckpoint} and only then
+     * notifies the tasks, so a parked notification is a test-owned witness that the checkpoint is
+     * completed: nothing above it can become the latest completed checkpoint while the notification
+     * is held, because the task that receives it cannot acknowledge the following barrier. The test
+     * can therefore inject the failure at a completion boundary it observed, instead of comparing a
+     * downstream commit timestamp against the failure time.
+     */
+    public static void holdNextCommit() {
+        synchronized (COMMIT_HOLD) {
+            nextCommitHeld = true;
+            commitHeld = false;
+            commitHoldReleased = false;
+            heldCommitCheckpointId = -1L;
+        }
+    }
+
+    /**
+     * Blocks inside the aggregated committer until the test releases the armed hold.
+     *
+     * @param checkpointId the completed checkpoint whose notification is being delivered
+     */
+    public static void awaitCommitHoldRelease(long checkpointId) throws IOException {
+        synchronized (COMMIT_HOLD) {
+            if (!nextCommitHeld) {
+                return;
+            }
+            nextCommitHeld = false;
+            commitHeld = true;
+            heldCommitCheckpointId = checkpointId;
+            COMMIT_HOLD.notifyAll();
+            long deadline =
+                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(COMMIT_HOLD_TIMEOUT_MILLIS);
+            while (!commitHoldReleased) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) {
+                    throw new IOException(
+                            "The commit hold on checkpoint "
+                                    + checkpointId
+                                    + " expired after "
+                                    + COMMIT_HOLD_TIMEOUT_MILLIS
+                                    + " ms");
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(COMMIT_HOLD, remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(
+                            "Interrupted while holding the completion notification of checkpoint "
+                                    + checkpointId,
+                            e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Waits until the armed hold parked a completion notification.
+     *
+     * @return the checkpoint whose completion notification is parked
+     */
+    public static long awaitHeldCommit(long timeoutSeconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        synchronized (COMMIT_HOLD) {
+            while (!commitHeld) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) {
+                    throw new IllegalStateException(
+                            "The committer did not park a completion notification within "
+                                    + timeoutSeconds
+                                    + "s, committed checkpoints: "
+                                    + committedCheckpointIds());
+                }
+                TimeUnit.NANOSECONDS.timedWait(COMMIT_HOLD, remaining);
+            }
+            return heldCommitCheckpointId;
+        }
+    }
+
+    /** Releases a parked completion notification; safe to call when no hold is active. */
+    public static void releaseCommitHold() {
+        synchronized (COMMIT_HOLD) {
+            commitHoldReleased = true;
+            COMMIT_HOLD.notifyAll();
+        }
     }
 
     /** Arms the probe writer: the next {@code write()} call fails the current attempt once. */

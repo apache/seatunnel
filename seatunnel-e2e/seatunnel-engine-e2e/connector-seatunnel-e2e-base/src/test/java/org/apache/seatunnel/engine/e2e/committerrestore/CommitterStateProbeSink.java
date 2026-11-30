@@ -164,6 +164,7 @@ public class CommitterStateProbeSink
         @Override
         public List<ProbeAggregatedCommitInfo> commit(
                 List<ProbeAggregatedCommitInfo> aggregatedCommitInfo) throws IOException {
+            long completedCheckpointId = -1L;
             for (ProbeAggregatedCommitInfo aggregated : aggregatedCommitInfo) {
                 if (aggregated == null) {
                     continue;
@@ -171,8 +172,14 @@ public class CommitterStateProbeSink
                 for (ProbeCommitInfo commitInfo : aggregated.getCommitInfos()) {
                     CommitterStateProbeRecords.recordCommit(
                             commitInfo.getCheckpointId(), commitInfo.getRows());
+                    completedCheckpointId =
+                            Math.max(completedCheckpointId, commitInfo.getCheckpointId());
                 }
             }
+            // The task only receives this notification after the coordinator installed the
+            // checkpoint as the latest completed one. Parking here gives the test a completion
+            // witness it can linearize the injected failure against.
+            CommitterStateProbeRecords.awaitCommitHoldRelease(completedCheckpointId);
             return Collections.emptyList();
         }
 

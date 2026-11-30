@@ -91,7 +91,10 @@ import java.util.stream.Collectors;
  * <p><b>Determinism.</b> The engine cluster runs inside the test JVM, so {@link
  * CommitterStateProbeRecords} publishes what the restored writer and the restored committer
  * received directly from the code under test. The test arms the failure only after the committer
- * has committed two checkpoints, the injected failure fires once from {@code write()}, and every
+ * has committed two checkpoints, and it arms it against a completion boundary it owns: the next
+ * completion notification is parked inside the aggregated committer, so the checkpoint completed
+ * before the failure by construction and no newer checkpoint can become the latest completed one
+ * while the failure is injected. The injected failure fires once from {@code write()}, and every
  * observation is a wait on a real state change instead of a sleep. The writer applies 1 ms of
  * backpressure per row and {@code FakeSource} keeps producing, so rows are still flowing when the
  * restored attempt starts and progress after restore is observable too.
@@ -185,8 +188,27 @@ public class CommitterStateRestoreIT {
                     jobId,
                     CommitterStateProbeRecords.committedCheckpointIds());
 
-            // The writer fails the next row it accepts, i.e. after a completed checkpoint whose
-            // commit info the committer already holds.
+            // Linearize the injected failure against a completion boundary the test owns: the next
+            // completion notification parks inside the aggregated committer, so no checkpoint above
+            // it can become the latest completed checkpoint while the failure is armed. A commit
+            // timestamp is only a downstream event of the completion decision, so it cannot be used
+            // to prove that the selected checkpoint completed before the failure.
+            CommitterStateProbeRecords.holdNextCommit();
+            long completedBeforeFailure;
+            try {
+                completedBeforeFailure =
+                        CommitterStateProbeRecords.awaitHeldCommit(STATE_TIMEOUT_SECONDS);
+            } catch (RuntimeException | InterruptedException e) {
+                CommitterStateProbeRecords.releaseCommitHold();
+                throw e;
+            }
+            log.info(
+                    "Job {} parked the completion notification of checkpoint {}",
+                    jobId,
+                    completedBeforeFailure);
+
+            // The writer fails the next row it accepts, i.e. after a checkpoint that is known to
+            // have completed: its completion notification is parked right now.
             CommitterStateProbeRecords.arm();
 
             Set<JobStatus> observedStatuses =
@@ -233,7 +255,14 @@ public class CommitterStateRestoreIT {
 
             assertCommitterRestoredFrom(
                     restoredCheckpointId, CommitterStateProbeRecords.committerRestores());
-            assertCheckpointCompletedBeforeFailure(restoredCheckpointId);
+            Assertions.assertTrue(
+                    restoredCheckpointId >= completedBeforeFailure,
+                    "The restore point ("
+                            + restoredCheckpointId
+                            + ") must not be older than the checkpoint whose completion the test"
+                            + " observed before injecting the failure ("
+                            + completedBeforeFailure
+                            + ")");
 
             JobMaster jobMaster = seaTunnelServer.getCoordinatorService().getJobMaster(jobId);
             Assertions.assertNotNull(jobMaster, "The restored job must still have a job master");
@@ -281,6 +310,7 @@ public class CommitterStateRestoreIT {
                     CANCEL_TIMEOUT_SECONDS,
                     "the cancelled job master to be released");
         } finally {
+            CommitterStateProbeRecords.releaseCommitHold();
             try {
                 if (engineClient != null) {
                     engineClient.close();
@@ -351,20 +381,6 @@ public class CommitterStateRestoreIT {
     }
 
     /**
-     * A restore point is only valid when the checkpoint had already completed before the failure.
-     */
-    private static void assertCheckpointCompletedBeforeFailure(long restoredCheckpointId) {
-        CommitterStateProbeRecords.CommitRecord commit = commitRecord(restoredCheckpointId);
-        Assertions.assertTrue(
-                commit.getTimestampNanos() < CommitterStateProbeRecords.failureTimestampNanos(),
-                "The restored checkpoint must have been committed before the injected failure,"
-                        + " commit: "
-                        + commit
-                        + ", failure: "
-                        + CommitterStateProbeRecords.failureTimestampNanos());
-    }
-
-    /**
      * Waits for the in-place restore while continuously sampling the job status.
      *
      * <p>Checking the status in a loop instead of sampling it once after the fact is what makes the
@@ -384,6 +400,12 @@ public class CommitterStateRestoreIT {
                                                     && record.getTimestampNanos()
                                                             > CommitterStateProbeRecords
                                                                     .failureTimestampNanos());
+            if (CommitterStateProbeRecords.hasFailed()) {
+                // The failure is recorded, so release the parked completion notification and let
+                // the in-place restore proceed. Nothing above the held checkpoint can have
+                // completed before this point: its completion notification is still parked.
+                CommitterStateProbeRecords.releaseCommitHold();
+            }
             if (!CommitterStateProbeRecords.writerRestores().isEmpty()
                     && committerRestoredAfterFailure) {
                 return observed;
