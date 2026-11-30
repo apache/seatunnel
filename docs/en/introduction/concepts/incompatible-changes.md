@@ -5,6 +5,30 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### File connectors: ORC ZSTD output requires compatible readers
+
+- **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
+- **Description**: Upgrade `orc-core:nohive` from 1.5.6 to 1.8.7, accept ZSTD in the shared ORC sink configuration rule, and map ZSTD to ORC `CompressionKind.ZSTD`. ZSTD-compressed ORC files can be read, and ORC output configured with `compress_codec = "zstd"` is actually ZSTD-compressed instead of mapping to NONE. Previously, file factories rejected ORC/ZSTD during validation, while paths bypassing that rule could silently write uncompressed output.
+- **Impact**: Newly generated ZSTD files require readers supporting ORC ZSTD. Retaining ORC file version 0.12 does not provide codec support to older readers. Existing files are not rewritten, and the default compression remains NONE.
+- **Migration Guide**: Verify or upgrade downstream readers before enabling ORC ZSTD. During a staged upgrade, explicitly retain a mutually supported codec such as SNAPPY or ZLIB. (#13084)
+
+### HBase sink: DELETE rows remove mapped data
+
+`DELETE` rows now remove all cell versions up to the mutation timestamp in the column families
+mapped by this sink. Previously these rows were written as Put mutations of the old values.
+Unmapped families remain intact. If the sink projects only row-key and version columns, it
+rejects DELETE rows because no family is mapped. Include a payload column for the family you
+intend to delete.
+Jobs that need the previous append-only behavior must filter DELETE rows before the sink.
+`UPDATE_BEFORE` rows are now ignored instead of written as Put mutations. Key-changing updates
+require explicit old-key DELETE/new-key
+INSERT events upstream. Use `version_column` to supply correctly ordered timestamps: an equal- or
+older-timestamp Put cannot override a delete tombstone. Checkpoint flushes wait for region-server
+acceptance when the HBase client periodic flush is disabled (the default). Keep it disabled when
+relying on checkpoint flushes. `wal_write = false` still does not protect against a region-server
+crash.
+No configuration or checkpoint-format migration is required.
+
 ### MongoDB sink: omitted buffer and retry options now use their documented defaults
 
 - **Behavior change: a non-transactional MongoDB sink without `buffer-flush.*` or `retry.*` options writes in batches and retries failed writes**
@@ -39,6 +63,44 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: An endpoint that rejected the old body with an error now accepts it. A receiver written for the old body, which decodes each element as a JSON string, now receives objects and has to be changed.
   - **Migration Guide**: No configuration change is needed. If a receiver decodes each array element from a string, change it to use the element directly.
 
+### Cassandra: a NULL cell stays NULL
+
+- **Affected jobs**: jobs that read NULL cells with the Cassandra source or write NULL values with
+  the Cassandra sink.
+- **Behavior change**: the source used to read a NULL `tinyint`, `smallint`, `int`, `bigint`,
+  `float`, `double` or `boolean` as `0` or `false`, and a NULL `list`, `set` or `map` as empty. A
+  NULL `decimal`, `varint`, `uuid`, `timeuuid`, `inet` or `blob` failed the job. The source now emits
+  NULL for all of them. The sink now writes a NULL value as NULL, which replaces any value the target
+  row already has in that column. It used to fail the job for most types and to write a NULL `inet` as
+  `127.0.0.1`. A NULL in a primary key column now fails the job with the table and column name. For a
+  `text`, `ascii`, `time` or `date` key this replaces a job that succeeded while losing rows. To do
+  this, the sink reads the primary key of the target table from the driver schema metadata when it
+  starts, and fails if it cannot read it.
+- **Migration**: no configuration change is required. Transforms, sinks and queries that relied on
+  `0`, `false` or an empty collection for a NULL cell must handle NULL, and a target column declared
+  `NOT NULL` will now reject these rows. Filter out rows with a NULL key before the Cassandra sink.
+
+### Cassandra sink: a row that cannot be written fails the job
+
+- **Affected jobs**: jobs with the Cassandra sink, with either value of `async_write`.
+- **Behavior change**: with `async_write = true`, the default, a write that Cassandra rejected or
+  that timed out was only logged, and the job finished without the row. With `async_write = false`,
+  the rows buffered for the next batch were sent only after the next checkpoint had completed, so a
+  failure there made the job restore from that checkpoint and skip those rows. Now the sink writes
+  the buffered rows and waits for the writes in flight at every checkpoint, after `batch_size` rows
+  and when it closes, and a row that cannot be written fails the job with error `CASSANDRA-07`,
+  the table name and the error of Cassandra.
+- **Migration**: no configuration change is required. A job that finished while losing rows now
+  fails; fix the rows or the table that Cassandra rejects, for example values above its mutation
+  size limit. A restored job may write the rows since the last checkpoint again.
+
+### Doris source: `case_sensitive = false` now lowercases a single-table `database`/`table`
+
+- **Behavior change: a single-table Doris source configured with `case_sensitive = false` resolves the `database` and `table` names in lowercase**
+  - **Description**: The `case_sensitive` option was introduced for the Doris source in 2.3.11, but the lowercase conversion was applied to an intermediate object that was then discarded, so the option never took effect and the configured spelling reached the query-plan requests unchanged. The conversion now applies to the table configuration the source actually uses. The option only affects a single table configured through `database` and `table`; `table_list` entries and the default (`true`) keep their behavior.
+  - **Impact**: A job that sets `case_sensitive = false` with mixed-case names now resolves `TestDB.TestTable` to `testdb.testtable`. On a cluster whose name matching is case-sensitive this selects a different object, or the lookup fails. A saved checkpoint from an earlier version can also hold splits with the original mixed-case names: restored into a source that now keys its tables by the lowercase names, the reader fails with `the table 'TestDB.TestTable' cannot be found in table_list of job configuration` instead of reading the split.
+  - **Migration Guide**: To keep the historical spelling, set `case_sensitive = true` or remove the option (the default is `true`). To keep using `case_sensitive = false`, restart the job from a new checkpoint after the upgrade instead of restoring an old one; saved splits are not rewritten, so an old mixed-case checkpoint cannot serve a job whose identifiers are now lowercase.
+
 ### Lance sink: BIGINT columns are created as int64
 
 - **Behavior change: a `BIGINT` column in a dataset the Lance sink creates is Arrow `int64`**
@@ -52,6 +114,23 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: The Databend source takes every column type from `DatabendCatalog`. The catalog compared the type name the driver reports, such as `decimal(10, 2)`, with the bare name `DECIMAL`, so every decimal column fell back to `STRING` and its values were read as text. It now maps the column to `DECIMAL` with the column's own precision and scale. On a worker whose default locale is Turkish or Azerbaijani, `TINYINT`, `SMALLINT`, `INT`, `BIGINT`, `TIMESTAMP` and `BINARY` columns also fell back to `STRING`; they now get their mapped types there too.
   - **Impact**: A job that reads a Databend `DECIMAL` column now emits decimal values. A sink table that SeaTunnel creates through `schema_save_mode` gets a decimal column instead of a string column, and a transform or sink that expected a string now receives a decimal.
   - **Migration Guide**: No configuration change is needed. If a downstream step needs text, convert the column explicitly, for example `CAST(price AS STRING)` in the SQL transform. A sink table that an earlier run already created with a string column keeps that type.
+
+### Databend Sink: the latest CDC event of a key is applied
+
+- **Affected jobs**: Databend sinks in CDC mode (`conflict_key` set).
+- **Behavior change**: an INSERT event for a key that already exists in the target table was ignored,
+  so the row kept its old values. It now overwrites the row, the same as an update event. This
+  includes a re-insert after a DELETE that `enable_delete = false` dropped, and a snapshot that runs
+  again over an existing table. When events of one key from one writer reach the same merge, the latest
+  now wins. Before, events within the same millisecond could leave an older value in the row, or
+  remove a row that had been inserted again. The merge orders the events by `add_time`, which the
+  writer takes from its clock in the local time zone of the JVM. When daylight saving time ends, the
+  local times of one hour repeat, so in that hour an event can still lose to an older event of the
+  same key in the same merge. This limit is not new; a JVM time zone without daylight saving time,
+  such as UTC, does not have it. Events of one key from different writers are ordered only by the
+  clocks of their workers.
+- **Migration**: no configuration change is required. Jobs that relied on an INSERT leaving an
+  existing row unchanged need to filter those events before the sink.
 
 ### JDBC source: a nullable key column is no longer chosen as the split key
 
@@ -75,6 +154,25 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Migration**: no configuration or checkpoint-format migration is required. Affected jobs may
   restart instead of retrying a batch locally or continuing after a row error. Auto-commit connections,
   jobs without checkpointing, and XA writers retain their existing behavior.
+
+### JDBC Sink: row-level errors route only the failing rows of a batch
+
+- **Affected jobs**: non-XA JDBC sinks with `sink_error_handler` (or the global `error_handler`) and a
+  manual-commit connection (`auto_commit = false`, or Oracle, which always uses manual commit), when
+  the JDBC driver supports savepoints or checkpointing is disabled.
+- **Behavior change**: when a batch fails with a row-level error (SQLState class `22` or `23`), the
+  sink rolls the batch back and writes its rows again one by one. Only the rows that fail on their own
+  reach the error handler; the other rows of the batch are written to the target table. Previously
+  every row of the failed batch was handed to the error handler and none of them was written. With
+  checkpointing, a rollback to the latest savepoint now succeeds after two or more flushed batches;
+  previously it could fail with "no such savepoint" (for example in SQLite and PostgreSQL), and the
+  row error failed the job. In a multi-table sink, the tables that share a connection now also share
+  this savepoint, so a row error is still handled after another table moved the savepoint or
+  committed the transaction, and the rollback no longer discards a batch that another table flushed.
+- **Migration**: no configuration change is required. Error tables and logs now hold only the failing
+  rows, so a process that backfilled the valid rows of a failed batch from the error table no longer
+  needs to. Auto-commit connections, drivers without savepoint support while checkpointing is enabled,
+  single-row batches, and jobs without an error handler keep their existing behavior.
 
 ### GraphQL connector: a response with GraphQL errors fails the job
 
@@ -183,6 +281,27 @@ The same strictness applies wherever the shared JSON-to-row conversion is used w
   - **Impact**: With the defaults, timestamps are written as `yyyy-MM-dd HH:mm:ss` (a space instead of `T`, fractional seconds dropped) and times as `HH:mm:ss`. Readers that expect the previous ISO layout must be adjusted.
   - **Migration Guide**: To keep an ISO layout, set `datetime_format` on the sink, for example `YYYY_MM_DD_HH_MM_SS_ISO8601` (`yyyy-MM-dd'T'HH:mm:ss`) or `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601` (`yyyy-MM-dd'T'HH:mm:ss.SSS`) to keep milliseconds, and read the files with the matching source `datetime_format`.
 
+### Conditional option rules use AND-before-OR precedence
+
+SeaTunnel uses `Condition` to validate conditional option rules and to describe them in the Zeta REST API and metadata export CLI. The deprecated public `Expression` class, constructor, factories, getters and validator method from 3.1.0 remain available to existing plugin jars.
+
+On upgrade, the runtime flattens a legacy expression into a chain of conditions and evaluates AND before OR. This applies to precompiled plugins too. For example, 3.1.0 evaluated `A.and(B).or(C)` as `A && (B || C)`. It now means `(A && B) || C`. With A and B false and C true, the required option is enforced. Group boundaries inside a chain of legacy expression nodes also disappear. If your rule depends on grouping, rewrite it explicitly, for example `A && (B || C)` as `(A && B) || (A && C)`.
+
+New rules can pass a trigger to `conditional(trigger, requiredOptions...)` or `conditionalRule(trigger, nestedRule)`. Declare the referenced options first and read the trigger with `getCondition()`. Legacy `getExpression()` returns a detached view with one outer node per OR alternative. Each node holds its AND conditions. To change a rule, construct it with the new trigger.
+
+```java
+Condition<?> trigger = Condition.of(MODE, "snapshot").or(REPLAY, true);
+OptionRule rule = OptionRule.builder()
+        .optional(MODE, REPLAY)
+        .conditional(trigger, START_TIME)
+        .conditionalRule(trigger, OptionRule.builder().bundled(USERNAME, PASSWORD).build())
+        .build();
+```
+
+Tools that consume validation messages or metadata should expect AND-before-OR grouping in the rendered text. In a conditional rule's exported trigger tree, follow `operator` and `next` on the expression nodes. Each node's `condition` describes one predicate.
+
+`Condition.equals` and `hashCode` include each node's `ConditionExtension`. Factories that need equivalent rules to compare equal can reuse an extension instance or give it value-based `equals` and `hashCode` implementations.
+
 ### Native CLI help exit code
 
 `seatunnel.sh -h` now exits with `0` instead of `234`.
@@ -201,6 +320,12 @@ protocol still uses `234`; its wrapper scripts continue to translate help to exi
 - **Behavior change**: For streaming jobs using `decoding.plugin.name = "pgoutput"`, columns not published by the PostgreSQL publication are excluded from the source schema. This includes generated columns before PostgreSQL 18, virtual generated columns, and columns omitted by a publication column list. Snapshot-only jobs and other decoding plugins are unchanged.
 - **Impact**: On the next job start or restore, snapshots and auto-created sink tables no longer include unpublished non-key columns. Existing sinks and downstream consumers that expect them may need schema or mapping changes; previously, streamed updates could write NULL into those columns or fail on a schema mismatch. If a required primary key column is unpublished, including in an INSERT-only publication, startup now fails instead of retaining the column and streaming NULL keys.
 - **Migration Guide**: Check the publication and downstream schema before upgrading. On PostgreSQL 18, a publication with `publish_generated_columns = stored` can retain stored generated columns; virtual generated columns remain unpublished. For a column-list publication, include every required primary key column (including configured `table-names-config.primaryKeys`) and all other required columns. PostgreSQL also requires replica identity columns when publishing UPDATE/DELETE. Update sink schemas and downstream mappings to omit other unpublished columns; publications without an explicit column list still follow the generated-column rules.
+
+### PostgreSQL CDC: ADD COLUMN of user-defined enum and range types
+
+- **Behavior change**: With `decoding.plugin.name = "pgoutput"` and schema changes enabled, an added column of a user-defined enum, range or multirange type carries the type name from `format_type(oid, NULL)`: quoted when needed and schema-qualified when the type's schema is not on the source connection's `search_path`. Previously the bare `pg_type.typname` was sent downstream.
+- **Impact**: A PostgreSQL JDBC sink now runs, for example, `ALTER TABLE ... ADD c inv.mood` instead of `ADD c mood`. A job whose sink resolved the bare name to a same-named type in another schema now fails in the sink. If the column type names cannot be read from the source `pg_type`, the job fails with `POSTGRES-05`.
+- **Migration Guide**: Before upgrading, create each user-defined type used by added columns in the sink database under the same schema as on the source.
 
 ### Markdown file source `child_ids` array
 
@@ -383,6 +508,26 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     API v1 is genuinely required, set `rest-api.enabled: true` in a custom ConfigMap
     (`existingConfigMap`) and restrict the member port (5801) with a `NetworkPolicy`. Restart the pods
     after upgrading so the new configuration is applied.
+
+### Job Event HTTP Reporting
+
+- **Behavior change: HTTP redirects are not followed**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: Redirect responses are treated as unsuccessful deliveries instead of forwarding
+    the request to another endpoint. This prevents configured headers from being forwarded and
+    prevents redirects from changing the event POST into a GET.
+  - **Migration Guide**: Configure the final event-report URL directly, using an endpoint that
+    accepts the POST and returns a successful 2xx response. Configuration keys are unchanged.
+
+- **Behavior change: HTTPS event reporting requires TLS 1.2 or newer**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: The upgraded HTTP client keeps its stronger default TLS policy, offering
+    TLS 1.2 and TLS 1.3 instead of the previous client's TLS 1.0/1.1 compatibility. Endpoints
+    that only support TLS 1.0 or TLS 1.1 can no longer receive HTTPS event reports. Plain HTTP
+    endpoints are unaffected by this TLS change.
+  - **Migration Guide**: Upgrade the HTTPS collector or gateway to support TLS 1.2 or TLS 1.3
+    with a protocol and cipher suite supported by the SeaTunnel JVM. Do not rely on legacy
+    TLS fallback; configuration keys are unchanged.
 
 ### JsonPath Transform
 
@@ -827,6 +972,14 @@ or state format migration is required.
   - **Description**: The XML reader previously parsed user-supplied files with a default dom4j `SAXReader`, leaving DTD processing and external entity resolution at their JAXP defaults. A crafted `DOCTYPE`/external-entity payload could disclose local worker-node files, trigger SSRF-style fetches, or exhaust memory via entity expansion ("billion laughs"). `XmlReadStrategy` now routes every parse through a hardened reader that enables JAXP secure processing, rejects any `<!DOCTYPE ...>` declaration outright, disables external general/parameter entities and external DTD loading, and installs a deny-all `EntityResolver` as a parser-agnostic backstop.
   - **Impact**: XML files that previously parsed successfully only because they carried a `<!DOCTYPE ...>` declaration — even a benign one with no external `SYSTEM`/`PUBLIC` reference — now fail with `FileConnectorException(FILE_READ_FAILED)`. There is no configuration option to opt back into the previous behavior.
   - **Migration Guide**: Remove the `DOCTYPE` declaration from XML files before ingesting them with SeaTunnel, or pre-process/re-export the file without it. Well-formed XML without a `DOCTYPE` declaration is unaffected. (#11250)
+
+### CDC Connector Changes
+
+- **Deprecation: inherited CDC sink schema-change no-op will be rejected after the compatibility window**
+  - **Affected component**: CDC jobs with `schema-changes.enabled = true` and a sink writer that does not implement `SupportSchemaEvolutionSinkWriter`
+  - **Description**: In `evolve` mode, both supported Flink sink paths prefer `SupportSchemaEvolutionSinkWriter` and retain explicitly overridden deprecated `SinkWriter.applySchemaChange` with a warning. For one release, a writer that inherits the default no-op also logs a warning and drops the event. This fallback will be removed in the next release. (#11162)
+  - **Impact**: Existing CDC jobs whose writer only inherits the deprecated no-op keep running during the compatibility window, but still do not evolve the sink schema and will fail after the fallback is removed.
+  - **Migration Guide**: Implement an idempotent `SupportSchemaEvolutionSinkWriter` for end-to-end evolution. Alternatively disable `schema-changes.enabled`, or exclude event types the sink should not receive. Use `schema-changes.behavior = ignore` only for comment-only changes; it does not suppress row-layout changes.
 
 ### Transform Changes
 
