@@ -312,9 +312,14 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
     }
 
     /**
-     * Returns whether the record's table is already known to emit every change record, i.e. the
-     * table reached the pure binlog phase in this split or in a previous one. Exactly-once is
-     * required: without it a record is accepted by comparing it with the split start watermark.
+     * Returns whether the record's table already emits every change record in the current split, so
+     * its offset does not have to be materialized for the split-start watermark comparison.
+     *
+     * <p>The phase set belongs to the submitted split, not to the reader across splits: {@code
+     * configureFilter} clears it on every submission, including a restored split. A restored split
+     * establishes its phase again from the restored offsets, which is why a record that is not yet
+     * pure must still go through the offset comparison. Exactly-once is required; in at-least-once
+     * mode every record is compared with the split start watermark.
      */
     private boolean isInPureBinlogPhase(TableId tableId) {
         return taskContext.isExactlyOnce() && pureBinlogPhaseTables.contains(tableId);

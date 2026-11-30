@@ -94,6 +94,12 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
     private final List<SourceRecord> records = new ArrayList<>(BATCH_EVENTS);
     private final RowCollector output;
 
+    /** Accepted count of the most recent {@link #filterBatch()} iteration. */
+    private int lastFilterOnlyAccepted;
+
+    /** Whether {@link #filterBatch()} has run at least once outside the setup preflight. */
+    private boolean filterOnlyObserved;
+
     private IncrementalSourceStreamFetcher fetcher;
     private IncrementalSourceRecordEmitter<SeaTunnelRow> emitter;
     private IncrementalSplitState splitState;
@@ -309,7 +315,28 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
                 accepted++;
             }
         }
+        lastFilterOnlyAccepted = accepted;
+        filterOnlyObserved = true;
         return accepted;
+    }
+
+    /**
+     * Verifies the accepted count of the most recent filter-only iteration. The timed method only
+     * returns that count, so {@link #verifyBatch()} would check the rows emitted during setup and
+     * could not notice a filter that dropped a later record.
+     */
+    public void verifyFilterOnlyBatch() {
+        if (!filterOnlyObserved) {
+            return;
+        }
+        if (lastFilterOnlyAccepted != BATCH_EVENTS) {
+            throw new IllegalStateException(
+                    "The stream filter accepted "
+                            + lastFilterOnlyAccepted
+                            + " of "
+                            + BATCH_EVENTS
+                            + " change records");
+        }
     }
 
     public void verifyBatch() {

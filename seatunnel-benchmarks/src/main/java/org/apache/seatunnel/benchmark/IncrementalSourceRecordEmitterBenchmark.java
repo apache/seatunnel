@@ -89,6 +89,7 @@ public class IncrementalSourceRecordEmitterBenchmark extends BenchmarkBase {
     @TearDown(Level.Iteration)
     public void verifyIteration() {
         fixture.verifyBatch();
+        fixture.verifyFilterOnlyBatch();
     }
 
     @TearDown(Level.Trial)
