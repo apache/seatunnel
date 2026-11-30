@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import { defineComponent, watch } from 'vue'
+import { computed, defineComponent, watch } from 'vue'
 import {
   NConfigProvider,
   NMessageProvider,
@@ -42,8 +42,21 @@ const App = defineComponent({
       }
     )
 
+    const themeOverrides = computed(() => {
+      const t = branding.token
+      const common: Record<string, string> = {
+        primaryColor: t.colorPrimary || settingStore.primaryColor
+      }
+      if (t.colorInfo) common.infoColor = t.colorInfo
+      if (t.colorSuccess) common.successColor = t.colorSuccess
+      if (t.colorWarning) common.warningColor = t.colorWarning
+      if (t.colorError) common.errorColor = t.colorError
+      if (t.fontFamily) common.fontFamily = t.fontFamily
+      return { common }
+    })
     return {
-      settingStore
+      settingStore,
+      themeOverrides
     }
   },
   render() {
@@ -51,9 +64,7 @@ const App = defineComponent({
       <NConfigProvider
         date-locale={this.settingStore.getLocales === 'zh_CN' ? dateZhCN : dateEnUS}
         locale={this.settingStore.getLocales === 'zh_CN' ? zhCN : enUS}
-        themeOverrides={{
-          common: { primaryColor: branding.primaryColor || this.settingStore.primaryColor }
-        }}
+        themeOverrides={this.themeOverrides}
       >
         <NMessageProvider>
           <NDialogProvider>

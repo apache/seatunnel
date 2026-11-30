@@ -22,12 +22,23 @@ import { branding } from '@/utils/branding'
 
 const Logo = defineComponent({
   setup() {
-    return () => (
-      <NSpace justify="start" align="center" class="h-16">
-        <img src={branding.logo || logo} class="h-12 w-12 ml-6 object-contain" />
-        <h2 class="text-2xl font-bold">{branding.appName || 'Apache SeaTunnel'}</h2>
-      </NSpace>
-    )
+    return () => {
+      const t = branding.token
+      const img = (
+        <img
+          src={t.brandLogoUrl || logo}
+          alt={t.brandLogoAlt || 'logo'}
+          class={t.brandLogoUrl ? 'ml-6 object-contain' : 'h-12 w-12 ml-6'}
+          style={{ height: t.brandLogoHeight, margin: t.brandLogoMargin }}
+        />
+      )
+      return (
+        <NSpace justify="start" align="center" class="h-16">
+          {t.brandLogoHref ? <a href={t.brandLogoHref}>{img}</a> : img}
+          <h2 class="text-2xl font-bold">{t.brandAppName || 'Apache SeaTunnel'}</h2>
+        </NSpace>
+      )
+    }
   }
 })
 

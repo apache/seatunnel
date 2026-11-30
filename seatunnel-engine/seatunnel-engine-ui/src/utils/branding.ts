@@ -17,35 +17,50 @@
 
 import { reactive } from 'vue'
 
-export interface Branding {
-  appName?: string
-  logo?: string
-  favicon?: string
-  primaryColor?: string
+// Superset-style theme tokens (see Superset THEME_DEFAULT). Unknown keys are ignored.
+export interface BrandingToken {
+  brandAppName?: string
+  brandLogoUrl?: string
+  brandLogoAlt?: string
+  brandLogoHeight?: string
+  brandLogoMargin?: string
+  brandLogoHref?: string
+  brandFaviconUrl?: string
+  colorPrimary?: string
+  colorError?: string
+  colorWarning?: string
+  colorSuccess?: string
+  colorInfo?: string
+  fontUrls?: string[]
+  fontFamily?: string
 }
 
 // Optional white-labelling: the engine serves <seatunnel.home>/config/branding/ at /branding/.
 // Without a branding.json the UI keeps its default look.
-export const branding = reactive<Branding>({})
+export const branding = reactive<{ token: BrandingToken }>({ token: {} })
 
-// "logo" may be a full URL / data URI, or a file name inside config/branding/.
+// A URL / data URI is used as is; a bare file name refers to a file in config/branding/.
 const resolve = (v?: string) => (v && !/^(https?:|data:|\/)/i.test(v) ? `branding/${v}` : v)
 
 export async function loadBranding() {
   try {
     const res = await fetch('branding/branding.json', { cache: 'no-cache' })
     if (!res.ok) return
-    const json: Branding = await res.json()
-    Object.assign(branding, json, {
-      logo: resolve(json.logo),
-      favicon: resolve(json.favicon)
-    })
-    if (branding.appName) document.title = branding.appName
-    if (branding.favicon) {
-      document
-        .querySelector<HTMLLinkElement>('link[rel="icon"]')
-        ?.setAttribute('href', branding.favicon)
+    const t: BrandingToken = { ...(await res.json()).token }
+    t.brandLogoUrl = resolve(t.brandLogoUrl)
+    t.brandFaviconUrl = resolve(t.brandFaviconUrl)
+    branding.token = t
+    if (t.brandAppName) document.title = t.brandAppName
+    if (t.brandFaviconUrl) {
+      document.querySelector('link[rel="icon"]')?.setAttribute('href', t.brandFaviconUrl)
     }
+    t.fontUrls?.forEach((href) => {
+      const link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = href
+      document.head.appendChild(link)
+    })
+    if (t.fontFamily) document.body.style.fontFamily = t.fontFamily
   } catch {
     // no branding configured
   }
