@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.appfollow;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowData.Resource;
 
@@ -31,8 +30,19 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.List;
 import java.util.Set;
+
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.API_URL;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.CONNECT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.MAX_ENTITIES;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.MAX_RECORDS;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.MAX_RESPONSE;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.READ_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.REQUEST_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.appfollow.AppfollowSourceOptions.TOKEN;
 
 /**
  * Validates one AppFollow API configuration and budgets before network work starts. The query
@@ -40,65 +50,7 @@ import java.util.Set;
  */
 final class AppfollowConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-    private static final String HOST = "api.appfollow.io";
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("AppFollow API v2 token.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .defaultValue(Resource.names())
-                    .withDescription("AppFollow resources to emit.");
-    static final Option<String> API_URL =
-            Options.key("api_url")
-                    .stringType()
-                    .defaultValue("https://" + HOST)
-                    .withDescription("HTTPS origin of the AppFollow API.");
-    static final Option<Integer> MAX_ENTITIES =
-            Options.key("max_entities")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription(
-                            "Maximum discovered collections or application attachments per scan.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(1000)
-                    .withDescription(
-                            "Maximum request attempts per reader execution, including related resources and retries.");
-    static final Option<Integer> MAX_RECORDS =
-            Options.key("max_records")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("Maximum records in one response.");
-    static final Option<Integer> MAX_RESPONSE =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(16777216)
-                    .withDescription(
-                            "Independent encoded and decoded byte limits for one response.");
-    static final Option<Integer> CONNECT_TIMEOUT =
-            Options.key("connect_timeout_ms")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("TCP connection timeout in milliseconds.");
-    static final Option<Integer> READ_TIMEOUT =
-            Options.key("read_timeout_ms")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("TLS and read inactivity timeout in milliseconds.");
-    static final Option<Integer> REQUEST_TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription("Total request deadline for one response including retries.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Maximum attempts for one request including the first.");
+    static final String HOST = "api.appfollow.io";
 
     final URI origin;
     final String token;

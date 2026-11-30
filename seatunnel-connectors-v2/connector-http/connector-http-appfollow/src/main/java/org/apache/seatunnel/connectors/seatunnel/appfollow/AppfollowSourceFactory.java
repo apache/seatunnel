@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.appfollow;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
@@ -42,18 +43,18 @@ public final class AppfollowSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(AppfollowConfig.TOKEN)
+                .required(AppfollowSourceOptions.TOKEN)
                 .optional(
-                        AppfollowConfig.RESOURCES,
-                        AppfollowConfig.API_URL,
-                        AppfollowConfig.MAX_ENTITIES,
-                        AppfollowConfig.MAX_REQUESTS,
-                        AppfollowConfig.MAX_RECORDS,
-                        AppfollowConfig.MAX_RESPONSE,
-                        AppfollowConfig.CONNECT_TIMEOUT,
-                        AppfollowConfig.READ_TIMEOUT,
-                        AppfollowConfig.REQUEST_TIMEOUT,
-                        AppfollowConfig.MAX_ATTEMPTS)
+                        AppfollowSourceOptions.RESOURCES,
+                        AppfollowSourceOptions.API_URL,
+                        AppfollowSourceOptions.MAX_ENTITIES,
+                        AppfollowSourceOptions.MAX_REQUESTS,
+                        AppfollowSourceOptions.MAX_RECORDS,
+                        AppfollowSourceOptions.MAX_RESPONSE,
+                        AppfollowSourceOptions.CONNECT_TIMEOUT,
+                        AppfollowSourceOptions.READ_TIMEOUT,
+                        AppfollowSourceOptions.REQUEST_TIMEOUT,
+                        AppfollowSourceOptions.MAX_ATTEMPTS)
                 .build();
     }
 
