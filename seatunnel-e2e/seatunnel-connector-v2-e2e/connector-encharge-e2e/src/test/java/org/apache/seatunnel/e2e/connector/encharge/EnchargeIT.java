@@ -976,7 +976,7 @@ class EnchargeIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Encharge")
                             .put("parallelism", 1)
-                            .put("result_table_name", "encharge_rows")
+                            .put("plugin_output", "encharge_rows")
                             .put("api_key", EnchargePeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("account_view", view)
