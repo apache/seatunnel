@@ -78,6 +78,16 @@ public class IncrementalSourceRecordEmitter<T>
     protected final MessageDelayedEventLimiter delayedEventLimiter =
             new MessageDelayedEventLimiter(Duration.ofSeconds(1), 0.5d);
 
+    /**
+     * The record whose offset is already resolved for the emission in progress, and the resolved
+     * offset itself. Both the split state update and the pure increment phase check need the
+     * position of the same record, and resolving a position copies the Debezium offset map and
+     * rebuilds the dialect specific {@link Offset} instance, so it is resolved only once.
+     */
+    private SourceRecord resolvedPositionRecord;
+
+    private Offset resolvedPosition;
+
     public IncrementalSourceRecordEmitter(
             DebeziumDeserializationSchema<T> debeziumDeserializationSchema,
             OffsetFactory offsetFactory,
@@ -99,6 +109,8 @@ public class IncrementalSourceRecordEmitter<T>
         while (elementIterator.hasNext()) {
             SourceRecord next = elementIterator.next();
             reportMetrics(next);
+            resolvedPositionRecord = null;
+            resolvedPosition = null;
             processElement(next, collector, splitState);
             markEnterPureIncrementPhase(next, splitState);
         }
@@ -131,7 +143,7 @@ public class IncrementalSourceRecordEmitter<T>
             SourceRecord element, Collector<T> output, SourceSplitStateBase splitState)
             throws Exception {
         if (isWatermarkEvent(element)) {
-            Offset watermark = getWatermark(element);
+            Offset watermark = resolvePosition(element);
             if (isLowWatermarkEvent(element) && splitState.isSnapshotSplitState()) {
                 splitState.asSnapshotSplitState().setLowWatermark(watermark);
             } else if (isHighWatermarkEvent(element) && splitState.isSnapshotSplitState()) {
@@ -142,12 +154,12 @@ public class IncrementalSourceRecordEmitter<T>
                 emitElement(element, output);
             }
         } else if (isSchemaChangeEvent(element) && splitState.isIncrementalSplitState()) {
-            Offset position = getOffsetPosition(element);
+            Offset position = resolvePosition(element);
             splitState.asIncrementalSplitState().setStartupOffset(position);
             emitElement(element, output);
         } else if (isDataChangeRecord(element) || isHeartbeatRecord(element)) {
             if (splitState.isIncrementalSplitState()) {
-                Offset position = getOffsetPosition(element);
+                Offset position = resolvePosition(element);
                 splitState.asIncrementalSplitState().setStartupOffset(position);
             }
             emitElement(element, output);
@@ -163,7 +175,7 @@ public class IncrementalSourceRecordEmitter<T>
             if (incrementalSplitState.isEnterPureIncrementPhase()) {
                 return;
             }
-            Offset position = getOffsetPosition(element);
+            Offset position = resolvePosition(element);
             if (incrementalSplitState.markEnterPureIncrementPhaseIfNeed(position)) {
                 log.info(
                         "The current record position {} is after the maxSnapshotSplitsHighWatermark {}, "
@@ -179,10 +191,6 @@ public class IncrementalSourceRecordEmitter<T>
         }
     }
 
-    private Offset getWatermark(SourceRecord watermarkEvent) {
-        return getOffsetPosition(watermarkEvent.sourceOffset());
-    }
-
     public Offset getOffsetPosition(SourceRecord dataRecord) {
         return getOffsetPosition(dataRecord.sourceOffset());
     }
@@ -194,6 +202,20 @@ public class IncrementalSourceRecordEmitter<T>
                     entry.getKey(), entry.getValue() == null ? null : entry.getValue().toString());
         }
         return offsetFactory.specific(offsetStrMap);
+    }
+
+    /**
+     * Resolves the {@link Offset} of a record, reusing the value already resolved for the record
+     * that is currently being emitted. The split state update and the pure increment phase check
+     * run for the same record, so they share a single resolution instead of rebuilding an identical
+     * offset for every record read before the split enters the pure increment phase.
+     */
+    private Offset resolvePosition(SourceRecord element) {
+        if (resolvedPositionRecord != element) {
+            resolvedPosition = getOffsetPosition(element);
+            resolvedPositionRecord = element;
+        }
+        return resolvedPosition;
     }
 
     protected void emitElement(SourceRecord element, Collector<T> output) throws Exception {
