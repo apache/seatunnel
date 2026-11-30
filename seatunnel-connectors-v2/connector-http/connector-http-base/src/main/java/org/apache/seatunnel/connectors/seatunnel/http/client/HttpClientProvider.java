@@ -142,7 +142,7 @@ public class HttpClientProvider implements AutoCloseable {
         if (HttpPost.METHOD_NAME.equals(method)
                 && !keepParamsAsForm
                 && !Strings.isNullOrEmpty(body)
-                && !shouldParseFormBody(headers, body)) {
+                && !shouldParseFormBody(headers)) {
             return doPost(url, headers, params, body);
         }
 
@@ -255,6 +255,11 @@ public class HttpClientProvider implements AutoCloseable {
         }
     }
 
+    /**
+     * Builds buffered/streaming binary requests with the same query/form boundary. Explicit form
+     * mode merges params into an object body; otherwise query params and raw body bytes are
+     * retained.
+     */
     private HttpRequestBase buildRequest(
             String url,
             String method,
@@ -280,7 +285,7 @@ public class HttpClientProvider implements AutoCloseable {
             HttpPost httpPost = new HttpPost(uriBuilder.build());
             httpPost.setConfig(requestConfig);
             if (keepParamsAsForm
-                    || (isFormContentType(getContentType(headers))
+                    || (shouldParseFormBody(headers)
                             && (Strings.isNullOrEmpty(body) || isObjectBody(body)))) {
                 Map<String, Object> bodyMap = new HashMap<>();
                 if (!Strings.isNullOrEmpty(body)) {
@@ -645,6 +650,10 @@ public class HttpClientProvider implements AutoCloseable {
         headers.forEach(request::addHeader);
     }
 
+    /**
+     * Keeps a caller-provided Content-Type, regardless of header-name case. Otherwise copies the
+     * header map before adding the default form type, leaving caller-owned maps unchanged.
+     */
     private static Map<String, String> formHeaders(Map<String, String> headers) {
         if (getContentType(headers) != null) {
             return headers;
@@ -654,6 +663,11 @@ public class HttpClientProvider implements AutoCloseable {
         return result;
     }
 
+    /**
+     * Reads the caller's media type independently of header-name case so defaulting cannot add a
+     * second differently cased Content-Type. A missing or null value leaves defaulting to the
+     * caller.
+     */
     private static String getContentType(Map<String, String> headers) {
         if (MapUtils.isEmpty(headers)) {
             return null;
@@ -675,16 +689,19 @@ public class HttpClientProvider implements AutoCloseable {
         return elements.length > 0 && APPLICATION_FORM.equalsIgnoreCase(elements[0].getName());
     }
 
-    private static boolean shouldParseFormBody(Map<String, String> headers, String body) {
+    /**
+     * Keeps the legacy bare-header HOCON conversion. A parameterized form header with
+     * keep_params_as_form disabled preserves the configured body, including nested JSON and arrays.
+     */
+    private static boolean shouldParseFormBody(Map<String, String> headers) {
         String contentType = getContentType(headers);
-        if (!isFormContentType(contentType)) {
-            return false;
-        }
-        // Bare form headers historically accept HOCON. Parameterized headers also accept
-        // already encoded bodies verbatim, so only convert an explicit object on that path.
-        return APPLICATION_FORM.equalsIgnoreCase(contentType.trim()) || isObjectBody(body);
+        return contentType != null && APPLICATION_FORM.equalsIgnoreCase(contentType.trim());
     }
 
+    /**
+     * Selects explicit object bodies for the legacy binary form path. Unbraced bodies remain raw on
+     * that path; full parsing and malformed-object errors belong to ConfigFactory.
+     */
     private static boolean isObjectBody(String body) {
         return body != null && body.trim().startsWith("{");
     }

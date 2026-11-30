@@ -55,6 +55,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Verifies wire bodies across text, streaming and buffered responses. Bare headers and explicit
+ * form mode encode fields; parameterized headers retain raw bodies when form mode is disabled.
+ */
 @Timeout(15)
 class HttpFormContentTypeTest {
     private HttpServer server;
@@ -96,12 +100,7 @@ class HttpFormContentTypeTest {
 
     @ParameterizedTest
     @ValueSource(
-            strings = {
-                "application/x-www-form-urlencoded",
-                "application/x-www-form-urlencoded; charset=UTF-8",
-                "Application/X-Www-Form-Urlencoded ; Charset=\"UTF-8\"",
-                "application/x-www-form-urlencoded; profile=example; charset=UTF-8"
-            })
+            strings = {"application/x-www-form-urlencoded", "Application/X-Www-Form-Urlencoded"})
     void objectBodiesUseFormEncodingAcrossResponseModes(String type) throws Exception {
         for (String mode : Arrays.asList("text", "binary", "buffered")) {
             send(
@@ -121,7 +120,7 @@ class HttpFormContentTypeTest {
     @ValueSource(strings = {"text", "binary", "buffered"})
     void declaredCharsetControlsFormEncoding(String mode) throws Exception {
         String type = "application/x-www-form-urlencoded; charset=ISO-8859-1";
-        send(mode, "Content-Type", type, "{\"name\":\"café\"}", Collections.emptyMap(), false);
+        send(mode, "Content-Type", type, "{\"name\":\"café\"}", Collections.emptyMap(), true);
         assertEquals("name=caf%E9", body.get());
         assertHeaders(type);
     }
@@ -165,7 +164,12 @@ class HttpFormContentTypeTest {
     void jsonAndCustomMediaTypesKeepNestedBodyVerbatim(String mode) throws Exception {
         String raw = "{\"data\":{\"type\":1},\"items\":[1,2]}";
         for (String type :
-                Arrays.asList("application/json; charset=UTF-8", "application/vnd.example+json")) {
+                Arrays.asList(
+                        "application/json; charset=UTF-8",
+                        "application/vnd.example+json",
+                        "application/x-www-form-urlencoded; charset=UTF-8",
+                        "Application/X-Www-Form-Urlencoded ; Charset=\"UTF-8\"",
+                        "application/x-www-form-urlencoded; profile=example; charset=UTF-8")) {
             send(mode, "Content-Type", type, raw, Collections.emptyMap(), false);
             assertEquals(raw, body.get());
             assertHeaders(type);
@@ -183,10 +187,10 @@ class HttpFormContentTypeTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"text", "binary", "buffered"})
-    void emptyFormObjectSendsNoJsonPayload(String mode) throws Exception {
+    void emptyParameterizedFormObjectIsPreserved(String mode) throws Exception {
         String type = "application/x-www-form-urlencoded; charset=UTF-8";
         send(mode, "Content-Type", type, "{}", Collections.emptyMap(), false);
-        assertEquals("", body.get());
+        assertEquals("{}", body.get());
         assertHeaders(type);
     }
 

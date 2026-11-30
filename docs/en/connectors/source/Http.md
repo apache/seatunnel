@@ -253,16 +253,17 @@ If you need to keep the old version behavior, please check keep_params_as_form.
 
 ### Form Content-Type parameters
 
-`application/x-www-form-urlencoded` is recognized with parameters such as
-`; charset=UTF-8`, including case-insensitive header names and media types.
-An explicit object body such as `{"filter":"active"}` is form-encoded; the
-declared charset is used (UTF-8 when omitted). This applies to text and binary
-responses. With `keep_params_as_form = false`, request parameters remain in the
-URL; with `true`, they are merged into the form and override matching body keys.
-For compatibility, a parameterized form header with a non-object body such as
-`filter=active&name=A%2BB` sends that body verbatim when `keep_params_as_form = false`.
-Use an explicit object for conversion; bare form headers in text mode retain their existing
-HOCON body support. JSON and other non-form bodies remain unchanged.
+With `keep_params_as_form = false`, request parameters remain in the URL.
+A bare `application/x-www-form-urlencoded` header converts an object body into form fields;
+text mode also retains its legacy unbraced HOCON support. A parameterized header such as
+`application/x-www-form-urlencoded; charset=UTF-8` preserves the configured body verbatim,
+including `{"data":{"type":1},"tags":[1,2]}`, `{}`, and already encoded text. This avoids
+flattening nested keys or changing array text in existing jobs.
+
+With `keep_params_as_form = true`, parameters merge into the form and override matching
+body keys. Header names and form media types are case-insensitive; the declared charset
+is used for form encoding, defaulting to UTF-8. These rules apply to text and binary
+responses. JSON and other non-form bodies remain unchanged.
 
 ### body
 The HTTP body is used to carry the actual data in requests or responses, including JSON, form submissions. 

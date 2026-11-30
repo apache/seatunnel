@@ -53,6 +53,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Exercises POST query/form routing through streaming and buffered binary response paths. Captured
+ * requests and reconstructed payloads must preserve the caller's parameters and body.
+ */
 @Timeout(15)
 class HttpBinaryRequestTest {
     private static final byte[] PAYLOAD = {0, 1, 2, 3, -1};

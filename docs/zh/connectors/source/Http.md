@@ -251,14 +251,16 @@ params={
 
 ### 表单 Content-Type 参数
 
-`application/x-www-form-urlencoded` 支持 `; charset=UTF-8` 等参数，
-请求头名称和媒体类型不区分大小写。`{"filter":"active"}` 这样的显式对象请求体
-会进行表单编码，并使用声明的字符集（未声明时为 UTF-8），适用于文本和二进制响应。
-`keep_params_as_form = false` 时 params 保留在 URL 中；为 true 时合并到表单中，
-并覆盖请求体中的同名键。为保持兼容，带参数的表单头与
-`filter=active&name=A%2BB` 这样的非对象请求体配合使用时，若
-`keep_params_as_form = false`，请求体仍原样发送。需要转换时请使用显式对象；
-文本模式下不带参数的表单头仍支持原有 HOCON 请求体。JSON 及其他非表单请求体保持不变。
+`keep_params_as_form = false` 时，params 保留在 URL 中。
+不带参数的 `application/x-www-form-urlencoded` 请求头会将对象请求体编码为表单字段；
+文本模式仍支持原有的不带花括号的 HOCON 请求体。带参数的请求头（例如
+`application/x-www-form-urlencoded; charset=UTF-8`）会原样发送配置的请求体，
+包括 `{"data":{"type":1},"tags":[1,2]}`、`{}` 和已编码的文本，避免把原有作业的
+嵌套键展开或改变数组文本。
+
+`keep_params_as_form = true` 时，params 合并到表单并覆盖请求体中的同名键。
+请求头名称和表单媒体类型不区分大小写；表单编码使用声明的字符集，默认为 UTF-8。
+这些规则适用于文本和二进制响应。JSON 及其他非表单请求体保持不变。
 
 ### body
 HTTP body 用于在请求或响应中携带实际数据，包括 JSON、表单提交。
