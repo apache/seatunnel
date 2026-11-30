@@ -1109,7 +1109,7 @@ class DocuSealIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "DocuSeal")
                             .put("parallelism", 1)
-                            .put("result_table_name", "docuseal_rows")
+                            .put("plugin_output", "docuseal_rows")
                             .put("token", DocuSealPeer.SECRET)
                             .put("api_url", url)
                             .put("tls_trust_certificate", trust)
