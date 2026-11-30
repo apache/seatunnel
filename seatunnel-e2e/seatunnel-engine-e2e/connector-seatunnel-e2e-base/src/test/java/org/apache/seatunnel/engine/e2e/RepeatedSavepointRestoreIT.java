@@ -122,8 +122,18 @@ public class RepeatedSavepointRestoreIT {
     /** How many savepoint/restore cycles the test drives before the final drain. */
     private static final int SAVEPOINT_CYCLES = 3;
 
-    /** Upper bound of the checkpoint-monitor history paged for the per-epoch id oracle. */
-    private static final int CHECKPOINT_HISTORY_LIMIT = 1000;
+    /**
+     * Retention window pinned on the checkpoint monitor for this test, and the paging limit of the
+     * per-epoch id oracle. The monitor keeps a bounded deque per pipeline (32 entries by default),
+     * so the oracle can only treat the oldest retained entry as the first checkpoint of an epoch
+     * while the deque has never evicted anything. The fixture emits {@link #TOTAL_OFFSETS} offsets
+     * at a fixed pace of about 20 seconds against a 1 second checkpoint interval, so this window is
+     * far larger than the number of checkpoints any epoch can produce; the oracle still fails
+     * explicitly if the window is full instead of trusting that bound.
+     */
+    private static final int MONITOR_HISTORY_SIZE = 512;
+
+    private static final int CHECKPOINT_HISTORY_LIMIT = MONITOR_HISTORY_SIZE;
 
     private static final long CLUSTER_FORMATION_TIMEOUT_SECONDS = 60L;
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120L;
@@ -341,11 +351,12 @@ public class RepeatedSavepointRestoreIT {
      * restoredSavepointId} has the id the engine seeds the per-pipeline counter with, namely the
      * restored savepoint id plus one.
      *
-     * <p>The checkpoint history is the passive observer: it retains the first entry even when the
-     * test polls it after several later checkpoints, so a delayed observer cannot let a rewound
-     * prefix of ids escape. Entries are attributed to the restored epoch by their trigger
-     * timestamp, which is recorded by the master that is running the restored job, so an id that a
-     * previous epoch already used cannot satisfy the assertion.
+     * <p>The checkpoint history is the passive observer. Its retention window is pinned to {@link
+     * #MONITOR_HISTORY_SIZE} for this test, and the oracle fails when that window is full, so the
+     * oldest retained entry is provably the first checkpoint of the restored epoch rather than a
+     * later one left behind by eviction. Entries are attributed to the restored epoch by their
+     * trigger timestamp, which is recorded by the master that is running the restored job, so an id
+     * that a previous epoch already used cannot satisfy the assertion.
      */
     private static void assertFirstCheckpointOfRestoredRun(
             CheckpointMonitorService checkpointMonitor,
@@ -358,10 +369,26 @@ public class RepeatedSavepointRestoreIT {
                 .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
+                            List<CheckpointHistoryEntry> retainedHistory =
+                                    checkpointMonitor.getHistory(
+                                            jobId, null, CHECKPOINT_HISTORY_LIMIT, null);
+                            // A full window means the oldest entries may already have been evicted,
+                            // so the minimum id below would no longer be the first checkpoint of
+                            // the restored epoch. Fail with the cause instead of passing on a
+                            // rewound prefix that happens to start above the seeded id.
+                            Assertions.assertTrue(
+                                    retainedHistory.size() < MONITOR_HISTORY_SIZE,
+                                    "The checkpoint-monitor window retained "
+                                            + retainedHistory.size()
+                                            + " entries, which fills the pinned capacity of "
+                                            + MONITOR_HISTORY_SIZE
+                                            + "; the first checkpoint of the epoch restored in"
+                                            + " cycle "
+                                            + cycle
+                                            + " may have been evicted, so the seeded-id oracle"
+                                            + " cannot be trusted");
                             List<CheckpointHistoryEntry> epochHistory =
-                                    checkpointMonitor
-                                            .getHistory(jobId, null, CHECKPOINT_HISTORY_LIMIT, null)
-                                            .stream()
+                                    retainedHistory.stream()
                                             .filter(
                                                     entry ->
                                                             entry.getCheckpointInfo()
@@ -639,6 +666,12 @@ public class RepeatedSavepointRestoreIT {
                 .setClusterName(TestUtils.getClusterName(testClusterName));
         // The REST endpoint is irrelevant here and would otherwise contend for a fixed port.
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        // Pin the checkpoint-monitor retention window so the per-epoch id oracle can observe the
+        // first checkpoint of a restored run without depending on the default 32-entry deque.
+        seaTunnelConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .setMonitorHistorySize(MONITOR_HISTORY_SIZE);
         return seaTunnelConfig;
     }
 }
