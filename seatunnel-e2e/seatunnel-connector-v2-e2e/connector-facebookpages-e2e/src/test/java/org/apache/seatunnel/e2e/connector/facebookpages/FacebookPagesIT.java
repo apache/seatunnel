@@ -692,7 +692,7 @@ class FacebookPagesIT extends TestSuiteBase {
             running.get(30, TimeUnit.SECONDS);
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(s.name + ".disconnected"));
+                    .until(() -> engine.exists(s.name + ".disconnect"));
         } finally {
             engine.touch(s.name + ".release");
             if (!running.isDone()) {
@@ -713,7 +713,7 @@ class FacebookPagesIT extends TestSuiteBase {
             fails(body, List.of(edge("post", null).put("mode", "trickle")), "deadline");
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(body.name + ".disconnected"));
+                    .until(() -> engine.exists(body.name + ".disconnect"));
         } finally {
             engine.touch(body.name + ".release");
         }
@@ -1248,7 +1248,7 @@ class FacebookPagesIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "FacebookPages")
                             .put("parallelism", 1)
-                            .put("result_table_name", "facebookpages_rows")
+                            .put("plugin_output", "facebookpages_rows")
                             .put("access_token", FacebookPagesPeer.SECRET)
                             .put("page_id", pageId)
                             .put("token_type", tokenType)
