@@ -47,10 +47,12 @@ import java.nio.charset.Charset;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 public class HbaseSinkWriter
         implements SinkWriter<SeaTunnelRow, HbaseCommitInfo, HbaseSinkState>,
@@ -74,6 +76,23 @@ public class HbaseSinkWriter
 
     /** Column families this writer puts data into; a DELETE row only touches these. */
     private final List<byte[]> writtenFamilies;
+
+    /**
+     * Payload column indexes in ascending order, resolved once because the row type of this writer
+     * never changes. Resolving them per row rebuilt a stream pipeline, boxed every index and
+     * collected a new list for every record.
+     */
+    private final int[] payloadColumnIndexes;
+
+    /**
+     * Family and qualifier bytes per column index, encoded once. Encoding the constant field names
+     * per cell allocated two byte arrays for every payload column of every row.
+     */
+    private final byte[][] familyBytes;
+
+    private final byte[][] qualifierBytes;
+    private final byte[] rowkeyDelimiterBytes;
+    private final boolean binaryRowkeyColumn;
 
     /**
      * Retains the first client failure that may have discarded buffered mutations. Both mutate and
@@ -105,13 +124,19 @@ public class HbaseSinkWriter
             defaultFamilyName =
                     hbaseParameters.getFamilyNames().getOrDefault(ALL_COLUMNS, defaultFamilyName);
         }
-        this.writtenFamilies =
-                writeColumnIndexes(seaTunnelRowType.getTotalFields()).stream()
-                        .map(seaTunnelRowType::getFieldName)
-                        .map(this::familyNameOf)
-                        .distinct()
-                        .map(Bytes::toBytes)
-                        .collect(Collectors.toList());
+        this.payloadColumnIndexes = resolvePayloadColumnIndexes(seaTunnelRowType.getTotalFields());
+        this.familyBytes = new byte[seaTunnelRowType.getTotalFields()][];
+        this.qualifierBytes = new byte[seaTunnelRowType.getTotalFields()][];
+        Map<String, byte[]> familyBytesByName = new LinkedHashMap<>();
+        for (int columnIndex : payloadColumnIndexes) {
+            String fieldName = seaTunnelRowType.getFieldName(columnIndex);
+            familyBytes[columnIndex] =
+                    familyBytesByName.computeIfAbsent(familyNameOf(fieldName), Bytes::toBytes);
+            qualifierBytes[columnIndex] = Bytes.toBytes(fieldName);
+        }
+        this.writtenFamilies = new ArrayList<>(familyBytesByName.values());
+        this.rowkeyDelimiterBytes = Bytes.toBytes(hbaseParameters.getRowkeyDelimiter());
+        this.binaryRowkeyColumn = detectBinaryRowkeyColumn();
 
         this.hbaseClient =
                 hbaseClient == null ? HbaseClient.createInstance(hbaseParameters) : hbaseClient;
@@ -218,12 +243,19 @@ public class HbaseSinkWriter
         return hbaseParameters.getFamilyNames().getOrDefault(fieldName, defaultFamilyName);
     }
 
-    private List<Integer> writeColumnIndexes(int arity) {
-        return IntStream.range(0, arity)
-                .boxed()
-                .filter(index -> !rowkeyColumnIndexes.contains(index))
-                .filter(index -> index != versionColumnIndex)
-                .collect(Collectors.toList());
+    /**
+     * Returns the indexes of the columns this writer stores as cells, in ascending order. Resolved
+     * once from the fixed row type instead of once per record.
+     */
+    private int[] resolvePayloadColumnIndexes(int arity) {
+        int[] indexes = new int[arity];
+        int count = 0;
+        for (int index = 0; index < arity; index++) {
+            if (!rowkeyColumnIndexes.contains(index) && index != versionColumnIndex) {
+                indexes[count++] = index;
+            }
+        }
+        return Arrays.copyOf(indexes, count);
     }
 
     /**
@@ -254,19 +286,16 @@ public class HbaseSinkWriter
         if (!hbaseParameters.isWalWrite()) {
             put.setDurability(Durability.SKIP_WAL);
         }
-        for (Integer writeColumnIndex : writeColumnIndexes(row.getArity())) {
-            String fieldName = seaTunnelRowType.getFieldName(writeColumnIndex);
-            String familyName = familyNameOf(fieldName);
-            byte[] bytes = convertColumnToBytes(row, writeColumnIndex);
+        for (int columnIndex : payloadColumnIndexes) {
+            byte[] family = familyBytes[columnIndex];
+            byte[] qualifier = qualifierBytes[columnIndex];
+            byte[] bytes = convertColumnToBytes(row, columnIndex);
             if (bytes != null) {
-                put.addColumn(Bytes.toBytes(familyName), Bytes.toBytes(fieldName), bytes);
+                put.addColumn(family, qualifier, bytes);
             } else {
                 switch (hbaseParameters.getNullMode()) {
                     case EMPTY:
-                        put.addColumn(
-                                Bytes.toBytes(familyName),
-                                Bytes.toBytes(fieldName),
-                                HConstants.EMPTY_BYTE_ARRAY);
+                        put.addColumn(family, qualifier, HConstants.EMPTY_BYTE_ARRAY);
                         break;
                     case SKIP:
                     default:
@@ -283,18 +312,17 @@ public class HbaseSinkWriter
         if (rowkeySize == 1 && isBinaryRowkeyColumn(firstRowkeyIndex)) {
             return (byte[]) row.getField(firstRowkeyIndex);
         }
-        if (!hasBinaryRowkeyColumn()) {
+        if (!binaryRowkeyColumn) {
             String[] rowkeyValues = new String[rowkeySize];
             for (int i = 0; i < rowkeySize; i++) {
                 rowkeyValues[i] = row.getField(rowkeyColumnIndexes.get(i)).toString();
             }
             return Bytes.toBytes(String.join(hbaseParameters.getRowkeyDelimiter(), rowkeyValues));
         }
-        byte[] delimiter = Bytes.toBytes(hbaseParameters.getRowkeyDelimiter());
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         for (int i = 0; i < rowkeySize; i++) {
-            if (i > 0 && delimiter.length > 0) {
-                output.write(delimiter, 0, delimiter.length);
+            if (i > 0 && rowkeyDelimiterBytes.length > 0) {
+                output.write(rowkeyDelimiterBytes, 0, rowkeyDelimiterBytes.length);
             }
             byte[] bytes = rowkeyFieldToBytes(rowkeyColumnIndexes.get(i), row);
             output.write(bytes, 0, bytes.length);
@@ -302,7 +330,7 @@ public class HbaseSinkWriter
         return output.toByteArray();
     }
 
-    private boolean hasBinaryRowkeyColumn() {
+    private boolean detectBinaryRowkeyColumn() {
         for (Integer index : rowkeyColumnIndexes) {
             if (isBinaryRowkeyColumn(index)) {
                 return true;

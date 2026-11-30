@@ -26,8 +26,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.hbase.client.HbaseClient;
 import org.apache.seatunnel.connectors.seatunnel.hbase.config.HbaseParameters;
+import org.apache.seatunnel.connectors.seatunnel.hbase.config.HbaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.hbase.exception.HbaseConnectorException;
 
+import org.apache.hadoop.hbase.Cell;
 import org.apache.hadoop.hbase.CellUtil;
 import org.apache.hadoop.hbase.client.Delete;
 import org.apache.hadoop.hbase.client.Durability;
@@ -319,6 +321,78 @@ class HbaseSinkWriterTest {
         writer.prepareCommit();
 
         Mockito.verify(hbaseClient).flush();
+    }
+
+    @Test
+    void testPutMapsEveryPayloadColumnToItsOwnFamilyAndQualifier() throws Exception {
+        HbaseClient hbaseClient = Mockito.mock(HbaseClient.class);
+        Map<String, String> familyNames = new HashMap<>();
+        familyNames.put("name", "cf1");
+        familyNames.put("version", "cf2");
+        HbaseSinkWriter writer =
+                new HbaseSinkWriter(
+                        ROW_TYPE,
+                        HbaseParameters.builder().familyNames(familyNames).build(),
+                        Collections.singletonList(0),
+                        -1,
+                        hbaseClient);
+
+        writer.write(row(RowKind.INSERT, 1, "a", 10L));
+        writer.write(row(RowKind.INSERT, 2, "b", 11L));
+
+        ArgumentCaptor<Mutation> captor = ArgumentCaptor.forClass(Mutation.class);
+        Mockito.verify(hbaseClient, Mockito.times(2)).mutate(captor.capture());
+        Put first = (Put) captor.getAllValues().get(0);
+        Put second = (Put) captor.getAllValues().get(1);
+
+        // The row key column is not written as a cell, and each payload column keeps its family.
+        assertEquals(new HashSet<>(Arrays.asList("cf1", "cf2")), familiesOf(first));
+        assertEquals(new HashSet<>(Arrays.asList("cf1", "cf2")), familiesOf(second));
+        assertEquals("a", valueOf(first, "cf1", "name"));
+        assertEquals("b", valueOf(second, "cf1", "name"));
+        assertEquals(10L, Bytes.toLong(valueOfBytes(first, "cf2", "version")));
+        assertEquals(11L, Bytes.toLong(valueOfBytes(second, "cf2", "version")));
+    }
+
+    @Test
+    void testNullPayloadWritesAnEmptyValueInTheMappedFamily() throws Exception {
+        HbaseClient hbaseClient = Mockito.mock(HbaseClient.class);
+        HbaseSinkWriter writer =
+                newWriter(
+                        hbaseClient,
+                        HbaseParameters.builder().nullMode(HbaseSinkOptions.NullMode.EMPTY),
+                        -1);
+
+        writer.write(new SeaTunnelRow(new Object[] {1, null, 10L}));
+
+        ArgumentCaptor<Mutation> captor = ArgumentCaptor.forClass(Mutation.class);
+        Mockito.verify(hbaseClient).mutate(captor.capture());
+        Put put = (Put) captor.getValue();
+        assertEquals(new HashSet<>(Collections.singletonList("info")), familiesOf(put));
+        assertEquals(0, valueOfBytes(put, "info", "name").length);
+        assertEquals(10L, Bytes.toLong(valueOfBytes(put, "info", "version")));
+    }
+
+    private static String valueOf(Put put, String family, String qualifier) {
+        return Bytes.toString(valueOfBytes(put, family, qualifier));
+    }
+
+    private static byte[] valueOfBytes(Put put, String family, String qualifier) {
+        return CellUtil.cloneValue(cellOf(put, family, qualifier));
+    }
+
+    private static Cell cellOf(Put put, String family, String qualifier) {
+        for (Map.Entry<byte[], List<Cell>> entry : put.getFamilyCellMap().entrySet()) {
+            if (!Bytes.toString(entry.getKey()).equals(family)) {
+                continue;
+            }
+            for (Cell cell : entry.getValue()) {
+                if (Bytes.toString(CellUtil.cloneQualifier(cell)).equals(qualifier)) {
+                    return cell;
+                }
+            }
+        }
+        throw new AssertionError("no cell for " + family + ":" + qualifier);
     }
 
     private static HbaseSinkWriter newWriter(
