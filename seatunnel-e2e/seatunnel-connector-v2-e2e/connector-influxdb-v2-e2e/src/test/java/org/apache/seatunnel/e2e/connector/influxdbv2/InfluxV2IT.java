@@ -1055,7 +1055,7 @@ class InfluxV2IT extends TestSuiteBase {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "FakeSource")
-                            .put("result_table_name", "source_rows")
+                            .put("plugin_output", "source_rows")
                             .put("parallelism", 1)
                             .put("row.num", rows.size())
                             .put("split.num", 1);
@@ -1065,7 +1065,7 @@ class InfluxV2IT extends TestSuiteBase {
             ObjectNode sink =
                     JSON.createObjectNode()
                             .put("plugin_name", "InfluxDBV2")
-                            .put("source_table_name", "source_rows")
+                            .put("plugin_input", "source_rows")
                             .put("parallelism", 1)
                             .put("url", url)
                             .put("token", token)
