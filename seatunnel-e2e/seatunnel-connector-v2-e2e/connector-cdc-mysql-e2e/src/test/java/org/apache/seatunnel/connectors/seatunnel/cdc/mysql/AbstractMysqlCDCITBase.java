@@ -181,6 +181,16 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                     query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE)));
                         });
 
+        // A change on the highest key the snapshot split covered, applied while the table hands
+        // over from the finished snapshot splits to the binlog stream. That key is the boundary of
+        // the finished split, so the incremental reader has to emit the change exactly once.
+        executeSql(
+                "UPDATE "
+                        + MYSQL_DATABASE
+                        + "."
+                        + SOURCE_TABLE_1
+                        + " SET f_bigint = 10000 where id = 1");
+
         // insert update delete
         upsertDeleteSourceTable(MYSQL_DATABASE, SOURCE_TABLE_1);
 

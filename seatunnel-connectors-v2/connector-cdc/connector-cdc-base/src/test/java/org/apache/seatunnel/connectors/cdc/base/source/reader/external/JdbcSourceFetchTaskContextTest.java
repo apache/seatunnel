@@ -107,12 +107,16 @@ public class JdbcSourceFetchTaskContextTest {
         when(schema.tableFor(TABLE_ID)).thenReturn(originalTable);
         CountingFetchTaskContext context = newContext(schema);
 
-        Assertions.assertTrue(context.isRecordBetween(record(5L), null, new Object[] {10L}));
+        Assertions.assertTrue(context.isRecordBetween(record("id", 5L), null, new Object[] {10L}));
         Assertions.assertEquals(1, context.getSplitKeyResolutions());
 
-        // A schema change makes the schema registry hand out a new table instance.
-        when(schema.tableFor(TABLE_ID)).thenReturn(buildTable(TABLE_ID, "id"));
-        Assertions.assertTrue(context.isRecordBetween(record(6L), null, new Object[] {10L}));
+        // A schema change makes the schema registry hand out a new table instance whose primary
+        // key column has a different name, so a stale cache entry is observable in the record
+        // lookup as well as in the resolution count.
+        when(schema.tableFor(TABLE_ID)).thenReturn(buildTable(TABLE_ID, "order_id"));
+        Assertions.assertTrue(
+                context.isRecordBetween(record("order_id", 6L), null, new Object[] {10L}),
+                "the split key must be read under the primary key name of the new table schema");
         Assertions.assertEquals(
                 2,
                 context.getSplitKeyResolutions(),
@@ -151,6 +155,10 @@ public class JdbcSourceFetchTaskContextTest {
     }
 
     private static SourceRecord record(long splitKey) {
+        return record("id", splitKey);
+    }
+
+    private static SourceRecord record(String splitKeyFieldName, long splitKey) {
         Schema sourceSchema =
                 SchemaBuilder.struct()
                         .name("io.debezium.connector.mysql.Source")
@@ -175,8 +183,9 @@ public class JdbcSourceFetchTaskContextTest {
                         .put(Envelope.FieldName.SOURCE, source)
                         .put(Envelope.FieldName.OPERATION, "c")
                         .put(Envelope.FieldName.TIMESTAMP, 0L);
-        Schema keySchema = SchemaBuilder.struct().field("id", Schema.INT64_SCHEMA).build();
-        Struct key = new Struct(keySchema).put("id", splitKey);
+        Schema keySchema =
+                SchemaBuilder.struct().field(splitKeyFieldName, Schema.INT64_SCHEMA).build();
+        Struct key = new Struct(keySchema).put(splitKeyFieldName, splitKey);
         return new SourceRecord(
                 Collections.emptyMap(),
                 Collections.emptyMap(),

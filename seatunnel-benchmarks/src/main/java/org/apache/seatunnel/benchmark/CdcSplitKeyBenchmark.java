@@ -49,6 +49,14 @@ import java.util.concurrent.TimeUnit;
  * is checked against the ranges of its finished snapshot splits. The check used to resolve the
  * split key type of the table, adjust the split key field name and compare the key to the split
  * bounds for every record.
+ *
+ * <p>Model scope: the composite benchmarks ({@code checkBeforeOptimization}, {@code
+ * checkAfterOptimization}) model one record of the transition window with a {@code BIGINT} primary
+ * key. They intentionally leave out the schema registry lookup and the table identity check that
+ * the fetcher performs per record, so their numbers are modeled estimates of the production cost,
+ * useful for comparing the two implementations, not a measurement of an end-to-end record. The
+ * field name lookup is a {@code String} map lookup and the split key type is built by the fixture
+ * for the MySQL {@code BIGINT} case instead of calling the dialect.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.AverageTime)
@@ -131,7 +139,10 @@ public class CdcSplitKeyBenchmark {
         return splitKeyMetadataCache.get(fixture.getTableId());
     }
 
-    /** Everything one record used to cost in the transition window, minus the table lookup. */
+    /**
+     * Everything one record used to cost in the transition window, minus the schema registry lookup
+     * and the table identity check. A modeled estimate, see the class documentation.
+     */
     @Benchmark
     public boolean checkBeforeOptimization() {
         SeaTunnelRowType type = splitKeyTypeResolution();
@@ -141,7 +152,10 @@ public class CdcSplitKeyBenchmark {
                 key, fixture.getSplitKeyStart(), fixture.getSplitKeyEnd());
     }
 
-    /** Everything one record costs now, minus the table lookup. */
+    /**
+     * Everything one record costs now, minus the schema registry lookup and the table identity
+     * check. A modeled estimate, see the class documentation.
+     */
     @Benchmark
     public boolean checkAfterOptimization() {
         String fieldName = splitKeyMetadataCache.get(fixture.getTableId());
