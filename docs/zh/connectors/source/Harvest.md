@@ -56,6 +56,8 @@ Checkpoint 只保存带版本的完成标记。未完成分片恢复后从第 1 
 
 Harvest 分页接口不提供一致性快照：并发新增、更新、删除会改变分页结果，时间过滤也不会冻结数据。本连接器不提供 CDC、删除事件或 exactly-once 抽取。需要稳定导出时应读取不再变化的时间段，并按需与服务端核对。网络请求和重试等待不持有 checkpoint 锁。
 
+取消任务会中止在途 HTTP 请求并唤醒重试等待，不会将未完成的 split 标记为完成。取消后的未完成 split 仍按原有 checkpoint 语义从第一页重放。
+
 ## 示例
 
 ```hocon
@@ -88,5 +90,3 @@ sink { Console {} }
 - [Harvest 限流](https://help.getharvest.com/api-v2/introduction/overview/general/)
 
 <ChangeLog />
-
-取消任务会中止在途 HTTP 请求并唤醒重试等待，不会将未完成的 split 标记为完成。取消后的未完成 split 仍按原有 checkpoint 语义从第一页重放。

@@ -56,6 +56,8 @@ A checkpoint stores only a versioned completion flag. An unfinished split replay
 
 Harvest's paginated API is not a consistent snapshot: concurrent inserts, updates and deletes can change pages, and a time filter does not freeze them. This source does not provide CDC, delete events or exactly-once extraction. For stable exports, read a period that is no longer changing and reconcile against the service as needed. Network requests and retry waits do not hold the checkpoint lock.
 
+Cancellation aborts the active HTTP request and wakes retry backoff without marking the split finished. Cancelled unfinished splits retain the same replay-from-page-one checkpoint semantics.
+
 ## Example
 
 ```hocon
@@ -88,5 +90,3 @@ sink { Console {} }
 - [Harvest rate limits](https://help.getharvest.com/api-v2/introduction/overview/general/)
 
 <ChangeLog />
-
-Cancellation aborts the active HTTP request and wakes retry backoff without marking the split finished. Cancelled unfinished splits retain the same replay-from-page-one checkpoint semantics.
