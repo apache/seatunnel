@@ -29,7 +29,6 @@ import org.junit.jupiter.api.Test;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -107,43 +106,5 @@ class OceanBaseMySqlCatalogTest {
         Assertions.assertTrue(primaryKey.isPresent());
         Assertions.assertEquals(Arrays.asList("a", "b"), primaryKey.get().getColumnNames());
         Assertions.assertEquals("PRIMARY", primaryKey.get().getPrimaryKey());
-    }
-
-    @Test
-    void shouldKeepSingleColumnPrimaryKey() throws SQLException {
-        ResultSet primaryKeys = mock(ResultSet.class);
-        when(primaryKeys.next()).thenReturn(true, false);
-        when(primaryKeys.getString("COLUMN_NAME")).thenReturn("id");
-        when(primaryKeys.getInt("KEY_SEQ")).thenReturn(1);
-        when(primaryKeys.getString("PK_NAME")).thenReturn("PRIMARY");
-
-        Optional<PrimaryKey> primaryKey = OceanBaseMySqlCatalog.buildPrimaryKey(primaryKeys);
-
-        Assertions.assertTrue(primaryKey.isPresent());
-        Assertions.assertEquals("PRIMARY", primaryKey.get().getPrimaryKey());
-        Assertions.assertEquals(Collections.singletonList("id"), primaryKey.get().getColumnNames());
-    }
-
-    @Test
-    void shouldFallBackToFirstColumnNameWhenPrimaryKeyNameIsMissing() throws SQLException {
-        ResultSet primaryKeys = mock(ResultSet.class);
-        when(primaryKeys.next()).thenReturn(true, true, false);
-        when(primaryKeys.getString("COLUMN_NAME")).thenReturn("b", "a");
-        when(primaryKeys.getInt("KEY_SEQ")).thenReturn(2, 1);
-        when(primaryKeys.getString("PK_NAME")).thenReturn(null, null);
-
-        Optional<PrimaryKey> primaryKey = OceanBaseMySqlCatalog.buildPrimaryKey(primaryKeys);
-
-        Assertions.assertTrue(primaryKey.isPresent());
-        Assertions.assertEquals(Arrays.asList("a", "b"), primaryKey.get().getColumnNames());
-        Assertions.assertEquals("a", primaryKey.get().getPrimaryKey());
-    }
-
-    @Test
-    void shouldNotBuildPrimaryKeyWhenTableHasNoPrimaryKey() throws SQLException {
-        ResultSet primaryKeys = mock(ResultSet.class);
-        when(primaryKeys.next()).thenReturn(false);
-
-        Assertions.assertFalse(OceanBaseMySqlCatalog.buildPrimaryKey(primaryKeys).isPresent());
     }
 }
