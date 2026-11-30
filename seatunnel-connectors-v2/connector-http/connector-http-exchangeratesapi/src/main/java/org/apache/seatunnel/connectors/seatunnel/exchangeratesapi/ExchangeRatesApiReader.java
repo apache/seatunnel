@@ -112,6 +112,10 @@ final class ExchangeRatesApiReader implements SourceReader<SeaTunnelRow, Exchang
         }
     }
 
+    /**
+     * Owns one asynchronous request for the copied split until it completes, expires or is
+     * canceled. Network work and its deadline wait run outside the checkpoint lock.
+     */
     private Page awaitPage(ExchangeRatesApiSplit request) throws Exception {
         Future<Page> task;
         synchronized (lifecycle) {

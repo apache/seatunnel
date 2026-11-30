@@ -72,6 +72,8 @@ Connect/request timeouts are 100..300000 ms. Whole-operation timeout includes at
 
 `tls_trust_certificate` optionally adds one source-local inline PEM or Base64 DER X.509 anchor (at most 16384 characters), while hostname verification remains enabled. Constructors, enumeration and reader initialization make no eager authenticated request. Cancellation closes the active socket.
 
+The worker opens a direct socket to the configured HTTPS origin and does not discover standard JVM HTTP or SOCKS proxy settings.
+
 ## Recovery
 
 One bounded split stores frozen UTC metadata, the next eligible date and terminal state. Publication and advancement share the checkpoint lock; a pending response resumes at the same date, and a committed date is not fetched again. Latest advances atomically to terminal even when filtered. Snapshots are independent copies, and serialized progress excludes API keys, trust material and quote payloads. Changed credentials, mode, requested currency/window or inconsistent progress are rejected before HTTP. Terminal restoration makes no request. This is checkpoint-based replay protection, not a transaction spanning the remote API and every downstream sink.

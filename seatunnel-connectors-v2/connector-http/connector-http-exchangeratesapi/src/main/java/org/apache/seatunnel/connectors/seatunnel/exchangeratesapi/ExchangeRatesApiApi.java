@@ -47,6 +47,10 @@ final class ExchangeRatesApiApi {
         return path + (query.isEmpty() ? "" : "?" + query);
     }
 
+    /**
+     * Validates one complete quote before returning a row or a filtered latest snapshot. The
+     * operation deadline also covers validation of every returned rate.
+     */
     Page read(ExchangeRatesApiSplit split, long deadline) throws InterruptedException {
         ExchangeRatesApiResource resource = ExchangeRatesApiResource.EXCHANGE_RATES;
         JsonNode root = http.request(resource, target(config, split), deadline);

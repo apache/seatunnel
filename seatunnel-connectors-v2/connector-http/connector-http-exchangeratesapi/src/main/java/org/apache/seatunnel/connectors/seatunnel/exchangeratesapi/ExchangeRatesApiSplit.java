@@ -27,9 +27,13 @@ import java.time.LocalDate;
  */
 final class ExchangeRatesApiSplit implements SourceSplit {
     private static final long serialVersionUID = 1L;
+    /** Binds restored progress to the configured credentials and query. */
     final String scope;
+    /** Frozen UTC job date and inclusive end bound; neither is recomputed on restore. */
     final LocalDate today, end;
+    /** Next request date, or end plus one after the split becomes terminal. */
     LocalDate next;
+
     boolean done;
 
     ExchangeRatesApiSplit(String scope, LocalDate today, LocalDate end, LocalDate next) {
@@ -39,6 +43,7 @@ final class ExchangeRatesApiSplit implements SourceSplit {
         this.next = next;
     }
 
+    /** Skips configured weekends and canonicalizes a date past the frozen end as terminal. */
     void normalize(ExchangeRatesApiConfig config) {
         if (!config.latest && config.ignoreWeekends)
             while (!next.isAfter(end) && ExchangeRatesApiConfig.weekend(next))
@@ -49,6 +54,7 @@ final class ExchangeRatesApiSplit implements SourceSplit {
         }
     }
 
+    /** Advances only after an accepted quote or a validated, filtered latest snapshot. */
     void advance(ExchangeRatesApiConfig config) {
         if (config.latest) {
             done = true;

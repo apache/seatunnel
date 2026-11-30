@@ -72,6 +72,8 @@ import ChangeLog from '../changelog/connector-http-exchangeratesapi.md';
 
 `tls_trust_certificate` 支持一个仅限本 Source 的 PEM 或 Base64 DER X.509 信任证书，最多 16384 字符；保持主机名校验。初始化和枚举不提前发送认证请求，取消会关闭活动连接。
 
+工作节点直接连接配置的 HTTPS 地址，不会发现标准 JVM HTTP 或 SOCKS 代理设置。
+
 ## 恢复语义
 
 单个有界 split 保存冻结的 UTC 元数据、下一个合格日期及终态。发布与推进日期在 checkpoint 锁下原子完成；在途响应恢复时仍请求同一日期，已提交日期不重读。latest 即使被筛掉也进入终态。快照相互独立，序列化状态不包含密钥、证书或原始报价。密钥、模式、请求币种、日期范围变化及不一致状态在 HTTP 前拒绝。终态恢复零请求。该保证属于 checkpoint 恢复语义，不是远程 API 与任意 Sink 之间的分布式事务。
