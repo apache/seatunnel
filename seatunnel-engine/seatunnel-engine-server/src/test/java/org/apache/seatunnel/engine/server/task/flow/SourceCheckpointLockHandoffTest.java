@@ -520,7 +520,7 @@ public class SourceCheckpointLockHandoffTest {
                 new CheckpointBarrier(11L, 0L, CheckpointType.CHECKPOINT_TYPE);
 
         private LifecycleFixture() throws Exception {
-            this(null, Clock.systemUTC());
+            this(null, null);
         }
 
         @SuppressWarnings("unchecked")
@@ -626,18 +626,22 @@ public class SourceCheckpointLockHandoffTest {
             SourceAction<SeaTunnelRow, SourceSplit, ?> action =
                     new SourceAction<>(
                             1L, "source", source, Collections.emptySet(), Collections.emptySet());
+            CompletableFuture<Void> completion = new CompletableFuture<>();
             flow =
-                    new SourceFlowLifeCycle<>(
-                            action,
-                            0,
-                            location,
-                            task,
-                            location,
-                            new CompletableFuture<>(),
-                            metrics,
-                            1000L,
-                            window,
-                            clock);
+                    clock == null
+                            ? new SourceFlowLifeCycle<>(
+                                    action, 0, location, task, location, completion, metrics, 1000L)
+                            : new SourceFlowLifeCycle<>(
+                                    action,
+                                    0,
+                                    location,
+                                    task,
+                                    location,
+                                    completion,
+                                    metrics,
+                                    1000L,
+                                    window,
+                                    clock);
             flow.setCollector(collector);
             flow.init();
             flow.hook();

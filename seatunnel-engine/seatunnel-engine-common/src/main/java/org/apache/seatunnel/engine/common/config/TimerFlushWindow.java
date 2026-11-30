@@ -78,6 +78,11 @@ public final class TimerFlushWindow {
         return new TimerFlushWindow(start, end, ZoneId.of((String) zoneValue));
     }
 
+    /**
+     * Tests the tick in the configured zone, including the start and excluding the end. A start
+     * after the end spans midnight. Repeated local times use the same rule on each occurrence, and
+     * skipped local times do not produce ticks.
+     */
     public boolean includes(Instant tick) {
         LocalTime localTime = tick.atZone(zone).toLocalTime();
         if (start.isBefore(end)) {

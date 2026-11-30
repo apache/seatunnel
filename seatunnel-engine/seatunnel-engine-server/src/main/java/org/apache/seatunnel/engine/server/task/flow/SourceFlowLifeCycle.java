@@ -135,11 +135,40 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             new SourceCheckpointLockHandoff();
 
     private final long flushIntervalMs;
+    /** Daily admission window for timer signals. A null window admits ticks throughout the day. */
     private final TimerFlushWindow flushWindow;
+
+    /**
+     * Local clock used to decide whether to admit a tick before it acquires the checkpoint lock.
+     */
     private final Clock flushClock;
 
     private transient volatile ScheduledFuture<?> flushFuture;
 
+    /** Creates a source lifecycle with the original unrestricted timer schedule. */
+    public SourceFlowLifeCycle(
+            SourceAction<T, SplitT, ?> sourceAction,
+            int indexID,
+            TaskLocation enumeratorTaskLocation,
+            SeaTunnelTask runningTask,
+            TaskLocation currentTaskLocation,
+            CompletableFuture<Void> completableFuture,
+            MetricsContext metricsContext,
+            long flushIntervalMs) {
+        this(
+                sourceAction,
+                indexID,
+                enumeratorTaskLocation,
+                runningTask,
+                currentTaskLocation,
+                completableFuture,
+                metricsContext,
+                flushIntervalMs,
+                null,
+                Clock.systemUTC());
+    }
+
+    /** Creates a source lifecycle with an optional daily timer window and a local clock. */
     public SourceFlowLifeCycle(
             SourceAction<T, SplitT, ?> sourceAction,
             int indexID,
@@ -217,6 +246,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * <p>Acquires the {@code checkpointLock} (the same monitor that {@link #triggerBarrier} uses)
      * so that flush signals and barriers are strictly serialized — a FlushSignal either completes
      * entirely before a Barrier or queues behind it, never crossing it.
+     *
+     * <p>Admits a tick at its observed time. An admitted tick can finish after the window ends,
+     * provided the source is still open when it obtains the checkpoint lock.
      */
     private void onTimerTick() {
         if (prepareClose || (flushWindow != null && !flushWindow.includes(flushClock.instant()))) {

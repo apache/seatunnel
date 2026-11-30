@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/** Covers window boundaries, midnight, daylight saving transitions and invalid configuration. */
 class TimerFlushWindowTest {
 
     private static final String KEY = "sink.flush.window";
