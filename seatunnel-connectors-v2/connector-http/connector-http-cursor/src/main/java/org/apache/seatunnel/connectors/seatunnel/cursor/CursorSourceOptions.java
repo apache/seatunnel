@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>Dated resources also accept explicit range and incremental lookback inputs.
  */
-final class CursorOptions {
+final class CursorSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -111,5 +111,5 @@ final class CursorOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private CursorOptions() {}
+    private CursorSourceOptions() {}
 }

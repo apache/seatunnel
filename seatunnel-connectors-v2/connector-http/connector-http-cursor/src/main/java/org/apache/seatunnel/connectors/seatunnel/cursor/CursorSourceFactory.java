@@ -29,19 +29,19 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.END_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.PREVIOUS_WATERMARK_MS;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.START_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.PREVIOUS_WATERMARK_MS;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.cursor.CursorSourceOptions.TOKEN;
 
 /**
  * Registers the bounded Cursor V2 table source.
