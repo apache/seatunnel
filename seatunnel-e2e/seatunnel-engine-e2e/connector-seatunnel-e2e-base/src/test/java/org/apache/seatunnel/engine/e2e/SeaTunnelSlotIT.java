@@ -414,18 +414,18 @@ public class SeaTunnelSlotIT {
      * that is still queued for fixed slots must keep its {@code PENDING} state when it is asked for
      * a savepoint, and the refusal must leave it dispatchable and savepointable.
      *
-     * <p><b>Why this is a boundary with real regression risk.</b> A stop-with-savepoint request
-     * enters {@code JobMaster#savePoint()}, which moves the job to {@code DOING_SAVEPOINT} before
-     * it asks every pipeline checkpoint coordinator for a final checkpoint. A queued job has no
-     * deployed task, so its coordinator reports {@code TASK_NOT_ALL_READY_WHEN_SAVEPOINT}; the only
-     * thing that decides whether the job is rolled back to its previous state or left in a state
-     * nobody can leave is the start-precondition recovery in {@code
-     * JobMaster#restoreRunningAfterSavepointStartFailure()}, which writes {@code RUNNING}
-     * unconditionally. A queued job that is silently reported {@code RUNNING} owns no slot and runs
-     * no task: the operator's stop request does nothing, the CLI and REST views call the job
-     * healthy, and the pending scheduler has lost the entry it was supposed to hand the released
-     * slots to. The same recovery also walks the coordinator out of its rejected savepoint, so a
-     * wrong verdict can additionally leave the job unable to take a savepoint once it does run.
+     * <p><b>Why this is a boundary with real regression risk.</b> {@code
+     * CoordinatorService#savePoint} refuses a job that is absent from its running-master map before
+     * it ever calls {@code JobMaster#savePoint()}; a queued job only has a pending master and stays
+     * in {@code pendingJobQueue}. So this request must be rejected at that outer admission boundary
+     * ({@code SavePointFailedException}) and must leave the queued job byte-for-byte where it was:
+     * no state transition, no task deployment and no side effect on a checkpoint coordinator it
+     * never reached. If that admission check is missing, or if it writes a terminal or {@code
+     * DOING_SAVEPOINT} state, the operator's stop request leaves a job that owns no slot and runs
+     * no task, the CLI and REST views disagree with the scheduler, and the pending scheduler loses
+     * the queue entry it was supposed to hand released slots to. This case deliberately does not
+     * exercise {@code JobMaster#restoreRunningAfterSavepointStartFailure()}: that recovery only
+     * runs once a request reaches a JobMaster.
      *
      * <p><b>Why the existing coverage does not reach it.</b> {@link
      * #testCanceledQueuedJobIsNeverDispatchedAfterCapacityIsReleased()} covers the cancel side of a
@@ -495,12 +495,23 @@ public class SeaTunnelSlotIT {
             // There is nothing to snapshot for a job that never deployed a task, so the request
             // must be refused as a failed savepoint instead of being reported as completed.
             final SeaTunnelClient savepointClient = engineClient;
-            CompletionException savepointFailure =
+            // Own the request deadline: a wedged master must fail the test instead of hanging it
+            // before the status assertions below.
+            Future<?> refusedSavepoint =
+                    savepointExecutor.submit(() -> savepointClient.savePointJob(queuedJobId));
+            ExecutionException savepointTaskFailure =
                     Assertions.assertThrows(
-                            CompletionException.class,
-                            () -> savepointClient.savePointJob(queuedJobId),
+                            ExecutionException.class,
+                            () -> refusedSavepoint.get(180, TimeUnit.SECONDS),
                             "Stop-with-savepoint of a queued job must fail instead of being"
                                     + " reported as a completed savepoint");
+            CompletionException savepointFailure =
+                    Assertions.assertInstanceOf(
+                            CompletionException.class,
+                            savepointTaskFailure.getCause(),
+                            "The refused savepoint task must surface the client's"
+                                    + " SavePointFailedException wrapper, not a timeout or an"
+                                    + " arbitrary error");
             assertSavePointRejected(savepointFailure, queuedJobId);
 
             // The refusal must leave the queued job exactly where it was: still waiting for slots,
@@ -532,7 +543,7 @@ public class SeaTunnelSlotIT {
             awaitSourceRowsRead(savepointClient, queuedJobId);
 
             // And the job must still support a real savepoint: the earlier refusal has to be
-            // harmless for the checkpoint machinery it walked through.
+            // harmless even though it never reached the job's checkpoint coordinator.
             Future<?> savepointRequest =
                     savepointExecutor.submit(() -> savepointClient.savePointJob(queuedJobId));
             savepointRequest.get(180, TimeUnit.SECONDS);
