@@ -23,6 +23,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.JsonNodeFa
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
@@ -129,7 +130,7 @@ enum AlphaVantageResource {
         }
         Map<String, JsonNode> sorted = fields(body);
         List<Point> points = new ArrayList<>(sorted.size());
-        MessageDigest digest = AlphaVantageConfig.digest();
+        MessageDigest digest = responseDigest();
         component(digest, timeZone);
         for (Map.Entry<String, JsonNode> point : sorted.entrySet()) {
             String time = point.getKey();
@@ -161,6 +162,10 @@ enum AlphaVantageResource {
         return new Snapshot(timeZone, digest(digest), points);
     }
 
+    IOException failure(String detail) {
+        return new IOException("Alpha Vantage source " + key() + ": " + detail);
+    }
+
     private Snapshot quote(JsonNode body, AlphaVantageConfig config) throws IOException {
         if (body.isEmpty()) {
             return new Snapshot(
@@ -170,7 +175,7 @@ enum AlphaVantageResource {
         String date = text(body.get("07. latest trading day"), "invalid quote trading date");
         validateDate(date);
         String canonical = canonical(body).toString();
-        MessageDigest digest = AlphaVantageConfig.digest();
+        MessageDigest digest = responseDigest();
         component(digest, canonical);
         return new Snapshot(
                 null, digest(digest), Collections.singletonList(new Point(date, null, canonical)));
@@ -256,19 +261,36 @@ enum AlphaVantageResource {
         return node;
     }
 
+    /**
+     * Frames accepted payload characters without a replacement encoder changing response equality.
+     * Null and empty metadata are distinct; exact character units also preserve escaped surrogates.
+     */
     private static void component(MessageDigest digest, String value) {
+        digest.update(
+                ByteBuffer.allocate(Integer.BYTES)
+                        .putInt(value == null ? -1 : value.length())
+                        .array());
         if (value != null) {
-            digest.update(value.getBytes(StandardCharsets.UTF_8));
+            for (int i = 0; i < value.length(); i++) {
+                char unit = value.charAt(i);
+                digest.update((byte) (unit >>> 8));
+                digest.update((byte) unit);
+            }
         }
-        digest.update((byte) 0);
+    }
+
+    /**
+     * Separates the final unreleased response identity from the unchanged query-scope digest. Only
+     * partial responses persist this identity in the connector's final version-two split.
+     */
+    private static MessageDigest responseDigest() {
+        MessageDigest digest = AlphaVantageConfig.digest();
+        digest.update(new byte[] {'A', 'V', 'R', 2});
+        return digest;
     }
 
     private static String digest(MessageDigest digest) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest());
-    }
-
-    IOException failure(String detail) {
-        return new IOException("Alpha Vantage source " + key() + ": " + detail);
     }
 
     /**

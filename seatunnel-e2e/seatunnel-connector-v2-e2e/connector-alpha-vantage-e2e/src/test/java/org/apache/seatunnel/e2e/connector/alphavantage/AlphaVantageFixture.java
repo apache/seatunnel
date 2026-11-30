@@ -53,6 +53,8 @@ import java.util.zip.GZIPOutputStream;
 
 /**
  * Serves independent Alpha Vantage responses in a separate JDK11 process next to the Zeta worker.
+ *
+ * <p>Both listeners and their workers are owned through partial startup and final process exit.
  */
 public final class AlphaVantageFixture {
     static final String HOST = "www.alphavantage.co";
@@ -68,29 +70,68 @@ public final class AlphaVantageFixture {
         this.root = root;
     }
 
+    /**
+     * Owns both listeners and their worker pool from partial startup through final process
+     * settlement.
+     */
     public static void main(String[] args) throws Exception {
         Path root = Paths.get(args[0]);
         AlphaVantageFixture fixture = new AlphaVantageFixture(root);
         ExecutorService workers = Executors.newCachedThreadPool();
-        HttpsServer trusted = fixture.listen(PORT, root.resolve("trusted.p12"), workers);
+        HttpsServer trusted = null;
+        HttpsServer untrusted = null;
+        Throwable failure = null;
+        boolean interrupted = Thread.interrupted();
         try {
-            HttpsServer untrusted =
-                    fixture.listen(UNTRUSTED_PORT, root.resolve("untrusted.p12"), workers);
-            try {
-                Files.createFile(root.resolve("ready"));
-                long expires = System.nanoTime() + TimeUnit.MINUTES.toNanos(40);
-                while (System.nanoTime() - expires < 0 && !Files.exists(root.resolve("stop"))) {
-                    Thread.sleep(100);
-                }
-            } finally {
-                untrusted.stop(0);
+            trusted = fixture.listen(PORT, root.resolve("trusted.p12"), workers);
+            untrusted = fixture.listen(UNTRUSTED_PORT, root.resolve("untrusted.p12"), workers);
+            Files.createFile(root.resolve("ready"));
+            long expires = System.nanoTime() + TimeUnit.MINUTES.toNanos(40);
+            while (System.nanoTime() - expires < 0 && !Files.exists(root.resolve("stop"))) {
+                Thread.sleep(100);
             }
+        } catch (Exception | AssertionError error) {
+            failure = error;
         } finally {
-            trusted.stop(0);
-            workers.shutdownNow();
+            if (untrusted != null) {
+                try {
+                    untrusted.stop(0);
+                } catch (Exception | AssertionError error) {
+                    failure = append(failure, error);
+                }
+            }
+            if (trusted != null) {
+                try {
+                    trusted.stop(0);
+                } catch (Exception | AssertionError error) {
+                    failure = append(failure, error);
+                }
+            }
+            try {
+                workers.shutdownNow();
+                if (!workers.awaitTermination(10, TimeUnit.SECONDS)) {
+                    throw new IOException("HTTPS fixture workers did not stop");
+                }
+            } catch (Exception | AssertionError error) {
+                failure = append(failure, error);
+            }
+        }
+        if (interrupted
+                || !(failure instanceof InterruptedException) && cleanupInterrupted(failure)) {
+            Thread.currentThread().interrupt();
+        }
+        if (failure instanceof AssertionError) {
+            throw (AssertionError) failure;
+        }
+        if (failure instanceof Exception) {
+            throw (Exception) failure;
         }
     }
 
+    /**
+     * Closes a newly bound listener if configuration or startup fails before returning its
+     * ownership.
+     */
     private HttpsServer listen(int port, Path keyFile, ExecutorService workers) throws Exception {
         KeyStore keys = KeyStore.getInstance("PKCS12");
         try (InputStream data = Files.newInputStream(keyFile)) {
@@ -102,11 +143,20 @@ public final class AlphaVantageFixture {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(manager.getKeyManagers(), null, null);
         HttpsServer service = HttpsServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-        service.setExecutor(workers);
-        service.setHttpsConfigurator(new HttpsConfigurator(context));
-        service.createContext("/", this::serve);
-        service.start();
-        return service;
+        try {
+            service.setExecutor(workers);
+            service.setHttpsConfigurator(new HttpsConfigurator(context));
+            service.createContext("/", this::serve);
+            service.start();
+            return service;
+        } catch (Exception | AssertionError primary) {
+            try {
+                service.stop(0);
+            } catch (Exception | AssertionError cleanup) {
+                primary.addSuppressed(cleanup);
+            }
+            throw primary;
+        }
     }
 
     private void serve(HttpExchange request) throws IOException {
@@ -245,7 +295,7 @@ public final class AlphaVantageFixture {
                 return;
             }
         }
-        byte[] bytes = action.body;
+        byte[] bytes = encodedBody(action);
         if ("gzip".equals(action.mode)) {
             ByteArrayOutputStream compressed = new ByteArrayOutputStream();
             try (GZIPOutputStream output = new GZIPOutputStream(compressed)) {
@@ -261,6 +311,62 @@ public final class AlphaVantageFixture {
             request.sendResponseHeaders(action.status, bytes.length);
             request.getResponseBody().write(bytes);
         }
+    }
+
+    /**
+     * Opt-in byte fixtures retain default body semantics and alter only the declared test encoding.
+     * Invalid UTF-8 replaces one otherwise valid String code point, leaving the JSON shape intact.
+     */
+    private static byte[] encodedBody(Step action) throws IOException {
+        if (!"utf8-bom".equals(action.mode)
+                && !"utf16-bom".equals(action.mode)
+                && !"invalid-utf8".equals(action.mode)) {
+            return action.body;
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        if ("utf8-bom".equals(action.mode)) {
+            bytes.write(new byte[] {(byte) 0xef, (byte) 0xbb, (byte) 0xbf});
+            bytes.write(action.body);
+        } else {
+            String text = new String(action.body, StandardCharsets.UTF_8);
+            if ("utf16-bom".equals(action.mode)) {
+                bytes.write(new byte[] {(byte) 0xff, (byte) 0xfe});
+                bytes.write(text.getBytes(StandardCharsets.UTF_16LE));
+            } else {
+                int position = text.indexOf("市场");
+                if (position < 0) {
+                    throw new IOException("Malformed-byte fixture is missing its declared value");
+                }
+                bytes.write(text.substring(0, position).getBytes(StandardCharsets.UTF_8));
+                bytes.write(new byte[] {(byte) 0xc3, 0x28});
+                bytes.write(text.substring(position + 1).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    private static Throwable append(Throwable primary, Throwable next) {
+        if (primary == null) {
+            return next;
+        }
+        if (next != primary) {
+            primary.addSuppressed(next);
+        }
+        return primary;
+    }
+
+    private static boolean cleanupInterrupted(Throwable failure) {
+        if (failure instanceof InterruptedException) {
+            return true;
+        }
+        if (failure != null) {
+            for (Throwable suppressed : failure.getSuppressed()) {
+                if (cleanupInterrupted(suppressed)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void trickle(HttpExchange request, String scenario) throws IOException {

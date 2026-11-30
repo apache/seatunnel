@@ -41,6 +41,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -159,6 +160,36 @@ class AlphaVantageCheckpointIT {
             assertEquals(1, reader.snapshotState(1).get(0).resource);
             verify(context).signalNoMoreElement();
         }
+    }
+
+    /**
+     * Actual resource rendering and restore admission distinguish escaped unaccepted tail units. No
+     * digest is manufactured by this test: the real snapshot supplies the saved response ID.
+     */
+    @Test
+    void rejectsAnExactCharacterChangeInAnUnacceptedResponseTail() throws Exception {
+        AlphaVantageConfig config = config(TOKEN);
+        AlphaVantageResource resource = AlphaVantageResource.TIME_SERIES_DAILY;
+        String prefix = "\"2026-11-03\":{\"4. close\":\"1.0000\"},";
+        AlphaVantageResource.Snapshot original =
+                resource.snapshot(
+                        series(prefix + "\"2026-11-06\":{\"nested\":{\"value\":\"\\uD800\"}}"),
+                        config);
+        AlphaVantageResource.Snapshot changed =
+                resource.snapshot(
+                        series(prefix + "\"2026-11-06\":{\"nested\":{\"value\":\"\\uD801\"}}"),
+                        config);
+        assertEquals(original.points.get(0).data, changed.points.get(0).data);
+        assertNotEquals(original.points.get(1).data, changed.points.get(1).data);
+        assertNotEquals(original.identity, changed.identity);
+        AlphaVantageSource.Split saved =
+                new AlphaVantageSource.Split(config.fingerprint, 0, 1, original.identity);
+        AlphaVantageReader.validateRestored(resource, saved, original);
+        IOException rejected =
+                assertThrows(
+                        IOException.class,
+                        () -> AlphaVantageReader.validateRestored(resource, saved, changed));
+        assertTrue(rejected.getMessage().contains("response changed since the checkpoint"));
     }
 
     private static AlphaVantageConfig config(String token) {

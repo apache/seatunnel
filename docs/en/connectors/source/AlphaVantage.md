@@ -80,7 +80,7 @@ The connector validates each response before emitting the resource’s rows in a
 
 The first request and all retries consume the reader’s local request budget. A restore starts a new reader with a fresh local budget. The provider’s usage on the key still applies across restores and jobs. Select resources and set `request_interval_ms` and `max_requests` for the key’s available quota. [Alpha Vantage support](https://www.alphavantage.co/support/)
 
-A restore skips resources completed in the checkpoint. If a checkpoint records a partially emitted resource, the source fetches that resource again and verifies the contents before resuming at the saved row. A change to the saved resource snapshot fails the restore. A resource whose rows had not begun at checkpoint time is fetched afresh.
+A restore skips resources completed in the checkpoint. If a checkpoint records a partially emitted resource, the source fetches that resource again and verifies the contents before resuming at the saved row. A change to the saved resource snapshot fails the restore. A resource whose rows had not begun at checkpoint time is fetched afresh. The reader yields after each accepted observation so checkpoints can proceed between rows.
 
 ## Example
 

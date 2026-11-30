@@ -19,6 +19,7 @@ package org.apache.seatunnel.e2e.connector.alphavantage;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
@@ -36,28 +37,39 @@ import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyStore;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +87,7 @@ class AlphaVantageIT extends TestSuiteBase {
     private static final String ALL = "/vantage-all.conf";
     private static final String ONE = "/vantage-one.conf";
     private static final String RESUME = "/vantage-resume.conf";
+    private static final String THROTTLED = "/vantage-throttled.conf";
     private static final String URL =
             "https://" + AlphaVantageFixture.HOST + ":" + AlphaVantageFixture.PORT;
     private static final String DAILY = "TIME_SERIES_DAILY";
@@ -98,14 +111,31 @@ class AlphaVantageIT extends TestSuiteBase {
     private Engine engine;
     private Future<Container.ExecResult> server;
     private String active;
+    private final List<Command<?>> pendingCommands = new CopyOnWriteArrayList<>();
+    private final List<String> jobs = new CopyOnWriteArrayList<>();
+    private Command<Container.ExecResult> fixtureInvocation;
+    private boolean cleanupUnproven;
+    private final ThreadLocal<Boolean> deferredCallerInterrupt =
+            ThreadLocal.withInitial(() -> false);
 
     @BeforeAll
     void start() throws Exception {
-        identities(temp);
-        engine = new Engine(temp);
-        engine.startUp();
-        server = tasks.submit(engine::runFixture);
-        Awaitility.await().atMost(20, TimeUnit.SECONDS).until(() -> engine.exists("ready"));
+        try {
+            identities(temp);
+            engine = new Engine(this, temp);
+            engine.startOwned();
+            fixtureInvocation = launch("@fixture", engine::runFixture);
+            server = fixtureInvocation.result;
+            Awaitility.await().atMost(20, TimeUnit.SECONDS).until(() -> engine.exists("ready"));
+        } catch (Exception | AssertionError primary) {
+            // Startup still owns partial container/process/executor resources.
+            boolean interrupted = Thread.interrupted();
+            Throwable failure = closeOwners(primary);
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            rethrow(failure);
+        }
     }
 
     @AfterEach
@@ -117,20 +147,12 @@ class AlphaVantageIT extends TestSuiteBase {
 
     @AfterAll
     void stop() throws Exception {
-        try {
-            if (engine != null) {
-                try {
-                    if (server != null) {
-                        engine.touch("stop");
-                        success(server.get(15, TimeUnit.SECONDS));
-                    }
-                } finally {
-                    engine.tearDown();
-                }
-            }
-        } finally {
-            tasks.shutdownNow();
+        boolean interrupted = Thread.interrupted();
+        Throwable failure = closeOwners(null);
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
+        rethrow(failure);
     }
 
     @Test
@@ -572,23 +594,19 @@ class AlphaVantageIT extends TestSuiteBase {
         Settings config = settings(name, "quote");
         config.deadline = 120000;
         String id = id();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(ONE, id, config.variables()));
-        try {
+        try (JobScope ignored = new JobScope(id)) {
+            Future<Container.ExecResult> running =
+                    launch(id, () -> engine.executeJob(ONE, id, config.variables())).result;
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
                     .until(() -> functions(name).size() == 1);
             success(engine.cancelJob(id));
             running.get(30, TimeUnit.SECONDS);
+            awaitExit(running);
             Awaitility.await()
                     .atMost(20, TimeUnit.SECONDS)
                     .until(() -> engine.exists(name + ".disconnect"));
             assertEquals(1, functions(name).size());
-        } finally {
-            if (!running.isDone()) {
-                engine.cancelJob(id);
-                running.cancel(true);
-            }
         }
     }
 
@@ -605,9 +623,9 @@ class AlphaVantageIT extends TestSuiteBase {
         Settings config = settings(name, "quote");
         config.deadline = 120000;
         String id = id();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(RESUME, id, config.variables()));
-        try {
+        try (JobScope ignored = new JobScope(id)) {
+            Future<Container.ExecResult> running =
+                    launch(id, () -> engine.executeJob(RESUME, id, config.variables())).result;
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
                     .until(() -> functions(name).size() == 2);
@@ -617,6 +635,7 @@ class AlphaVantageIT extends TestSuiteBase {
                     .until(() -> engine.getCompletedCheckpointCount(id) > checkpoints);
             success(engine.savepointJob(id));
             running.get(35, TimeUnit.SECONDS);
+            awaitExit(running);
             engine.touch(name + ".release");
 
             Settings wrong = settings("wrong-restore", "quote");
@@ -639,20 +658,124 @@ class AlphaVantageIT extends TestSuiteBase {
                     JSON.readTree(byResource.get("quote").path("data").asText())
                             .path("05. price")
                             .asText());
-        } finally {
-            engine.touch(name + ".release");
-            if (!running.isDone()) {
-                engine.cancelJob(id);
-                running.cancel(true);
+        }
+    }
+
+    /**
+     * Two independent partial-response families establish stored ordinary checkpoints before one
+     * same-ID savepoint restore each; the negative tail never needs to reach the sink.
+     */
+    @Test
+    void checkpointsDecodedObservationsAndRejectsAnExactTailChange() throws Exception {
+        for (boolean changed : Arrays.asList(false, true)) {
+            String name = changed ? "decoded-changed" : "decoded-stable";
+            String original = observations(changed ? "\\uD800" : "stable");
+            String restored = observations(changed ? "\\uD801" : "stable");
+            program(
+                    name,
+                    Arrays.asList(
+                            dailyStep(200, "json", "", original),
+                            dailyStep(200, "json", "", restored)));
+            Settings config = settings(name, "time_series_daily");
+            String job = id();
+            try (JobScope ignored = new JobScope(job)) {
+                Command<Container.ExecResult> running =
+                        launch(
+                                job,
+                                () ->
+                                        engine.executeJob(
+                                                THROTTLED, job, config.throttledVariables(1)));
+                Awaitility.await()
+                        .atMost(40, TimeUnit.SECONDS)
+                        .until(() -> !persisted(name).isEmpty());
+                long baseline = awaitOrdinary(name, job, -1);
+                long first = awaitOrdinary(name, job, baseline);
+                awaitOrdinary(name, job, first);
+                success(engine.savepointJob(job));
+                success(waitResult(running, 35));
+                assertTrue(
+                        running.exited.await(5, TimeUnit.SECONDS),
+                        "Initial CLI invocation did not exit");
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(() -> "SAVEPOINT_DONE".equals(engine.getJobStatus(job)));
+                List<JsonNode> prefix = persisted(name);
+                assertTrue(prefix.size() > 0 && prefix.size() < 20);
+                assertEquals(Collections.singletonList(DAILY), functions(name));
+                if (changed) {
+                    failure(
+                            engine.restoreJob(THROTTLED, job, config.throttledVariables(100000)),
+                            "response changed since the checkpoint");
+                    assertEquals(sortedReceipts(prefix), sortedReceipts(persisted(name)));
+                } else {
+                    success(engine.restoreJob(THROTTLED, job, config.throttledVariables(100000)));
+                    Awaitility.await()
+                            .atMost(30, TimeUnit.SECONDS)
+                            .until(() -> "FINISHED".equals(engine.getJobStatus(job)));
+                    List<JsonNode> rows = persisted(name);
+                    assertEquals(64, rows.size());
+                    Map<String, JsonNode> byDate = new HashMap<>();
+                    for (JsonNode row : rows) {
+                        assertEquals("time_series_daily", row.path("resource").asText());
+                        assertEquals(AlphaVantageFixture.SYMBOL, row.path("symbol").asText());
+                        assertEquals("US/Eastern", row.path("time_zone").asText());
+                        assertNull(row.path("timestamp").textValue());
+                        assertNull(
+                                byDate.put(
+                                        row.path("date").asText(),
+                                        JSON.readTree(row.path("data").asText())));
+                    }
+                    JsonNode expected = JSON.readTree(original).get(DAILY_ENVELOPE);
+                    assertEquals(expected.size(), byDate.size());
+                    for (Iterator<Map.Entry<String, JsonNode>> fields = expected.fields();
+                            fields.hasNext(); ) {
+                        Map.Entry<String, JsonNode> entry = fields.next();
+                        assertEquals(entry.getValue(), byDate.get(entry.getKey()));
+                    }
+                }
+                assertEquals(Arrays.asList(DAILY, DAILY), functions(name));
             }
         }
     }
 
+    /**
+     * Modest real TLS responses retain native BOM/value semantics; an otherwise valid malformed
+     * UTF-8 value is rejected before any final receipt is published.
+     */
+    @Test
+    void preservesBomPayloadsAndRejectsOtherwiseValidMalformedUtf8() throws Exception {
+        String body = series(DAILY_ENVELOPE, "2026-11-03", OBSERVATION);
+        for (String mode : Arrays.asList("utf8-bom", "utf16-bom")) {
+            String name = "compatible-" + mode;
+            program(name, Collections.singletonList(dailyStep(200, mode, "", body)));
+            success(run(ONE, settings(name, "time_series_daily")));
+            List<JsonNode> rows = persisted(name);
+            assertEquals(1, rows.size());
+            assertEquals(
+                    JSON.readTree(OBSERVATION), JSON.readTree(rows.get(0).path("data").asText()));
+            assertTrue(rows.get(0).path("data").asText().contains("12345678901234.12345678"));
+            assertEquals(Collections.singletonList(DAILY), functions(name));
+        }
+        String name = "compatible-invalid-utf8";
+        program(name, Collections.singletonList(dailyStep(200, "invalid-utf8", "", body)));
+        failure(
+                run(ONE, settings(name, "time_series_daily")),
+                "invalid, incomplete or unreadable JSON response");
+        assertTrue(persisted(name).isEmpty());
+        assertEquals(Collections.singletonList(DAILY), functions(name));
+    }
+
     private Container.ExecResult run(String conf, Settings config) throws Exception {
-        return engine.executeJob(conf, Arrays.asList(config.variables()));
+        String job = id();
+        // A normally returned deadline probe must observe peer closure before any test release.
+        try (JobScope ignored = new JobScope(false, job)) {
+            return waitResult(
+                    launch(job, () -> engine.executeJob(conf, job, config.variables())), 150);
+        }
     }
 
     private void program(String name, List<String> steps) throws Exception {
+        ensureQuiescent();
         if (active != null) {
             assertFalse(engine.exists(active + ".invalid"));
         }
@@ -811,15 +934,451 @@ class AlphaVantageIT extends TestSuiteBase {
                         .redirectErrorStream(true)
                         .redirectOutput(root.resolve(name + ".keytool.log").toFile())
                         .start();
-        if (!child.waitFor(30, TimeUnit.SECONDS) || child.exitValue() != 0) {
-            child.destroyForcibly();
-            throw new IOException("The HTTPS fixture could not create a TLS identity");
+        try {
+            if (!child.waitFor(30, TimeUnit.SECONDS) || child.exitValue() != 0) {
+                throw new IOException("The HTTPS fixture could not create a TLS identity");
+            }
+        } catch (Exception | AssertionError primary) {
+            try {
+                child.destroyForcibly();
+                if (!child.waitFor(5, TimeUnit.SECONDS)) {
+                    primary.addSuppressed(new IOException("TLS identity process did not exit"));
+                }
+            } catch (Exception | AssertionError cleanup) {
+                primary.addSuppressed(cleanup);
+            }
+            // The startup owner restores suppressed interruption after its remaining closers.
+            throw primary;
         }
         KeyStore key = KeyStore.getInstance("PKCS12");
         try (InputStream in = Files.newInputStream(output)) {
             key.load(in, password.toCharArray());
         }
         return key;
+    }
+
+    /**
+     * Owns a native invocation's result and actual callable exit separately, including cancellation
+     * before executor admission. Future cancellation alone is never used as settlement evidence.
+     */
+    private static final class Command<T> implements Runnable {
+        private final String job;
+        private final Callable<T> action;
+        private final CompletableFuture<T> result = new CompletableFuture<>();
+        private final CountDownLatch exited = new CountDownLatch(1);
+        private volatile Thread executing;
+        private volatile boolean cancelled;
+
+        private Command(String job, Callable<T> action) {
+            this.job = job;
+            this.action = action;
+        }
+
+        /**
+         * Publishes the executing thread before checking sticky cancellation and signals actual
+         * exit only after the native callable has returned or recorded its exceptional result.
+         */
+        @Override
+        public void run() {
+            executing = Thread.currentThread();
+            try {
+                if (cancelled) {
+                    throw new InterruptedException("Owned command cancelled before start");
+                }
+                result.complete(action.call());
+            } catch (Exception | AssertionError error) {
+                result.completeExceptionally(error);
+            } finally {
+                executing = null;
+                exited.countDown();
+            }
+        }
+
+        private void neverStarted() {
+            cancelled = true;
+            result.completeExceptionally(new IllegalStateException("Owned command never started"));
+            exited.countDown();
+        }
+
+        private void cancel() {
+            cancelled = true;
+            Thread thread = executing;
+            if (thread != null) {
+                thread.interrupt();
+            }
+        }
+    }
+
+    /**
+     * Stops every owned job and settles each associated invocation before the fixture can change.
+     * The sole try resource restores interruption only after its complete cleanup has finished.
+     */
+    private final class JobScope implements AutoCloseable {
+        private final List<String> ids;
+        private final boolean releaseGates;
+
+        private JobScope(String... ids) {
+            this(true, ids);
+        }
+
+        private JobScope(boolean releaseGates, String... ids) {
+            this.ids = Arrays.asList(ids);
+            this.releaseGates = releaseGates;
+            jobs.addAll(this.ids);
+        }
+
+        /**
+         * Settles every job and callback owned by this sole test resource before signaling any
+         * caller interruption; AfterAll uses the raw cleanup aggregate until its final joins.
+         */
+        @Override
+        public void close() throws Exception {
+            boolean interrupted = Thread.interrupted();
+            Throwable failure = cleanupJobs(ids, releaseGates);
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            rethrow(failure);
+        }
+    }
+
+    /**
+     * Registers ownership before executor admission so a late native invocation cannot escape
+     * cleanup.
+     */
+    private <T> Command<T> launch(String job, Callable<T> action) {
+        if (cleanupUnproven && !job.equals("@control")) {
+            throw new IllegalStateException("Previous Alpha Vantage cleanup was not proven");
+        }
+        Command<T> command = new Command<>(job, action);
+        pendingCommands.add(command);
+        try {
+            tasks.execute(command);
+        } catch (RuntimeException error) {
+            command.result.completeExceptionally(error);
+            command.exited.countDown();
+            throw error;
+        }
+        return command;
+    }
+
+    /**
+     * Bounds result observation without confusing a background interruption with caller signaling.
+     * The enclosing owner must still settle actual invocation exit after a timeout or failure.
+     */
+    private static <T> T waitResult(Command<T> command, int seconds)
+            throws IOException, InterruptedException {
+        try {
+            return command.result.get(seconds, TimeUnit.SECONDS);
+        } catch (TimeoutException error) {
+            command.cancel();
+            throw new IOException("Owned Alpha Vantage command exceeded its wait budget", error);
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof AssertionError) {
+                throw (AssertionError) cause;
+            }
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            // A worker's InterruptedException is not an interruption of this waiting thread.
+            throw new IOException("Owned Alpha Vantage command failed", error);
+        }
+    }
+
+    /**
+     * Confirms actual invocation exit before an existing cancellation or savepoint flow proceeds.
+     * The original finite result waits remain, and exceptional results are still observed.
+     */
+    private void awaitExit(Future<?> result) throws Exception {
+        for (Command<?> command : pendingCommands) {
+            if (command.result == result) {
+                assertTrue(
+                        command.exited.await(5, TimeUnit.SECONDS),
+                        "Owned CLI invocation did not exit");
+                result.get(1, TimeUnit.SECONDS);
+                return;
+            }
+        }
+        throw new AssertionError("Missing owned CLI invocation");
+    }
+
+    /** Rejects shared fixture replacement after any unsettled command or sticky cleanup failure. */
+    private void ensureQuiescent() {
+        if (cleanupUnproven
+                || pendingCommands.stream().anyMatch(command -> command != fixtureInvocation)) {
+            throw new IllegalStateException("Refusing fixture reset before command settlement");
+        }
+    }
+
+    /**
+     * Attempts every stop, exit and result observation, then checks admission again after exit.
+     * Exceptional results remain visible even when a prior stop or exit wait already failed.
+     */
+    private Throwable cleanupJobs(List<String> ids, boolean releaseGates) {
+        Throwable failure = null;
+        List<Command<?>> owned = new ArrayList<>();
+        for (Command<?> command : pendingCommands) {
+            if (ids.contains(command.job) || "@control".equals(command.job)) {
+                owned.add(command);
+            }
+        }
+        if (active != null
+                && !owned.isEmpty()
+                && (releaseGates || owned.stream().anyMatch(command -> !command.result.isDone()))) {
+            try {
+                engine.touch(active + ".release");
+            } catch (Exception | AssertionError error) {
+                failure = append(failure, error);
+            }
+        }
+        for (String job : ids) {
+            try {
+                engine.ensureStopped(job);
+            } catch (Exception | AssertionError error) {
+                failure = append(failure, error);
+            }
+        }
+        for (Command<?> command : owned) {
+            if (command.exited.getCount() != 0) {
+                command.cancel();
+            }
+            failure = settle(command, 30, failure);
+        }
+        for (String job : ids) {
+            try {
+                engine.ensureStopped(job);
+            } catch (Exception | AssertionError error) {
+                failure = append(failure, error);
+            }
+        }
+        if (failure == null) {
+            pendingCommands.removeAll(owned);
+            jobs.removeAll(ids);
+        } else {
+            cleanupUnproven = true;
+        }
+        return failure;
+    }
+
+    /**
+     * Observes actual exit and exceptional result independently while preserving earlier cleanup
+     * failures.
+     */
+    private static Throwable settle(Command<?> command, int seconds, Throwable failure) {
+        try {
+            assertTrue(
+                    command.exited.await(seconds, TimeUnit.SECONDS),
+                    "Owned invocation did not exit");
+        } catch (Exception | AssertionError error) {
+            failure = append(failure, error);
+        }
+        try {
+            command.result.get(1, TimeUnit.SECONDS);
+        } catch (Exception | AssertionError error) {
+            failure = append(failure, error);
+        }
+        return failure;
+    }
+
+    /**
+     * Startup and AfterAll share one final owner so suppressed interruption is not signaled before
+     * remaining resource closers and executor joins have had their opportunity to run.
+     */
+    private Throwable closeOwners(Throwable failure) {
+        if (engine != null) {
+            failure = append(failure, cleanupJobs(new ArrayList<>(jobs), true));
+            if (fixtureInvocation != null) {
+                try {
+                    engine.touch("stop");
+                } catch (Exception | AssertionError error) {
+                    failure = append(failure, error);
+                }
+                try {
+                    success(server.get(15, TimeUnit.SECONDS));
+                } catch (Exception | AssertionError error) {
+                    failure = append(failure, error);
+                }
+                if (fixtureInvocation.exited.getCount() != 0) {
+                    fixtureInvocation.cancel();
+                }
+                failure = settle(fixtureInvocation, 15, failure);
+                pendingCommands.remove(fixtureInvocation);
+            }
+            // A failed startup/control may still be running; settle it before container teardown.
+            for (Command<?> command : new ArrayList<>(pendingCommands)) {
+                if ("@control".equals(command.job)) {
+                    command.cancel();
+                    failure = settle(command, 30, failure);
+                }
+            }
+            try {
+                engine.shutdownOwned();
+            } catch (Exception | AssertionError error) {
+                failure = append(failure, error);
+            }
+        }
+        // All control callbacks still have actual-exit/result obligations, including failed ones.
+        for (Command<?> command : new ArrayList<>(pendingCommands)) {
+            command.cancel();
+            failure = settle(command, 30, failure);
+        }
+        try {
+            for (Runnable abandoned : tasks.shutdownNow()) {
+                if (abandoned instanceof Command) {
+                    ((Command<?>) abandoned).neverStarted();
+                }
+            }
+            assertTrue(tasks.awaitTermination(30, TimeUnit.SECONDS), "Owned executor did not stop");
+        } catch (Exception | AssertionError error) {
+            failure = append(failure, error);
+        }
+        return failure;
+    }
+
+    /**
+     * Samples the native server clock only after final transaction receipts expose a partial page.
+     * Stored ordinary points are selected explicitly; final ACKs and savepoints cannot qualify.
+     */
+    private long awaitOrdinary(String name, String job, long after) {
+        long observedAt = engine.checkpointClock(job);
+        long[] accepted = {-1};
+        Awaitility.await()
+                .atMost(20, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            int count = persisted(name).size();
+                            long checkpoint = engine.ordinaryCheckpoint(job, after, observedAt);
+                            if (count > 0 && count < 20 && checkpoint > after) {
+                                accepted[0] = checkpoint;
+                                return true;
+                            }
+                            return false;
+                        });
+        return accepted[0];
+    }
+
+    /**
+     * Compares complete receipt rows as a multiset without relying on directory iteration order.
+     * Sorting preserves duplicate cardinality and every actual output field and payload value.
+     */
+    private static List<String> sortedReceipts(List<JsonNode> rows) {
+        List<String> values = new ArrayList<>();
+        for (JsonNode row : rows) {
+            values.add(row.toString());
+        }
+        Collections.sort(values);
+        return values;
+    }
+
+    private static String observations(String finalValue) {
+        String[] pairs = new String[128];
+        for (int index = 0; index < 64; index++) {
+            pairs[index * 2] = LocalDate.of(2026, 1, 1).plusDays(index).toString();
+            pairs[index * 2 + 1] =
+                    "{\"4. close\":\""
+                            + index
+                            + ".0000\",\"nested\":{\"value\":\""
+                            + (index == 63 ? finalValue : "stable")
+                            + "\"}}";
+        }
+        return series(DAILY_ENVELOPE, pairs);
+    }
+
+    /**
+     * Records only interruption caught on the current caller of a native control callback.
+     * Background callback failures keep their cause without inventing a caller cancellation signal.
+     */
+    private static final class ControlFailure extends IllegalStateException {
+        private final boolean callerInterrupted;
+
+        private ControlFailure(Throwable cause) {
+            super("Owned Alpha Vantage control failed", cause);
+            callerInterrupted = cause instanceof InterruptedException;
+        }
+    }
+
+    /**
+     * Uses the native master JSON API with finite connection/read and response admission budgets.
+     * Each connection is closed by this caller; it does not own the source's provider transport.
+     */
+    private static JsonNode request(URL address, ObjectNode body) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) address.openConnection();
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(5000);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        try {
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(bytes);
+                }
+            }
+            assertEquals(200, connection.getResponseCode());
+            try (InputStream input = connection.getInputStream();
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[4096];
+                for (int count; (count = input.read(buffer)) != -1; ) {
+                    if (System.nanoTime() - deadline >= 0 || count > 1024 * 1024 - bytes.size()) {
+                        throw new IOException("Native test REST response exceeded budget");
+                    }
+                    bytes.write(buffer, 0, count);
+                }
+                return JSON.readTree(bytes.toByteArray());
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static Throwable append(Throwable primary, Throwable next) {
+        if (primary == null) {
+            return next;
+        }
+        if (next != null && next != primary) {
+            primary.addSuppressed(next);
+        }
+        return primary;
+    }
+
+    private static boolean cleanupInterrupted(Throwable failure) {
+        if (failure instanceof InterruptedException
+                || failure instanceof ControlFailure
+                        && ((ControlFailure) failure).callerInterrupted) {
+            return true;
+        }
+        if (failure != null) {
+            for (Throwable suppressed : failure.getSuppressed()) {
+                if (cleanupInterrupted(suppressed)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Signals only directly caught cleanup interruption hidden under another final primary.
+     * Background causes are never traversed, and all owners call this after their final joins.
+     */
+    private void rethrow(Throwable failure) throws Exception {
+        if (deferredCallerInterrupt.get()) {
+            deferredCallerInterrupt.remove();
+            Thread.currentThread().interrupt();
+        }
+        if (!(failure instanceof InterruptedException) && cleanupInterrupted(failure)) {
+            Thread.currentThread().interrupt();
+        }
+        if (failure instanceof AssertionError) {
+            throw (AssertionError) failure;
+        }
+        if (failure instanceof Exception) {
+            throw (Exception) failure;
+        }
     }
 
     /**
@@ -850,6 +1409,16 @@ class AlphaVantageIT extends TestSuiteBase {
             return this;
         }
 
+        /**
+         * Adds the new engine-only throttle variable without changing any original scenario args.
+         * Query options and its restored identity remain exactly those returned by variables().
+         */
+        private String[] throttledVariables(int rate) {
+            List<String> arguments = new ArrayList<>(Arrays.asList(variables()));
+            arguments.add("vantage.rate=" + rate);
+            return arguments.toArray(new String[0]);
+        }
+
         private String[] variables() {
             return new String[] {
                 "vantage.url=" + url,
@@ -872,13 +1441,85 @@ class AlphaVantageIT extends TestSuiteBase {
 
     /**
      * Connects Zeta to a trusted local HTTPS fixture while keeping the supported hostname intact.
+     *
+     * <p>CLI and Docker callbacks retain both their native result and actual invocation lifetime.
      */
     private static final class Engine extends SeaTunnelContainer {
         private static final String ROOT = "/tmp/alpha-vantage-fixture";
         private final Path work;
+        private final AlphaVantageIT owner;
 
-        private Engine(Path directory) {
+        private Engine(AlphaVantageIT owner, Path directory) {
+            this.owner = owner;
             this.work = directory;
+        }
+
+        @Override
+        public Container.ExecResult savepointJob(String job)
+                throws IOException, InterruptedException {
+            return waitResult(owner.launch(job, () -> super.savepointJob(job)), 60);
+        }
+
+        @Override
+        public Container.ExecResult cancelJob(String job) throws IOException, InterruptedException {
+            return waitResult(owner.launch(job, () -> super.cancelJob(job)), 45);
+        }
+
+        @Override
+        public Container.ExecResult restoreJob(String config, String job, String... variables)
+                throws IOException, InterruptedException {
+            return waitResult(
+                    owner.launch(job, () -> super.restoreJob(config, job, variables)), 150);
+        }
+
+        @Override
+        public String getJobStatus(String job) {
+            return rest("/job-info/" + job, null).path("jobStatus").asText("");
+        }
+
+        @Override
+        public long getCompletedCheckpointCount(String job) {
+            JsonNode pipelines = rest("/jobs/checkpoints/" + job, null).path("pipelines");
+            return pipelines.isEmpty()
+                    ? 0
+                    : pipelines.get(0).path("counts").path("completed").asLong();
+        }
+
+        @Override
+        public String getServerLogs() {
+            return controlled(super::getServerLogs);
+        }
+
+        /**
+         * Samples this job server clock after the caller has observed final transaction receipts.
+         */
+        long checkpointClock(String job) {
+            JsonNode overview = rest("/jobs/checkpoints/" + job, null);
+            assertEquals(job, overview.path("jobId").asText());
+            long clock = overview.path("generatedAt").asLong(-1);
+            assertTrue(clock > 0, "Native checkpoint overview must contain server clock");
+            return clock;
+        }
+
+        /**
+         * Selects only a later stored ordinary checkpoint for this job, excluding final ACK and
+         * savepoint metadata.
+         */
+        long ordinaryCheckpoint(String job, long after, long observedAt) {
+            JsonNode overview = rest("/jobs/checkpoints/" + job, null);
+            if (!job.equals(overview.path("jobId").asText())) {
+                return -1;
+            }
+            for (JsonNode pipeline : overview.path("pipelines")) {
+                JsonNode latest = pipeline.path("latestCompleted");
+                if ("checkpoint".equals(latest.path("checkpointType").asText())
+                        && "COMPLETED".equals(latest.path("status").asText())
+                        && latest.path("checkpointId").asLong(-1) > after
+                        && latest.path("triggerTimestamp").asLong(-1) > observedAt) {
+                    return latest.path("checkpointId").asLong();
+                }
+            }
+            return -1;
         }
 
         @Override
@@ -914,28 +1555,139 @@ class AlphaVantageIT extends TestSuiteBase {
             }
         }
 
+        /**
+         * Keeps container startup and partial failure inside an owned, finitely observed callback.
+         * Final teardown still runs if startup fails or its caller stops waiting.
+         */
+        private void startOwned() {
+            controlled(
+                    () -> {
+                        super.startUp();
+                        return null;
+                    },
+                    150);
+        }
+
+        /**
+         * Owns the native container closer through its actual callback exit before the executor is
+         * shut down.
+         */
+        private void shutdownOwned() {
+            controlled(
+                    () -> {
+                        super.tearDown();
+                        return null;
+                    },
+                    40);
+        }
+
+        /**
+         * Rechecks initial admission, force-stops a nonterminal job and requires native
+         * acknowledgement and terminal status.
+         */
+        private void ensureStopped(String job) throws InterruptedException {
+            String state = getJobStatus(job);
+            if (state.isEmpty()) {
+                // Recheck a possible admission gap; cleanup also repeats this after actual exit.
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                do {
+                    state = getJobStatus(job);
+                    if (!state.isEmpty()) {
+                        break;
+                    }
+                    Thread.sleep(100);
+                } while (System.nanoTime() - until < 0);
+            }
+            if (state.isEmpty() || terminal(state)) {
+                return;
+            }
+            JsonNode ack =
+                    rest("/stop-job", JSON.createObjectNode().put("jobId", job).put("force", true));
+            assertEquals(job, ack.path("jobId").asText());
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                String current = getJobStatus(job);
+                                return current.isEmpty() || terminal(current);
+                            });
+        }
+
+        private static boolean terminal(String state) {
+            return Arrays.asList("FINISHED", "FAILED", "CANCELED", "SAVEPOINT_DONE", "UNKNOWABLE")
+                    .contains(state);
+        }
+
+        private JsonNode rest(String path, ObjectNode body) {
+            try {
+                return request(
+                        new URL("http", server.getHost(), server.getMappedPort(8080), path), body);
+            } catch (IOException error) {
+                throw new IllegalStateException("Alpha Vantage test master request failed", error);
+            }
+        }
+
+        /**
+         * Owns native Docker callback exit as well as its value before allowing fixture reuse. A
+         * failed settlement remains registered and poisons further scenarios until final cleanup.
+         */
+        private <T> T controlled(Callable<T> action) {
+            return controlled(action, 20);
+        }
+
+        /**
+         * Retains caller-origin interruption until the final owner has attempted every remaining
+         * resource join.
+         */
+        private <T> T controlled(Callable<T> action, int seconds) {
+            Command<T> command = owner.launch("@control", action);
+            try {
+                T result = waitResult(command, seconds);
+                assertTrue(
+                        command.exited.await(5, TimeUnit.SECONDS), "Control callback did not exit");
+                owner.pendingCommands.remove(command);
+                return result;
+            } catch (InterruptedException error) {
+                owner.cleanupUnproven = true;
+                owner.deferredCallerInterrupt.set(true);
+                // This call cannot expose checked interruption; preserve it at the final owner.
+                throw new ControlFailure(error);
+            } catch (IOException | AssertionError error) {
+                owner.cleanupUnproven = true;
+                throw new ControlFailure(error);
+            }
+        }
+
         private Container.ExecResult runFixture() throws Exception {
             return server.execInContainer(
                     "java", "-cp", ROOT + "/classes", AlphaVantageFixture.class.getName(), ROOT);
         }
 
         private void install(Path data, String filename) {
-            server.copyFileToContainer(MountableFile.forHostPath(data), ROOT + "/" + filename);
+            controlled(
+                    () -> {
+                        server.copyFileToContainer(
+                                MountableFile.forHostPath(data), ROOT + "/" + filename);
+                        return null;
+                    });
         }
 
         private boolean exists(String file) throws Exception {
-            return server.execInContainer("test", "-f", ROOT + "/" + file).getExitCode() == 0;
+            return controlled(() -> server.execInContainer("test", "-f", ROOT + "/" + file))
+                            .getExitCode()
+                    == 0;
         }
 
         private void touch(String file) throws Exception {
-            success(server.execInContainer("touch", ROOT + "/" + file));
+            success(controlled(() -> server.execInContainer("touch", ROOT + "/" + file)));
         }
 
         private List<String> lines(String file) throws Exception {
             if (!exists(file)) {
                 return Collections.emptyList();
             }
-            Container.ExecResult result = server.execInContainer("cat", ROOT + "/" + file);
+            Container.ExecResult result =
+                    controlled(() -> server.execInContainer("cat", ROOT + "/" + file));
             success(result);
             return readLines(result.getStdout());
         }
@@ -943,15 +1695,17 @@ class AlphaVantageIT extends TestSuiteBase {
         private List<String> rows(String name) throws Exception {
             String dir = "/tmp/seatunnel_mnt/vantage-" + name;
             Container.ExecResult result =
-                    server.execInContainer(
-                            "sh",
-                            "-c",
-                            "if [ -d "
-                                    + dir
-                                    + " ]; then find "
-                                    + dir
-                                    + " -maxdepth 1 -type f -name 'receipt_*' "
-                                    + "-exec sh -c 'for f do cat \"$f\"; printf \"\\n\"; done' sh {} +; fi");
+                    controlled(
+                            () ->
+                                    server.execInContainer(
+                                            "sh",
+                                            "-c",
+                                            "if [ -d "
+                                                    + dir
+                                                    + " ]; then find "
+                                                    + dir
+                                                    + " -maxdepth 1 -type f -name 'receipt_*' "
+                                                    + "-exec sh -c 'for f do cat \"$f\"; printf \"\\n\"; done' sh {} +; fi"));
             success(result);
             return readLines(result.getStdout());
         }

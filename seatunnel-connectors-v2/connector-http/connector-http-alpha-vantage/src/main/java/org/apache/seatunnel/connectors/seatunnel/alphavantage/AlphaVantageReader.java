@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * checkpoint lock after emitting rows.
  */
 final class AlphaVantageReader implements SourceReader<SeaTunnelRow, AlphaVantageSource.Split> {
-    private static final int ROWS_PER_POLL = 128;
+    private static final int ROWS_PER_POLL = 1;
 
     private final AlphaVantageConfig config;
     private final Context context;
@@ -74,6 +74,9 @@ final class AlphaVantageReader implements SourceReader<SeaTunnelRow, AlphaVantag
     /**
      * A checkpoint during a pending request leaves the current response eligible for refetch
      * because the reader has emitted zero observations from it.
+     *
+     * <p>Each call accepts at most one observation under the collector monitor, then publishes its
+     * immutable next position before returning for native checkpoint handoff.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
@@ -109,6 +112,78 @@ final class AlphaVantageReader implements SourceReader<SeaTunnelRow, AlphaVantag
         }
     }
 
+    /**
+     * Bind a saved offset to the snapshot that produced it. This prevents changes in observation
+     * membership, values, or time zone from shifting the meaning of the offset.
+     */
+    static void validateRestored(
+            AlphaVantageResource resource,
+            AlphaVantageSource.Split split,
+            AlphaVantageResource.Snapshot fetched)
+            throws IOException {
+        if (split.offset < 0
+                || (split.offset == 0 && split.responseId != null)
+                || (split.offset > 0
+                        && (split.offset >= fetched.points.size()
+                                || !fetched.identity.equals(split.responseId)))) {
+            throw resource.failure("response changed since the checkpoint");
+        }
+    }
+
+    /**
+     * Returns the immutable accepted position while the engine owns the collector checkpoint
+     * monitor.
+     */
+    @Override
+    public List<AlphaVantageSource.Split> snapshotState(long checkpointId) {
+        AlphaVantageSource.Split current = progress == null ? assignment.get() : progress;
+        return current == null ? Collections.emptyList() : Collections.singletonList(current);
+    }
+
+    /**
+     * Publishes one restored assignment without mutating its immutable resource or response
+     * position.
+     */
+    @Override
+    public void addSplits(List<AlphaVantageSource.Split> splits) {
+        if (splits.size() != 1 || !assignment.compareAndSet(null, splits.get(0))) {
+            throw AlphaVantageConfig.invalid("expected one assigned selection");
+        }
+    }
+
+    /**
+     * Completion has no additional source-side commit; accepted progress is already snapshotted.
+     * The callback deliberately leaves both the query position and the provider request unchanged.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    @Override
+    public void handleNoMoreSplits() {}
+
+    /**
+     * Interrupts the retrieval worker and closes its socket without taking the checkpoint monitor.
+     */
+    @Override
+    public void cancel() {
+        close();
+    }
+
+    @Override
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            transport.close();
+            Future<?> active = pending;
+            if (active != null) {
+                active.cancel(true);
+            }
+            worker.shutdownNow();
+        }
+    }
+    /**
+     * Reuses one demand-driven future and validates the full refetched response before restoring an
+     * offset.
+     */
     private boolean prepare(AlphaVantageResource resource) throws Exception {
         Future<AlphaVantageResource.Snapshot> active = pending;
         if (active == null) {
@@ -156,23 +231,9 @@ final class AlphaVantageReader implements SourceReader<SeaTunnelRow, AlphaVantag
     }
 
     /**
-     * Bind a saved offset to the snapshot that produced it. This prevents changes in observation
-     * membership, values, or time zone from shifting the meaning of the offset.
+     * Accepts one row before publishing its immutable next position under the collector checkpoint
+     * monitor.
      */
-    static void validateRestored(
-            AlphaVantageResource resource,
-            AlphaVantageSource.Split split,
-            AlphaVantageResource.Snapshot fetched)
-            throws IOException {
-        if (split.offset < 0
-                || (split.offset == 0 && split.responseId != null)
-                || (split.offset > 0
-                        && (split.offset >= fetched.points.size()
-                                || !fetched.identity.equals(split.responseId)))) {
-            throw resource.failure("response changed since the checkpoint");
-        }
-    }
-
     private void deliver(AlphaVantageResource resource, Collector<SeaTunnelRow> output) {
         int end = Math.min(snapshot.points.size(), progress.offset + ROWS_PER_POLL);
         for (int i = progress.offset; i < end; i++) {
@@ -202,42 +263,6 @@ final class AlphaVantageReader implements SourceReader<SeaTunnelRow, AlphaVantag
             progress =
                     new AlphaVantageSource.Split(
                             config.fingerprint, progress.resource, end, snapshot.identity);
-        }
-    }
-
-    @Override
-    public List<AlphaVantageSource.Split> snapshotState(long checkpointId) {
-        AlphaVantageSource.Split current = progress == null ? assignment.get() : progress;
-        return current == null ? Collections.emptyList() : Collections.singletonList(current);
-    }
-
-    @Override
-    public void addSplits(List<AlphaVantageSource.Split> splits) {
-        if (splits.size() != 1 || !assignment.compareAndSet(null, splits.get(0))) {
-            throw AlphaVantageConfig.invalid("expected one assigned selection");
-        }
-    }
-
-    @Override
-    public void handleNoMoreSplits() {}
-
-    /**
-     * Interrupts the retrieval worker and closes its socket without taking the checkpoint monitor.
-     */
-    @Override
-    public void cancel() {
-        close();
-    }
-
-    @Override
-    public void close() {
-        if (closed.compareAndSet(false, true)) {
-            transport.close();
-            Future<?> active = pending;
-            if (active != null) {
-                active.cancel(true);
-            }
-            worker.shutdownNow();
         }
     }
 }

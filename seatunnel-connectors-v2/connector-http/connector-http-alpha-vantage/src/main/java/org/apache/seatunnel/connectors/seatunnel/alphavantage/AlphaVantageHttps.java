@@ -120,6 +120,19 @@ final class AlphaVantageHttps {
         throw resource.failure("retry limit reached");
     }
 
+    /**
+     * Close the active TCP connection before the reader cancels its worker so a TLS handshake or
+     * body read can return promptly.
+     */
+    void close() {
+        closed = true;
+        closeSocket(socket.getAndSet(null));
+    }
+
+    /**
+     * Publishes the raw socket before connect and checks the existing elapsed budget after full
+     * response materialization.
+     */
     private Reply request(AlphaVantageResource resource, long deadline) throws IOException {
         Socket raw = new Socket();
         socket.set(raw);
@@ -181,6 +194,10 @@ final class AlphaVantageHttps {
         }
     }
 
+    /**
+     * Admits framing and independently bounded wire/decoded streams before validating the complete
+     * provider resource.
+     */
     private Reply parse(AlphaVantageResource resource, HttpResponse response)
             throws RequestFailure {
         HttpEntity entity = response.getEntity();
@@ -266,6 +283,10 @@ final class AlphaVantageHttps {
         }
     }
 
+    /**
+     * Shares one attempt-start budget across first requests and retries without involving the
+     * collector monitor.
+     */
     private void pace(AlphaVantageResource resource, long deadline, long delay) throws IOException {
         long now = System.nanoTime();
         long minSpacing = attemptsUsed == 0 ? 0 : Math.max(0, nextAllowed - now);
@@ -284,6 +305,10 @@ final class AlphaVantageHttps {
         }
     }
 
+    /**
+     * Wraps the owned raw connection with default JSSE trust and HTTPS endpoint identity for the
+     * fixed provider host.
+     */
     private SSLSocket tls(Socket raw, int port) throws IOException {
         SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
         SSLSocket tls = (SSLSocket) factory.createSocket(raw, config.origin.getHost(), port, true);
@@ -322,15 +347,6 @@ final class AlphaVantageHttps {
         }
         Date date = DateUtils.parseDate(delay);
         return date == null ? 0 : Math.max(0, date.getTime() - System.currentTimeMillis());
-    }
-
-    /**
-     * Close the active TCP connection before the reader cancels its worker so a TLS handshake or
-     * body read can return promptly.
-     */
-    void close() {
-        closed = true;
-        closeSocket(socket.getAndSet(null));
     }
 
     private static void closeSocket(Socket socket) {

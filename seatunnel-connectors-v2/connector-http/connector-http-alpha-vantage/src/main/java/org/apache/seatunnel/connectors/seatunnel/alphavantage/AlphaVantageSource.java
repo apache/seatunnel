@@ -104,7 +104,7 @@ public final class AlphaVantageSource
      * identity so restore can check for changes before applying the row offset.
      */
     static final class Split implements SourceSplit {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
         final String fingerprint;
         final int resource;
         final int offset;
@@ -128,7 +128,7 @@ public final class AlphaVantageSource
      * reader checkpoint owns the query position.
      */
     static final class State implements Serializable {
-        private static final long serialVersionUID = 1L;
+        private static final long serialVersionUID = 2L;
         private final String fingerprint;
         private final Split pending;
 
@@ -161,6 +161,9 @@ public final class AlphaVantageSource
         @Override
         public void open() {}
 
+        /**
+         * Starts assignment only after restored reader positions have returned to this coordinator.
+         */
         @Override
         public synchronized void run() {
             started = true;
@@ -172,6 +175,10 @@ public final class AlphaVantageSource
             started = false;
         }
 
+        /**
+         * Replaces coordinator fallback with the native returned reader position before
+         * reassignment.
+         */
         @Override
         public synchronized void addSplitsBack(List<Split> splits, int reader) {
             if (splits.isEmpty()) {
@@ -200,11 +207,26 @@ public final class AlphaVantageSource
             assign();
         }
 
+        /**
+         * Reader snapshots own accepted rows; completion does not assign or advance selections. No
+         * provider-side commit is required for this read-only batch source.
+         */
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {}
+
+        /**
+         * Snapshots immutable coordinator fallback only; an assigned reader owns accepted progress.
+         * Returned reader state replaces this fallback before native full-restart assignment.
+         */
         @Override
         public synchronized State snapshotState(long checkpoint) {
             return new State(config.fingerprint, pending);
         }
 
+        /**
+         * Transfers the single immutable selection to registered reader zero and clears coordinator
+         * ownership.
+         */
         private void assign() {
             if (started && pending != null && context.registeredReaders().contains(0)) {
                 context.assignSplit(0, pending);
