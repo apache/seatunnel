@@ -284,9 +284,7 @@ public class HttpClientProvider implements AutoCloseable {
             }
             HttpPost httpPost = new HttpPost(uriBuilder.build());
             httpPost.setConfig(requestConfig);
-            if (keepParamsAsForm
-                    || (shouldParseFormBody(headers)
-                            && (Strings.isNullOrEmpty(body) || isObjectBody(body)))) {
+            if (keepParamsAsForm) {
                 Map<String, Object> bodyMap = new HashMap<>();
                 if (!Strings.isNullOrEmpty(body)) {
                     bodyMap =
@@ -297,15 +295,13 @@ public class HttpClientProvider implements AutoCloseable {
                                                     entry -> entry.getValue().unwrapped(),
                                                     (v1, v2) -> v2));
                 }
-                if (keepParamsAsForm && MapUtils.isNotEmpty(params)) {
+                if (MapUtils.isNotEmpty(params)) {
                     headers = formHeaders(headers);
                 }
                 if (MapUtils.isEmpty(bodyMap)) {
                     bodyMap = new HashMap<>();
                 }
-                if (keepParamsAsForm) {
-                    bodyMap.putAll(params);
-                }
+                bodyMap.putAll(params);
                 addHeaders(httpPost, headers);
                 addBody(httpPost, bodyMap);
             } else {
@@ -690,20 +686,12 @@ public class HttpClientProvider implements AutoCloseable {
     }
 
     /**
-     * Keeps the legacy bare-header HOCON conversion. A parameterized form header with
+     * Keeps the legacy text-response bare-header HOCON conversion. A parameterized form header with
      * keep_params_as_form disabled preserves the configured body, including nested JSON and arrays.
      */
     private static boolean shouldParseFormBody(Map<String, String> headers) {
         String contentType = getContentType(headers);
         return contentType != null && APPLICATION_FORM.equalsIgnoreCase(contentType.trim());
-    }
-
-    /**
-     * Selects explicit object bodies for the legacy binary form path. Unbraced bodies remain raw on
-     * that path; full parsing and malformed-object errors belong to ConfigFactory.
-     */
-    private static boolean isObjectBody(String body) {
-        return body != null && body.trim().startsWith("{");
     }
 
     static void addBody(HttpEntityEnclosingRequestBase request, Map<String, Object> body)

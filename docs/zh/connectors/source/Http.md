@@ -252,11 +252,14 @@ params={
 ### 表单 Content-Type 参数
 
 `keep_params_as_form = false` 时，params 保留在 URL 中。
-不带参数的 `application/x-www-form-urlencoded` 请求头会将对象请求体编码为表单字段；
+对于文本/JSON 响应，不带参数的 `application/x-www-form-urlencoded` 请求头会将对象请求体编码为表单字段；
 文本模式仍支持原有的不带花括号的 HOCON 请求体。带参数的请求头（例如
 `application/x-www-form-urlencoded; charset=UTF-8`）会原样发送配置的请求体，
 包括 `{"data":{"type":1},"tags":[1,2]}`、`{}` 和已编码的文本，避免把原有作业的
 嵌套键展开或改变数组文本。
+
+对于二进制响应，`keep_params_as_form = false` 时，无论表单请求头是否带参数，
+配置的请求体均原样发送；未配置请求体时保持为空。
 
 `keep_params_as_form = true` 时，params 合并到表单并覆盖请求体中的同名键。
 请求头名称和表单媒体类型不区分大小写；表单编码使用声明的字符集，默认为 UTF-8。

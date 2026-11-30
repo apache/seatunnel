@@ -254,11 +254,14 @@ If you need to keep the old version behavior, please check keep_params_as_form.
 ### Form Content-Type parameters
 
 With `keep_params_as_form = false`, request parameters remain in the URL.
-A bare `application/x-www-form-urlencoded` header converts an object body into form fields;
+For text/JSON responses, a bare `application/x-www-form-urlencoded` header converts an object body into form fields;
 text mode also retains its legacy unbraced HOCON support. A parameterized header such as
 `application/x-www-form-urlencoded; charset=UTF-8` preserves the configured body verbatim,
 including `{"data":{"type":1},"tags":[1,2]}`, `{}`, and already encoded text. This avoids
 flattening nested keys or changing array text in existing jobs.
+
+For binary responses, both bare and parameterized form headers preserve the configured body
+verbatim when `keep_params_as_form = false`; an absent body stays empty.
 
 With `keep_params_as_form = true`, parameters merge into the form and override matching
 body keys. Header names and form media types are case-insensitive; the declared charset

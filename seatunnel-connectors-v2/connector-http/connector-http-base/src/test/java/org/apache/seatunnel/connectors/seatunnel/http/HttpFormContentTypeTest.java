@@ -57,7 +57,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Verifies wire bodies across text, streaming and buffered responses. Bare headers and explicit
- * form mode encode fields; parameterized headers retain raw bodies when form mode is disabled.
+ * form mode encode text fields; binary bodies remain raw unless form mode is explicitly enabled.
  */
 @Timeout(15)
 class HttpFormContentTypeTest {
@@ -101,18 +101,47 @@ class HttpFormContentTypeTest {
     @ParameterizedTest
     @ValueSource(
             strings = {"application/x-www-form-urlencoded", "Application/X-Www-Form-Urlencoded"})
-    void objectBodiesUseFormEncodingAcrossResponseModes(String type) throws Exception {
-        for (String mode : Arrays.asList("text", "binary", "buffered")) {
-            send(
-                    mode,
-                    "cOnTeNt-TyPe",
-                    type,
-                    "{\"filter\":\"a + b & ü\"}",
-                    Collections.singletonMap("page", "2"),
-                    false);
-            assertEquals("filter=a+%2B+b+%26+%C3%BC", body.get(), mode);
-            assertEquals("page=2", query.get(), mode);
-            assertHeaders(type);
+    void textBareHeaderRetainsObjectFormEncoding(String type) throws Exception {
+        send(
+                "text",
+                "cOnTeNt-TyPe",
+                type,
+                "{\"filter\":\"a + b & ü\"}",
+                Collections.singletonMap("page", "2"),
+                false);
+        assertEquals("filter=a+%2B+b+%26+%C3%BC", body.get());
+        assertEquals("page=2", query.get());
+        assertHeaders(type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"binary", "buffered"})
+    void binaryFormHeaderPreservesRawBodyUnlessFormModeIsEnabled(String mode) throws Exception {
+        for (String type :
+                Arrays.asList(
+                        "application/x-www-form-urlencoded",
+                        "Application/X-Www-Form-Urlencoded",
+                        "application/x-www-form-urlencoded; charset=UTF-8")) {
+            for (String raw :
+                    Arrays.asList(
+                            null,
+                            "",
+                            "{}",
+                            "{\"filter\":\"x\"}",
+                            "{\"filter\":{\"name\":\"ü\"},\"items\":[1,2]}",
+                            "[1,2]",
+                            "{invalid",
+                            "name=A%2BB&filter=active&name=C+D")) {
+                for (Map<String, String> params :
+                        Arrays.asList(
+                                Collections.<String, String>emptyMap(),
+                                Collections.singletonMap("filter", "query value"))) {
+                    send(mode, "cOnTeNt-TyPe", type, raw, params, false);
+                    assertEquals(raw == null ? "" : raw, body.get());
+                    assertEquals(params.isEmpty() ? null : "filter=query+value", query.get());
+                    assertHeaders(type);
+                }
+            }
         }
     }
 
