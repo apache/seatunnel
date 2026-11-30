@@ -29,6 +29,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseI
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleDmlRowConverter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlServerDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlserverDmlRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferReducedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferedBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.CopyManagerBatchStatementExecutor;
@@ -126,15 +128,18 @@ public class JdbcOutputFormatBuilder {
     }
 
     /**
-     * Selects short-value-compatible LOB null bindings only where generated SQL fixes target types.
-     * Exact Oracle selection keeps custom SQL and dialect subclasses on their existing contracts.
+     * Selects specialized null bindings only for generated writes of the exact built-in Oracle and
+     * SQL Server dialects. Custom SQL, DELETE and dialect subclasses retain their existing
+     * converters.
      */
     private static JdbcRowConverter getGeneratedDmlRowConverter(JdbcDialect dialect) {
-        // Custom SQL can depend on typed LOB parameters (for example, overloaded functions).
-        // Subclasses such as OceanBaseOracleDialect retain their existing conversion contract.
-        return dialect.getClass() == OracleDialect.class
-                ? new OracleDmlRowConverter()
-                : dialect.getRowConverter();
+        if (dialect.getClass() == OracleDialect.class) {
+            return new OracleDmlRowConverter();
+        }
+        if (dialect.getClass() == SqlServerDialect.class) {
+            return new SqlserverDmlRowConverter();
+        }
+        return dialect.getRowConverter();
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createSimpleBufferedExecutor(
