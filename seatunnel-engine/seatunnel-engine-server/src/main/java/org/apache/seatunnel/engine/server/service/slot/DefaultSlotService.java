@@ -30,6 +30,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInf
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -69,6 +71,11 @@ public class DefaultSlotService implements SlotService {
     private ConcurrentMap<Integer, SlotProfile> unassignedSlots;
     private ScheduledExecutorService scheduledExecutorService;
     private final SlotServiceConfig config;
+
+    /** Codec advertised by the current active master, so the heartbeat format matches it. */
+    private final FixedSlotHeartbeatNegotiator heartbeatNegotiator =
+            new FixedSlotHeartbeatNegotiator();
+
     private volatile boolean initStatus;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
@@ -143,8 +150,32 @@ public class DefaultSlotService implements SlotService {
                         Optional.ofNullable(systemLoadInfo)
                                 .ifPresent(workerProfile::setSystemLoadInfo);
 
-                        sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
+                        // The compact fixed-slot payload is an operation type an older master
+                        // cannot decode, so it is only used for a master that advertised the codec
+                        // in the response of a previous heartbeat. The first heartbeat of every
+                        // connection stays in the legacy format every release understands.
+                        Address master = nodeEngine.getClusterService().getMasterAddress();
+                        UUID masterUuid = masterMemberUuid(master);
+                        boolean compactFixedSlots =
+                                !workerProfile.isDynamicSlot()
+                                        && heartbeatNegotiator.useCompactPayload(
+                                                master, masterUuid);
+                        Object heartbeatResponse =
+                                sendToMaster(
+                                                new WorkerHeartbeatOperation(
+                                                        workerProfile, compactFixedSlots))
+                                        .join();
+                        // An older master answers nothing, which keeps the legacy payload.
+                        Integer codecVersion =
+                                heartbeatResponse instanceof Integer
+                                        ? (Integer) heartbeatResponse
+                                        : null;
+                        heartbeatNegotiator.onHeartbeatResponse(codecVersion, master, masterUuid);
                     } catch (Exception e) {
+                        // A rejected or undelivered heartbeat proves nothing about the destination
+                        // codec: fall back to the legacy payload for the next attempt instead of
+                        // retrying a format the master may not decode.
+                        heartbeatNegotiator.onHeartbeatFailure();
                         LOGGER.warning(
                                 "failed send heartbeat to resource manager, will retry later. this address: "
                                         + nodeEngine.getClusterService().getThisAddress());
@@ -320,6 +351,24 @@ public class DefaultSlotService implements SlotService {
 
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+    }
+
+    /**
+     * Identity of the member that is the active master right now.
+     *
+     * <p>Binding the advertised codec to the member, not only to its address, is what makes an
+     * active-master switch re-probe: a restarted master can reuse the same address, and an older
+     * release at that address cannot decode the compact payload.
+     *
+     * @param masterAddress address of the active master, or null when it is not known yet
+     * @return identity of that member, or null when it is not visible yet
+     */
+    private UUID masterMemberUuid(Address masterAddress) {
+        if (masterAddress == null) {
+            return null;
+        }
+        Member master = nodeEngine.getClusterService().getMember(masterAddress);
+        return master == null ? null : master.getUuid();
     }
 
     public double getMemPercentage() {

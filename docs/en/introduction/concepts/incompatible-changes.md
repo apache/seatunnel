@@ -7,7 +7,7 @@ You need to check this document before you upgrade to related version.
 
 ### Zeta fixed-slot heartbeat format
 
-Workers configured with `dynamic-slot: false` send compact heartbeats. Upgrade or roll back all Zeta masters and workers together. An older master cannot decode a fixed-slot heartbeat from a newer worker. Existing job configuration and checkpoint formats remain compatible with this change.
+Workers configured with `dynamic-slot: false` can send a compact heartbeat that carries each slot's allocation identity instead of repeating the worker address and slot wrappers. The format is negotiated: a worker keeps the legacy heartbeat until the active master advertises that it can decode the compact one, and it re-negotiates after an active-master switch, a restart or a failed heartbeat. A mixed-version rolling upgrade is therefore supported in both directions, and rolling back a master returns its workers to the legacy format. Existing job configuration and checkpoint formats remain compatible with this change.
 
 ### File connectors: ORC ZSTD output requires compatible readers
 

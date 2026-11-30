@@ -115,11 +115,16 @@ public class SeaTunnelSlotIT {
                                         slotCount, resources.getUnassignedSlots(null).size());
                             });
         } finally {
-            if (worker != null) {
-                worker.shutdown();
-            }
-            if (master != null) {
-                master.shutdown();
+            // Both nodes are shut down even when the first shutdown fails, otherwise a failing
+            // Worker shutdown would leak the Master of this test cluster.
+            try {
+                if (worker != null) {
+                    worker.shutdown();
+                }
+            } finally {
+                if (master != null) {
+                    master.shutdown();
+                }
             }
         }
     }

@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInf
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
@@ -42,10 +43,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * Verifies the two payload formats of the fixed-slot Worker heartbeat.
+ *
+ * <p>Coverage: the compact fixed-slot payload keeps the exact allocation identity, worker load and
+ * every reconstructed profile field byte-identical; the legacy payload of a dynamic-slot worker is
+ * unchanged; a truncated frame cannot allocate an oversized slot array; and a master advertises the
+ * compact codec version as the heartbeat response while a dynamic worker keeps the legacy payload.
+ */
 class WorkerHeartbeatOperationTest {
 
     private final InternalSerializationService serialization =
             new DefaultSerializationServiceBuilder().build();
+
+    @AfterEach
+    void disposeSerializationService() {
+        serialization.dispose();
+    }
 
     @Test
     void compressesFixedSlotsAndPreservesAllocationIdentityAndWorkerLoad() throws Exception {
@@ -71,7 +85,7 @@ class WorkerHeartbeatOperationTest {
                         free,
                         Collections.singletonMap("group", "large"));
         profile.setSystemLoadInfo(new SystemLoadInfo(0.25, 0.75));
-        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile);
+        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile, true);
         Data data = serialization.toData(heartbeat);
         WorkerHeartbeatOperation restored = serialization.toObject(data);
 
@@ -103,13 +117,52 @@ class WorkerHeartbeatOperationTest {
                         new SlotProfile[] {slot},
                         new SlotProfile[0],
                         Collections.emptyMap());
-        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile);
+        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile, false);
         BufferObjectDataOutput legacy = serialization.createObjectDataOutput();
         legacy.writeObject(profile);
         BufferObjectDataOutput actual = serialization.createObjectDataOutput();
         heartbeat.writeInternal(actual);
         assertEquals(ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE, heartbeat.getClassId());
         assertArrayEquals(legacy.toByteArray(), actual.toByteArray());
+    }
+
+    @Test
+    void keepsTheLegacyPayloadOfAFixedSlotWorkerWhenTheMasterDidNotAdvertiseTheCodec()
+            throws Exception {
+        // A Worker that has not received an advertisement, for example because the active master is
+        // an older release, must send exactly the pre-existing operation: type 1 with the whole
+        // worker profile. Anything else would be rejected by an older master.
+        Address worker = new Address("127.0.0.1", 5802);
+        ResourceProfile resource = new ResourceProfile(CPU.of(2), Memory.of(20L));
+        SlotProfile assigned = new SlotProfile(worker, 0, resource, "worker-sequence");
+        assigned.assign(5000L, UUID.randomUUID().toString());
+        WorkerProfile profile =
+                new WorkerProfile(
+                        worker,
+                        resource,
+                        resource,
+                        false,
+                        new SlotProfile[] {assigned},
+                        new SlotProfile[0],
+                        Collections.emptyMap());
+
+        WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile, false);
+        BufferObjectDataOutput legacy = serialization.createObjectDataOutput();
+        legacy.writeObject(profile);
+        BufferObjectDataOutput actual = serialization.createObjectDataOutput();
+        heartbeat.writeInternal(actual);
+
+        assertEquals(ResourceDataSerializerHook.WORKER_HEARTBEAT_TYPE, heartbeat.getClassId());
+        assertArrayEquals(legacy.toByteArray(), actual.toByteArray());
+    }
+
+    @Test
+    void advertisesTheCompactCodecVersionToTheSendingWorker() {
+        // The advertisement is what lets a Worker switch formats only for a master that can decode
+        // the compact operation; an older master keeps answering null.
+        assertEquals(
+                WorkerHeartbeatOperation.COMPACT_HEARTBEAT_VERSION,
+                new WorkerHeartbeatOperation(true).getResponse());
     }
 
     @Test
