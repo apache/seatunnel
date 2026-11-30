@@ -986,50 +986,86 @@ public class CoordinatorService {
         // The timer only dispatches: the cleanup releases Worker slots and must not occupy the
         // scheduler that also drives monitoring and the delayed cleanup of other jobs.
         cleanupScheduler.schedule(
-                () ->
-                        runSlotCleanup(
-                                () -> {
-                                    try {
-                                        processPendingJobCleanup(
-                                                jobId, pendingJobCleanupIMap.get(jobId));
-                                    } catch (Exception e) {
-                                        logger.warning(
-                                                String.format(
-                                                        "Delayed job cleanup failed for job %s: %s",
-                                                        jobId, ExceptionUtils.getMessage(e)),
-                                                e);
-                                    }
-                                }),
-                delayMillis,
-                TimeUnit.MILLISECONDS);
+                () -> dispatchPendingJobCleanup(jobId, record), delayMillis, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Dispatches one delayed cleanup from the shared timer to the bounded cleanup path.
+     *
+     * <p>The timer is shared with monitoring and with the delayed cleanup of every other job, so a
+     * saturated cleanup path must not turn it into a release thread. The durable cleanup record is
+     * left in place and the dispatch is retried after a bounded delay, which keeps the release
+     * obligation without blocking unrelated timer work.
+     *
+     * @param jobId job whose delayed cleanup runs
+     * @param record durable cleanup record of the job
+     */
+    private void dispatchPendingJobCleanup(long jobId, JobCleanupRecord record) {
+        boolean dispatched =
+                tryRunSlotCleanup(
+                        () -> {
+                            try {
+                                processPendingJobCleanup(jobId, pendingJobCleanupIMap.get(jobId));
+                            } catch (Exception e) {
+                                logger.warning(
+                                        String.format(
+                                                "Delayed job cleanup failed for job %s: %s",
+                                                jobId, ExceptionUtils.getMessage(e)),
+                                        e);
+                            }
+                        });
+        if (!dispatched) {
+            // A rejected dispatch is a saturated path, not a released slot: keep the record and
+            // retry the dispatch instead of joining Worker RPCs on the monitor timer.
+            schedulePendingJobCleanup(jobId, record, TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS);
+        }
     }
 
     /**
      * Runs blocking slot-release work on the bounded cleanup path of this master.
      *
      * <p>Falls back to the caller when the cleanup executor is unavailable, so a shutdown or a test
-     * fixture that does not own the executor still performs the work instead of dropping it.
+     * fixture that does not own the executor still performs the work instead of dropping it. A
+     * rejected dispatch is also run on the caller here: this entry point serves callers that are
+     * not the shared monitor timer. Timer-driven callers use {@link #tryRunSlotCleanup(Runnable)}
+     * and retry the dispatch instead.
      *
      * @param cleanup work to run, which may join Worker RPCs
      */
     public void runSlotCleanup(Runnable cleanup) {
+        if (!tryRunSlotCleanup(cleanup)) {
+            cleanup.run();
+        }
+    }
+
+    /**
+     * Dispatches blocking slot-release work to the bounded cleanup path of this master without
+     * running it on the caller when that path rejects it.
+     *
+     * <p>The caller keeps its cleanup obligation and retries the dispatch after a bounded delay, so
+     * a saturated path or an unreachable Worker does not block a caller that also drives other
+     * work.
+     *
+     * @param cleanup work to run, which may join Worker RPCs
+     * @return true when the work was queued or already ran; false when the bounded path rejected it
+     */
+    public boolean tryRunSlotCleanup(Runnable cleanup) {
         if (cleanup == null) {
-            return;
+            return true;
         }
         ExecutorService cleanupExecutor = slotCleanupExecutor;
         if (cleanupExecutor == null || cleanupExecutor.isShutdown()) {
             cleanup.run();
-            return;
+            return true;
         }
         try {
             cleanupExecutor.execute(cleanup);
+            return true;
         } catch (RejectedExecutionException e) {
-            // A saturated or shut-down cleanup path still owes the release: run it here instead of
-            // dropping the cleanup obligation of the job.
             logger.warning(
-                    "Slot cleanup path rejected a cleanup task, running it on the caller instead: "
+                    "Slot cleanup path rejected a cleanup task, keeping its obligation for a bounded retry: "
                             + ExceptionUtils.getMessage(e));
-            cleanup.run();
+            return false;
         }
     }
 

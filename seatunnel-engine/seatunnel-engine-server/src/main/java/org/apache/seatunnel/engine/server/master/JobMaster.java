@@ -1102,7 +1102,20 @@ public class JobMaster {
         // The timer only dispatches: the release itself joins and retries Worker RPCs, and this
         // scheduler is shared with the monitoring and cleanup work of every other job.
         cleanupScheduler.schedule(
-                () -> runSlotCleanup(() -> retryAdmissionSlotCleanup(attempt)),
+                () -> {
+                    if (!runSlotCleanup(() -> retryAdmissionSlotCleanup(attempt))) {
+                        // A saturated cleanup path must not turn the shared timer into a release
+                        // thread: keep the retained-slot obligation and retry the dispatch after a
+                        // bounded delay instead of joining Worker RPCs on the timer.
+                        LOGGER.warning(
+                                String.format(
+                                        "Slot cleanup path rejected retry %d to release the retained admission slots of job %d, retrying the dispatch after %d ms",
+                                        attempt,
+                                        jobImmutableInformation.getJobId(),
+                                        ADMISSION_SLOT_CLEANUP_RETRY_DELAY_MS));
+                        scheduleAdmissionSlotCleanupRetry(attempt);
+                    }
+                },
                 ADMISSION_SLOT_CLEANUP_RETRY_DELAY_MS,
                 TimeUnit.MILLISECONDS);
     }
@@ -1151,15 +1164,20 @@ public class JobMaster {
         scheduleAdmissionSlotCleanupRetry(attempt + 1);
     }
 
-    /** Runs blocking slot-release work on the coordinator cleanup path instead of the caller. */
-    private void runSlotCleanup(Runnable cleanup) {
+    /**
+     * Runs blocking slot-release work on the coordinator cleanup path instead of the caller.
+     *
+     * @param cleanup work to run, which may join Worker RPCs
+     * @return true when the work was queued or already ran; false when the bounded path rejected it
+     */
+    private boolean runSlotCleanup(Runnable cleanup) {
         CoordinatorService coordinatorService =
                 seaTunnelServer == null ? null : seaTunnelServer.getCoordinatorService();
         if (coordinatorService == null) {
             cleanup.run();
-            return;
+            return true;
         }
-        coordinatorService.runSlotCleanup(cleanup);
+        return coordinatorService.tryRunSlotCleanup(cleanup);
     }
 
     /**

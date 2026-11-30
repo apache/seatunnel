@@ -58,10 +58,13 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
@@ -675,6 +678,64 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                                                 .startsWith("seatunnel-slot-cleanup-"),
                                         "The re-activated coordinator must run slot cleanup on its"
                                                 + " own bounded cleanup path instead of the caller"));
+    }
+
+    /**
+     * A rejected cleanup dispatch must not run the release on the caller.
+     *
+     * <p>The bounded cleanup path rejects a task when both threads and its queue are occupied by
+     * releases of an unreachable Worker. The timer that dispatches the delayed cleanup is shared
+     * with monitoring and with the delayed cleanup of every other job, so a rejected dispatch keeps
+     * the durable record and is retried later instead of joining Worker RPCs on that timer. The
+     * direct entry point keeps its old fallback for callers that are not the timer.
+     */
+    @Test
+    void testRejectedSlotCleanupIsNotRunOnTheCaller() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        await().atMost(30, TimeUnit.SECONDS).until(coordinatorService::isCoordinatorActive);
+        Object originalExecutor =
+                ReflectionUtils.getField(coordinatorService, "slotCleanupExecutor").orElse(null);
+        CountDownLatch occupied = new CountDownLatch(1);
+        ThreadPoolExecutor saturated =
+                new ThreadPoolExecutor(
+                        1,
+                        1,
+                        0L,
+                        TimeUnit.MILLISECONDS,
+                        new ArrayBlockingQueue<>(1),
+                        runnable -> new Thread(runnable, "saturated-slot-cleanup"));
+        try {
+            saturated.execute(
+                    () -> {
+                        try {
+                            occupied.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            // Fill the single queue slot as well, so the next dispatch is rejected.
+            saturated.execute(() -> {});
+            await().atMost(30, TimeUnit.SECONDS).until(() -> saturated.getActiveCount() == 1);
+            ReflectionUtils.setField(coordinatorService, "slotCleanupExecutor", saturated);
+
+            AtomicBoolean ranOnCaller = new AtomicBoolean(false);
+            Assertions.assertFalse(
+                    coordinatorService.tryRunSlotCleanup(() -> ranOnCaller.set(true)),
+                    "A rejected dispatch must report that the cleanup path did not accept it");
+            Assertions.assertFalse(
+                    ranOnCaller.get(),
+                    "A rejected dispatch must not run the release on the caller");
+
+            // The direct entry point still performs the work for callers that are not the timer.
+            coordinatorService.runSlotCleanup(() -> ranOnCaller.set(true));
+            Assertions.assertTrue(
+                    ranOnCaller.get(),
+                    "The direct entry point must still run a rejected cleanup on the caller");
+        } finally {
+            ReflectionUtils.setField(coordinatorService, "slotCleanupExecutor", originalExecutor);
+            saturated.shutdownNow();
+            occupied.countDown();
+        }
     }
 
     /**
