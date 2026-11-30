@@ -108,11 +108,19 @@ public class IncrementalSourceRecordEmitter<T>
         final Iterator<SourceRecord> elementIterator = sourceRecords.iterator();
         while (elementIterator.hasNext()) {
             SourceRecord next = elementIterator.next();
-            reportMetrics(next);
-            resolvedPositionRecord = null;
-            resolvedPosition = null;
-            processElement(next, collector, splitState);
-            markEnterPureIncrementPhase(next, splitState);
+            try {
+                reportMetrics(next);
+                resolvedPositionRecord = null;
+                resolvedPosition = null;
+                processElement(next, collector, splitState);
+                markEnterPureIncrementPhase(next, splitState);
+            } finally {
+                // Keep the cache to the record whose emission is in progress: an idle reader must
+                // not retain the last Debezium event (row images included), and a downstream
+                // exception must not leave it reachable either.
+                resolvedPositionRecord = null;
+                resolvedPosition = null;
+            }
         }
     }
 

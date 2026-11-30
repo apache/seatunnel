@@ -199,6 +199,51 @@ class IncrementalSourceRecordEmitterTest {
         Assertions.assertFalse(splitState.isEnterPureIncrementPhase());
     }
 
+    @Test
+    void testReleasesTheResolvedRecordAfterEmissionAndAfterFailure() throws Exception {
+        CountingOffsetFactory offsetFactory = new CountingOffsetFactory();
+        List<SourceRecord> records = dataRecords(1);
+        IncrementalSplitState splitState =
+                new IncrementalSplitState(incrementalSplit(new ArrayList<>()));
+        IncrementalSourceRecordEmitter<Long> emitter = emitter(offsetFactory, mockContext());
+
+        emitter.emitRecord(new SourceRecords(records), new CountingCollector(), splitState);
+        assertNoResolvedRecordRetained(emitter);
+
+        // A downstream failure must not leave the last Debezium event (row images included)
+        // reachable from an idle reader either.
+        Collector<Long> failingCollector =
+                new Collector<Long>() {
+                    @Override
+                    public void collect(Long record) {
+                        throw new IllegalStateException("downstream failure");
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return new Object();
+                    }
+                };
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        emitter.emitRecord(
+                                new SourceRecords(dataRecords(1)), failingCollector, splitState));
+        assertNoResolvedRecordRetained(emitter);
+    }
+
+    private static void assertNoResolvedRecordRetained(IncrementalSourceRecordEmitter<?> emitter)
+            throws Exception {
+        for (String fieldName : new String[] {"resolvedPositionRecord", "resolvedPosition"}) {
+            java.lang.reflect.Field field =
+                    IncrementalSourceRecordEmitter.class.getDeclaredField(fieldName);
+            field.setAccessible(true);
+            Assertions.assertNull(
+                    field.get(emitter),
+                    "the emitter must not retain " + fieldName + " after the emission ends");
+        }
+    }
+
     private List<SourceRecord> dataRecords(int count) {
         Envelope envelope =
                 Envelope.defineSchema()
