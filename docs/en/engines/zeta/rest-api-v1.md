@@ -680,6 +680,7 @@ Each member is asked in parallel and awaited against one shared deadline (`seatu
 > | restoreMode          | optional | string    | Restore source for job recovery: `CHECKPOINT` or `SAVEPOINT`. See [Job Recovery and Restart](rest-api-job-lifecycle.md#6-job-recovery-and-restart). |
 > | restoreSourceJobId   | optional | string    | ID of the job to restore. Required for `CHECKPOINT`. In `SAVEPOINT` mode, the server uses `jobId` if this parameter is omitted. |
 > | format               | optional | string    | config format, support json, hocon and sql, default json |
+> | variables            | optional | string | config substitution variables, see [Config variables](rest-api-v2.md#config-variables) |
 
 #### Body
 
@@ -741,6 +742,7 @@ Each member is asked in parallel and awaited against one shared deadline (`seatu
 > | restoreMode          | optional     | string  | Restore source for job recovery: `CHECKPOINT` or `SAVEPOINT`. See [Job Recovery and Restart](rest-api-job-lifecycle.md#6-job-recovery-and-restart). |
 > | restoreSourceJobId   | optional     | string  | ID of the job to restore. Required for `CHECKPOINT`. In `SAVEPOINT` mode, the server uses `jobId` if this parameter is omitted. |
 > | format               | optional     | string  | config format, support json, hocon and sql, default json |
+> | variables            | optional | string | config substitution variables, see [Config variables](rest-api-v2.md#config-variables) |
 
 #### Request Body
 

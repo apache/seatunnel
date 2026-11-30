@@ -1135,9 +1135,10 @@ curl -X POST 'http://127.0.0.1:8080/submit-job?format=hocon&variables=region%3De
 }
 ```
 
-- 变量值遵循 `-i` 的规则：key 和 value 会去掉首尾空白，双引号中的值可以包含逗号，写成 `[...]` 或 `{...}` 的值会被解析为列表或对象。
+- 查询参数的值遵循 `-i` 规则。键和值会去掉首尾空白，双引号可以包含逗号，`[...]` 和 `{...}` 会被解析为列表和对象。
+- JSON 请求体中的变量保留原有 JSON 类型。例如 `"variables": {"columns": ["id", "name"]}` 可以将整个占位符 `"${columns}"` 替换为数组。字符串保留空白，空字符串将占位符替换为空文本。显式 null 值会被拒绝。
 - 与命令行一致，没有对应变量的带引号占位符保持原样；传入了变量但没有变量能填充不带引号的占位符时，请求会以 HTTP 400 拒绝。`${table_name}` 等 sink 表占位符始终保留给 sink 处理。
-- 与命令行不同，占位符永远不会从引擎的系统属性或环境变量中取值，变量值也不能 `include` 文件或 URL。
+- 解析提交的变量时不会读取引擎的系统属性或环境变量。变量值不能 `include` 文件或 URL。HOCON 请求体和上传的 HOCON 文件保留原有的 include 行为。
 - 无效条目、空 key 或 `table_name` 等保留根路径会返回 HTTP 400。变量名按 HOCON 路径比较，因此即使通过不同输入传入，`rows` 和 `"rows"` 也会被视为重复。JSON 作业请求体中的重复属性和重复的 `variables` 查询参数同样会返回 HTTP 400。错误信息不会包含变量值。
 - 变量本身不会随作业保存，但替换后的配置会被保存。用在 `env` 或表名中的值会像其他配置项一样出现在 `/job-info` 中。请求参数可能出现在代理或访问日志中，敏感信息建议使用 JSON 的 `variables` 对象或[配置加密](../../introduction/configuration/config-encryption-decryption.md)。
 

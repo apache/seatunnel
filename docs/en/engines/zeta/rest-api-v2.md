@@ -1110,9 +1110,10 @@ config.
 For SQL submissions, substitution applies to configuration values after SQL parsing, such as values
 in a `WITH` clause. It does not rewrite SQL identifiers or expressions.
 
-Unquoted HOCON optional references also use submitted variables. For example,
-`row.num = 3` followed by `row.num = ${?rows}` uses the submitted `rows` value when present
-and keeps `3` when absent. Optional references inside nested included configuration files still do not fall back to
+When the request supplies at least one variable, unquoted HOCON optional references use the
+submitted variables. For example, `row.num = 3` followed by `row.num = ${?rows}` uses
+`rows` when supplied and keeps `3` when the supplied variables omit it. Requests that
+supply no variables keep the existing HOCON submission behavior. Optional references inside nested included configuration files still do not fall back to
 unprefixed root request variables; required references retain that fallback. Variables used only for substitution are not added to the job config.
 
 With this `job.conf`:
@@ -1154,13 +1155,17 @@ and the same job as a JSON body:
 }
 ```
 
-- Values follow the `-i` rules: keys and values are trimmed, a value in double quotes may contain
-  commas, and a value written as `[...]` or `{...}` becomes a list or an object.
+- Query parameter values follow the `-i` rules. Keys and values are trimmed, double quotes
+  can enclose commas, and `[...]` and `{...}` become lists and objects.
+- JSON body variables keep their JSON types. A whole placeholder such as `"${columns}"` can
+  insert an array from `"variables": {"columns": ["id", "name"]}`. Strings keep their spaces,
+  and an empty string fills the placeholder with empty text. Explicit null values are rejected.
 - As on the command line, a quoted placeholder without a variable is kept as written. When
   variables are given, an unquoted one that none of them fills is rejected with HTTP 400. Sink table
   placeholders such as `${table_name}` are always left for the sink.
-- Unlike the command line, placeholders are never filled from the system properties or the
-  environment variables of the engine, and a value cannot `include` a file or a URL.
+- Submitted variables are resolved without looking up engine system properties or environment
+  variables. A variable value cannot `include` a file or URL. HOCON request bodies and
+  uploaded HOCON files retain their existing include behavior.
 - Invalid entries, empty keys, and reserved roots such as `table_name` return HTTP 400. Variable
   names are compared as HOCON paths, so `rows` and `"rows"` are duplicates even across inputs.
   Repeated properties in JSON job submission bodies and repeated `variables` query parameters also

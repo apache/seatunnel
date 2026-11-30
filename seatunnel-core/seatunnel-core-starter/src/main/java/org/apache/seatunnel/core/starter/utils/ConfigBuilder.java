@@ -34,6 +34,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigUtil;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigValue;
 import org.apache.seatunnel.shade.com.typesafe.config.impl.Parseable;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
@@ -51,6 +52,7 @@ import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,13 +75,15 @@ public class ConfigBuilder {
             ConfigRenderOptions.concise().setFormatted(true);
 
     private static final String PLACEHOLDER_REGEX = "\\$\\{([^:{}]+)(?::[^}]*)?\\}";
+    private static final Pattern SUBMITTED_PLACEHOLDER =
+            Pattern.compile("\\$\\{([^:{}]+)(?::([^}]*))?\\}");
     private static final String MASKED_VALUE = "******";
     private static final String CONFIG_PATH_SEPARATOR = ".";
     // Treat common option separators as equivalent when matching config paths in logs.
     private static final Pattern CONFIG_OPTION_SEPARATOR_PATTERN = Pattern.compile("[._-]+");
 
-    // A config submitted to a running engine must not read the files, URLs or environment
-    // variables of the engine process.
+    // The query variable parser rejects includes. Config substitution resolves without reading
+    // engine environment variables or system properties.
     private static final ConfigParseOptions SUBMITTED_VALUE_PARSE_OPTIONS =
             ConfigParseOptions.defaults().setIncluder(new RejectingIncluder());
     private static final ConfigResolveOptions SUBMITTED_CONFIG_RESOLVE_OPTIONS =
@@ -309,9 +313,21 @@ public class ConfigBuilder {
      */
     public static Config substituteVariables(
             @NonNull Config config, @NonNull Map<String, String> variables) {
-        Map<String, Object> userValues = new LinkedHashMap<>();
-        variables.forEach((key, value) -> userValues.put(key, parseSubmittedValue(key, value)));
+        return substituteVariables(config, variables, Collections.emptyMap());
+    }
 
+    /**
+     * Applies query variables using CLI value syntax and JSON body variables using their original
+     * JSON types. The caller rejects duplicate paths across the two inputs.
+     */
+    public static Config substituteVariables(
+            @NonNull Config config,
+            @NonNull Map<String, String> queryVariables,
+            @NonNull Map<String, Object> bodyVariables) {
+        Map<String, Object> userValues = new LinkedHashMap<>();
+        queryVariables.forEach(
+                (key, value) -> userValues.put(key, parseSubmittedValue(key, value)));
+        userValues.putAll(bodyVariables);
         Map<String, Object> resolvedConfigMap;
         try {
             Config variableConfig =
@@ -340,13 +356,72 @@ public class ConfigBuilder {
                             + " it is used");
         }
 
-        // sink table placeholders such as ${table_name} are filled per table at runtime
-        processVariablesMap(
-                resolvedConfigMap,
-                placeholder -> !TablePlaceholder.isSystemPlaceholder(placeholder),
-                variables::get);
-
+        resolvedConfigMap.replaceAll(
+                (key, value) -> substituteSubmittedValue(value, queryVariables, bodyVariables));
         return ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(resolvedConfigMap));
+    }
+
+    /**
+     * Replaces submitted placeholders once. A whole placeholder in JSON may yield a typed value; a
+     * placeholder embedded in text yields text. Preserve string payloads verbatim.
+     */
+    private static Object substituteSubmittedValue(
+            Object value, Map<String, String> queryVariables, Map<String, Object> bodyVariables) {
+        if (value instanceof Map) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            ((Map<String, Object>) value)
+                    .forEach(
+                            (key, nested) ->
+                                    result.put(
+                                            key,
+                                            substituteSubmittedValue(
+                                                    nested, queryVariables, bodyVariables)));
+            return result;
+        }
+        if (value instanceof List) {
+            return ((List<?>) value)
+                    .stream()
+                            .map(
+                                    nested ->
+                                            substituteSubmittedValue(
+                                                    nested, queryVariables, bodyVariables))
+                            .collect(Collectors.toList());
+        }
+        if (!(value instanceof String)) {
+            return value;
+        }
+        String stringValue = (String) value;
+        Matcher matcher = SUBMITTED_PLACEHOLDER.matcher(stringValue);
+        if (matcher.matches()
+                && !TablePlaceholder.isSystemPlaceholder(matcher.group(1))
+                && bodyVariables.containsKey(matcher.group(1))) {
+            return bodyVariables.get(matcher.group(1));
+        }
+        matcher.reset();
+        StringBuffer result = new StringBuffer();
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            if (TablePlaceholder.isSystemPlaceholder(name)) {
+                continue;
+            }
+            String replacement;
+            if (bodyVariables.containsKey(name)) {
+                Object bodyValue = bodyVariables.get(name);
+                replacement =
+                        bodyValue instanceof String
+                                ? (String) bodyValue
+                                : JsonUtils.toJsonString(bodyValue);
+            } else if (queryVariables.containsKey(name)) {
+                replacement = StringUtils.unwrap(queryVariables.get(name), "\"");
+            } else if (matcher.group(2) != null) {
+                replacement = matcher.group(2).trim();
+            } else {
+                continue;
+            }
+            matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(result);
+        return result.toString();
     }
 
     private static Object parseSubmittedValue(String key, String value) {

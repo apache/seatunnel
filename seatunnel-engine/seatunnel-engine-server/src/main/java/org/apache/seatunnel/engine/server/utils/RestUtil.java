@@ -133,9 +133,7 @@ public class RestUtil {
      */
     public static Config buildConfig(JsonNode jsonNode, String variables) {
         Map<String, Object> objectMap = JsonUtils.toMap(jsonNode);
-        Map<String, String> userVariables =
-                parseVariables(variables, objectMap.remove(RestConstant.VARIABLES));
-        return applyVariables(ConfigBuilder.of(objectMap), userVariables);
+        return applyJsonVariables(objectMap, variables);
     }
 
     public static List<Tuple2<Map<String, String>, Config>> buildConfigList(JsonNode jsonNode) {
@@ -155,12 +153,7 @@ public class RestUtil {
                                 throw new IllegalArgumentException(
                                         "'variables' in 'params' must be a string");
                             }
-                            Map<String, String> userVariables =
-                                    parseVariables(
-                                            (String) variables,
-                                            nodeMap.remove(RestConstant.VARIABLES));
-                            Config config =
-                                    applyVariables(ConfigBuilder.of(nodeMap), userVariables);
+                            Config config = applyJsonVariables(nodeMap, (String) variables);
                             return new Tuple2<>(params, config);
                         })
                 .collect(Collectors.toList());
@@ -172,17 +165,12 @@ public class RestUtil {
      * Unlike the command line, an entry without '=' is rejected rather than skipped.
      */
     public static Map<String, String> parseVariables(String variables) {
-        return parseVariables(variables, null);
+        return parseQueryVariables(variables, new HashSet<>());
     }
 
-    /**
-     * Parses the {@code variables} request parameter together with a {@code variables} object from
-     * a JSON request body. Error messages name the variable but never contain its value, which may
-     * be a secret.
-     */
-    public static Map<String, String> parseVariables(String variables, Object bodyVariables) {
+    private static Map<String, String> parseQueryVariables(
+            String variables, Set<List<String>> variablePaths) {
         Map<String, String> userVariables = new LinkedHashMap<>();
-        Set<List<String>> variablePaths = new HashSet<>();
         if (variables != null) {
             List<String> entries = new ParameterSplitter().split(variables);
             for (int i = 0; i < entries.size(); i++) {
@@ -199,29 +187,34 @@ public class RestUtil {
                 putVariable(userVariables, variablePaths, pair[0].trim(), pair[1].trim(), i + 1);
             }
         }
-        if (bodyVariables != null) {
-            if (!(bodyVariables instanceof Map)) {
+        return userVariables;
+    }
+
+    private static Config applyJsonVariables(Map<String, Object> job, String variables) {
+        Set<List<String>> paths = new HashSet<>();
+        Map<String, String> query = parseQueryVariables(variables, paths);
+        Object body = job.remove(RestConstant.VARIABLES);
+        Map<String, Object> values = new LinkedHashMap<>();
+        if (body != null) {
+            if (!(body instanceof Map)) {
                 throw new IllegalArgumentException(
-                        "'"
-                                + RestConstant.VARIABLES
-                                + "' in the request body must be a JSON object");
+                        "'variables' in the request body must be a JSON object");
             }
             int position = 0;
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) bodyVariables).entrySet()) {
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) body).entrySet()) {
                 String key = String.valueOf(entry.getKey()).trim();
                 Object value = entry.getValue();
-                if (!(value instanceof String
-                        || value instanceof Number
-                        || value instanceof Boolean)) {
+                if (value == null) {
                     throw new IllegalArgumentException(
-                            "Invalid value for variable '"
-                                    + key
-                                    + "': expected a string, number or boolean");
+                            "Invalid null value for variable '" + key + "'");
                 }
-                putVariable(userVariables, variablePaths, key, value.toString().trim(), ++position);
+                putVariable(values, paths, key, value, ++position);
             }
         }
-        return userVariables;
+        Config config = ConfigBuilder.of(job);
+        return query.isEmpty() && values.isEmpty()
+                ? config
+                : ConfigBuilder.substituteVariables(config, query, values);
     }
 
     /** Applies variables to a submitted job config, leaving the config untouched without any. */
@@ -235,11 +228,11 @@ public class RestUtil {
      * value. The position identifies malformed entries without including submitted values in
      * errors.
      */
-    private static void putVariable(
-            Map<String, String> variables,
+    private static <T> void putVariable(
+            Map<String, T> variables,
             Set<List<String>> variablePaths,
             String key,
-            String value,
+            T value,
             int position) {
         if (key.isEmpty()) {
             throw new IllegalArgumentException(

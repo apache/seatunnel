@@ -86,9 +86,11 @@ value is removed without adding substitution variables. Previously, this key was
 through as part of the job configuration.
 
 If an existing JSON configuration uses a top-level `variables` field for another purpose,
-rename that field and update its references before upgrading. Requests without this field
-retain their existing behavior. This reservation does not apply to fields nested inside
-connector or transform configurations.
+rename that field and update its references before upgrading. This reservation applies to
+both REST API v1 and v2 and only to the top-level job field.
+
+Both APIs also reject repeated properties at any depth in JSON job bodies with HTTP 400,
+including requests without variables. Remove duplicated properties before submitting the job.
 
 ### Databend source: a DECIMAL column is read as DECIMAL instead of STRING
 

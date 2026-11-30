@@ -40,7 +40,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -150,7 +150,7 @@ public class RestSubmitVariablesTest {
     }
 
     @Test
-    void jsonBodyResolvesLikeCliWithQueryOrBodyVariables() throws Exception {
+    void jsonQueryVariablesResolveLikeCliAndBodyVariablesKeepTheirTypes() throws Exception {
         Config cli = ConfigBuilder.of(write("job.json", JSON), cliVariables(VARIABLES));
 
         Config fromQuery =
@@ -162,10 +162,13 @@ public class RestSubmitVariablesTest {
                         "\\{",
                         "{\"variables\": {\"table\": \"orders, archived\","
                                 + " \"region\": \"Zürich-東京\", \"filter\": \"a=b=c\","
-                                + " \"rows\": 5, \"fields\": \"[1,2]\"},");
+                                + " \"rows\": 5, \"fields\": [1,2]},");
         Config fromBody =
                 ConfigShadeUtils.decryptConfig(RestUtil.buildConfig(json(jsonWithVariables), null));
-        Assertions.assertEquals(cli.root().unwrapped(), fromBody.root().unwrapped());
+        Assertions.assertEquals(jobName(cli), jobName(fromBody));
+        Config source = fromBody.getConfigList("source").get(0);
+        Assertions.assertEquals("a=b=c", source.getString("where"));
+        Assertions.assertEquals(5, source.root().get("row.num").unwrapped());
         Assertions.assertFalse(fromBody.hasPath("variables"));
     }
 
@@ -338,7 +341,7 @@ public class RestSubmitVariablesTest {
     }
 
     @Test
-    void jsonVariablesMustBeAnObjectOfScalars() {
+    void jsonVariablesMustBeAnObjectWithNonNullValues() {
         IllegalArgumentException notObject =
                 Assertions.assertThrows(
                         IllegalArgumentException.class,
@@ -347,16 +350,13 @@ public class RestSubmitVariablesTest {
                                         json(withBodyVariables("\"a=value-xyz\"")), null));
         assertNamesOnly(notObject, "variables", "value-xyz");
 
-        IllegalArgumentException nested =
+        IllegalArgumentException nullValue =
                 Assertions.assertThrows(
                         IllegalArgumentException.class,
                         () ->
                                 RestUtil.buildConfig(
-                                        json(
-                                                withBodyVariables(
-                                                        "{\"region\": {\"x\": \"value-xyz\"}}")),
-                                        null));
-        assertNamesOnly(nested, "region", "value-xyz");
+                                        json(withBodyVariables("{\"region\": null}")), null));
+        assertNamesOnly(nullValue, "region", "value-xyz");
 
         IllegalArgumentException duplicate =
                 Assertions.assertThrows(
@@ -434,12 +434,37 @@ public class RestSubmitVariablesTest {
     }
 
     @Test
-    public void testQuotedArrowKeyIsDistinctFromNestedPath() {
-        Map<String, String> variables =
-                RestUtil.parseVariables(
-                        "owner->team=one", Collections.singletonMap("\"owner->team\"", "two"));
-        Assertions.assertEquals("one", variables.get("owner->team"));
-        Assertions.assertEquals("two", variables.get("\"owner->team\""));
+    void jsonVariablesKeepContainersAndStringsVerbatim() throws Exception {
+        Config config =
+                RestUtil.buildConfig(
+                        json(
+                                "{\"variables\": {\"v\": [\"a\",\"b\"], \"obj\": {\"x\": true},"
+                                        + " \"token\": \" [dbo].[orders] \", \"pattern\": \"[0-9]\", \"blank\": \" \"},"
+                                        + " \"list\": \"${v}\", \"object\": \"${obj}\", \"token\": \"p=${token}\","
+                                        + " \"pattern\": \"${pattern}\", \"blank\": \"${blank}\"}"),
+                        null);
+        Assertions.assertEquals(Arrays.asList("a", "b"), config.getStringList("list"));
+        Assertions.assertTrue(config.getConfig("object").getBoolean("x"));
+        Assertions.assertEquals("p= [dbo].[orders] ", config.getString("token"));
+        Assertions.assertEquals("[0-9]", config.getString("pattern"));
+        Assertions.assertEquals(" ", config.getString("blank"));
+    }
+
+    @Test
+    void emptyValuesAreUsedInBothHoconAndQuotedPlaceholders() throws Exception {
+        Config hocon =
+                RestUtil.applyVariables(
+                        ConfigFactory.parseString("a=${empty}\nb=\"prefix-${empty:x}\""),
+                        RestUtil.parseVariables("empty="));
+        Config body =
+                RestUtil.buildConfig(
+                        json(
+                                "{\"variables\": {\"empty\": \"\"}, \"a\": \"${empty}\", \"b\": \"prefix-${empty:x}\"}"),
+                        null);
+        for (Config config : Arrays.asList(hocon, body)) {
+            Assertions.assertEquals("", config.getString("a"));
+            Assertions.assertEquals("prefix-", config.getString("b"));
+        }
     }
 
     @Test
