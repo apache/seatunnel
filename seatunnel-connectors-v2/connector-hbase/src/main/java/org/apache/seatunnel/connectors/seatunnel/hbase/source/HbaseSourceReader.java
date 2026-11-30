@@ -20,7 +20,6 @@ package org.apache.seatunnel.connectors.seatunnel.hbase.source;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
-import org.apache.seatunnel.shade.com.google.common.collect.Maps;
 
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
@@ -41,7 +40,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.stream.Collectors;
@@ -51,10 +49,13 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
     private static final String ROW_KEY = "rowkey";
     private final Deque<HbaseSourceSplit> sourceSplits = new ConcurrentLinkedDeque<>();
 
-    private final transient Map<String, byte[][]> namesMap;
-
     private final Context context;
     private final SeaTunnelRowType seaTunnelRowType;
+    // Column references only depend on the declared row type, so they are resolved once here
+    // instead of once per row in the read loop. A null entry marks the row key field.
+    private final String[] fieldNames;
+    private final byte[][] columnFamilies;
+    private final byte[][] columnQualifiers;
     private volatile boolean noMoreSplit = false;
     private final HbaseClient hbaseClient;
 
@@ -82,10 +83,10 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
         this.hbaseParameters = hbaseParameters;
         this.context = context;
         this.seaTunnelRowType = seaTunnelRowType;
-        this.namesMap = Maps.newConcurrentMap();
+        this.fieldNames = seaTunnelRowType.getFieldNames();
 
         this.columnNames =
-                Arrays.asList(seaTunnelRowType.getFieldNames()).stream()
+                Arrays.stream(fieldNames)
                         .filter(name -> !ROW_KEY.equals(name))
                         .collect(Collectors.toList());
         // Check if input column names are in format: [ columnFamily:column ].
@@ -95,6 +96,19 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
                                 Preconditions.checkArgument(
                                         column.contains(":") && column.split(":").length == 2,
                                         "Invalid column names, it should be [ColumnFamily:Column] format"));
+        this.columnFamilies = new byte[fieldNames.length][];
+        this.columnQualifiers = new byte[fieldNames.length][];
+        for (int i = 0; i < fieldNames.length; i++) {
+            String columnName = fieldNames[i];
+            if (ROW_KEY.equals(columnName)) {
+                continue;
+            }
+            int separator = columnName.indexOf(':');
+            this.columnFamilies[i] =
+                    columnName.substring(0, separator).trim().getBytes(StandardCharsets.UTF_8);
+            this.columnQualifiers[i] =
+                    columnName.substring(separator + 1).trim().getBytes(StandardCharsets.UTF_8);
+        }
         this.hbaseClient = hbaseClient;
     }
 
@@ -142,28 +156,15 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
     }
 
     private byte[][] convertRawRow(Result result) {
-        String[] fieldNames = seaTunnelRowType.getFieldNames();
         byte[][] rawRow = new byte[fieldNames.length][];
         for (int i = 0; i < fieldNames.length; ++i) {
-            String columnName = fieldNames[i];
-            byte[] bytes;
             try {
                 // handle rowkey column
-                if (ROW_KEY.equals(columnName)) {
-                    bytes = result.getRow();
+                if (columnFamilies[i] == null) {
+                    rawRow[i] = result.getRow();
                 } else {
-                    byte[][] arr = this.namesMap.get(columnName);
-                    // Deduplicate
-                    if (Objects.isNull(arr)) {
-                        arr = new byte[2][];
-                        String[] arr1 = columnName.split(":");
-                        arr[0] = arr1[0].trim().getBytes(StandardCharsets.UTF_8);
-                        arr[1] = arr1[1].trim().getBytes(StandardCharsets.UTF_8);
-                        this.namesMap.put(columnName, arr);
-                    }
-                    bytes = result.getValue(arr[0], arr[1]);
+                    rawRow[i] = result.getValue(columnFamilies[i], columnQualifiers[i]);
                 }
-                rawRow[i] = bytes;
             } catch (Exception e) {
                 log.error(
                         "Cannot read data from {}, reason: \n", this.hbaseParameters.getTable(), e);
