@@ -235,8 +235,8 @@ public class DorisSinkWriter
     }
 
     /**
-     * Preserves the existing non-2PC flush-before-DDL boundary and the 2PC JSON transaction boundary
-     * while rebuilding the serializer for the resulting table schema.
+     * Preserves the existing non-2PC flush-before-DDL boundary and the 2PC JSON transaction
+     * boundary while rebuilding the serializer for the resulting table schema.
      */
     @Override
     public void applySchemaChange(SchemaChangeEvent event) throws IOException {
