@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.awaitility.Awaitility;
@@ -164,6 +165,13 @@ public class RepeatedSavepointRestoreIT {
                             getSeaTunnelConfig(testClusterName));
             awaitClusterSize(masterNode, 2);
             awaitWorkersRegistered(masterNode, 1);
+            // Read the per-pipeline checkpoint history from the master-side monitor instead of
+            // through the client history operation: the operation resolves the checkpoint overview
+            // state store from its own operation thread, which Hazelcast rejects. The history is
+            // the passive observer that keeps the first checkpoint of every restored epoch, so
+            // this returns the same data without depending on when the test polls it.
+            CheckpointMonitorService checkpointMonitor =
+                    seaTunnelServer(masterNode).getCheckpointMonitorService();
 
             Common.setDeployMode(DeployMode.CLIENT);
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
@@ -256,7 +264,7 @@ public class RepeatedSavepointRestoreIT {
                 awaitJobStatus(jobProxy, JobStatus.RUNNING);
 
                 assertFirstCheckpointOfRestoredRun(
-                        jobClient,
+                        checkpointMonitor,
                         jobId,
                         savepoint.getCheckpointId(),
                         restoreRequestedAt,
@@ -264,9 +272,7 @@ public class RepeatedSavepointRestoreIT {
 
                 if (cycle < SAVEPOINT_CYCLES) {
                     awaitCommittedOffsetCount(
-                            sinkDir,
-                            committedAfterStop + 1,
-                            "restored run of cycle " + cycle);
+                            sinkDir, committedAfterStop + 1, "restored run of cycle " + cycle);
                 }
             }
 
@@ -342,7 +348,7 @@ public class RepeatedSavepointRestoreIT {
      * previous epoch already used cannot satisfy the assertion.
      */
     private static void assertFirstCheckpointOfRestoredRun(
-            JobClient jobClient,
+            CheckpointMonitorService checkpointMonitor,
             long jobId,
             long restoredSavepointId,
             long restoreRequestedAt,
@@ -353,12 +359,8 @@ public class RepeatedSavepointRestoreIT {
                 .untilAsserted(
                         () -> {
                             List<CheckpointHistoryEntry> epochHistory =
-                                    jobClient
-                                            .getCheckpointHistory(
-                                                    jobId,
-                                                    null,
-                                                    CHECKPOINT_HISTORY_LIMIT,
-                                                    null)
+                                    checkpointMonitor
+                                            .getHistory(jobId, null, CHECKPOINT_HISTORY_LIMIT, null)
                                             .stream()
                                             .filter(
                                                     entry ->
