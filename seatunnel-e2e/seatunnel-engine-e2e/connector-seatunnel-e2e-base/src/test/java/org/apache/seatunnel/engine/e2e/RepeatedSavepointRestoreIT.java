@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -94,6 +95,17 @@ import java.util.stream.Stream;
  * The final exactly-once oracle over the whole {@code [0, 20000)} range proves the repeated
  * restores resumed from the committed offsets instead of replaying or skipping a range; a counter
  * reset that overwrites checkpoint artifacts surfaces here as duplicated or missing offsets.
+ *
+ * <p><b>Why the id and progress oracles are anchored to the restored epoch.</b> Comparing only the
+ * eventual savepoint id of two cycles would accept a counter that rewinds to {@code 1} and is then
+ * caught up by periodic checkpoints before the next savepoint is requested, so every restored run
+ * must instead expose its <i>first</i> checkpoint id: it has to be exactly the restored savepoint
+ * id plus one, which is the value the engine seeds the counter with. The checkpoint history keeps
+ * the first entry even when the test observes it late, so a delayed observer cannot hide a rewound
+ * prefix. Similarly, the committed output is sampled <i>after</i> the stop-with-savepoint published
+ * its savepoint and the old master was removed: the savepoint itself commits the buffered rows of
+ * the previous run, so a sample taken before the stop would already be satisfied without the
+ * restored run having committed anything.
  */
 @Slf4j
 public class RepeatedSavepointRestoreIT {
@@ -108,6 +120,9 @@ public class RepeatedSavepointRestoreIT {
 
     /** How many savepoint/restore cycles the test drives before the final drain. */
     private static final int SAVEPOINT_CYCLES = 3;
+
+    /** Upper bound of the checkpoint-monitor history paged for the per-epoch id oracle. */
+    private static final int CHECKPOINT_HISTORY_LIMIT = 1000;
 
     private static final long CLUSTER_FORMATION_TIMEOUT_SECONDS = 60L;
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120L;
@@ -171,9 +186,8 @@ public class RepeatedSavepointRestoreIT {
             awaitCommittedOffsetCount(sinkDir, FIRST_SAVEPOINT_COMMITTED_OFFSETS, "first run");
 
             List<Long> savepointIds = new ArrayList<>();
-            List<Integer> committedOffsetsAtSavepoints = new ArrayList<>();
             for (int cycle = 1; cycle <= SAVEPOINT_CYCLES; cycle++) {
-                int committedBeforeSavepoint = readCommittedOffsets(sinkDir).size();
+                int committedBeforeStop = readCommittedOffsets(sinkDir).size();
                 JobPipelineCheckpointData savepoint =
                         stopWithSavepoint(jobClient, jobProxy, masterNode, jobId, cycle);
                 Assertions.assertEquals(
@@ -184,13 +198,28 @@ public class RepeatedSavepointRestoreIT {
                                 + " must publish a savepoint-type checkpoint, but published "
                                 + savepoint.getCheckpointType());
                 savepointIds.add(savepoint.getCheckpointId());
-                committedOffsetsAtSavepoints.add(committedBeforeSavepoint);
+                // The stop-with-savepoint just committed the rows buffered by the previous run, so
+                // the quiescent watermark has to be read after it returned (the job reached
+                // SAVEPOINT_DONE and its master was removed). A sample taken before the stop would
+                // already be satisfied by those old rows and could not prove fresh progress.
+                int committedAfterStop = readCommittedOffsets(sinkDir).size();
+                Assertions.assertTrue(
+                        committedAfterStop >= committedBeforeStop,
+                        "The committed output of cycle "
+                                + cycle
+                                + " shrank from "
+                                + committedBeforeStop
+                                + " to "
+                                + committedAfterStop
+                                + " rows while the savepoint was published");
                 log.warn(
-                        "Cycle {} of job {} stopped at savepoint {} after {} committed offsets",
+                        "Cycle {} of job {} stopped at savepoint {}: {} committed offsets before"
+                                + " the stop, {} quiescent offsets after it was published",
                         cycle,
                         jobId,
                         savepoint.getCheckpointId(),
-                        committedBeforeSavepoint);
+                        committedBeforeStop,
+                        committedAfterStop);
 
                 if (cycle > 1) {
                     long previousSavepointId = savepointIds.get(cycle - 2);
@@ -213,6 +242,7 @@ public class RepeatedSavepointRestoreIT {
                 // Bring the job back for the next cycle (and for the final drain). The restore
                 // always resumes from the latest savepoint of this job, so cycle N+1 must start
                 // beyond the offsets committed in cycle N.
+                long restoreRequestedAt = System.currentTimeMillis();
                 jobProxy =
                         engineClient
                                 .restoreExecutionContext(
@@ -225,10 +255,17 @@ public class RepeatedSavepointRestoreIT {
                         jobId, jobProxy.getJobId(), "A savepoint restore must keep the job id");
                 awaitJobStatus(jobProxy, JobStatus.RUNNING);
 
+                assertFirstCheckpointOfRestoredRun(
+                        jobClient,
+                        jobId,
+                        savepoint.getCheckpointId(),
+                        restoreRequestedAt,
+                        cycle);
+
                 if (cycle < SAVEPOINT_CYCLES) {
                     awaitCommittedOffsetCount(
                             sinkDir,
-                            committedBeforeSavepoint + 1,
+                            committedAfterStop + 1,
                             "restored run of cycle " + cycle);
                 }
             }
@@ -291,6 +328,75 @@ public class RepeatedSavepointRestoreIT {
                         + savepoint.getCheckpointId());
         awaitJobMasterRemoved(masterNode, jobId);
         return savepoint;
+    }
+
+    /**
+     * Asserts that the first checkpoint produced by the run restored from {@code
+     * restoredSavepointId} has the id the engine seeds the per-pipeline counter with, namely the
+     * restored savepoint id plus one.
+     *
+     * <p>The checkpoint history is the passive observer: it retains the first entry even when the
+     * test polls it after several later checkpoints, so a delayed observer cannot let a rewound
+     * prefix of ids escape. Entries are attributed to the restored epoch by their trigger
+     * timestamp, which is recorded by the master that is running the restored job, so an id that a
+     * previous epoch already used cannot satisfy the assertion.
+     */
+    private static void assertFirstCheckpointOfRestoredRun(
+            JobClient jobClient,
+            long jobId,
+            long restoredSavepointId,
+            long restoreRequestedAt,
+            int cycle) {
+        Awaitility.await()
+                .atMost(OFFSET_PROGRESS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<CheckpointHistoryEntry> epochHistory =
+                                    jobClient
+                                            .getCheckpointHistory(
+                                                    jobId,
+                                                    null,
+                                                    CHECKPOINT_HISTORY_LIMIT,
+                                                    null)
+                                            .stream()
+                                            .filter(
+                                                    entry ->
+                                                            entry.getCheckpointInfo()
+                                                                            .getTriggerTimestamp()
+                                                                    >= restoreRequestedAt)
+                                            .collect(Collectors.toList());
+                            Assertions.assertFalse(
+                                    epochHistory.isEmpty(),
+                                    "The run restored in cycle "
+                                            + cycle
+                                            + " from savepoint "
+                                            + restoredSavepointId
+                                            + " has not produced a checkpoint yet, so its"
+                                            + " re-seeded checkpoint id cannot be observed");
+                            long firstCheckpointId =
+                                    epochHistory.stream()
+                                            .mapToLong(
+                                                    entry ->
+                                                            entry.getCheckpointInfo()
+                                                                    .getCheckpointId())
+                                            .min()
+                                            .getAsLong();
+                            Assertions.assertEquals(
+                                    restoredSavepointId + 1,
+                                    firstCheckpointId,
+                                    "The first checkpoint of the run restored in cycle "
+                                            + cycle
+                                            + " from savepoint "
+                                            + restoredSavepointId
+                                            + " must get the seeded id "
+                                            + (restoredSavepointId + 1)
+                                            + ", but got "
+                                            + firstCheckpointId
+                                            + "; the checkpoint id counter was not re-seeded from"
+                                            + " the restored state, so a reused id can overwrite an"
+                                            + " existing checkpoint artifact");
+                        });
     }
 
     private static void cancelQuietly(ClientJobProxy proxy) {
