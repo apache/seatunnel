@@ -382,6 +382,14 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(0, execResult.getExitCode());
     }
 
+    @TestTemplate
+    public void testFakeToAirtableSink(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult = container.executeJob("/fake_to_airtable.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+        mockServerClient.verify(request().withPath("/v0/appTEST123/SinkTable").withMethod("POST"));
+    }
+
     /** Runs the packaged source with page_field omitted and verifies actual page advancement. */
     @TestTemplate
     public void testDefaultPageField(TestContainer container)
@@ -395,14 +403,6 @@ public class HttpIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(2, requests.length);
         Assertions.assertEquals("1", requests[0].getFirstQueryStringParameter("page"));
         Assertions.assertEquals("2", requests[1].getFirstQueryStringParameter("page"));
-    }
-
-    @TestTemplate
-    public void testFakeToAirtableSink(TestContainer container)
-            throws IOException, InterruptedException {
-        Container.ExecResult execResult = container.executeJob("/fake_to_airtable.conf");
-        Assertions.assertEquals(0, execResult.getExitCode());
-        mockServerClient.verify(request().withPath("/v0/appTEST123/SinkTable").withMethod("POST"));
     }
 
     @TestTemplate
