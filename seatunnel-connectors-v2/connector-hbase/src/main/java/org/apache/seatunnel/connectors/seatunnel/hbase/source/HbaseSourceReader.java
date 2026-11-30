@@ -89,13 +89,6 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
                 Arrays.stream(fieldNames)
                         .filter(name -> !ROW_KEY.equals(name))
                         .collect(Collectors.toList());
-        // Check if input column names are in format: [ columnFamily:column ].
-        this.columnNames.stream()
-                .forEach(
-                        column ->
-                                Preconditions.checkArgument(
-                                        column.contains(":") && column.split(":").length == 2,
-                                        "Invalid column names, it should be [ColumnFamily:Column] format"));
         this.columnFamilies = new byte[fieldNames.length][];
         this.columnQualifiers = new byte[fieldNames.length][];
         for (int i = 0; i < fieldNames.length; i++) {
@@ -103,11 +96,15 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
             if (ROW_KEY.equals(columnName)) {
                 continue;
             }
-            int separator = columnName.indexOf(':');
-            this.columnFamilies[i] =
-                    columnName.substring(0, separator).trim().getBytes(StandardCharsets.UTF_8);
-            this.columnQualifiers[i] =
-                    columnName.substring(separator + 1).trim().getBytes(StandardCharsets.UTF_8);
+            // Split once and use the same tokens for validation, the scan projection and the
+            // Result lookup. Deriving the qualifier with substring() instead would keep a trailing
+            // separator (accepted by the one-argument split) and silently miss the cell.
+            String[] tokens = columnName.split(":");
+            Preconditions.checkArgument(
+                    tokens.length == 2,
+                    "Invalid column names, it should be [ColumnFamily:Column] format");
+            this.columnFamilies[i] = tokens[0].trim().getBytes(StandardCharsets.UTF_8);
+            this.columnQualifiers[i] = tokens[1].trim().getBytes(StandardCharsets.UTF_8);
         }
         this.hbaseClient = hbaseClient;
     }

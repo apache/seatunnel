@@ -219,4 +219,48 @@ public class HbaseSourceReaderTest {
         assertEquals(LocalTime.of(8, 30, 0), row.getField(3));
         assertEquals(LocalDateTime.of(2026, 11, 30, 8, 30, 0), row.getField(4));
     }
+
+    @Test
+    void testTrailingSeparatorResolvesTheSameQualifierAsTheScan() throws Exception {
+        HbaseParameters hbaseParameters = mock(HbaseParameters.class);
+        when(hbaseParameters.getTable()).thenReturn("test_table");
+
+        SourceReader.Context readerContext = mock(SourceReader.Context.class);
+        HbaseClient hbaseClient = mock(HbaseClient.class);
+
+        // "cf1:name:" is accepted by the historical validation because the one-argument split
+        // drops the trailing empty token. The scan requests "name", so the reader must look up the
+        // same qualifier instead of the literal "name:".
+        SeaTunnelRowType seaTunnelRowType =
+                new SeaTunnelRowType(
+                        new String[] {"rowkey", "cf1:name:"},
+                        new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+
+        byte[] rowKey = Bytes.toBytes("row-1");
+        Result result =
+                Result.create(
+                        Collections.singletonList(
+                                new KeyValue(
+                                        rowKey,
+                                        Bytes.toBytes("cf1"),
+                                        Bytes.toBytes("name"),
+                                        Bytes.toBytes("alice"))));
+
+        HbaseSourceSplit split = new HbaseSourceSplit(0, Bytes.toBytes("a"), Bytes.toBytes("b"));
+        ResultScanner scanner = mock(ResultScanner.class);
+        when(scanner.iterator()).thenReturn(Collections.singletonList(result).iterator());
+        when(hbaseClient.scan(eq(split), eq(hbaseParameters), anyList())).thenReturn(scanner);
+
+        HbaseSourceReader reader =
+                new HbaseSourceReader(
+                        hbaseParameters, readerContext, seaTunnelRowType, hbaseClient);
+        reader.addSplits(Collections.singletonList(split));
+        reader.handleNoMoreSplits();
+
+        RecordingCollector collector = new RecordingCollector();
+        reader.pollNext(collector);
+
+        assertEquals(1, collector.rows.size());
+        assertEquals("alice", collector.rows.get(0).getField(1));
+    }
 }
