@@ -69,11 +69,11 @@ source = [
     start_date = "2026-01-01"
     end_date = "2026-02-01"
     batch_size = 7
-    result_table_name = "dixa_conversations"
+    plugin_output = "dixa_conversations"
   }
 ]
 
-sink = [ Console { source_table_name = "dixa_conversations" } ]
+sink = [ Console { plugin_input = "dixa_conversations" } ]
 ```
 
 [Dixa 导出 API 指南](https://docs.dixa.io/docs/exports-api-guide) · [会话导出接口](https://docs.dixa.io/openapi/exports-api/get-v1-conversation-export)

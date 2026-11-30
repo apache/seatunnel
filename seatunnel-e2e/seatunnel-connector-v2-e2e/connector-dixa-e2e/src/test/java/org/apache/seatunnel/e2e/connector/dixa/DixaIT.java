@@ -780,7 +780,7 @@ class DixaIT extends TestSuiteBase {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "Dixa")
-                            .put("result_table_name", "dixa_rows")
+                            .put("plugin_output", "dixa_rows")
                             .put("parallelism", 1)
                             .put("token", DixaPeer.SECRET)
                             .put("tls_trust_certificate", trust)
