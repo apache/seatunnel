@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.connectors.seatunnel.iceberg.catalog;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
@@ -27,18 +29,42 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCatalogType;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSource;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.source.reader.IcebergFileScanTaskReader;
 
+import org.apache.avro.file.DataFileConstants;
+import org.apache.avro.file.DataFileWriter;
+import org.apache.avro.generic.GenericData;
+import org.apache.avro.generic.GenericDatumWriter;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.iceberg.DataFile;
+import org.apache.iceberg.DataFiles;
+import org.apache.iceberg.FileFormat;
+import org.apache.iceberg.FileScanTask;
 import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.avro.AvroSchemaUtil;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.data.GenericAppenderFactory;
+import org.apache.iceberg.data.GenericRecord;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.hadoop.HadoopCatalog;
+import org.apache.iceberg.hadoop.HadoopFileIO;
+import org.apache.iceberg.hadoop.HadoopTables;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
+import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.CloseableIterator;
+import org.apache.iceberg.io.OutputFileFactory;
 import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.AfterAll;
@@ -50,11 +76,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.table.type.BasicType.STRING_TYPE;
 import static org.apache.seatunnel.api.table.type.LocalTimeType.LOCAL_DATE_TIME_TYPE;
@@ -242,6 +275,254 @@ class IcebergCatalogTest {
                             .getTableSchema()
                             .getFieldNames());
         }
+    }
+
+    @Test
+    void readsInheritedRowIdsFromNonzeroAvroSplit(@TempDir Path warehouse) throws Exception {
+        Table table = newLineageTable(warehouse, "3");
+        Path file = warehouse.resolve("two-blocks.avro");
+        var avroSchema = AvroSchemaUtil.convert(table.schema(), "lineage");
+        long secondBlock;
+        try (var writer = new DataFileWriter<>(new GenericDatumWriter<GenericData.Record>())) {
+            writer.create(avroSchema, file.toFile());
+            appendAvroId(writer, avroSchema, 100L);
+            appendAvroId(writer, avroSchema, 101L);
+            // Avro seeks from the start of the sync marker preceding the selected block.
+            secondBlock = writer.sync() - DataFileConstants.SYNC_SIZE;
+            appendAvroId(writer, avroSchema, 102L);
+            appendAvroId(writer, avroSchema, 103L);
+        }
+        DataFile dataFile =
+                DataFiles.builder(table.spec())
+                        .withPath(file.toUri().toString())
+                        .withFormat(FileFormat.AVRO)
+                        .withFileSizeInBytes(Files.size(file))
+                        .withRecordCount(4)
+                        .build();
+        table.newAppend().appendFile(dataFile).commit();
+
+        FileScanTask fileTask = scanTasks(table, table.currentSnapshot().snapshotId()).get(0);
+        Assertions.assertEquals(0L, fileTask.file().firstRowId());
+        // Plan a split small enough to start at this file's second sync marker.
+        List<FileScanTask> splits = new ArrayList<>();
+        fileTask.split(secondBlock).forEach(splits::add);
+        FileScanTask split =
+                splits.stream()
+                        .filter(task -> task.start() == secondBlock)
+                        .findFirst()
+                        .orElseThrow();
+        List<Record> rows = readLineage(table, split);
+        Assertions.assertEquals(List.of(102L, 103L), columnValues(rows, "id"));
+        Assertions.assertEquals(List.of(2L, 3L), columnValues(rows, "_row_id"));
+        Assertions.assertEquals(
+                List.of(1L, 1L), columnValues(rows, "_last_updated_sequence_number"));
+    }
+
+    @Test
+    void rewrittenParquetKeepsStoredSequenceAndInheritsDataSequence(@TempDir Path warehouse)
+            throws Exception {
+        Table table = newLineageTable(warehouse, "3");
+        Schema schema = table.schema();
+        table.newAppend()
+                .appendFile(writeLineageFile(table, schema, FileFormat.AVRO, 0, new long[] {100}))
+                .commit();
+        DataFile original =
+                writeLineageFile(
+                        table, schema, FileFormat.PARQUET, 1, new long[] {201}, new long[] {202});
+        table.newAppend().appendFile(original).commit();
+        DataFile rewritten =
+                writeLineageFile(
+                        table,
+                        MetadataColumns.schemaWithRowLineage(schema),
+                        FileFormat.PARQUET,
+                        2,
+                        new long[] {201, 1, 1},
+                        new long[] {202, 2});
+        table.newRewrite().rewriteFiles(Set.of(original), Set.of(rewritten), 2).commit();
+
+        FileScanTask task =
+                scanTasks(table, table.currentSnapshot().snapshotId()).stream()
+                        .filter(candidate -> candidate.file().format() == FileFormat.PARQUET)
+                        .findFirst()
+                        .orElseThrow();
+        Assertions.assertEquals(3L, task.file().fileSequenceNumber());
+        Assertions.assertEquals(2L, task.file().dataSequenceNumber());
+        List<Record> rows = readLineage(table, task);
+        Assertions.assertEquals(List.of(201L, 202L), columnValues(rows, "id"));
+        Assertions.assertEquals(List.of(1L, 2L), columnValues(rows, "_row_id"));
+        Assertions.assertEquals(
+                List.of(1L, 2L), columnValues(rows, "_last_updated_sequence_number"));
+    }
+
+    @Test
+    void retainedPreV3SnapshotHasNullRowIdsButInheritsDataSequence(@TempDir Path warehouse)
+            throws Exception {
+        Table table = newLineageTable(warehouse, "2");
+        table.newAppend()
+                .appendFile(
+                        writeLineageFile(
+                                table, table.schema(), FileFormat.AVRO, 0, new long[] {101}))
+                .commit();
+        table.newAppend()
+                .appendFile(
+                        writeLineageFile(
+                                table, table.schema(), FileFormat.PARQUET, 1, new long[] {202}))
+                .commit();
+        long preV3Snapshot = table.currentSnapshot().snapshotId();
+        table.updateProperties().set("format-version", "3").commit();
+        table.newAppend()
+                .appendFile(
+                        writeLineageFile(
+                                table, table.schema(), FileFormat.AVRO, 2, new long[] {303}))
+                .commit();
+        Assertions.assertNotEquals(preV3Snapshot, table.currentSnapshot().snapshotId());
+
+        List<FileScanTask> tasks = scanTasks(table, preV3Snapshot);
+        Assertions.assertEquals(2, tasks.size());
+        for (FileScanTask task : tasks) {
+            Assertions.assertNull(task.file().firstRowId());
+            boolean avro = task.file().format() == FileFormat.AVRO;
+            long expectedSequence = avro ? 1L : 2L;
+            Assertions.assertEquals(expectedSequence, task.file().dataSequenceNumber());
+            List<Record> rows = readLineage(table, task);
+            Assertions.assertEquals(List.of(avro ? 101L : 202L), columnValues(rows, "id"));
+            Assertions.assertNull(rows.get(0).getField("_row_id"));
+            Assertions.assertEquals(
+                    List.of(expectedSequence), columnValues(rows, "_last_updated_sequence_number"));
+        }
+    }
+
+    @Test
+    void sourceRejectsOrcFileWhenLineageIsProjected(@TempDir Path warehouse) throws Exception {
+        Table table = newLineageTable(warehouse, "3");
+        table.newAppend()
+                .appendFile(
+                        writeLineageFile(
+                                table, table.schema(), FileFormat.ORC, 0, new long[] {100}))
+                .commit();
+        FileScanTask task = scanTasks(table, table.currentSnapshot().snapshotId()).get(0);
+        IcebergConnectorException unsupported =
+                Assertions.assertThrows(
+                        IcebergConnectorException.class, () -> readLineage(table, task));
+        Assertions.assertTrue(unsupported.getMessage().contains("unavailable for ORC data files"));
+    }
+
+    @Test
+    void sourceRejectsExplicitSchemaAndStreamingForLineage(@TempDir Path warehouse)
+            throws Exception {
+        Namespace namespace = Namespace.of("lineage");
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.KEY_CATALOG_NAME.key(), "lineage");
+        config.put(
+                IcebergCommonOptions.CATALOG_PROPS.key(),
+                Map.of("type", "hadoop", "warehouse", warehouse.toUri().toString()));
+        config.put(IcebergCommonOptions.KEY_NAMESPACE.key(), "lineage");
+        config.put(IcebergCommonOptions.KEY_TABLE.key(), "events");
+        config.put(IcebergSourceOptions.QUERY.key(), "select id, _row_id from table");
+        CatalogTable projection;
+        try (HadoopCatalog catalog = new HadoopCatalog(new Configuration(), warehouse.toString())) {
+            catalog.createNamespace(namespace);
+            Table table =
+                    catalog.createTable(
+                            org.apache.iceberg.catalog.TableIdentifier.of(namespace, "events"),
+                            lineageSchema(),
+                            PartitionSpec.unpartitioned(),
+                            Map.of("format-version", "3"));
+            projection =
+                    new IcebergCatalog("lineage", ReadonlyConfig.fromMap(config))
+                            .toCatalogTable(table, TablePath.of("lineage", "events"));
+        }
+        IcebergSource source =
+                new IcebergSource(
+                        new IcebergSourceConfig(ReadonlyConfig.fromMap(config)),
+                        List.of(projection));
+        source.setJobContext(new JobContext().setJobMode(JobMode.BATCH));
+        IcebergConnectorException streaming =
+                Assertions.assertThrows(
+                        IcebergConnectorException.class,
+                        () -> source.setJobContext(new JobContext().setJobMode(JobMode.STREAMING)));
+        Assertions.assertTrue(streaming.getMessage().contains("requires a batch job"));
+
+        config.put(
+                ConnectorCommonOptions.SCHEMA.key(),
+                Map.of("fields", Map.of("id", "bigint", "_row_id", "bigint")));
+        IcebergConnectorException explicit =
+                Assertions.assertThrows(
+                        IcebergConnectorException.class,
+                        () ->
+                                new IcebergSource(
+                                        new IcebergSourceConfig(ReadonlyConfig.fromMap(config)),
+                                        List.of(projection)));
+        Assertions.assertTrue(explicit.getMessage().contains("an inferred schema"));
+    }
+
+    private static Schema lineageSchema() {
+        return new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
+    }
+
+    private static Table newLineageTable(Path warehouse, String version) {
+        return new HadoopTables(new Configuration())
+                .create(
+                        lineageSchema(),
+                        PartitionSpec.unpartitioned(),
+                        SortOrder.unsorted(),
+                        Map.of("format-version", version),
+                        warehouse.resolve("events").toUri().toString());
+    }
+
+    private static void appendAvroId(
+            DataFileWriter<GenericData.Record> writer, org.apache.avro.Schema schema, long id)
+            throws IOException {
+        var row = new GenericData.Record(schema);
+        row.put("id", id);
+        writer.append(row);
+    }
+
+    private static DataFile writeLineageFile(
+            Table table, Schema schema, FileFormat format, int fileNumber, long[]... rows)
+            throws IOException {
+        var output = OutputFileFactory.builderFor(table, 0, fileNumber).format(format).build();
+        var writer =
+                new GenericAppenderFactory(schema)
+                        .newDataWriter(output.newOutputFile(), format, null);
+        try (writer) {
+            for (long[] values : rows) {
+                GenericRecord row = GenericRecord.create(schema);
+                for (int column = 0; column < values.length; column++) {
+                    row.set(column, values[column]);
+                }
+                writer.write(row);
+            }
+        }
+        return writer.toDataFile();
+    }
+
+    private static List<FileScanTask> scanTasks(Table table, long snapshot) throws IOException {
+        List<FileScanTask> tasks = new ArrayList<>();
+        try (CloseableIterable<FileScanTask> planned =
+                table.newScan().useSnapshot(snapshot).planFiles()) {
+            planned.forEach(tasks::add);
+        }
+        return tasks;
+    }
+
+    private static List<Record> readLineage(Table table, FileScanTask task) throws IOException {
+        try (IcebergFileScanTaskReader reader =
+                        IcebergFileScanTaskReader.builder()
+                                .fileIO(new HadoopFileIO(new Configuration()))
+                                .tableSchema(table.schema())
+                                .projectedSchema(
+                                        MetadataColumns.schemaWithRowLineage(table.schema()))
+                                .build();
+                CloseableIterator<Record> records = reader.open(task)) {
+            List<Record> rows = new ArrayList<>();
+            records.forEachRemaining(rows::add);
+            return rows;
+        }
+    }
+
+    private static List<Object> columnValues(List<Record> rows, String name) {
+        return rows.stream().map(row -> row.getField(name)).collect(Collectors.toList());
     }
 
     private TableSchema sourceSchema(Table table, String query) {

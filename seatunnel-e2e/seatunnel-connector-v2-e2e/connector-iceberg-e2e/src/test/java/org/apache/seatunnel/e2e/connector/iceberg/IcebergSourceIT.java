@@ -211,6 +211,11 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                                 "sequence=2"),
                         Arrays.asList(
                                 "lineage_table=lineage",
+                                "lineage_id=202",
+                                "row_id=2",
+                                "sequence=1"),
+                        Arrays.asList(
+                                "lineage_table=lineage",
                                 "lineage_id=303",
                                 "row_id=3",
                                 "sequence=2"),
@@ -279,6 +284,16 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                         new long[] {111, 1},
                         new long[] {101, 0, 1});
         table.newRewrite().rewriteFiles(Set.of(original), Set.of(rewritten), 2).commit();
+
+        DataFile rewrittenParquet =
+                writeLineageFile(
+                        table,
+                        MetadataColumns.schemaWithRowLineage(schema),
+                        FileFormat.PARQUET,
+                        4,
+                        new long[] {202, 2, 1},
+                        new long[] {303, 3});
+        table.newRewrite().rewriteFiles(Set.of(parquet), Set.of(rewrittenParquet), 2).commit();
     }
 
     private DataFile writeLineageFile(

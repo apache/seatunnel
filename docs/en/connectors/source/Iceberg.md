@@ -123,7 +123,7 @@ The path to the keytab file for Kerberos authentication.
 
 In a batch job reading a format-version 3 table with Avro or Parquet data files, let the connector infer the schema and explicitly list `_row_id` and `_last_updated_sequence_number` in the `query` select list. For example, use `select id, _row_id, _last_updated_sequence_number from table`. If this projection encounters an ORC file, the read fails with an unsupported-operation error.
 
-Both columns are `BIGINT`. The row ID identifies the row across file rewrites, and the sequence number identifies the last change to it. Snapshots created before a table was upgraded to v3 can have null row IDs. Default reads and `select * from table` return the table's data columns.
+Both columns are `BIGINT`. The row ID identifies the row across file rewrites, and the sequence number identifies the last change to it. For snapshots retained from before the table was upgraded to v3, row IDs remain null. SeaTunnel returns the containing file's data sequence when available, following the [Iceberg rule for upgraded tables](https://iceberg.apache.org/spec/#row-lineage-for-upgraded-tables). Default reads and `select * from table` return the table's data columns.
 
 ## Task Example
 

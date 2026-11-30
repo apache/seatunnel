@@ -87,6 +87,11 @@ public class SchemaUtils {
 
     private SchemaUtils() {}
 
+    /**
+     * Extends the table schema only for explicitly requested lineage columns. Default and wildcard
+     * queries still see only data columns. The reserved columns require a v3 table, and the source
+     * reader separately checks the data file format.
+     */
     public static Schema includeRequestedRowLineage(Table table, List<String> selectedColumns) {
         Schema schema = table.schema();
         if (selectedColumns == null || selectedColumns.isEmpty()) {
@@ -114,6 +119,10 @@ public class SchemaUtils {
         return TypeUtil.join(schema, new Schema(metadata));
     }
 
+    /**
+     * Determines whether a reader projects lineage by Iceberg's reserved field IDs rather than by
+     * names that could be supplied in an ordinary schema.
+     */
     public static boolean projectsRowLineage(Schema schema) {
         return schema.findField(MetadataColumns.ROW_ID.fieldId()) != null
                 || schema.findField(MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.fieldId()) != null;

@@ -123,7 +123,7 @@ Kerberos 认证的 keytab 文件路径。
 
 批处理作业读取包含 Avro 或 Parquet 数据文件的格式版本 3 表时，请让连接器推断 schema，然后在 `query` 的查询列中显式选择 `_row_id` 和 `_last_updated_sequence_number`。例如，`select id, _row_id, _last_updated_sequence_number from table`。如果启用此投影时读取到 ORC 文件，作业会报不支持该操作的错误。
 
-两列均为 `BIGINT`。行 ID 在文件重写后仍可标识同一行，序列号表示该行最后一次变更时的序列号。升级到 v3 之前创建的快照可能返回空行 ID。默认读取和 `select * from table` 返回表的数据列。
+两列均为 `BIGINT`。行 ID 在文件重写后仍可标识同一行，序列号表示该行最后一次变更时的序列号。对于表升级到 v3 之前保留的快照，行 ID 仍为空。数据文件具有数据序列号时，SeaTunnel 根据 [Iceberg 的表升级规则](https://iceberg.apache.org/spec/#row-lineage-for-upgraded-tables) 返回该序列号。默认读取和 `select * from table` 返回表的数据列。
 
 ## 任务示例
 

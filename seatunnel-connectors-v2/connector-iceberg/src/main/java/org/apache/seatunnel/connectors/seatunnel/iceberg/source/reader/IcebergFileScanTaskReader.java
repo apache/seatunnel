@@ -223,7 +223,8 @@ public class IcebergFileScanTaskReader implements Closeable {
                 && format == FileFormat.PARQUET
                 && task.file().firstRowId() == null
                 && dataSequence != null) {
-            // Pre-v3 snapshots have no row IDs but still inherit a data sequence.
+            // Match Iceberg's upgraded-table lineage rule: retained pre-v3 snapshots keep
+            // null row IDs and inherit the data-file sequence when it is available.
             return CloseableIterable.transform(
                     records,
                     record -> {
@@ -302,6 +303,11 @@ public class IcebergFileScanTaskReader implements Closeable {
         }
     }
 
+    /**
+     * Preserves lineage stored in the writer schema. When that schema has no row ID column, it
+     * derives IDs from the file's first row ID and each record's physical position. Positions
+     * advance before delete and residual filtering so filters cannot renumber rows.
+     */
     private static class AvroLineageReader extends PlannedDataReader<Record> {
         private final boolean projectsRowId;
         private final Long firstRowId;
@@ -331,6 +337,10 @@ public class IcebergFileScanTaskReader implements Closeable {
                                                                             .fieldId());
         }
 
+        /**
+         * Saves the position supplier until the first read, when the Avro iterable owns the stream.
+         * Resolving it earlier can open a stream during iterator setup.
+         */
         @Override
         public void setRowPositionSupplier(Supplier<Long> supplier) {
             startPosition = supplier;

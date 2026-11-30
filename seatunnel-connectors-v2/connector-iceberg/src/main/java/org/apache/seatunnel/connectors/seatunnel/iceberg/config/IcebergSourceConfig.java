@@ -36,6 +36,10 @@ public class IcebergSourceConfig extends IcebergCommonConfig {
 
     private long incrementScanInterval;
     private List<SourceTableConfig> tableList;
+    /**
+     * Tracks whether the source schema was supplied by the user. Lineage projections require
+     * inference so that the selected columns carry Iceberg's reserved field IDs.
+     */
     private final boolean explicitSchema;
 
     public IcebergSourceConfig(ReadonlyConfig readonlyConfig) {
