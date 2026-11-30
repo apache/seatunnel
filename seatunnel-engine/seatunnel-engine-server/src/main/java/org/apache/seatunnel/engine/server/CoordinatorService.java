@@ -1120,6 +1120,12 @@ public class CoordinatorService {
      * restart mode and re-enqueued as {@link PendingSourceState#RESTORE}, allowing the job to reuse
      * the standard pending-job scheduling flow on the new master.
      *
+     * <p>A job that was persisted as {@link JobStatus#CANCELING} is the exception: the previous
+     * active master had already accepted a stop request, so re-enqueuing it as a new run would
+     * silently undo the operator's cancellation and restart the job. Such a job skips the pending
+     * queue and is driven straight to its terminal state by {@link
+     * #resumeCancelledJobFromMasterSwitch(Long, JobMaster)}.
+     *
      * @param jobId restored job identifier
      * @param jobInfo distributed immutable job metadata captured before the master switch
      */
@@ -1174,6 +1180,11 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
+        if (JobStatus.CANCELING.equals(jobState)) {
+            resumeCancelledJobFromMasterSwitch(jobId, jobMaster);
+            return;
+        }
+
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
             pendingJobQueue.put(pendingJobInfo);
@@ -1186,6 +1197,44 @@ public class CoordinatorService {
         }
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
         logger.info(String.format("The restore job enter pending queue, JobId: %s", jobId));
+    }
+
+    /**
+     * Takes over a job that was already {@link JobStatus#CANCELING} when the previous active master
+     * died, and drives it to its terminal state instead of restarting it.
+     *
+     * <p>The cancel request was accepted by the previous master, so the new master must not revive
+     * the job: putting it back into the pending queue would transition it to {@code PENDING} and
+     * then {@code RUNNING}, silently discarding the operator's stop request. This method restores
+     * the pipeline execution state (so the still running task groups can be reached) and then
+     * resumes the cancellation the previous master had started.
+     *
+     * @param jobId restored job identifier
+     * @param jobMaster newly initialized master for the persisted cancellation
+     */
+    private void resumeCancelledJobFromMasterSwitch(
+            @NonNull Long jobId, @NonNull JobMaster jobMaster) {
+        runningJobMasterMap.put(jobId, jobMaster);
+        CompletableFuture.runAsync(
+                () -> {
+                    try {
+                        jobMaster
+                                .getPhysicalPlan()
+                                .getPipelineList()
+                                .forEach(SubPlan::restorePipelineState);
+                        jobMaster.runRestoredCancellation();
+                    } catch (Exception e) {
+                        logger.severe(ExceptionUtils.getMessage(e));
+                    } finally {
+                        if (!jobMaster.getJobMasterCompleteFuture().isCompletedExceptionally()) {
+                            runningJobMasterMap.remove(jobId);
+                        }
+                    }
+                },
+                MDCTracer.tracing(jobId, executorService));
+        logger.info(
+                String.format(
+                        "The restored job resumes its accepted cancellation, JobId: %s", jobId));
     }
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
