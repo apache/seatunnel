@@ -28,12 +28,12 @@ const Logo = defineComponent({
         <img
           src={t.brandLogoUrl || logo}
           alt={t.brandLogoAlt || 'logo'}
-          class={t.brandLogoUrl ? 'ml-6 object-contain' : 'h-12 w-12 ml-6'}
+          class={t.brandLogoUrl ? 'object-contain' : 'h-12 w-12'}
           style={{ height: t.brandLogoHeight, margin: t.brandLogoMargin }}
         />
       )
       return (
-        <NSpace justify="start" align="center" class="h-16">
+        <NSpace justify="start" align="center" class="h-16 pl-6">
           {t.brandLogoHref ? <a href={t.brandLogoHref}>{img}</a> : img}
           <h2 class="text-2xl font-bold">{t.brandAppName || 'Apache SeaTunnel'}</h2>
         </NSpace>
