@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.transform.common.SingleFieldOutputTransform;
 import org.apache.seatunnel.transform.exception.TransformCommonError;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
 import org.apache.seatunnel.transform.nlpmodel.ModelProvider;
 import org.apache.seatunnel.transform.nlpmodel.ModelTransformConfig;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.Model;
@@ -67,6 +68,9 @@ public class LLMTransform extends SingleFieldOutputTransform
     // 0 on instances restored from a plan written before this field existed: one row per request.
     private final int processBatchSize;
     private Model model;
+
+    // Owned by the task's serialized transform calls. Pending inputs are replayed from source
+    // state after failure because engines flush them before checkpointing.
     private transient List<SeaTunnelRow> pendingRows;
 
     public LLMTransform(@NonNull ReadonlyConfig config, @NonNull CatalogTable inputCatalogTable) {
@@ -85,6 +89,7 @@ public class LLMTransform extends SingleFieldOutputTransform
         }
     }
 
+    /** Restored legacy instances have no stored batch size and still use one request per row. */
     private int batchSize() {
         return Math.max(processBatchSize, 1);
     }
@@ -164,7 +169,7 @@ public class LLMTransform extends SingleFieldOutputTransform
         }
         for (int i = 0; i < rows.size(); i++) {
             SeaTunnelRow row = rows.get(i);
-            Object value = convertOutput(Collections.singletonList(values.get(i)), row);
+            Object value = convertOutput(Collections.singletonList(values.get(i)));
             SeaTunnelRow output = getRowContainerGenerator().apply(row);
             output.setField(getFieldIndex(), value);
             outputs.add(output);
@@ -185,6 +190,14 @@ public class LLMTransform extends SingleFieldOutputTransform
 
     @Override
     public void open() {
+        try {
+            initializeModel();
+        } catch (Exception failure) {
+            throw inferenceFailure(failure, ModelInvocationErrorType.CONFIGURATION_ERROR);
+        }
+    }
+
+    private void initializeModel() {
         ModelProvider provider = config.get(ModelTransformConfig.MODEL_PROVIDER);
         switch (provider) {
             case CUSTOM:
@@ -263,13 +276,13 @@ public class LLMTransform extends SingleFieldOutputTransform
         try {
             values = model.inference(Collections.singletonList(seaTunnelRow));
         } catch (Exception e) {
-            throw inferenceFailure(seaTunnelRow, e);
+            throw inferenceFailure(e, ModelInvocationErrorType.UNKNOWN_REMOTE_ERROR);
         }
-        return convertOutput(values, seaTunnelRow);
+        return convertOutput(values);
     }
 
     /** Converts the model's answer for one row into the output column's type. */
-    private Object convertOutput(List<String> values, SeaTunnelRow seaTunnelRow) {
+    private Object convertOutput(List<String> values) {
         // Keep validation outside legacy error wrapping so rejected output does not expose the row.
         if (strictBooleanOutput && outputDataType.getSqlType() == SqlType.BOOLEAN) {
             return parseStrictBooleanOutput(values);
@@ -291,7 +304,7 @@ public class LLMTransform extends SingleFieldOutputTransform
                             "Unsupported output data type: " + outputDataType);
             }
         } catch (Exception e) {
-            throw inferenceFailure(seaTunnelRow, e);
+            throw inferenceFailure(e, ModelInvocationErrorType.RESPONSE_PARSE_ERROR);
         }
     }
 
@@ -308,9 +321,35 @@ public class LLMTransform extends SingleFieldOutputTransform
                         + "for output_data_type=BOOLEAN, without surrounding whitespace");
     }
 
-    private RuntimeException inferenceFailure(SeaTunnelRow row, Exception cause) {
+    private RuntimeException inferenceFailure(
+            Exception failure, ModelInvocationErrorType fallback) {
+        String providerName = "UNKNOWN";
+        String modelName = null;
+        try {
+            ModelProvider provider = config.get(ModelTransformConfig.MODEL_PROVIDER);
+            providerName = provider.name();
+            // A custom provider accepts arbitrary authentication headers and request parameters.
+            if (provider != ModelProvider.CUSTOM) {
+                modelName = config.getOptional(LLMTransformConfig.MODEL).orElse(null);
+                String apiKey = config.getOptional(LLMTransformConfig.API_KEY).orElse(null);
+                if (containsCredential(modelName, apiKey)) {
+                    modelName = null;
+                }
+            }
+        } catch (Exception ignored) {
+            // Invalid configuration must not escape again while building its diagnostic.
+            modelName = null;
+        }
         return new RuntimeException(
-                String.format("Failed to inference model with row %s", row), cause);
+                "LLM inference failed",
+                LLMDiagnostics.sanitize(failure, providerName, modelName, fallback));
+    }
+
+    private static boolean containsCredential(String modelName, String credential) {
+        return modelName != null
+                && credential != null
+                && !credential.isEmpty()
+                && modelName.contains(credential);
     }
 
     @Override

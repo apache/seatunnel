@@ -68,6 +68,14 @@ public class LLMTransformConfig extends ModelTransformConfig {
                                     + "batch is full, a checkpoint, a flush signal or the end of "
                                     + "the input.");
 
+    /** @deprecated Use {@link #PROCESS_BATCH_SIZE} when reading LLM configuration. */
+    @Deprecated
+    public static final Option<Integer> INFERENCE_BATCH_SIZE =
+            Options.key("inference_batch_size")
+                    .intType()
+                    .defaultValue(100)
+                    .withDescription("The row batch size of each inference");
+
     // OPENAI specific options
     public static final Option<String> OPENAI_API_PATH =
             Options.key("openai.api_path")

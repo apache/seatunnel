@@ -29,6 +29,9 @@ import java.util.List;
 
 class ChainedFlatMapTransform implements SeaTunnelFlatMapTransform<SeaTunnelRow> {
 
+    // Retain the Java serialization descriptor used by 3.1.0 job plans.
+    private static final long serialVersionUID = 7962713155715660793L;
+
     private final List<SeaTunnelTransform<SeaTunnelRow>> transforms;
 
     ChainedFlatMapTransform(List<SeaTunnelTransform<SeaTunnelRow>> transforms) {

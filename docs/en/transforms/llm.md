@@ -143,11 +143,18 @@ requests mean fewer rate-limit rejections; rows per request are bounded by the m
 When the model does not answer with exactly one value per row, or the batch request fails, the
 rows of that batch are sent one by one instead, with a warning in the log. Row order and row
 metadata (table, row kind) are unchanged by batching. `inference_batch_size` is accepted as an
-alias of this option.
+alias of this option. If both keys are configured, `process_batch_size` takes precedence.
+Java extensions should use `LLMTransformConfig.PROCESS_BATCH_SIZE`. The old
+`INFERENCE_BATCH_SIZE` field remains available for code compiled against earlier releases.
+
+If a Zeta timer-triggered flush fails, the source task fails before a later
+checkpoint can acknowledge the buffered input.
 
 ```hocon
 process_batch_size = 20
 ```
+
+A batch size above 1 enables buffering for that rule, including rules in `table_transform`. Jobs with the default size of 1 keep the per-row map contract. Provider failures report the error category and HTTP status when available. Input rows and provider response bodies are excluded from the failure details.
 
 ### custom_config
 

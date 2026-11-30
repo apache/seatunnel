@@ -17,8 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.flow;
 
+import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.common.metrics.ThreadSafeCounter;
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.signal.FlushSignal;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.Record;
@@ -27,10 +31,18 @@ import org.apache.seatunnel.api.transform.Collector;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
+import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
@@ -38,6 +50,7 @@ import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
@@ -84,6 +97,76 @@ class TransformFlowLifeCycleFlushTest {
         Assertions.assertEquals(Collections.singletonList(1), values(outputs.subList(0, 1)));
         Assertions.assertSame(signal, outputs.get(1).getData());
         Assertions.assertEquals(2, outputs.size());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedTimerFlushFailsSourceAndPreventsCheckpointAcknowledgement() throws Exception {
+        IllegalStateException flushFailure = new IllegalStateException("batch inference failed");
+        BatchingTransform batching =
+                new BatchingTransform(3) {
+                    private boolean fail = true;
+
+                    @Override
+                    public List<SeaTunnelRow> flush() {
+                        List<SeaTunnelRow> released = super.flush();
+                        if (fail) {
+                            fail = false;
+                            throw flushFailure;
+                        }
+                        return released;
+                    }
+                };
+        List<Record<?>> outputs = new ArrayList<>();
+        TransformFlowLifeCycle<SeaTunnelRow> transform = flow(outputs, batching);
+
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(1, 1, 1), 0, 0);
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        TaskExecutionContext executionContext = Mockito.mock(TaskExecutionContext.class);
+        TaskExecutionService executionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(executionContext);
+        Mockito.when(task.getTaskLocation()).thenReturn(location);
+        Mockito.when(executionContext.getTaskExecutionService()).thenReturn(executionService);
+        MetricsContext metrics = Mockito.mock(MetricsContext.class);
+        SourceAction<SeaTunnelRow, SourceSplit, ?> action = Mockito.mock(SourceAction.class);
+        SourceReader<SeaTunnelRow, SourceSplit> reader = Mockito.mock(SourceReader.class);
+        SourceFlowLifeCycle<SeaTunnelRow, SourceSplit> source =
+                new SourceFlowLifeCycle<>(
+                        action, 0, location, task, location, new CompletableFuture<>(), metrics, 1);
+        setField(source, "reader", reader);
+        setField(source, "splitSerializer", Mockito.mock(Serializer.class));
+        source.setCollector(
+                new SeaTunnelSourceCollector<>(
+                        new Object(),
+                        Collections.singletonList(transform),
+                        metrics,
+                        FlowControlStrategy.builder().build(),
+                        null,
+                        Collections.emptyList(),
+                        task,
+                        new EngineConfig()));
+        source.hook();
+        ArgumentCaptor<Runnable> tick = ArgumentCaptor.forClass(Runnable.class);
+        Mockito.verify(executionService)
+                .registerTimerFlushTask(Mockito.eq(location), tick.capture(), Mockito.eq(1L));
+
+        transform.received(new Record<>(row(1)));
+        tick.getValue().run();
+        CheckpointBarrier barrier = new CheckpointBarrier(7L, 0L, CheckpointType.CHECKPOINT_TYPE);
+        Assertions.assertAll(
+                () ->
+                        Assertions.assertSame(
+                                flushFailure,
+                                Assertions.assertThrows(
+                                        IllegalStateException.class,
+                                        () -> source.triggerBarrier(barrier))),
+                () ->
+                        Assertions.assertSame(
+                                flushFailure,
+                                Assertions.assertThrows(
+                                        IllegalStateException.class, source::collect)),
+                () -> Mockito.verify(task, Mockito.never()).ack(barrier),
+                () -> Assertions.assertTrue(outputs.isEmpty()));
     }
 
     @Test

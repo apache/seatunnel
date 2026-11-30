@@ -18,14 +18,19 @@
 package org.apache.seatunnel.transform.common;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
+import org.apache.seatunnel.common.utils.SerializationUtils;
+import org.apache.seatunnel.transform.nlpmodel.llm.LLMMultiCatalogTransform;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 
@@ -59,6 +64,32 @@ class ChainedFlatMapTransformFlushTest {
                         Arrays.asList(new BatchingTransform(1), new BatchingTransform(1)));
         Assertions.assertEquals(Collections.singletonList(1), values(chain.flatMap(row(1))));
         Assertions.assertTrue(chain.flush().isEmpty());
+    }
+
+    @Test
+    void restoresReleasedFlatMapChainAndLlmIdentityRoutes() throws Exception {
+        Object[] wrappers;
+        try (InputStream fixture =
+                getClass().getResourceAsStream("/llm/released-flatmap-wrappers.base64")) {
+            Assertions.assertNotNull(fixture);
+            wrappers =
+                    SerializationUtils.deserialize(
+                            Base64.getMimeDecoder().decode(fixture.readAllBytes()));
+        }
+
+        ChainedFlatMapTransform chain =
+                Assertions.assertInstanceOf(ChainedFlatMapTransform.class, wrappers[0]);
+        LLMMultiCatalogTransform llm =
+                Assertions.assertInstanceOf(LLMMultiCatalogTransform.class, wrappers[1]);
+        AbstractMultiCatalogMapTransform releasedWrapper = llm;
+        for (String name : Arrays.asList("one", "two")) {
+            SeaTunnelRow input = new SeaTunnelRow(new Object[] {name});
+            input.setTableId(TablePath.of("test", name).toString());
+            Assertions.assertEquals(Collections.singletonList(input), chain.flatMap(input));
+            Assertions.assertEquals(input, releasedWrapper.map(input));
+        }
+        Assertions.assertTrue(chain.flush().isEmpty());
+        Assertions.assertEquals(2, llm.getProducedCatalogTables().size());
     }
 
     private static SeaTunnelRow row(int value) {

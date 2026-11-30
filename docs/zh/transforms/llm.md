@@ -132,10 +132,17 @@ transform {
 
 如果模型返回的结果数量与行数不一致，或者批量请求失败，该批次的行会改为逐行发送，并在日志中记录一条警告。
 批处理不改变行的顺序和行的元数据（表、RowKind）。`inference_batch_size` 是该选项的别名。
+当两个键均配置时，优先使用 `process_batch_size`。Java 扩展应使用
+`LLMTransformConfig.PROCESS_BATCH_SIZE`，针对早期版本编译的代码仍可使用
+`INFERENCE_BATCH_SIZE` 字段。
+
+如果 Zeta 定时刷新的批次失败，源任务会失败，后续检查点不会确认这些缓冲的输入。
 
 ```hocon
 process_batch_size = 20
 ```
+
+`process_batch_size` 大于 1 时为对应规则启用批量缓冲，包括 `table_transform` 中的规则。默认值 1 保留逐行处理。请求失败时会报告错误类别及可用的 HTTP 状态码，错误详情不会包含输入行或服务端响应体。
 
 ### custom_config
 

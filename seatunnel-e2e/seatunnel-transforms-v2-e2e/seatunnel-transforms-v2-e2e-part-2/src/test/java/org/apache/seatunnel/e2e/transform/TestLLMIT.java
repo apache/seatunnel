@@ -119,16 +119,21 @@ public class TestLLMIT extends TestSuiteBase implements TestResource {
                                 mockserverContainer.getMappedPort(1080),
                                 operation));
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setRequestMethod("PUT");
-        connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json");
-        try (OutputStream out = connection.getOutputStream()) {
-            out.write(body.getBytes(StandardCharsets.UTF_8));
+        try {
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(5000);
+            connection.setRequestMethod("PUT");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            int status = connection.getResponseCode();
+            Assertions.assertEquals(
+                    expectedStatus, status, "mockserver " + operation + " answered " + status);
+        } finally {
+            connection.disconnect();
         }
-        int status = connection.getResponseCode();
-        Assertions.assertEquals(
-                expectedStatus, status, "mockserver " + operation + " answered " + status);
-        connection.disconnect();
     }
 
     @TestTemplate

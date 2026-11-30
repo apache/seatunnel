@@ -223,6 +223,7 @@ public class TransformExecuteProcessor
                 initialize(TaskContext.get());
             }
             return new Iterator<Row>() {
+                // Only this partition's iterator owns ready output and its single end flush.
                 private final Deque<Row> ready = new ArrayDeque<>();
                 private boolean flushed;
 
@@ -257,6 +258,7 @@ public class TransformExecuteProcessor
             };
         }
 
+        /** Converts one input and queues only the rows the transform has released so far. */
         private void transformRow(Row row, Deque<Row> ready) {
             SeaTunnelRow seaTunnelRow;
             try {
@@ -277,6 +279,7 @@ public class TransformExecuteProcessor
             }
         }
 
+        /** Preserves release order when a batch produces more than one Spark row. */
         private void collect(List<SeaTunnelRow> seaTunnelRows, Deque<Row> ready) {
             if (CollectionUtils.isNotEmpty(seaTunnelRows)) {
                 for (SeaTunnelRow seaTunnelRowTransform : seaTunnelRows) {
@@ -285,6 +288,7 @@ public class TransformExecuteProcessor
             }
         }
 
+        /** Re-encodes each released row using its own table and the produced schema. */
         private Row convert(SeaTunnelRow seaTunnelRow) {
             try {
                 return outputManager.convert(seaTunnelRow);

@@ -30,6 +30,9 @@ import java.util.List;
 public abstract class AbstractMultiCatalogFlatMapTransform extends AbstractMultiCatalogTransform
         implements SeaTunnelFlatMapTransform<SeaTunnelRow> {
 
+    // Preserve the descriptor used by 3.1.0 plans when adding the flush method.
+    private static final long serialVersionUID = -7262605268768191912L;
+
     public AbstractMultiCatalogFlatMapTransform(
             List<CatalogTable> inputCatalogTables, ReadonlyConfig config) {
         super(inputCatalogTables, config);

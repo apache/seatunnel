@@ -36,6 +36,7 @@ import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransform;
+import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransformConfig;
 import org.apache.seatunnel.transform.nlpmodel.llm.LLMTransformFactory;
 
 import org.junit.jupiter.api.AfterEach;
@@ -78,6 +79,13 @@ class LLMBatchInferenceTest {
         } finally {
             server.shutdown();
         }
+    }
+
+    @Test
+    void retainsTheReleasedJavaOptionField() {
+        Assertions.assertEquals(
+                "inference_batch_size", LLMTransformConfig.INFERENCE_BATCH_SIZE.key());
+        Assertions.assertEquals(100, LLMTransformConfig.INFERENCE_BATCH_SIZE.defaultValue());
     }
 
     @Test
@@ -233,6 +241,23 @@ class LLMBatchInferenceTest {
         enqueue("[\"a\"]");
         Assertions.assertEquals(Collections.singletonList("a"), outputValues(wrapper.flush()));
         Assertions.assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void factoryEnablesBatchingForAPerTableRule() throws Exception {
+        Map<String, Object> config = options("STRING", null);
+        Map<String, Object> rule = options("STRING", 2);
+        rule.put("table_path", "test.input");
+        config.put("table_transform", Collections.singletonList(rule));
+
+        transform = new LLMTransformFactory().createTransform(context(config)).createTransform();
+        SeaTunnelFlatMapTransform<SeaTunnelRow> wrapper =
+                Assertions.assertInstanceOf(SeaTunnelFlatMapTransform.class, transform);
+        wrapper.open();
+        Assertions.assertTrue(wrapper.flatMap(row("one")).isEmpty());
+        enqueue("[\"a\"]");
+        Assertions.assertEquals(Collections.singletonList("a"), outputValues(wrapper.flush()));
     }
 
     @Test

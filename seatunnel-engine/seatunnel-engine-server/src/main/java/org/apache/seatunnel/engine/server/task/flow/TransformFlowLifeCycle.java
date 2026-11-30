@@ -355,6 +355,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                 && (ownPayload == inheritedPayload || Arrays.equals(ownPayload, inheritedPayload));
     }
 
+    /** Identifies outputs derived from the current input without adopting older rows' traces. */
     private static <T> boolean anyOutputCarries(List<T> outputDataList, byte[] inheritedPayload) {
         if (inheritedPayload == null) {
             return false;
@@ -370,6 +371,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
         return false;
     }
 
+    /** Extends only an existing trace, including rows released after their own input call. */
     private void appendTransformOut(SeaTunnelRow outputRow) {
         if (!StainTraceUtils.hasPayload(outputRow)) {
             return;
@@ -383,6 +385,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                 getStainTraceEntriesTruncatedTotal());
     }
 
+    /** Runs rows through the remaining stages on the current flow's serialized delivery path. */
     private List<T> transformFrom(int startIndex, List<T> inputDataList) {
         List<T> dataList = inputDataList;
         for (int transformIndex = startIndex; transformIndex < transform.size(); transformIndex++) {

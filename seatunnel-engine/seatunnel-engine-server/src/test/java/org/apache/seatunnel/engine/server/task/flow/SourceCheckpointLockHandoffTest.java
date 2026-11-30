@@ -275,10 +275,17 @@ public class SourceCheckpointLockHandoffTest {
                 reader.start();
                 reader.join(JOIN_TIMEOUT_MS);
                 Assertions.assertFalse(reader.isAlive(), failurePoint + " left the reader parked");
-                Assertions.assertNull(failure.get());
-                Assertions.assertTrue(
-                        fixture.records.get(fixture.records.size() - 1).getData()
-                                instanceof SeaTunnelRow);
+                if ("flush-forward".equals(failurePoint)) {
+                    Assertions.assertInstanceOf(IOException.class, failure.get());
+                    Assertions.assertEquals(
+                            "control forwarding failure", failure.get().getMessage());
+                    Assertions.assertTrue(fixture.records.isEmpty());
+                } else {
+                    Assertions.assertNull(failure.get());
+                    Assertions.assertTrue(
+                            fixture.records.get(fixture.records.size() - 1).getData()
+                                    instanceof SeaTunnelRow);
+                }
             } finally {
                 fixture.releasePoll.countDown();
                 fixture.releaseInjection.countDown();
