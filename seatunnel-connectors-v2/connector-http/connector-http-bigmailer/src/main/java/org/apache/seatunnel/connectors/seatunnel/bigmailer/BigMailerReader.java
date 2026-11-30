@@ -243,6 +243,10 @@ final class BigMailerReader implements SourceReader<SeaTunnelRow, Cursor> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Snapshot state captures progress; completion does not acknowledge the provider.
+    }
     /**
      * Validates restored cursor scope and initializes the two pagers.
      *
