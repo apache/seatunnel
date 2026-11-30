@@ -134,7 +134,7 @@ final class WebSocketSinkPayload {
             if (parent.type.getSqlType() == SqlType.ARRAY) {
                 ((ArrayNode) parent.node).add(current.node);
             } else if (current.key) {
-                parent.fieldName =
+                parent.mapEntryName =
                         current.node.isTextual() ? current.node.asText() : current.node.toString();
             } else {
                 ((ObjectNode) parent.node).set(current.fieldName, current.node);
@@ -421,7 +421,9 @@ final class WebSocketSinkPayload {
         // Conversion-only state; preflight leaves these unset and allocates no JSON tree.
         private JsonNode node;
         private JsonNode reuse;
+        // The owning field survives iteration over the current map.
         private String fieldName;
+        private String mapEntryName;
 
         private Value(SeaTunnelDataType<?> type, Object value, boolean key) {
             this.type = type;
@@ -464,9 +466,9 @@ final class WebSocketSinkPayload {
                         Object next = entry.getValue();
                         entry = null;
                         Value mapChild = new Value(mapType.getValueType(), next, false);
-                        mapChild.fieldName = fieldName;
+                        mapChild.fieldName = mapEntryName;
                         if (node != null) {
-                            mapChild.reuse = ((ObjectNode) node).get(fieldName);
+                            mapChild.reuse = ((ObjectNode) node).get(mapEntryName);
                         }
                         return mapChild;
                     }
