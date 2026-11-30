@@ -44,6 +44,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -53,6 +56,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class CbsStatLineReader extends AbstractSingleSplitReader<SeaTunnelRow> {
     private static final int HTTP_TIMEOUT_MS = 30000;
+    // A ready or imminent row must not force the engine down its empty-poll backoff path.
+    private static final long READY_WAIT_MS = 5;
     private final URI start;
     private final String dataset;
     private final int maxRows;
@@ -92,6 +97,18 @@ final class CbsStatLineReader extends AbstractSingleSplitReader<SeaTunnelRow> {
      */
     @Override
     public void open() throws IOException {
+        open(
+                Executors.newSingleThreadExecutor(
+                        task -> {
+                            Thread thread = new Thread(task, "cbs-statline-source-fetch");
+                            thread.setDaemon(true);
+                            return thread;
+                        }));
+    }
+
+    // Takes ownership of the worker; package visibility lets component tests control completion.
+    void open(ExecutorService fetchWorker) throws IOException {
+        worker = fetchWorker;
         PoolingHttpClientConnectionManager manager =
                 new PoolingHttpClientConnectionManager(
                         RegistryBuilder.<ConnectionSocketFactory>create()
@@ -124,20 +141,7 @@ final class CbsStatLineReader extends AbstractSingleSplitReader<SeaTunnelRow> {
                                             .setConnectionRequestTimeout(HTTP_TIMEOUT_MS)
                                             .build())
                             .build();
-            worker =
-                    Executors.newSingleThreadExecutor(
-                            task -> {
-                                Thread thread = new Thread(task, "cbs-statline-source-fetch");
-                                thread.setDaemon(true);
-                                return thread;
-                            });
-            timer =
-                    Executors.newSingleThreadScheduledExecutor(
-                            task -> {
-                                Thread thread = new Thread(task, "cbs-statline-source-deadline");
-                                thread.setDaemon(true);
-                                return thread;
-                            });
+            timer = createDeadlineTimer();
             cursor =
                     new CbsStatLineCursor(
                             client, start, dataset, timer, cancelled, inFlight, limits);
@@ -152,9 +156,23 @@ final class CbsStatLineReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         }
     }
 
+    static ScheduledThreadPoolExecutor createDeadlineTimer() {
+        ScheduledThreadPoolExecutor deadlineTimer =
+                new ScheduledThreadPoolExecutor(
+                        1,
+                        task -> {
+                            Thread thread = new Thread(task, "cbs-statline-source-deadline");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        // One timer per demanded observation; do not retain canceled entries until page expiry.
+        deadlineTimer.setRemoveOnCancelPolicy(true);
+        return deadlineTimer;
+    }
+
     /**
-     * Never waits on remote work and accepts at most one row per call. Network/parser ownership
-     * remains on the worker while only collection and local completion use the checkpoint monitor.
+     * Accepts at most one row per call. A short wait for worker results, HTTP, and parsing all
+     * occur outside the checkpoint monitor. Slow remote work still returns control to the engine.
      */
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws IOException {
@@ -163,25 +181,17 @@ final class CbsStatLineReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         }
         Future<SeaTunnelRow> operation = pending;
         if (operation == null) {
-            try {
-                pending = worker.submit(cursor::next);
-            } catch (RejectedExecutionException error) {
-                if (cancelled.get()) {
-                    return;
-                }
-                throw new IOException("CBS OData fetch worker is unavailable");
+            operation = requestObservation();
+            if (operation == null) {
+                return;
             }
-            if (cancelled.get()) {
-                pending.cancel(true);
-            }
-            return;
-        }
-        if (!operation.isDone()) {
-            return;
         }
         SeaTunnelRow row;
         try {
-            row = operation.get();
+            // Time out only this poll, not the request. The same future is used on the next poll.
+            row = operation.get(READY_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException error) {
+            return;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IOException("CBS OData reader interrupted");
@@ -214,11 +224,38 @@ final class CbsStatLineReader extends AbstractSingleSplitReader<SeaTunnelRow> {
             }
             noMoreSplits = row == null || maxRows > 0 && emitted >= maxRows;
         }
-        if (noMoreSplits && !cancelled.get()) {
+        if (cancelled.get()) {
+            return;
+        }
+        if (noMoreSplits) {
             // Abort before closing unread entity data; max_rows never drains/validates its suffix.
             cursor.close();
             context.signalNoMoreElement();
+        } else {
+            // Prepare one observation while the engine handles the preceding successful poll.
+            // Submit only after collect succeeds and never past max_rows.
+            requestObservation();
         }
+    }
+
+    private Future<SeaTunnelRow> requestObservation() throws IOException {
+        if (cancelled.get()) {
+            return null;
+        }
+        Future<SeaTunnelRow> operation;
+        try {
+            operation = worker.submit(cursor::next);
+        } catch (RejectedExecutionException error) {
+            if (cancelled.get()) {
+                return null;
+            }
+            throw new IOException("CBS OData fetch worker is unavailable");
+        }
+        pending = operation;
+        if (cancelled.get()) {
+            operation.cancel(true);
+        }
+        return operation;
     }
 
     @Override

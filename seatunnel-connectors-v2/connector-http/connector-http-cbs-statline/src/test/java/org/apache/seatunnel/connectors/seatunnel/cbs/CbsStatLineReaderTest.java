@@ -49,10 +49,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -126,6 +131,77 @@ class CbsStatLineReaderTest {
         assertTrue(complete.get());
         assertEquals(1, rows.size());
         assertEquals(1, requests.get());
+    }
+
+    @Test
+    void readyObservationsDoNotCauseAnEmptyPollAndCapDoesNotDemandTheSuffix() throws Exception {
+        // The next observation is invalid, so another subscription would be a real contract change.
+        respond(200, "{\"value\":[" + FIRST + "," + SECOND + ",null]}", null);
+        AtomicInteger demand = new AtomicInteger();
+        ForkJoinPool readyWorker =
+                new ForkJoinPool(1) {
+                    @Override
+                    public <T> ForkJoinTask<T> submit(Callable<T> task) {
+                        demand.incrementAndGet();
+                        ForkJoinTask<T> result = super.submit(task);
+                        // The task still runs on a separate thread; this test chooses when the
+                        // future is ready rather than relying on network/scheduling timings.
+                        result.quietlyJoin();
+                        return result;
+                    }
+                };
+        SingleSplitReaderContext context =
+                new SingleSplitReaderContext(null) {
+                    @Override
+                    public void signalNoMoreElement() {
+                        complete.set(true);
+                    }
+                };
+        Object lock = new Object();
+        Collector<SeaTunnelRow> output =
+                new Collector<SeaTunnelRow>() {
+                    @Override
+                    public void collect(SeaTunnelRow row) {
+                        assertTrue(Thread.holdsLock(lock));
+                        rows.add(row);
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return lock;
+                    }
+                };
+        try (CbsStatLineReader reader =
+                new CbsStatLineReader(URI.create(origin + PATH), "83765NED", 2, context)) {
+            reader.open(readyWorker);
+            reader.pollNext(output);
+            assertEquals(1, rows.size());
+            assertEquals(2, demand.get());
+            assertFalse(complete.get());
+            assertNull(reader.snapshotState(1).get(0).getState());
+            reader.pollNext(output);
+            assertEquals(2, rows.size());
+            assertEquals(0L, rows.get(0).getField(1));
+            assertEquals(1L, rows.get(1).getField(1));
+            assertEquals(
+                    2, demand.get(), "max_rows must prevent any demand for the invalid suffix");
+            assertEquals(1, requests.get());
+            assertTrue(complete.get());
+        }
+    }
+
+    @Test
+    void canceledObservationTimeoutsAreRemovedImmediately() {
+        ScheduledThreadPoolExecutor timer = CbsStatLineReader.createDeadlineTimer();
+        try {
+            for (int i = 0; i < 64; i++) {
+                ScheduledFuture<?> timeout = timer.schedule(() -> {}, 2, TimeUnit.MINUTES);
+                assertTrue(timeout.cancel(false));
+                assertTrue(timer.getQueue().isEmpty());
+            }
+        } finally {
+            timer.shutdownNow();
+        }
     }
 
     @Test
