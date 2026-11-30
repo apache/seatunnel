@@ -84,6 +84,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -246,6 +247,15 @@ public class JobMaster {
      */
     private final AtomicLong preApplyAttemptSequence = new AtomicLong();
 
+    /**
+     * Slots adopted from the Worker-reported state of this job that no ownership record described.
+     *
+     * <p>Used only while restoring after an active-master switch, and only to hand a single
+     * allocation to one task group of the round, so the same physical slot is never allocated twice
+     * for the same job.
+     */
+    private final Set<SlotProfile> reconciledSlotProfiles = ConcurrentHashMap.newKeySet();
+
     /** Sequence of the admission attempt currently being evaluated. */
     private volatile long currentPreApplyAttemptSequence;
 
@@ -263,6 +273,16 @@ public class JobMaster {
      * concurrent admission round stops retaining capacity for a job that will never retry.
      */
     private volatile boolean admissionSlotsDrained;
+
+    /**
+     * Whether the job reached a terminal state on this master, so no pre-apply round may hand slots
+     * to the plan any more.
+     *
+     * <p>Set by {@link #cleanJob()} under {@link #admissionSlotCleanupLock} and read by the
+     * admission hand-off under the same lock, which makes the transfer of the allocations to the
+     * plan and the terminal cleanup mutually exclusive.
+     */
+    private volatile boolean admissionClosed;
 
     private CheckpointConfig jobCheckpointConfig;
 
@@ -699,21 +719,54 @@ public class JobMaster {
             return false;
         }
 
-        if (isSubPlan) {
-            // SubPlan applies for resources separately and needs to be merged into the entire
-            // job's resources
-            physicalPlan.getPreApplyResourceFutures().putAll(preApplyResourceFutures);
-        } else {
-            // Adequate resources, pass on resources to the plan
-            physicalPlan.setPreApplyResourceFutures(preApplyResourceFutures);
+        return admitPreAppliedResources(preApplyResourceFutures, isSubPlan);
+    }
+
+    /**
+     * Hands the confirmed slots of a pre-apply round to the plan, unless the job already ended.
+     *
+     * <p>This is the point where the plan becomes the owner of the allocations, so it has to be
+     * fenced against the terminal cleanup of the job. A pending cancellation can complete the plan
+     * while a round is still allocating or persisting ownership: the cleanup then drains the
+     * ledger, finds nothing for a round that never retained anything, and finishes. A round that
+     * installed its futures afterwards would leave the plan owning slots that the only terminal
+     * drain already considered released, and no later drain would run for them. Taking the same
+     * lock as the cleanup makes the two outcomes exclusive: either the round hands the slots to a
+     * plan that is still running, or it releases them for a job that will never deploy.
+     *
+     * @param preApplyResourceFutures allocation futures of the round
+     * @param isSubPlan whether the round allocated for a single pipeline
+     * @return true when the plan owns the slots of this round
+     */
+    private boolean admitPreAppliedResources(
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
+            boolean isSubPlan) {
+        synchronized (admissionSlotCleanupLock) {
+            if (admissionClosed || physicalPlan.getJobStatus().isEndState()) {
+                LOGGER.info(
+                        String.format(
+                                "Job %d reached a terminal state while a pre-apply round was running, releasing the %d confirmed slot(s) of that round instead of admitting them",
+                                jobImmutableInformation.getJobId(),
+                                preApplyResourceFutures.size()));
+                releaseAdmissionOwnedSlots(collectPreAppliedSlotProfiles(preApplyResourceFutures));
+                return false;
+            }
+            if (isSubPlan) {
+                // SubPlan applies for resources separately and needs to be merged into the entire
+                // job's resources
+                physicalPlan.getPreApplyResourceFutures().putAll(preApplyResourceFutures);
+            } else {
+                // Adequate resources, pass on resources to the plan
+                physicalPlan.setPreApplyResourceFutures(preApplyResourceFutures);
+            }
+            // The admitted slots are now owned by the plan, so they must not be handed out again as
+            // retained slots of this master.
+            clearAdmittedAttemptOwnedSlotProfiles(preApplyResourceFutures);
+            // Retained slots are valid only for the first successful allocation after failover.
+            // A later pipeline retry must obtain a fresh allocation instead of reusing them.
+            masterFailoverRestore = false;
+            return true;
         }
-        // The admitted slots are now owned by the plan, so they must not be handed out again as
-        // retained slots of this master.
-        clearAdmittedAttemptOwnedSlotProfiles(preApplyResourceFutures);
-        // Retained slots are valid only for the first successful allocation after failover.
-        // A later pipeline retry must obtain a fresh allocation instead of reusing them.
-        masterFailoverRestore = false;
-        return true;
     }
 
     /**
@@ -814,7 +867,14 @@ public class JobMaster {
      * does not survive the death of the master. The retained allocations are therefore also written
      * back to the distributed ownership record with a bounded retry budget, so a successor master
      * can adopt the same allocations instead of stranding the capacity when this instance dies
-     * before the job retries or ends.
+     * before the job retries or ends. A write that still fails leaves only the Worker-side
+     * allocation as the durable trace; {@link #getReusableSlot} can rediscover it from the slots
+     * the Workers report for this job, and the coordinator cleanup releases it for a terminal job.
+     *
+     * <p>When the job already ended, the round is not kept for a retry that will never happen: its
+     * slots are released immediately, and a release that cannot be confirmed stays in the ledger
+     * and in the bounded background retry chain, which is the last owner of those allocations on
+     * this master.
      *
      * @param profilesByPipeline profiles of the pre-apply round that failed to persist
      * @param attemptSequence sequence of the attempt that kept the slots
@@ -822,18 +882,12 @@ public class JobMaster {
     private void retainFailedAdmissionSlots(
             Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> profilesByPipeline,
             long attemptSequence) {
+        boolean jobEnded;
         synchronized (admissionSlotCleanupLock) {
-            if (admissionSlotsDrained) {
-                // The job ended while this round was still allocating, so no later attempt of this
-                // master will reuse the slots: release what this round holds instead of keeping it
-                // for a job that is already terminal.
-                LOGGER.info(
-                        String.format(
-                                "Job %d ended while a pre-apply round was running, releasing the slots it holds",
-                                jobImmutableInformation.getJobId()));
-                releaseAdmissionOwnedSlots(profilesByPipeline);
-                return;
-            }
+            // The round is recorded first in every case: the release path forgets an entry only
+            // after its Worker reported the slot inactive, so a release that cannot be confirmed
+            // keeps both the handle and the retry obligation instead of dropping the last trace of
+            // the allocation.
             profilesByPipeline.forEach(
                     (pipelineLocation, profiles) ->
                             profiles.forEach(
@@ -842,6 +896,22 @@ public class JobMaster {
                                                     taskGroupLocation,
                                                     new AttemptOwnedSlotProfile(
                                                             attemptSequence, slotProfile))));
+            jobEnded = admissionClosed || physicalPlan.getJobStatus().isEndState();
+        }
+        if (jobEnded) {
+            // The job ended while this round was still allocating, so no later attempt of this
+            // master will reuse the slots: release what this round holds instead of keeping it for
+            // a job that is already terminal.
+            LOGGER.info(
+                    String.format(
+                            "Job %d ended while a pre-apply round was running, releasing the slots it holds",
+                            jobImmutableInformation.getJobId()));
+            if (!drainAdmissionOwnedSlots() && isRunning) {
+                // The release is the last owner of these allocations on this master; keep retrying
+                // it in the background instead of leaving the slots to a job that will never run.
+                scheduleAdmissionSlotCleanupRetry(1);
+            }
+            return;
         }
         persistRetainedSlotOwnership(profilesByPipeline);
     }
@@ -970,7 +1040,7 @@ public class JobMaster {
      */
     private boolean drainAdmissionOwnedSlots() {
         synchronized (admissionSlotCleanupLock) {
-            if (admissionSlotsDrained) {
+            if (admissionSlotsDrained && attemptOwnedSlotProfiles.isEmpty()) {
                 return true;
             }
             if (attemptOwnedSlotProfiles.isEmpty()) {
@@ -1022,42 +1092,67 @@ public class JobMaster {
                             jobImmutableInformation.getJobId(), attemptOwnedSlotProfiles.size()));
             return;
         }
+        // The timer only dispatches: the release itself joins and retries Worker RPCs, and this
+        // scheduler is shared with the monitoring and cleanup work of every other job.
         cleanupScheduler.schedule(
-                () -> {
-                    try {
-                        if (drainAdmissionOwnedSlots()) {
-                            LOGGER.info(
-                                    String.format(
-                                            "Retained admission slots of job %d were released by retry %d",
-                                            jobImmutableInformation.getJobId(), attempt));
-                            return;
-                        }
-                    } catch (Exception e) {
-                        LOGGER.warning(
-                                String.format(
-                                        "Retry %d to release the retained admission slots of job %d failed: %s",
-                                        attempt,
-                                        jobImmutableInformation.getJobId(),
-                                        ExceptionUtils.getMessage(e)));
-                    }
-                    if (!isRunning) {
-                        LOGGER.info(
-                                String.format(
-                                        "Job %d no longer runs on this master, leaving the retained admission slots to the successor",
-                                        jobImmutableInformation.getJobId()));
-                        return;
-                    }
-                    if (attempt >= ADMISSION_SLOT_CLEANUP_RETRY_TIME) {
-                        LOGGER.warning(
-                                String.format(
-                                        "Giving up after %d attempts to release the retained admission slots of job %d; the ownership record keeps them for a later cleanup",
-                                        attempt, jobImmutableInformation.getJobId()));
-                        return;
-                    }
-                    scheduleAdmissionSlotCleanupRetry(attempt + 1);
-                },
+                () -> runSlotCleanup(() -> retryAdmissionSlotCleanup(attempt)),
                 ADMISSION_SLOT_CLEANUP_RETRY_DELAY_MS,
                 TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Runs one attempt of the retained-admission-slot release chain.
+     *
+     * <p>Called on the coordinator slot-cleanup path rather than on the monitor timer, so a slow or
+     * unreachable Worker delays only this job's release.
+     *
+     * @param attempt number of this retry, starting at one
+     */
+    private void retryAdmissionSlotCleanup(int attempt) {
+        try {
+            if (drainAdmissionOwnedSlots()) {
+                LOGGER.info(
+                        String.format(
+                                "Retained admission slots of job %d were released by retry %d",
+                                jobImmutableInformation.getJobId(), attempt));
+                return;
+            }
+        } catch (Exception e) {
+            LOGGER.warning(
+                    String.format(
+                            "Retry %d to release the retained admission slots of job %d failed: %s",
+                            attempt,
+                            jobImmutableInformation.getJobId(),
+                            ExceptionUtils.getMessage(e)));
+        }
+        if (!isRunning) {
+            LOGGER.info(
+                    String.format(
+                            "Job %d no longer runs on this master, leaving the retained admission slots to the successor",
+                            jobImmutableInformation.getJobId()));
+            return;
+        }
+        if (attempt >= ADMISSION_SLOT_CLEANUP_RETRY_TIME) {
+            // The ownership records stay behind as the durable obligation: the coordinator cleanup
+            // of the terminal job and the successor master both retry from them.
+            LOGGER.warning(
+                    String.format(
+                            "Giving up after %d attempts to release the retained admission slots of job %d; the ownership record keeps them for the coordinator cleanup",
+                            attempt, jobImmutableInformation.getJobId()));
+            return;
+        }
+        scheduleAdmissionSlotCleanupRetry(attempt + 1);
+    }
+
+    /** Runs blocking slot-release work on the coordinator cleanup path instead of the caller. */
+    private void runSlotCleanup(Runnable cleanup) {
+        CoordinatorService coordinatorService =
+                seaTunnelServer == null ? null : seaTunnelServer.getCoordinatorService();
+        if (coordinatorService == null) {
+            cleanup.run();
+            return;
+        }
+        coordinatorService.runSlotCleanup(cleanup);
     }
 
     /**
@@ -1410,9 +1505,98 @@ public class JobMaster {
             return null;
         }
         SlotProfile slotProfile = getOwnedSlotProfiles(taskGroupLocation);
-        return slotProfile != null && resourceManager.slotActiveCheck(slotProfile)
-                ? slotProfile
-                : null;
+        if (slotProfile != null && resourceManager.slotActiveCheck(slotProfile)) {
+            return slotProfile;
+        }
+        return claimReconciledOwnedSlot();
+    }
+
+    /**
+     * Adopts a slot the Workers still hold for this job when no ownership record survived, so a
+     * master that dies before its ownership write commits cannot strand fixed capacity.
+     *
+     * <p>The distributed ownership record is written after the allocation, so a master that fails
+     * between the two leaves the allocation only in the Worker slot state: the Worker still reports
+     * the slot as owned by this job, with the same allocation sequence. The successor therefore
+     * rediscovers the allocation from the Workers instead of asking for capacity the job already
+     * occupies, and the successful round re-records it under the task group it was handed to.
+     *
+     * <p>The allocation identity is preserved, not invented: the profile returned here is the exact
+     * Worker/slot/sequence the Worker reports, so releasing it later cannot affect a slot
+     * reassigned to another attempt. The fallback only applies when the job has no ownership record
+     * at all: a surviving record describes this job's allocation and is the authoritative mapping,
+     * so a slot reassigned to another attempt of the same job is never adopted through this path. A
+     * slot is handed to at most one task group of this round.
+     *
+     * @return an active slot owned by this job that no ownership record describes, or null
+     */
+    private SlotProfile claimReconciledOwnedSlot() {
+        List<SlotProfile> candidates;
+        Set<SlotProfile> recorded;
+        try {
+            recorded = recordedOwnedSlotProfiles();
+            if (!recorded.isEmpty()) {
+                return null;
+            }
+            candidates = activeSlotsOwnedByJob();
+        } catch (Exception e) {
+            LOGGER.warning(
+                    String.format(
+                            "Could not reconcile the slots the Workers hold for job %d: %s",
+                            jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
+            return null;
+        }
+        for (SlotProfile candidate : candidates) {
+            if (!reconciledSlotProfiles.add(candidate)) {
+                continue;
+            }
+            if (resourceManager.slotActiveCheck(candidate)) {
+                LOGGER.info(
+                        String.format(
+                                "Adopting slot %s for job %d: the Workers still hold it and no ownership record describes it",
+                                candidate, jobImmutableInformation.getJobId()));
+                return candidate;
+            }
+            reconciledSlotProfiles.remove(candidate);
+        }
+        return null;
+    }
+
+    /** Slots every registered Worker currently reports as assigned to this job. */
+    private List<SlotProfile> activeSlotsOwnedByJob() {
+        Long jobId = jobImmutableInformation.getJobId();
+        Set<SlotProfile> owned = new LinkedHashSet<>();
+        Map<Address, WorkerProfile> workers = resourceManager.getRegisterWorker();
+        if (workers != null) {
+            workers.values()
+                    .forEach(
+                            worker -> {
+                                SlotProfile[] assigned =
+                                        worker == null ? null : worker.getAssignedSlots();
+                                if (assigned == null) {
+                                    return;
+                                }
+                                for (SlotProfile slot : assigned) {
+                                    if (slot != null && slot.getOwnerJobID() == jobId) {
+                                        owned.add(slot);
+                                    }
+                                }
+                            });
+        }
+        return new ArrayList<>(owned);
+    }
+
+    /** Slots the persisted ownership records of this job already describe. */
+    private Set<SlotProfile> recordedOwnedSlotProfiles() {
+        Set<SlotProfile> recorded = new HashSet<>();
+        for (SubPlan subPlan : physicalPlan.getPipelineList()) {
+            Map<TaskGroupLocation, SlotProfile> persisted =
+                    ownedSlotProfilesIMap.get(subPlan.getPipelineLocation());
+            if (persisted != null) {
+                recorded.addAll(persisted.values());
+            }
+        }
+        return recorded;
     }
 
     public void run() {
@@ -1711,6 +1895,14 @@ public class JobMaster {
         // failed admission attempts. Release them here instead of only dropping the ledger, and
         // keep retrying in the background when the release cannot be confirmed: this is the last
         // cleanup owner of the job.
+        //
+        // Closing admission first is what fences a concurrent pre-apply round: the round checks the
+        // same flag under the same lock before it hands its slots to the plan, so a job that ends
+        // during admission cannot end up with a plan that owns slots this cleanup already counted
+        // as released.
+        synchronized (admissionSlotCleanupLock) {
+            admissionClosed = true;
+        }
         if (!drainAdmissionOwnedSlots() && isRunning) {
             scheduleAdmissionSlotCleanupRetry(1);
         }

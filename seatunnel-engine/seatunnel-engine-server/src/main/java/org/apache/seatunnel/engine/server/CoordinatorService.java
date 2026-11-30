@@ -80,6 +80,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceExcept
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
@@ -107,6 +108,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -116,6 +118,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -133,6 +136,15 @@ import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJobMet
 /** Coordinates job submission, scheduling, recovery, and event reporting on the master node. */
 public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
+
+    /**
+     * Delay before the delayed cleanup retries a release of the remaining slots of a terminal job.
+     *
+     * <p>Each attempt is already bounded by the resource-manager retry policy; this delay only
+     * keeps a failing attempt from turning the cleanup into a tight retry loop.
+     */
+    private static final long TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS = 5000L;
+
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final ILogger logger;
@@ -231,6 +243,16 @@ public class CoordinatorService {
     private ExecutorService executorService;
     private final ExecutorService metricsFetchExecutor;
 
+    /**
+     * Bounded execution path for the blocking part of job cleanup.
+     *
+     * <p>The monitor scheduler only schedules; releasing Worker slots joins and retries Worker
+     * RPCs, and the monitor scheduler is shared by the monitoring and delayed cleanup of every job
+     * on this master. Running that work here keeps one slow or unreachable Worker from delaying
+     * unrelated cleanup, while the small fixed size keeps the cost of a master bounded.
+     */
+    private final ExecutorService slotCleanupExecutor;
+
     private final SeaTunnelServer seaTunnelServer;
 
     private final ScheduledExecutorService masterActiveListener;
@@ -290,6 +312,15 @@ public class CoordinatorService {
                                 .build());
 
         this.seaTunnelServer = seaTunnelServer;
+        // Two threads keep one unreachable Worker from blocking every other job's release while
+        // still bounding the cost of a master. Threads are created on demand.
+        this.slotCleanupExecutor =
+                Executors.newFixedThreadPool(
+                        2,
+                        new ThreadFactoryBuilder()
+                                .setNameFormat("seatunnel-slot-cleanup-%d")
+                                .setDaemon(true)
+                                .build());
         masterActiveListener = Executors.newSingleThreadScheduledExecutor();
         masterActiveListener.scheduleAtFixedRate(
                 this::checkNewActiveMaster, 0, 100, TimeUnit.MILLISECONDS);
@@ -869,24 +900,68 @@ public class CoordinatorService {
                         record.getCreateTimeMillis()
                                 + engineConfig.getStateCleanupDelayMillis()
                                 - System.currentTimeMillis());
+        schedulePendingJobCleanup(jobId, record, remainingDelayMillis);
+    }
+
+    /**
+     * Schedules the delayed cleanup of one job after the given delay.
+     *
+     * <p>A release that cannot be confirmed is retried after {@link
+     * #TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS} instead of the original cleanup deadline, which is
+     * already in the past and would retry in a tight loop.
+     *
+     * @param jobId job whose delayed cleanup runs
+     * @param record durable cleanup record of the job
+     * @param delayMillis delay before the cleanup is dispatched
+     */
+    private void schedulePendingJobCleanup(long jobId, JobCleanupRecord record, long delayMillis) {
         ScheduledExecutorService cleanupScheduler = seaTunnelServer.getMonitorService();
         if (cleanupScheduler == null) {
             cleanupScheduler = masterActiveListener;
         }
+        // The timer only dispatches: the cleanup releases Worker slots and must not occupy the
+        // scheduler that also drives monitoring and the delayed cleanup of other jobs.
         cleanupScheduler.schedule(
-                () -> {
-                    try {
-                        processPendingJobCleanup(jobId, pendingJobCleanupIMap.get(jobId));
-                    } catch (Exception e) {
-                        logger.warning(
-                                String.format(
-                                        "Delayed job cleanup failed for job %s: %s",
-                                        jobId, ExceptionUtils.getMessage(e)),
-                                e);
-                    }
-                },
-                remainingDelayMillis,
+                () ->
+                        runSlotCleanup(
+                                () -> {
+                                    try {
+                                        processPendingJobCleanup(
+                                                jobId, pendingJobCleanupIMap.get(jobId));
+                                    } catch (Exception e) {
+                                        logger.warning(
+                                                String.format(
+                                                        "Delayed job cleanup failed for job %s: %s",
+                                                        jobId, ExceptionUtils.getMessage(e)),
+                                                e);
+                                    }
+                                }),
+                delayMillis,
                 TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Runs blocking slot-release work on the bounded cleanup path of this master.
+     *
+     * <p>Falls back to the caller when the cleanup executor is unavailable, so a shutdown or a test
+     * fixture that does not own the executor still performs the work instead of dropping it.
+     *
+     * @param cleanup work to run, which may join Worker RPCs
+     */
+    public void runSlotCleanup(Runnable cleanup) {
+        if (cleanup == null) {
+            return;
+        }
+        ExecutorService cleanupExecutor = slotCleanupExecutor;
+        if (cleanupExecutor == null || cleanupExecutor.isShutdown()) {
+            cleanup.run();
+            return;
+        }
+        try {
+            cleanupExecutor.execute(cleanup);
+        } catch (RejectedExecutionException e) {
+            cleanup.run();
+        }
     }
 
     private void processPendingJobCleanup(long jobId, JobCleanupRecord record) {
@@ -906,6 +981,13 @@ public class CoordinatorService {
 
         JobInfo currentJobInfo = runningJobInfoIMap.get(jobId);
         if (currentJobInfo == null) {
+            // The execution that created this record is gone, so this record is its only remaining
+            // owner: return the fixed capacity it still holds before the state that describes the
+            // job is dropped.
+            if (!releaseTerminalJobOwnedSlots(jobId)) {
+                schedulePendingJobCleanup(jobId, record, TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS);
+                return;
+            }
             cleanupPendingJobStateMaps(record);
             removePendingJobCleanupRecord(jobId, record);
             return;
@@ -918,6 +1000,10 @@ public class CoordinatorService {
         if (!runningJobInfoIMap.remove(jobId, currentJobInfo)) {
             JobInfo latestJobInfo = runningJobInfoIMap.get(jobId);
             if (latestJobInfo == null) {
+                if (!releaseTerminalJobOwnedSlots(jobId)) {
+                    schedulePendingJobCleanup(jobId, record, TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS);
+                    return;
+                }
                 cleanupPendingJobStateMaps(record);
                 removePendingJobCleanupRecord(jobId, record);
             } else if (!Objects.equals(
@@ -928,6 +1014,12 @@ public class CoordinatorService {
             return;
         }
 
+        if (!releaseTerminalJobOwnedSlots(jobId)) {
+            // The cleanup record is the durable owner of this release: keep it and retry after a
+            // bounded delay instead of dropping the only handle on the remaining allocations.
+            schedulePendingJobCleanup(jobId, record, TERMINAL_SLOT_CLEANUP_RETRY_DELAY_MS);
+            return;
+        }
         cleanupPendingJobStateMaps(record);
         removePendingJobCleanupRecord(jobId, record);
     }
@@ -975,6 +1067,136 @@ public class CoordinatorService {
     private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
         removeKeys(runningJobStateIMap, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
+    }
+
+    /**
+     * Releases the fixed slots a terminal job still holds in the cluster.
+     *
+     * <p>The pipeline teardown returns the slots of a deployed job. A job that never deployed, or
+     * whose release could not be confirmed before its retry budget ran out or its master died,
+     * keeps its allocations on the Workers while the job itself is already terminal. The ownership
+     * records are durable and the cleanup record of the job is durable too, so this is the owner
+     * that survives both the retry budget and the process: it returns the remaining allocations
+     * before the state that describes them is dropped.
+     *
+     * <p>Both the recorded allocation identity and the slots the Workers still report for this job
+     * are released, so an allocation whose ownership write never committed is returned as well. A
+     * record is dropped only after its Worker reported every slot inactive, which keeps the
+     * obligation for the next cleanup attempt instead of losing the only handle on live capacity.
+     *
+     * @param jobId terminal job whose remaining allocations are returned to its Workers
+     * @return true when the job holds no known allocation any more
+     */
+    private boolean releaseTerminalJobOwnedSlots(long jobId) {
+        if (ownedSlotProfilesIMap == null || resourceManager == null) {
+            return true;
+        }
+        Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> recorded = new LinkedHashMap<>();
+        try {
+            for (Object key : ownedSlotProfilesIMap.keySet()) {
+                if (!(key instanceof PipelineLocation)) {
+                    continue;
+                }
+                PipelineLocation pipelineLocation = (PipelineLocation) key;
+                if (pipelineLocation.getJobId() != jobId) {
+                    continue;
+                }
+                Map<TaskGroupLocation, SlotProfile> profiles =
+                        ownedSlotProfilesIMap.get(pipelineLocation);
+                if (profiles != null && !profiles.isEmpty()) {
+                    recorded.put(pipelineLocation, profiles);
+                }
+            }
+        } catch (Exception e) {
+            logger.warning(
+                    String.format(
+                            "Could not read the ownership records of terminal job %s, keeping them for the next cleanup attempt: %s",
+                            jobId, ExceptionUtils.getMessage(e)));
+            return false;
+        }
+
+        Set<SlotProfile> profiles = new LinkedHashSet<>();
+        recorded.values().forEach(pipelineProfiles -> profiles.addAll(pipelineProfiles.values()));
+        profiles.addAll(activeSlotsOwnedByJob(jobId));
+        if (profiles.isEmpty()) {
+            return true;
+        }
+
+        try {
+            RetryUtils.retryWithException(
+                    () -> {
+                        resourceManager.releaseResources(jobId, new ArrayList<>(profiles)).join();
+                        return null;
+                    },
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
+        } catch (Exception e) {
+            logger.warning(
+                    String.format(
+                            "Could not release the remaining slots %s of terminal job %s, keeping its ownership records for the next cleanup attempt: %s",
+                            profiles, jobId, ExceptionUtils.getMessage(e)));
+            return false;
+        }
+
+        boolean allReleased = true;
+        for (Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> entry :
+                recorded.entrySet()) {
+            boolean pipelineReleased = true;
+            for (SlotProfile slotProfile : entry.getValue().values()) {
+                if (resourceManager.slotActiveCheck(slotProfile)) {
+                    pipelineReleased = false;
+                    break;
+                }
+            }
+            if (!pipelineReleased) {
+                allReleased = false;
+                continue;
+            }
+            try {
+                ownedSlotProfilesIMap.remove(entry.getKey(), entry.getValue());
+            } catch (Exception e) {
+                allReleased = false;
+                logger.warning(
+                        String.format(
+                                "Could not remove the ownership record of pipeline %s of terminal job %s: %s",
+                                entry.getKey(), jobId, ExceptionUtils.getMessage(e)));
+            }
+        }
+        return allReleased;
+    }
+
+    /** Slots every registered Worker currently reports as assigned to the given job. */
+    private List<SlotProfile> activeSlotsOwnedByJob(long jobId) {
+        Set<SlotProfile> owned = new LinkedHashSet<>();
+        try {
+            Map<Address, WorkerProfile> workers = resourceManager.getRegisterWorker();
+            if (workers == null) {
+                return new ArrayList<>();
+            }
+            workers.values()
+                    .forEach(
+                            worker -> {
+                                SlotProfile[] assigned =
+                                        worker == null ? null : worker.getAssignedSlots();
+                                if (assigned == null) {
+                                    return;
+                                }
+                                for (SlotProfile slot : assigned) {
+                                    if (slot != null && slot.getOwnerJobID() == jobId) {
+                                        owned.add(slot);
+                                    }
+                                }
+                            });
+        } catch (Exception e) {
+            logger.fine(
+                    String.format(
+                            "Could not read the Worker-reported slots of job %s: %s",
+                            jobId, ExceptionUtils.getMessage(e)));
+        }
+        return new ArrayList<>(owned);
     }
 
     private void removeKeys(IMap<Object, ?> map, Set<Object> keys) {
@@ -1192,7 +1414,19 @@ public class CoordinatorService {
         JobImmutableInformation jobImmutableInformation = restoreJobImmutableInformation(jobInfo);
         cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
-        cleanupPendingJobStateMaps(createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
+        JobCleanupRecord cleanupRecord =
+                createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus);
+        if (!releaseTerminalJobOwnedSlots(jobId) && pendingJobCleanupIMap != null) {
+            // This job had no delayed cleanup record, so the release would have no other owner
+            // after
+            // the state of the job is dropped. Record the obligation and let the delayed cleanup
+            // retry it instead of losing the only handle on the remaining capacity.
+            pendingJobCleanupIMap.put(jobId, cleanupRecord);
+            schedulePendingJobCleanup(jobId, cleanupRecord);
+            runningJobInfoIMap.remove(jobId);
+            return;
+        }
+        cleanupPendingJobStateMaps(cleanupRecord);
         runningJobInfoIMap.remove(jobId);
     }
 
@@ -1342,6 +1576,7 @@ public class CoordinatorService {
                         });
         pendingJobQueue.clear();
         executorService.shutdownNow();
+        slotCleanupExecutor.shutdownNow();
         runningJobMasterMap.clear();
 
         try {

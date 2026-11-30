@@ -44,13 +44,17 @@ import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Verifies that a restored master keeps using active fixed slots owned by its job. */
 public class JobMasterMasterFailoverResourceTest
@@ -178,18 +182,9 @@ public class JobMasterMasterFailoverResourceTest
             Assertions.assertFalse(
                     committedOwnership.isEmpty(),
                     "a committed ownership record must not be removed by the failed round");
-            committedOwnership
-                    .values()
-                    .forEach(
-                            slotProfiles ->
-                                    slotProfiles
-                                            .values()
-                                            .forEach(
-                                                    slotProfile ->
-                                                            Assertions.assertTrue(
-                                                                    resourceManager.slotActiveCheck(
-                                                                            slotProfile),
-                                                                    "a possibly adopted slot must stay allocated out of the failed round")));
+            // The Worker reports the allocation on its next heartbeat, so the state of a slot is
+            // awaited instead of assuming that the report is already visible.
+            awaitSlotsActive(resourceManager, committedOwnership.values());
             Mockito.verify(lostAckOwnershipMap, Mockito.never()).remove(Mockito.any());
 
             // The job is cancelled before any retry, so the terminal cleanup owns the release.
@@ -261,15 +256,8 @@ public class JobMasterMasterFailoverResourceTest
                                 slotProfiles,
                                 realOwnershipMap.get(pipelineLocation),
                                 "the failed round must not remove ownership it reused from the previous master");
-                        slotProfiles
-                                .values()
-                                .forEach(
-                                        slotProfile ->
-                                                Assertions.assertTrue(
-                                                        resourceManager.slotActiveCheck(
-                                                                slotProfile),
-                                                        "a retained slot must stay allocated after a failed round"));
                     });
+            awaitSlotsActive(resourceManager, retainedOwnership.values());
 
             // The reuse of the previous master's profiles must not hide them from the terminal
             // cleanup: a pending job that is cancelled or rejected never deploys a pipeline, so
@@ -278,19 +266,9 @@ public class JobMasterMasterFailoverResourceTest
             Assertions.assertEquals(JobStatus.CANCELED, restored.getPhysicalPlan().getJobStatus());
             // The ownership map of this scenario rejects writes by construction, so the record of
             // the inherited allocation cannot be rewritten here; the release of the slots is what
-            // the terminal cleanup owes the cluster.
-            retainedOwnership
-                    .values()
-                    .forEach(
-                            slotProfiles ->
-                                    slotProfiles
-                                            .values()
-                                            .forEach(
-                                                    slotProfile ->
-                                                            Assertions.assertFalse(
-                                                                    resourceManager.slotActiveCheck(
-                                                                            slotProfile),
-                                                                    "a cancelled pending job must release the slots it reused")));
+            // the terminal cleanup owes the cluster. The cleanup runs after cancelJob returned, so
+            // the release is awaited instead of racing it.
+            awaitSlotsReleased(resourceManager, retainedOwnership.values());
             // Once the unrelated job returns its own slots, a whole fixed pool is available again,
             // which is what the terminal cleanup of the cancelled job had to make possible.
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
@@ -361,13 +339,9 @@ public class JobMasterMasterFailoverResourceTest
                     confirmedOwnership,
                     "a confirmed ownership record must not be removed by a failed round");
             Assertions.assertFalse(confirmedOwnership.isEmpty());
-            confirmedOwnership
-                    .values()
-                    .forEach(
-                            slotProfile ->
-                                    Assertions.assertTrue(
-                                            resourceManager.slotActiveCheck(slotProfile),
-                                            "a slot whose ownership was confirmed may already be adopted and must not be released"));
+            // The confirmed allocation is kept because a successor master may already have adopted
+            // it; the Worker report is awaited instead of assumed.
+            awaitSlotsActive(resourceManager, Collections.singletonList(confirmedOwnership));
             Assertions.assertNull(
                     realOwnershipMap.get(failedPipeline),
                     "a pipeline whose write threw has no ownership record");
@@ -395,6 +369,130 @@ public class JobMasterMasterFailoverResourceTest
         } finally {
             jobMaster.cancelJob();
             releasePersistedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
+     * A cancellation that lands between the ownership write and the hand-off must not leave the
+     * plan owning slots the terminal cleanup already finished with.
+     *
+     * <p>A pending job is cancellable while its pre-apply round runs. The cleanup of the cancelled
+     * job drains the ledger, finds nothing for a round that never retained anything, and ends. If
+     * the round installed its futures afterwards, the plan would own slots that no later terminal
+     * drain releases, and the job would keep capacity for good. The hand-off therefore checks the
+     * terminal state under the same lock the cleanup uses, and releases its own confirmed slots.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCancellationDuringAdmissionHandOffReleasesTheSlots() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("master-failover-admission-cancel").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> realOwnershipMap =
+                nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+        AtomicReference<JobMaster> jobMasterReference = new AtomicReference<>();
+        AtomicBoolean cancellationRequested = new AtomicBoolean(false);
+        // The write commits, and the pending cancellation lands right after it, before the round
+        // hands the slots to the plan.
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> racingOwnershipMap =
+                Mockito.mock(IMap.class);
+        Mockito.when(racingOwnershipMap.get(Mockito.any()))
+                .thenAnswer(
+                        invocation ->
+                                realOwnershipMap.get((PipelineLocation) invocation.getArgument(0)));
+        Mockito.when(racingOwnershipMap.remove(Mockito.any()))
+                .thenAnswer(
+                        invocation ->
+                                realOwnershipMap.remove(
+                                        (PipelineLocation) invocation.getArgument(0)));
+        Mockito.doAnswer(
+                        invocation -> {
+                            Object previous =
+                                    realOwnershipMap.put(
+                                            invocation.getArgument(0), invocation.getArgument(1));
+                            if (cancellationRequested.compareAndSet(false, true)) {
+                                jobMasterReference.get().cancelJob();
+                            }
+                            return previous;
+                        })
+                .when(racingOwnershipMap)
+                .put(Mockito.any(), Mockito.any());
+        delegateConditionalOwnershipUpdates(racingOwnershipMap, realOwnershipMap);
+
+        JobMaster jobMaster = newJobMaster(jobId, jobImmutableInformationData, racingOwnershipMap);
+        jobMasterReference.set(jobMaster);
+        jobMaster.init(System.currentTimeMillis(), false);
+        try {
+            Assertions.assertFalse(
+                    jobMaster.preApplyResources(),
+                    "a round that races the terminal cleanup must not admit the job");
+            Assertions.assertEquals(JobStatus.CANCELED, jobMaster.getPhysicalPlan().getJobStatus());
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty(),
+                    "a round that ended during the hand-off must not install its futures");
+            awaitNoOwnershipRecord(realOwnershipMap, jobMaster);
+            // The released slots are the proof that the round returned the capacity it confirmed.
+            awaitAllFixedSlotsReturned(resourceManager, jobId + 1);
+            occupyAllFixedSlots(resourceManager, jobId + 1);
+        } finally {
+            jobMaster.cancelJob();
+            releasePersistedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
+     * A successor master must rediscover the slots its Workers still hold for the job when the
+     * ownership write never committed.
+     *
+     * <p>The ownership record is written after the allocation, so a master that dies in between
+     * leaves the allocation only in the Worker slot state. A successor that could not read that
+     * state back would ask the cluster for capacity the job already occupies, and with a fixed
+     * capacity equal to the job requirement it could never start. The Worker-reported allocation
+     * identity is therefore adopted as-is and recorded under the task group it was handed to.
+     */
+    @Test
+    void testSuccessorAdoptsSlotsHeldByWorkersWithoutOwnershipRecord() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("master-failover-worker-reconcile").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
+        JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
+        original.init(System.currentTimeMillis(), false);
+        Assertions.assertTrue(original.preApplyResources());
+        persistPreAppliedSlots(original);
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> realOwnershipMap =
+                nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+        Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> allocatedOwnership =
+                readPersistedSlots(realOwnershipMap, original);
+        Assertions.assertFalse(allocatedOwnership.isEmpty());
+        // The allocation is alive on the Workers, but its ownership write never committed.
+        allocatedOwnership.keySet().forEach(realOwnershipMap::remove);
+
+        List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
+
+        JobMaster successor = newJobMaster(jobId, jobImmutableInformationData);
+        successor.init(System.currentTimeMillis(), true);
+        try {
+            Assertions.assertTrue(
+                    successor.preApplyResources(),
+                    "a successor must adopt the slots the Workers still hold for the job");
+            Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> rewrittenOwnership =
+                    readPersistedSlots(realOwnershipMap, successor);
+            Assertions.assertEquals(
+                    allocatedOwnership.keySet(),
+                    rewrittenOwnership.keySet(),
+                    "the adopted allocation must be recorded again for every pipeline");
+            Set<SlotProfile> adopted = new HashSet<>();
+            rewrittenOwnership.values().forEach(profiles -> adopted.addAll(profiles.values()));
+            Set<SlotProfile> allocated = new HashSet<>();
+            allocatedOwnership.values().forEach(profiles -> allocated.addAll(profiles.values()));
+            Assertions.assertEquals(
+                    allocated,
+                    adopted,
+                    "the successor must adopt the exact allocations the Workers report");
+        } finally {
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+            releasePersistedSlots(resourceManager, original, jobId);
         }
     }
 
@@ -1116,6 +1214,64 @@ public class JobMasterMasterFailoverResourceTest
             if (System.currentTimeMillis() > deadline) {
                 assertNoOwnershipRecord(ownedSlotProfilesIMap, jobMaster);
                 return;
+            }
+            Thread.sleep(100L);
+        }
+    }
+
+    /**
+     * Waits until the Workers report every given slot as assigned.
+     *
+     * <p>The master learns the assigned slots of a Worker from its heartbeat, so a slot that was
+     * just allocated is not necessarily visible in the Worker registry yet. Asserting the state
+     * immediately describes the timing of the runner instead of the behavior under test.
+     */
+    private void awaitSlotsActive(
+            ResourceManager resourceManager,
+            Collection<Map<TaskGroupLocation, SlotProfile>> profilesByPipeline)
+            throws InterruptedException {
+        awaitSlotState(resourceManager, flatten(profilesByPipeline), true);
+    }
+
+    /** Waits until the Workers report every given slot as released. */
+    private void awaitSlotsReleased(
+            ResourceManager resourceManager,
+            Collection<Map<TaskGroupLocation, SlotProfile>> profilesByPipeline)
+            throws InterruptedException {
+        awaitSlotState(resourceManager, flatten(profilesByPipeline), false);
+    }
+
+    private List<SlotProfile> flatten(
+            Collection<Map<TaskGroupLocation, SlotProfile>> profilesByPipeline) {
+        List<SlotProfile> profiles = new ArrayList<>();
+        profilesByPipeline.forEach(
+                pipelineProfiles -> {
+                    if (pipelineProfiles != null) {
+                        profiles.addAll(pipelineProfiles.values());
+                    }
+                });
+        return profiles;
+    }
+
+    private void awaitSlotState(
+            ResourceManager resourceManager, List<SlotProfile> profiles, boolean expectedActive)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 20000L;
+        while (true) {
+            boolean matched =
+                    profiles.stream()
+                            .allMatch(
+                                    profile ->
+                                            resourceManager.slotActiveCheck(profile)
+                                                    == expectedActive);
+            if (matched) {
+                return;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                if (expectedActive) {
+                    Assertions.fail("a Worker must report these slots as assigned: " + profiles);
+                }
+                Assertions.fail("a terminal job must release every slot it held: " + profiles);
             }
             Thread.sleep(100L);
         }

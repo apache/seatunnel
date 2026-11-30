@@ -35,6 +35,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.AfterEach;
@@ -412,6 +415,65 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
             ReflectionUtils.setField(server, "monitorService", monitorService);
             server.getSeaTunnelConfig().getEngineConfig().setStateCleanupDelayMillis(0L);
         }
+    }
+
+    /**
+     * A terminal job must not keep fixed capacity whose release its JobMaster never confirmed.
+     *
+     * <p>The retry budget of the JobMaster is bounded and its instance can die before it releases
+     * anything, so the delayed cleanup record of the job is the only owner of that release which
+     * survives both. This test records a terminal job with a live allocation and without a running
+     * execution, then lets the delayed cleanup run: the allocation has to be returned to its Worker
+     * and its ownership record removed, so the capacity is allocatable again.
+     */
+    @Test
+    void testTerminalCleanupReleasesLeftoverSlotOwnership() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+        ResourceManager resourceManager = coordinatorService.getResourceManager();
+
+        SlotProfile slotProfile =
+                resourceManager.applyResource(jobId, new ResourceProfile(), null).get();
+        Assertions.assertTrue(resourceManager.slotActiveCheck(slotProfile));
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Map<TaskGroupLocation, SlotProfile> owned = new HashMap<>();
+        owned.put(taskGroupLocation, slotProfile);
+        ownedSlotProfilesIMap.put(pipelineLocation, owned);
+
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        runningJobStateIMap.put(jobId, JobStatus.FINISHED);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        JobCleanupRecord cleanupRecord =
+                new JobCleanupRecord(
+                        100L,
+                        JobStatus.FINISHED,
+                        stateKeys(jobId),
+                        stateKeys(jobId),
+                        System.currentTimeMillis() - 1000L);
+        pendingJobCleanupIMap.put(jobId, cleanupRecord);
+
+        server.getSeaTunnelConfig().getEngineConfig().setStateCleanupDelayMillis(50L);
+        coordinatorService.schedulePendingJobCleanup(jobId, cleanupRecord);
+
+        await().atMost(20, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertNull(
+                                    ownedSlotProfilesIMap.get(pipelineLocation),
+                                    "the ownership record of a released allocation must be removed");
+                            Assertions.assertFalse(
+                                    resourceManager.slotActiveCheck(slotProfile),
+                                    "the delayed cleanup must return the slots the job still held");
+                            Assertions.assertFalse(
+                                    pendingJobCleanupIMap.containsKey(jobId),
+                                    "a completed release must finish the delayed cleanup");
+                        });
     }
 
     @Test
