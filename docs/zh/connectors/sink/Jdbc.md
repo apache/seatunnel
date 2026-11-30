@@ -697,10 +697,10 @@ url = "jdbc:mysql://mysql-host:3306/example?rewriteBatchedStatements=true&useSer
 batch_size = 1000
 ```
 
-这些值用于开始测量，不是 SeaTunnel 默认值，也不保证服务端预编译一定更快。仍需保留 Sink 必填的驱动、账号、密码、数据库和表配置。
+URL 中的参数是用于测试的显式配置，不是默认值，也不保证服务端预编译更快。示例中的 `batch_size = 1000` 显式使用了 SeaTunnel 当前的默认值。如果只比较 URL 参数，请保持现有批大小不变。保留现有的驱动和认证配置。使用生成 SQL 模式（`generate_sink_sql = true`）时，保留 `database` 和已显式设置的 `table` 映射；使用自定义 SQL 时，保留 `query`。
 
 - `useServerPrepStmts` 在受支持时请求服务端预编译；`cachePrepStmts` 开启语句缓存。
-- `prepStmtCacheSize` 限制每个物理连接的缓存条目数。示例的小缓存适合固定 SQL 负载；实际应按表数量和 SQL 形态设置，并考虑连接数和写入并发。
+- `prepStmtCacheSize` 为每个物理连接上各个独立的语句相关缓存设置容量，不限制这些缓存的条目总数，也不限制服务端的预编译语句总数。示例使用较小的缓存；请根据实际使用的 SQL 形态设置容量，并考虑活跃连接和 Writer 的数量。
 - `prepStmtCacheSqlLimit` 限制可缓存的 SQL 长度。Connector/J 8.0.33 的默认值为 256。改写后的多行 INSERT 可能超过该限制，因此仅开启缓存未必能复用语句。应按生成 SQL 的长度选择上限，而不是按行数据大小选择。
 
 使用有代表性的行宽和批大小，测量吞吐、内存及服务端预编译语句占用。增大批大小或缓存前，检查包大小限制和服务端的 `max_prepared_stmt_count`。源端也是 MySQL 时，应分别测量 Source 与 Sink 的 URL 调整效果；端到端结果不能单独归因于某一端。该示例不选择事务策略，也不用于 XA 调优。

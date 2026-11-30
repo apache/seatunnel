@@ -702,10 +702,10 @@ url = "jdbc:mysql://mysql-host:3306/example?rewriteBatchedStatements=true&useSer
 batch_size = 1000
 ```
 
-These are measurement starting points, not SeaTunnel defaults or a guarantee that server-side preparation is faster. Keep the sink's required driver, credentials, database and table settings.
+The URL options are opt-in settings to benchmark, not defaults or a guarantee that server-side preparation is faster. The example explicitly sets `batch_size` to the current SeaTunnel default of `1000`. If you are comparing only URL options, keep your existing batch size fixed. Keep your existing driver and authentication settings. For generated SQL (`generate_sink_sql = true`), keep `database` and any explicit `table` mapping. For custom SQL, keep `query` instead.
 
 - `useServerPrepStmts` requests server-side preparation when supported; `cachePrepStmts` enables statement caching.
-- `prepStmtCacheSize` bounds cached entries per physical connection. The small example cache suits a fixed SQL workload; size it for the actual tables and SQL shapes, accounting for connection and writer concurrency.
+- `prepStmtCacheSize` sets the size used for each of Connector/J's separate statement-related caches on a physical connection. It does not cap their combined entries or the number of prepared statements on the server. The example uses a small cache; size it for the SQL shapes you actually use, taking into account how many connections and writers are active.
 - `prepStmtCacheSqlLimit` limits the SQL length eligible for caching. Connector/J 8.0.33 defaults to 256. A rewritten multi-row INSERT can exceed that limit, so enabling caching alone may not reuse it. Choose the limit using the generated SQL length, rather than the row payload size.
 
 Measure rows per second, memory and server prepared-statement usage with representative row widths and batch sizes. Check packet limits and the server's `max_prepared_stmt_count` before increasing batch or cache sizes. When the source also uses MySQL, measure source and sink URL changes independently; an end-to-end result does not isolate either side. This example does not select a transaction policy or apply to XA tuning.
