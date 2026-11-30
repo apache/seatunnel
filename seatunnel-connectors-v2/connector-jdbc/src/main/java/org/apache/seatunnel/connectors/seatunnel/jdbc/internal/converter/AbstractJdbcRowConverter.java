@@ -68,7 +68,11 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
     // Remember only the last schema in each direction. A different schema instance, including
     // one produced by schema evolution, always gets its own conversion metadata.
     private transient volatile ReadMetadata readMetadata;
+    // Two entries in the write direction: an upsert-by-query statement binds the key schema and
+    // the value schema alternately on the same converter, so a single entry would be rebuilt on
+    // every row of that path. The cache stays bounded at two entries.
     private transient volatile WriteMetadata writeMetadata;
+    private transient volatile WriteMetadata writeMetadataAlternate;
 
     public abstract String converterName();
 
@@ -212,13 +216,7 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             SeaTunnelRow row,
             PreparedStatement statement)
             throws SQLException {
-        WriteMetadata metadata = writeMetadata;
-        if (metadata == null
-                || metadata.schema != tableSchema
-                || metadata.databaseSchema != databaseTableSchema) {
-            metadata = new WriteMetadata(tableSchema, databaseTableSchema);
-            writeMetadata = metadata;
-        }
+        WriteMetadata metadata = resolveWriteMetadata(tableSchema, databaseTableSchema);
         SeaTunnelRowType rowType = metadata.rowType;
         for (int fieldIndex = 0; fieldIndex < rowType.getTotalFields(); fieldIndex++) {
             try {
@@ -242,6 +240,30 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
         }
         return statement;
     }
+
+    /**
+     * Returns the write metadata of the given schema pair, reusing one of the two cached entries
+     * when the schema identities match. A hit on the second entry promotes it, so an alternating
+     * key/value schema binding keeps both entries warm instead of rebuilding metadata per row.
+     */
+    WriteMetadata resolveWriteMetadata(
+            TableSchema tableSchema, @Nullable TableSchema databaseTableSchema) {
+        WriteMetadata primary = writeMetadata;
+        if (primary != null && primary.matches(tableSchema, databaseTableSchema)) {
+            return primary;
+        }
+        WriteMetadata alternate = writeMetadataAlternate;
+        if (alternate != null && alternate.matches(tableSchema, databaseTableSchema)) {
+            writeMetadataAlternate = primary;
+            writeMetadata = alternate;
+            return alternate;
+        }
+        WriteMetadata created = new WriteMetadata(tableSchema, databaseTableSchema);
+        writeMetadataAlternate = primary;
+        writeMetadata = created;
+        return created;
+    }
+
     /**
      * Bind a null value to the PreparedStatement parameter.
      *
@@ -388,11 +410,16 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
         }
     }
 
-    private static final class WriteMetadata {
+    static final class WriteMetadata {
         private final TableSchema schema;
         private final TableSchema databaseSchema;
         private final SeaTunnelRowType rowType;
         private final String[] sourceTypes;
+
+        /** A schema instance change always invalidates the entry, as before the cache change. */
+        private boolean matches(TableSchema schema, @Nullable TableSchema databaseTableSchema) {
+            return this.schema == schema && this.databaseSchema == databaseTableSchema;
+        }
 
         private WriteMetadata(TableSchema schema, @Nullable TableSchema databaseSchema) {
             this.schema = schema;
