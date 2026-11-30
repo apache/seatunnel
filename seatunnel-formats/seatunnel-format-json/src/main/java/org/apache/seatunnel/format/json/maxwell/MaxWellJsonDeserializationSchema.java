@@ -66,7 +66,7 @@ public class MaxWellJsonDeserializationSchema implements DeserializationSchema<S
 
     private static final String OP_BOOTSTRAP_COMPLETE = "bootstrap-complete";
 
-    /** Maxwell DDL event types, emitted when {@code output_ddl = true}. */
+    /** Maxwell DDL events emitted when {@code output_ddl = true}. They carry no row image. */
     private static final Set<String> DDL_TYPES =
             new HashSet<>(
                     Arrays.asList(

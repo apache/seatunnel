@@ -111,6 +111,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -659,26 +660,30 @@ public class KafkaIT extends AbstractKafkaIT {
     @TestTemplate
     public void testSourceKafkaCanalFormatErrorHandleWayFailToAssert(TestContainer container)
             throws IOException, InterruptedException {
-        produceCanalMessages("test_topic_canal_error_message_fail");
+        String topic = "test_topic_canal_error_message_fail_" + UUID.randomUUID();
+        produceCanalMessages(topic);
         Container.ExecResult execResult =
                 container.executeJob(
-                        "/kafka/kafkasource_canal_format_error_handle_way_fail_to_assert.conf");
+                        "/kafka/kafkasource_canal_format_error_handle_way_fail_to_assert.conf",
+                        Collections.singletonList("topic=" + topic));
         // Judge this job by its own result, not by the shared server log of earlier jobs.
         String jobOutput = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertNotEquals(0, execResult.getExitCode(), jobOutput);
         Assertions.assertTrue(
-                execResult.getExitCode() != 0 || jobOutput.contains("COMMON-02"),
-                "Expected the default format_error_handle_way = fail to reject the malformed"
-                        + " canal_json message, but exit code was "
-                        + execResult.getExitCode());
+                jobOutput.contains("COMMON-02")
+                        && jobOutput.contains("Canal JSON convert/parse '{not a canal message'"),
+                jobOutput);
     }
 
     @TestTemplate
     public void testSourceKafkaCanalFormatErrorHandleWaySkipToAssert(TestContainer container)
             throws IOException, InterruptedException {
-        produceCanalMessages("test_topic_canal_error_message_skip");
+        String topic = "test_topic_canal_error_message_skip_" + UUID.randomUUID();
+        produceCanalMessages(topic);
         Container.ExecResult execResult =
                 container.executeJob(
-                        "/kafka/kafkasource_canal_format_error_handle_way_skip_to_assert.conf");
+                        "/kafka/kafkasource_canal_format_error_handle_way_skip_to_assert.conf",
+                        Collections.singletonList("topic=" + topic));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
     }
 
