@@ -1157,7 +1157,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "EZOfficeInventory")
                             .put("parallelism", 1)
-                            .put("result_table_name", "ezofficeinventory_rows")
+                            .put("plugin_output", "ezofficeinventory_rows")
                             .put("api_key", EZOfficeInventoryPeer.SECRET)
                             .put("subdomain", tenant)
                             .put("start_date", start)
