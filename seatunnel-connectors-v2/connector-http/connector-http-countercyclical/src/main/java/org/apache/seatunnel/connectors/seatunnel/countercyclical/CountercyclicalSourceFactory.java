@@ -29,16 +29,16 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.countercyclical.CountercyclicalSourceOptions.TOKEN;
 
 /**
  * Registers the bounded Countercyclical V2 table source.

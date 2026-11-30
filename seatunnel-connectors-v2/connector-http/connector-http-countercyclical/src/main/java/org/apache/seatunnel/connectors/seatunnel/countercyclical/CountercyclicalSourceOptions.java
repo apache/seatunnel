@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>The API key uses SeaTunnel's existing masked token option name.
  */
-final class CountercyclicalOptions {
+final class CountercyclicalSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -89,5 +89,5 @@ final class CountercyclicalOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private CountercyclicalOptions() {}
+    private CountercyclicalSourceOptions() {}
 }
