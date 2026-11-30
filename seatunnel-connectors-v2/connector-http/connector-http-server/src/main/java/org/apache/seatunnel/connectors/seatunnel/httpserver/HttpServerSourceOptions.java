@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>The token and certificate password use existing engine secret option names.
  */
-final class HttpServerOptions {
+final class HttpServerSourceOptions {
     static final Option<String> BIND_ADDRESS =
             Options.key("bind_address")
                     .stringType()
@@ -125,5 +125,5 @@ final class HttpServerOptions {
                     .withDescription(
                             "Number of recent fully emitted request identities retained for duplicate detection.");
 
-    private HttpServerOptions() {}
+    private HttpServerSourceOptions() {}
 }

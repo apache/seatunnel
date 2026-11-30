@@ -28,21 +28,21 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Pattern;
 
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.ACK_MODE;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.ACK_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.BIND_ADDRESS;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.FORMAT;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.MAX_BUFFER_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.MAX_CONCURRENT_REQUESTS;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.MAX_PENDING_REQUESTS;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.MAX_RECENT_RECEIPTS;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.MAX_REQUEST_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.PASSWORD;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.PATH;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.PORT;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.TLS_KEYSTORE_PATH;
-import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.ACK_MODE;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.ACK_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.BIND_ADDRESS;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.FORMAT;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.MAX_BUFFER_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.MAX_CONCURRENT_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.MAX_PENDING_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.MAX_RECENT_RECEIPTS;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.MAX_REQUEST_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.PASSWORD;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.PATH;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.PORT;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.TLS_KEYSTORE_PATH;
+import static org.apache.seatunnel.connectors.seatunnel.httpserver.HttpServerSourceOptions.TOKEN;
 
 /**
  * Validates one worker-local HTTP server.
