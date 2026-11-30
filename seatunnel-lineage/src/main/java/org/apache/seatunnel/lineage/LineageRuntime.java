@@ -19,6 +19,7 @@ package org.apache.seatunnel.lineage;
 
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -32,7 +33,22 @@ import java.util.logging.Logger;
 public final class LineageRuntime {
     private static final Logger LOGGER = Logger.getLogger(LineageRuntime.class.getName());
 
+    /**
+     * Clock used to decide whether another output may start. Production uses {@link
+     * System#nanoTime()}. Tests may replace it; an in-flight send is never interrupted.
+     */
+    private static volatile LongSupplier clock = System::nanoTime;
+
     private LineageRuntime() {}
+
+    /**
+     * Replaces the event-set clock. {@code null} restores {@link System#nanoTime()}.
+     *
+     * <p>A test seam. The budget check still happens only between outputs.
+     */
+    static void useClock(LongSupplier supplier) {
+        clock = supplier == null ? System::nanoTime : supplier;
+    }
 
     /**
      * Emits an event through the configured backend, or returns immediately when disabled.
@@ -77,12 +93,12 @@ public final class LineageRuntime {
         if (config == null || !config.enabled() || events == null) {
             return;
         }
-        long deadline = System.nanoTime() + eventSetBudgetNanos(config);
+        long deadline = clock.getAsLong() + eventSetBudgetNanos(config);
         for (LineageEvent event : events) {
             if (stop != null && stop.getAsBoolean()) {
                 return;
             }
-            if (System.nanoTime() >= deadline) {
+            if (clock.getAsLong() >= deadline) {
                 LOGGER.log(
                         Level.WARNING,
                         "Lineage event-set deadline exceeded; skipping the remaining outputs");

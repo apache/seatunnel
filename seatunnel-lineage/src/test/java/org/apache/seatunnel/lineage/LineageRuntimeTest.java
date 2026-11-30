@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -118,23 +119,20 @@ class LineageRuntimeTest {
     @Test
     void skipsOutputsThatWouldStartAfterTheEventSetBudget() throws Exception {
         LineageConfig config = enabledConfig(50, 0);
-        long budgetMs =
-                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
-                        LineageRuntime.eventSetBudgetNanos(config));
+        AtomicLong now = new AtomicLong(0L);
         LineageBackend backend = mock(LineageBackend.class);
         when(backend.tryEmit(any(), any()))
                 .thenAnswer(
                         invocation -> {
-                            Thread.sleep(budgetMs + 200L);
+                            now.addAndGet(LineageRuntime.eventSetBudgetNanos(config) + 1L);
                             return true;
                         });
+        LineageRuntime.useClock(now::get);
         try (MockedStatic<LineageBackendLoader> loader = mockStatic(LineageBackendLoader.class)) {
             loader.when(() -> LineageBackendLoader.load(config)).thenReturn(backend);
-            long started = System.nanoTime();
             LineageRuntime.emitEach(config, Arrays.asList(event(), event(), event()), null);
-            long elapsedMs =
-                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-            assertTrue(elapsedMs < budgetMs + budgetMs, "elapsed " + elapsedMs);
+        } finally {
+            LineageRuntime.useClock(null);
         }
         verify(backend, times(1)).tryEmit(any(), any());
     }

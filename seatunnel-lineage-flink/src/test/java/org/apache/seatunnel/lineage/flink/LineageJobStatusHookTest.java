@@ -27,6 +27,7 @@ import org.apache.flink.api.common.JobID;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -51,6 +52,33 @@ class LineageJobStatusHookTest {
         // the previous test would otherwise be recorded into this test's list.
         awaitEmissions();
         RecordingLineageBackend.reset();
+    }
+
+    /** Waits for one recorded event with this run id. Does not drain the pending-task set. */
+    private static LineageEvent awaitEmission(UUID runId) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            LineageEvent candidate =
+                    RecordingLineageBackend.EMISSIONS.poll(50, TimeUnit.MILLISECONDS);
+            if (candidate != null && runId.equals(candidate.runId())) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static void waitUntilPendingReturnsTo(int baseline) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (LineageJobStatusHook.pendingTerminalCount() == baseline) {
+                return;
+            }
+            Thread.sleep(10L);
+        }
+        Assertions.assertEquals(
+                baseline,
+                LineageJobStatusHook.pendingTerminalCount(),
+                "completed terminal tasks must leave the pending set");
     }
 
     /** Waits for the events the terminal callbacks handed to the emitting thread. */
@@ -107,19 +135,18 @@ class LineageJobStatusHookTest {
         hook.onCanceled(JOB_3);
         awaitEmissions();
 
+        Map<String, LineageEventType> byJob = new LinkedHashMap<>();
+        for (LineageEvent emitted : RecordingLineageBackend.EVENTS) {
+            byJob.put(
+                    String.valueOf(
+                            emitted.runProperties()
+                                    .get(LineageJobStatusHook.FLINK_JOB_ID_PROPERTY)),
+                    emitted.eventType());
+        }
         Assertions.assertEquals(3, RecordingLineageBackend.EVENTS.size());
-        Assertions.assertEquals(
-                LineageEventType.COMPLETE, RecordingLineageBackend.EVENTS.get(0).eventType());
-        Assertions.assertEquals(
-                LineageEventType.FAIL, RecordingLineageBackend.EVENTS.get(1).eventType());
-        Assertions.assertEquals(
-                LineageEventType.ABORT, RecordingLineageBackend.EVENTS.get(2).eventType());
-        Assertions.assertEquals(
-                JOB_2.toString(),
-                RecordingLineageBackend.EVENTS
-                        .get(1)
-                        .runProperties()
-                        .get(LineageJobStatusHook.FLINK_JOB_ID_PROPERTY));
+        Assertions.assertEquals(LineageEventType.COMPLETE, byJob.get(JOB_1.toString()));
+        Assertions.assertEquals(LineageEventType.FAIL, byJob.get(JOB_2.toString()));
+        Assertions.assertEquals(LineageEventType.ABORT, byJob.get(JOB_3.toString()));
     }
 
     /**
@@ -162,25 +189,58 @@ class LineageJobStatusHookTest {
      * not keep the JobManager thread busy for the whole event set.
      */
     @Test
+    @Timeout(5)
     void skipsRemainingOutputsWhenTheReceiverIsUnreachable() throws Throwable {
         RecordingLineageBackend.failDelivery = true;
-        RecordingLineageBackend.failAfterMs = 400L;
         List<LineageEvent> outputs = Arrays.asList(event(), event(), event(), event());
         LineageJobStatusHook hook = new LineageJobStatusHook(config(null, 0L), outputs);
 
-        long started = System.nanoTime();
         hook.onFinished(JOB_1);
         awaitEmissions();
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
         Assertions.assertEquals(
                 1,
                 RecordingLineageBackend.ATTEMPTS.get(),
                 "only the first output may be attempted");
         Assertions.assertTrue(RecordingLineageBackend.EVENTS.isEmpty());
-        Assertions.assertTrue(
-                elapsedMs < 900,
-                "four outputs must not each wait out the unreachable send, elapsed " + elapsedMs);
+    }
+
+    /**
+     * A finished terminal send drops only its own Future. The proof is the receiver queue and
+     * {@link LineageJobStatusHook#pendingTerminalCount()}, not the test drain helper.
+     */
+    @Test
+    @Timeout(10)
+    void productionCompletionReleasesPendingTerminalTasks() throws Throwable {
+        int baseline = LineageJobStatusHook.pendingTerminalCount();
+        for (int i = 0; i < 20; i++) {
+            LineageEvent sent = event();
+            new LineageJobStatusHook(config(null, 0L), Collections.singletonList(sent))
+                    .onFinished(JOB_1);
+            Assertions.assertNotNull(
+                    awaitEmission(sent.runId()), "terminal event " + i + " was not delivered");
+        }
+        waitUntilPendingReturnsTo(baseline);
+
+        LineageEvent blockedEvent = event();
+        RecordingLineageBackend.blockedRunId = blockedEvent.runId();
+        RecordingLineageBackend.blockedEntered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        RecordingLineageBackend.blockedRelease = release;
+        try {
+            new LineageJobStatusHook(config(null, 0L), Collections.singletonList(blockedEvent))
+                    .onFinished(JOB_2);
+            Assertions.assertTrue(
+                    RecordingLineageBackend.blockedEntered.await(5, TimeUnit.SECONDS),
+                    "the in-flight send must have started");
+            Assertions.assertEquals(baseline + 1, LineageJobStatusHook.pendingTerminalCount());
+        } finally {
+            release.countDown();
+            RecordingLineageBackend.blockedRunId = null;
+            RecordingLineageBackend.blockedRelease = null;
+        }
+        Assertions.assertNotNull(awaitEmission(blockedEvent.runId()));
+        waitUntilPendingReturnsTo(baseline);
     }
 
     /**

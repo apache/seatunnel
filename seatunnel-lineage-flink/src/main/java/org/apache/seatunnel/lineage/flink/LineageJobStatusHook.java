@@ -40,6 +40,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Emits the terminal lineage event for a Flink job from the JobManager.
@@ -226,6 +227,10 @@ public final class LineageJobStatusHook implements JobStatusHook {
      */
     private void submitTerminal(LineageEventType eventType, String flinkJobId) {
         try {
+            // The worker can finish before submit() returns, so the Future is published here and
+            // removed from both sides: the worker if it is already visible, and the caller if the
+            // worker has already completed.
+            AtomicReference<Future<?>> registered = new AtomicReference<>();
             Future<?> task =
                     scheduler()
                             .submit(
@@ -238,9 +243,14 @@ public final class LineageJobStatusHook implements JobStatusHook {
                                                 current.shutdown();
                                                 JobSenders.unregister(current);
                                             }
+                                            JobSenders.releasePending(registered.get());
                                         }
                                     });
+            registered.set(task);
             JobSenders.PENDING.add(task);
+            if (task.isDone()) {
+                JobSenders.releasePending(task);
+            }
         } catch (Throwable error) {
             LOGGER.warn("Failed to submit the terminal Flink lineage event", error);
         }
@@ -286,7 +296,11 @@ public final class LineageJobStatusHook implements JobStatusHook {
         private static final Set<ScheduledExecutorService> EXECUTORS =
                 ConcurrentHashMap.newKeySet();
 
-        /** Terminal tasks still in flight. Waiting on these publishes the events they recorded. */
+        /**
+         * Terminal tasks still in flight. A completed task removes only itself, so a long-lived
+         * JobManager does not retain finished sends. Waiting on the ones still here publishes the
+         * events they recorded.
+         */
         private static final Set<Future<?>> PENDING = ConcurrentHashMap.newKeySet();
 
         static {
@@ -313,6 +327,17 @@ public final class LineageJobStatusHook implements JobStatusHook {
 
         static void unregister(ScheduledExecutorService executor) {
             EXECUTORS.remove(executor);
+        }
+
+        /** Drops one finished terminal task. A missing or already-removed task is a no-op. */
+        static void releasePending(Future<?> task) {
+            if (task != null) {
+                PENDING.remove(task);
+            }
+        }
+
+        static int pendingCount() {
+            return PENDING.size();
         }
 
         static List<ScheduledExecutorService> snapshot() {
@@ -362,6 +387,16 @@ public final class LineageJobStatusHook implements JobStatusHook {
     }
 
     /**
+     * Returns how many terminal sends are still tracked.
+     *
+     * <p>A test seam. Production removes a task when that send finishes, so this stays at the
+     * number of sends that have not completed.
+     */
+    public static int pendingTerminalCount() {
+        return JobSenders.pendingCount();
+    }
+
+    /**
      * Waits until every event queued so far on every job scheduler has been sent.
      *
      * <p>A test seam. Each job runs one task at a time, so a barrier queued after the events under
@@ -381,7 +416,7 @@ public final class LineageJobStatusHook implements JobStatusHook {
             }
             try {
                 pending.get(remaining, TimeUnit.NANOSECONDS);
-                JobSenders.PENDING.remove(pending);
+                JobSenders.releasePending(pending);
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (ExecutionException | TimeoutException error) {
