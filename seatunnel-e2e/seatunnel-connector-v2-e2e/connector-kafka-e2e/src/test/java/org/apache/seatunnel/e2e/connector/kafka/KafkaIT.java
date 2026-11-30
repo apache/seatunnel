@@ -50,6 +50,7 @@ import org.apache.seatunnel.format.avro.AvroSerializationSchema;
 import org.apache.seatunnel.format.protobuf.ProtobufDeserializationSchema;
 import org.apache.seatunnel.format.text.TextSerializationSchema;
 
+import org.apache.avro.io.DecoderFactory;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
@@ -1612,9 +1613,7 @@ public class KafkaIT extends AbstractKafkaIT {
                         topic,
                         value -> {
                             try {
-                                var decoder =
-                                        org.apache.avro.io.DecoderFactory.get()
-                                                .binaryDecoder(value, null);
+                                var decoder = DecoderFactory.get().binaryDecoder(value, null);
                                 Assertions.assertEquals(1, decoder.readIndex());
                                 long positive = decoder.readLong();
                                 Assertions.assertEquals(1, decoder.readIndex());

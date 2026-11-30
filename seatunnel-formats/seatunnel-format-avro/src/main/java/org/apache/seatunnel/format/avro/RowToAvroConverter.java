@@ -110,6 +110,10 @@ public class RowToAvroConverter implements Serializable {
         return builder.build();
     }
 
+    /**
+     * Applies map-key restrictions through nested rows, arrays and maps. Offset timestamps remain
+     * unsupported anywhere within a key. Local TIMESTAMP values keep their existing representation.
+     */
     private Object resolveObject(
             Object data,
             SeaTunnelDataType<?> seaTunnelDataType,
@@ -201,6 +205,10 @@ public class RowToAvroConverter implements Serializable {
         }
     }
 
+    /**
+     * Converts the instant to epoch microseconds, rounding down when sub-microsecond precision is
+     * present. Rejects values outside the signed long range before serializing the record.
+     */
     private static long convertTimestampMicros(OffsetDateTime value, String fieldName) {
         // Convert before writing so an out-of-range value cannot leave a partial Avro record.
         // A raw long keeps the instant conversion out of Avro's shared data model.
