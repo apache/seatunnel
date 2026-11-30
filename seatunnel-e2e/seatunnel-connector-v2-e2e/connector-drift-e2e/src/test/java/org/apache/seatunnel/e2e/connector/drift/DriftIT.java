@@ -1126,7 +1126,7 @@ class DriftIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Drift")
                             .put("parallelism", 1)
-                            .put("result_table_name", "drift_rows")
+                            .put("plugin_output", "drift_rows")
                             .put("token", DriftPeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("account_page_size", accountSize)
