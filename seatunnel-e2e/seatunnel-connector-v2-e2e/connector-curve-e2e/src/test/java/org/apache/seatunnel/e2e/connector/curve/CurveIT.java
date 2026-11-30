@@ -696,7 +696,7 @@ class CurveIT extends TestSuiteBase {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "Curve")
-                            .put("result_table_name", "curve_rows")
+                            .put("plugin_output", "curve_rows")
                             .put("tls_trust_certificate", trust)
                             .put("connect_timeout_ms", 10000)
                             .put("request_timeout_ms", request)
