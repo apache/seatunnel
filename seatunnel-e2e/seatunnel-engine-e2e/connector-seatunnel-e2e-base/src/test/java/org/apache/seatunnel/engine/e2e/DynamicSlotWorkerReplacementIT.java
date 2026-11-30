@@ -175,8 +175,10 @@ public class DynamicSlotWorkerReplacementIT {
             Address replacementAddress = addressOf(finalReplacementWorker);
             awaitSlotOwnership(masterNode, jobId, replacementAddress);
 
-            // A restore that accidentally re-issued an old slot identity or acquired a third
-            // slot would show up as a changed footprint while the job is stable.
+            // Re-sampling the slot count and the ownership record over a stability window rejects
+            // a restore that keeps acquiring slots or loses its ownership record. It does not pin
+            // an immutable TaskGroupLocation -> (worker, slot, sequence) identity set; the unique
+            // ids below only reject two task groups sharing one slot.
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
                     .during(3, TimeUnit.SECONDS)
