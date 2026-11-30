@@ -48,6 +48,8 @@ Read account products with `products:read`. The user list requires account read 
 | `dimension_keys` | String | JSON array of keys in the provider's nesting order. Dictionary entries contain their entry key. Other rows without enclosing keys use `[]`. |
 | `payload` | String | JSON object with provider fields, nested data and nulls. Numbers retain their precision, and money supplied as decimal text stays text. |
 
+Grouped keys containing an isolated UTF-16 surrogate use a `u16:`-prefixed digest that preserves the exact character units. Other grouped keys retain their existing digest format.
+
 ## Options
 
 | Name | Type | Required | Default | Description |

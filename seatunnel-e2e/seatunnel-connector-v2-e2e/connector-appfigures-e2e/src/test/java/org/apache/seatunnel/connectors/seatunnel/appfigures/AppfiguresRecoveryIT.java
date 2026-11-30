@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.appfigures;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
@@ -59,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -140,6 +142,68 @@ class AppfiguresRecoveryIT {
                 () ->
                         AppfiguresJson.object(
                                 invalid.toByteArray(), AppfiguresResource.DATA_CATEGORIES));
+    }
+
+    @Test
+    void groupedKeysRetainDistinctStableRecordIds() throws Exception {
+        String name = "grouped-utf16";
+        String body =
+                "{\"\\uD800\":{\"downloads\":1},\"\\uD801\":{\"downloads\":2},"
+                        + "\"US\":{\"downloads\":3}}";
+        String line =
+                "/v2/reports/sales\tend_date=2024-01-02&format=json&group_by=countries"
+                        + "&start_date=2024-01-01\t200\tfixed\t\t"
+                        + Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8));
+        Files.writeString(directory.resolve(name + ".program"), line + "\n" + line + "\n");
+        Files.writeString(directory.resolve("active"), name);
+        AppfiguresSettings settings =
+                new AppfiguresSettings(
+                        ReadonlyConfig.fromMap(
+                                Map.of(
+                                        "resource", "reports_sales",
+                                        "token", TOKEN,
+                                        "endpoint", "https://127.0.0.1:18443",
+                                        "trust_certificate",
+                                                directory.resolve("trusted.pem").toString(),
+                                        "group_by", "country",
+                                        "report_start_date", "2024-01-01",
+                                        "report_end_date", "2024-01-02")));
+        List<List<SeaTunnelRow>> runs = new ArrayList<>();
+        for (int run = 0; run < 2; run++) {
+            ReaderContext context = new ReaderContext();
+            Rows rows = new Rows();
+            try (AppfiguresReader reader =
+                    new AppfiguresReader(context, settings, "reports_sales")) {
+                reader.addSplits(List.of(new AppfiguresSplit(settings, LocalDate.of(2024, 1, 1))));
+                Awaitility.await()
+                        .atMost(10, TimeUnit.SECONDS)
+                        .until(
+                                () -> {
+                                    reader.pollNext(rows);
+                                    return context.done;
+                                });
+            }
+            assertEquals(3, rows.values.size());
+            runs.add(rows.values);
+        }
+        ObjectMapper json = new ObjectMapper();
+        for (List<SeaTunnelRow> rows : runs) {
+            assertNotEquals(rows.get(0).getField(1), rows.get(1).getField(1));
+            assertEquals(
+                    (char) 0xd800,
+                    json.readTree((String) rows.get(0).getField(2)).get(0).asText().charAt(0));
+            assertEquals(
+                    (char) 0xd801,
+                    json.readTree((String) rows.get(1).getField(2)).get(0).asText().charAt(0));
+            assertEquals("gYmlOe8mVugjVMy8LD1yC0n0mUjKwLsrp85PDY+ecaI=", rows.get(2).getField(1));
+            for (int i = 0; i < rows.size(); i++) {
+                assertEquals(
+                        i + 1,
+                        json.readTree((String) rows.get(i).getField(3)).path("downloads").asInt());
+                assertEquals(runs.get(0).get(i).getField(1), rows.get(i).getField(1));
+            }
+        }
+        assertEquals(2, requests(name));
     }
 
     @Test

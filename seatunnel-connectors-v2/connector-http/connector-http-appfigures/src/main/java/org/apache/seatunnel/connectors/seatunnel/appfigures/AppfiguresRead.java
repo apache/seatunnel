@@ -297,11 +297,7 @@ final class AppfiguresRead {
             if (result.size() == settings.maxRows) {
                 throw failure("report exceeds max_rows");
             }
-            String id =
-                    keys.isEmpty()
-                            ? "total"
-                            : AppfiguresSettings.digest(
-                                    AppfiguresJson.write(keys, settings.resource));
+            String id = groupedId(keys);
             result.add(new Row(id, keys, data));
             return;
         }
@@ -315,6 +311,33 @@ final class AppfiguresRead {
             path.add(field.getKey());
             report(field.getValue(), List.copyOf(path), result);
         }
+    }
+
+    /** Preserves normal report IDs while encoding isolated UTF-16 units without replacement. */
+    private String groupedId(List<String> keys) throws AppfiguresFailure {
+        if (keys.isEmpty()) {
+            return "total";
+        }
+        String rendered = AppfiguresJson.write(keys, settings.resource);
+        for (String key : keys) {
+            for (int i = 0; i < key.length(); i++) {
+                char unit = key.charAt(i);
+                if (Character.isHighSurrogate(unit)
+                        && i + 1 < key.length()
+                        && Character.isLowSurrogate(key.charAt(i + 1))) {
+                    i++;
+                } else if (Character.isSurrogate(unit)) {
+                    byte[] units = new byte[rendered.length() * 2];
+                    for (int j = 0; j < rendered.length(); j++) {
+                        char value = rendered.charAt(j);
+                        units[j * 2] = (byte) (value >>> 8);
+                        units[j * 2 + 1] = (byte) value;
+                    }
+                    return "u16:" + AppfiguresSettings.digest(units);
+                }
+            }
+        }
+        return AppfiguresSettings.digest(rendered);
     }
 
     private AppfiguresFailure failure(String reason) {
