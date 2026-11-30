@@ -41,6 +41,7 @@ public class JdbcSinkConfig implements Serializable {
     private boolean supportUpsertByInsertOnly;
     @Builder.Default private boolean upsertBatchKeyOrdered = false;
     private boolean useCopyStatement;
+    private boolean ducklakeBulkWrite;
     @Builder.Default private boolean createIndex = true;
     @Builder.Default private OracleInsertMode oracleInsertMode = OracleInsertMode.CONVENTIONAL;
 
@@ -58,6 +59,7 @@ public class JdbcSinkConfig implements Serializable {
         builder.upsertBatchKeyOrdered(config.get(JdbcSinkOptions.UPSERT_BATCH_KEY_ORDERED));
         builder.simpleSql(config.get(JdbcSinkOptions.QUERY));
         builder.useCopyStatement(config.get(JdbcSinkOptions.USE_COPY_STATEMENT));
+        builder.ducklakeBulkWrite(config.get(JdbcSinkOptions.DUCKLAKE_BULK_WRITE));
         builder.createIndex(config.get(JdbcSinkOptions.CREATE_INDEX));
         builder.oracleInsertMode(config.get(JdbcSinkOptions.ORACLE_INSERT_MODE));
         return builder.build();
