@@ -287,6 +287,10 @@ final class BoldSignReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Snapshot state captures progress; completion does not acknowledge the provider.
+    }
     /**
      * Confirms checkpoint scope and restores exactly one assigned scan.
      *

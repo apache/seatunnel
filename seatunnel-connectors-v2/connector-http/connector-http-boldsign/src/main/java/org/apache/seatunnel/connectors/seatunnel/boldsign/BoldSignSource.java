@@ -259,6 +259,11 @@ public final class BoldSignSource
             return new State(config.scope, pending);
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // Snapshot state captures progress; completion does not acknowledge the provider.
+        }
+
         private void assign() {
             if (started && pending != null && context.registeredReaders().contains(0)) {
                 context.assignSplit(0, pending);
