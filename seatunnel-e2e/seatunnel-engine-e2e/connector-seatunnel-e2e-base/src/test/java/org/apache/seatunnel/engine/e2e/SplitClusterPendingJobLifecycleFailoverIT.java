@@ -192,7 +192,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
             assertPendingQueueState(activeMaster, pendingJobId, 1);
             assertOperationalMetrics(
-                    activeMaster, pendingJobId, "pending_job_lifecycle_pending", 3, 4);
+                    activeMaster, pendingJobId, "pending_job_lifecycle_pending", 3, 4, 4D);
             HazelcastInstanceImpl initialStandby =
                     activeMaster == masterNode1 ? masterNode2 : masterNode1;
             Assertions.assertEquals(
@@ -245,7 +245,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             assertPendingQueueNotContainsJob(standbyMaster, pendingJobId);
             assertRunningJobGraphWithTimeout(standbyMaster, pendingJobId, 120);
             assertOperationalMetrics(
-                    standbyMaster, pendingJobId, "pending_job_lifecycle_pending", 5, 12);
+                    standbyMaster, pendingJobId, "pending_job_lifecycle_pending", 5, 12, 8D);
 
             pendingJobAfterFailover.cancelJob();
             assertEventuallyCanceled(pendingJobAfterFailover);
@@ -254,19 +254,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             restoredHolder.cancelJob();
             assertEventuallyCanceled(restoredHolder);
             assertOperationalMetrics(
-                    standbyMaster, pendingJobId, "pending_job_lifecycle_pending", 11, 12);
-            Awaitility.await()
-                    .atMost(30, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            12D,
-                                            metricValue(
-                                                    new SlotMetricExports(standbyMaster.node)
-                                                            .collect(),
-                                                    "seatunnel_cluster_slots_unassigned",
-                                                    null,
-                                                    null)));
+                    standbyMaster, pendingJobId, "pending_job_lifecycle_pending", 11, 12, 0D);
 
         } finally {
             if (engineClient != null) {
@@ -1317,6 +1305,16 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             String jobName,
             double status,
             double totalSlots) {
+        assertOperationalMetrics(master, jobId, jobName, status, totalSlots, null);
+    }
+
+    private static void assertOperationalMetrics(
+            HazelcastInstanceImpl master,
+            long jobId,
+            String jobName,
+            double status,
+            double totalSlots,
+            Double assignedSlots) {
         Awaitility.await()
                 .atMost(30, TimeUnit.SECONDS)
                 .untilAsserted(
@@ -1327,18 +1325,20 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                                     totalSlots,
                                     metricValue(
                                             slots, "seatunnel_cluster_slots_total", null, null));
-                            Assertions.assertEquals(
-                                    totalSlots,
+                            double assigned =
                                     metricValue(
-                                                    slots,
-                                                    "seatunnel_cluster_slots_assigned",
-                                                    null,
-                                                    null)
-                                            + metricValue(
-                                                    slots,
-                                                    "seatunnel_cluster_slots_unassigned",
-                                                    null,
-                                                    null));
+                                            slots, "seatunnel_cluster_slots_assigned", null, null);
+                            double unassigned =
+                                    metricValue(
+                                            slots,
+                                            "seatunnel_cluster_slots_unassigned",
+                                            null,
+                                            null);
+                            Assertions.assertEquals(totalSlots, assigned + unassigned);
+                            if (assignedSlots != null) {
+                                Assertions.assertEquals(assignedSlots.doubleValue(), assigned);
+                                Assertions.assertEquals(totalSlots - assignedSlots, unassigned);
+                            }
                             Assertions.assertEquals(
                                     status,
                                     metricValue(
