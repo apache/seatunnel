@@ -79,6 +79,11 @@ final class AppleAdsSplit implements SourceSplit {
         return resource == config.resources.size();
     }
 
+    /**
+     * Admits the saved query identity and bounded traversal envelope before provider work. Native
+     * snapshots copy every frame; this validation is not an external state-repair or migration
+     * hook.
+     */
     void validate(AppleAdsConfig config) {
         if (!config.scope.equals(scope)
                 || cutoff == null
@@ -136,6 +141,10 @@ final class AppleAdsSplit implements SourceSplit {
             precedingDigest = page.digest;
         }
 
+        /**
+         * Resets page identity only after the previous fixed report window is accepted completely.
+         * The frozen query calendar and the next inclusive date remain part of the copied state.
+         */
         void advanceWindow(LocalDate next) {
             date = next;
             offset = 0;
@@ -146,6 +155,10 @@ final class AppleAdsSplit implements SourceSplit {
             precedingDigest = null;
         }
 
+        /**
+         * Copies all mutable page and expanded-row positions. Immutable strings/dates are shared;
+         * no active frame or later cursor mutation can alter a saved snapshot.
+         */
         private Frame copy() {
             Frame saved = new Frame(stage, campaign, group, date);
             saved.offset = offset;

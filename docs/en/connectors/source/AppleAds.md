@@ -76,9 +76,12 @@ Keep daily readings within the last 90 days of the chosen calendar. The source u
 
 ## Output and recovery
 
-The source produces string columns `resource`, `api_mode`, `account_id`, `entity_id`, `campaign_id`, `ad_group_id`, `report_date`, `country_or_region` and `record`. Fields that do not apply to a resource are null. The `record` JSON contains Apple entity fields or an object with the report `metadata` and selected `metrics`. Monetary amounts retain their provider representation and precision.
+The source produces string columns `resource`, `api_mode`, `account_id`, `entity_id`, `campaign_id`, `ad_group_id`, `report_date`, `country_or_region` and `record`. Fields that do not apply to a resource are null. The `record` JSON contains Apple entity fields or an object with the report `metadata` and selected `metrics`. Monetary amounts retain their provider representation and precision. Nonmetric report-row siblings, including keyword `insights.bidRecommendation`, are retained under optional `record.report_fields`. This branch is omitted when empty; the selected `metadata` and `metrics` are unchanged, and all-day metric arrays or totals are not duplicated into each daily fact.
 
 One active reader resolves each parent and report page. A checkpoint saves the mode, account, frozen windows, active pagination stack and accepted daily row position. On restore, the source verifies that the saved page agrees with the offset and fingerprint before resuming. A changed page fails with a recovery error. Apple may update advertising or attribution data during a scan. End-to-end delivery depends on the selected sink.
+
+
+Each incoming response owns its parser name tables. Strict native byte/BOM decoding, duplicate/trailing checks, numeric precision and the configured response limits remain; bounded response sizes do not imply a bound for the entire JVM. Empty Platform report objects are accepted only with consistent empty pagination. Whole-page recovery fingerprints include the unaccepted tail and preserve exact UTF-16 units. A new batch still needs caller-managed `report_cursor_date`; terminal saved state does not automatically start another incremental batch.
 
 ```hocon
 env {

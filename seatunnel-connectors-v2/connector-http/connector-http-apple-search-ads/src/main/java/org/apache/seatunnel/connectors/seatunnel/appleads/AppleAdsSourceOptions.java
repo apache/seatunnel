@@ -101,14 +101,10 @@ public final class AppleAdsSourceOptions {
 
     private AppleAdsSourceOptions() {}
 
-    private static Option<String> text(String name, String description) {
-        return Options.key(name).stringType().noDefaultValue().withDescription(description);
-    }
-
-    private static Option<Integer> number(String name, int defaultValue, String description) {
-        return Options.key(name).intType().defaultValue(defaultValue).withDescription(description);
-    }
-
+    /**
+     * Declares the complete supported option envelope. Mode-specific account/calendar bounds are
+     * validated by the private config after this factory-level presence check.
+     */
     static OptionRule rule() {
         return OptionRule.builder()
                 .required(CLIENT_ID, CLIENT_SECRET)
@@ -134,5 +130,13 @@ public final class AppleAdsSourceOptions {
                         RETRIES,
                         BODY_LIMIT)
                 .build();
+    }
+
+    private static Option<String> text(String name, String description) {
+        return Options.key(name).stringType().noDefaultValue().withDescription(description);
+    }
+
+    private static Option<Integer> number(String name, int defaultValue, String description) {
+        return Options.key(name).intType().defaultValue(defaultValue).withDescription(description);
     }
 }

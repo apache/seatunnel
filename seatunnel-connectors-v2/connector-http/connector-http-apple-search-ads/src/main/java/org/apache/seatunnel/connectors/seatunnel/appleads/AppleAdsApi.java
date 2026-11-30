@@ -20,11 +20,15 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -34,6 +38,9 @@ import java.util.Set;
  * are kept exact. Reports count page entities separately from emitted daily facts.
  */
 final class AppleAdsApi {
+    private static final Set<String> REPORT_CONTAINERS =
+            Set.of("metadata", "totalMetrics", "granularMetrics", "granularity");
+
     private final AppleAdsConfig config;
     private final AppleAdsHttp http;
 
@@ -100,14 +107,17 @@ final class AppleAdsApi {
                             resource,
                             pagination,
                             config.platform() ? "pageSize" : "itemsPerPage",
-                            1);
+                            config.platform() ? 0 : 1);
             total =
                     counter(
                             resource,
                             pagination,
                             config.platform() ? "totalCount" : "totalResults",
                             0);
-            if (start != offset || pageSize > config.pageSize || offset > total) {
+            if (start != offset
+                    || pageSize > config.pageSize
+                    || offset > total
+                    || pageSize == 0 && (total != 0 || offset != 0)) {
                 throw resource.fail(
                         "pagination counters disagree with the requested offset or size");
             }
@@ -118,7 +128,7 @@ final class AppleAdsApi {
             int advanced = offset + onPage;
             next = advanced < total ? advanced : -1;
         }
-        String digest = AppleAdsConfig.fingerprint(data.toString());
+        String digest = pageDigest(data);
         List<Row> rows = new ArrayList<>();
         if (data.isArray()) {
             Set<String> identities = new HashSet<>();
@@ -137,6 +147,40 @@ final class AppleAdsApi {
         }
         http.remaining(resource, deadline);
         return new Page(rows, total, next, digest);
+    }
+
+    /**
+     * Fingerprints the complete ordered raw page, including the unaccepted suffix. Explicit char
+     * units preserve even escaped lone surrogates; charset replacement cannot merge two pages.
+     */
+    private static String pageDigest(JsonNode page) {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 is unavailable");
+        }
+        String text = page.toString();
+        digestInt(digest, page.isArray() ? page.size() : -1);
+        digestInt(digest, text.length());
+        for (int index = 0; index < text.length(); index++) {
+            char unit = text.charAt(index);
+            digest.update((byte) (unit >>> 8));
+            digest.update((byte) unit);
+        }
+        StringBuilder hex = new StringBuilder(64);
+        for (byte value : digest.digest()) {
+            hex.append(Character.forDigit((value >>> 4) & 15, 16));
+            hex.append(Character.forDigit(value & 15, 16));
+        }
+        return hex.toString();
+    }
+
+    private static void digestInt(MessageDigest digest, int value) {
+        digest.update((byte) (value >>> 24));
+        digest.update((byte) (value >>> 16));
+        digest.update((byte) (value >>> 8));
+        digest.update((byte) value);
     }
 
     private ObjectNode platformEntity(
@@ -226,6 +270,11 @@ final class AppleAdsApi {
         if (result.isNull() || !resource.report()) {
             return result;
         }
+        // Apple returns result={} for a no-match Platform report. Counters still have to
+        // establish a genuinely empty page; a positive total cannot be normalized away.
+        if (config.platform() && result.isObject() && result.isEmpty()) {
+            return http.json.createArrayNode();
+        }
         return config.platform()
                 ? result.path("rows")
                 : result.path("reportingDataResponse").path("row");
@@ -257,7 +306,7 @@ final class AppleAdsApi {
         } else if (resource == AppleAdsResource.ADGROUPS) {
             group = id;
         }
-        return new Row(id, campaign, group, null, null, item, null);
+        return new Row(id, campaign, group, null, null, item, null, null);
     }
 
     /**
@@ -276,6 +325,14 @@ final class AppleAdsApi {
         JsonNode metadata = item.path("metadata");
         if (!metadata.isObject()) {
             throw resource.fail("report row lacks entity metadata");
+        }
+        ObjectNode reportFields = http.json.createObjectNode();
+        Iterator<Map.Entry<String, JsonNode>> fields = item.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> field = fields.next();
+            if (!REPORT_CONTAINERS.contains(field.getKey())) {
+                reportFields.set(field.getKey(), field.getValue());
+            }
         }
         long entity = id(resource, metadata, config.platform() ? "id" : resource.legacyId);
         validateScope(resource, metadata, campaign, null);
@@ -299,7 +356,8 @@ final class AppleAdsApi {
                                 group,
                                 window.first,
                                 metadata,
-                                total),
+                                total,
+                                reportFields),
                         rows,
                         identities);
             } else if (!(total.isNull() || total.isObject())) {
@@ -323,7 +381,15 @@ final class AppleAdsApi {
             }
             accept(
                     resource,
-                    metric(resource, entity, reportCampaign, group, day, metadata, value),
+                    metric(
+                            resource,
+                            entity,
+                            reportCampaign,
+                            group,
+                            day,
+                            metadata,
+                            value,
+                            reportFields),
                     rows,
                     identities);
         }
@@ -336,7 +402,8 @@ final class AppleAdsApi {
             Long group,
             LocalDate date,
             JsonNode metadata,
-            JsonNode values) {
+            JsonNode values,
+            JsonNode reportFields) {
         JsonNode geography = values.path("countryOrRegion");
         if (geography.isMissingNode() || geography.isNull()) {
             geography = metadata.path("countryOrRegion");
@@ -350,7 +417,7 @@ final class AppleAdsApi {
             }
             country = geography.textValue();
         }
-        return new Row(id, campaign, group, date, country, metadata, values);
+        return new Row(id, campaign, group, date, country, metadata, values, reportFields);
     }
 
     private void validateScope(
@@ -422,6 +489,9 @@ final class AppleAdsApi {
         final JsonNode metadata;
         final JsonNode metrics;
 
+        // One shared shallow sibling view per provider report row, not its all-day metric arrays.
+        final JsonNode reportFields;
+
         Row(
                 long id,
                 Long campaign,
@@ -429,7 +499,8 @@ final class AppleAdsApi {
                 LocalDate day,
                 String country,
                 JsonNode metadata,
-                JsonNode metrics) {
+                JsonNode metrics,
+                JsonNode reportFields) {
             this.id = id;
             this.campaign = campaign;
             this.group = group;
@@ -437,6 +508,7 @@ final class AppleAdsApi {
             this.country = country;
             this.metadata = metadata;
             this.metrics = metrics;
+            this.reportFields = reportFields;
         }
 
         String json(AppleAdsHttp http) {
@@ -446,6 +518,9 @@ final class AppleAdsApi {
             ObjectNode report = http.json.createObjectNode();
             report.set("metadata", metadata);
             report.set("metrics", metrics);
+            if (reportFields != null && !reportFields.isEmpty()) {
+                report.set("report_fields", reportFields);
+            }
             return report.toString();
         }
     }

@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -93,14 +94,41 @@ final class AppleAdsFixture implements AutoCloseable {
 
     AppleAdsFixture(Path path) throws Exception {
         trust = path.resolve("apple-ads-trust.jks");
-        SSLContext tls = tls(path, HOST, "apple-ads-tls");
-        api = server(tls, false);
-        issuer = server(tls, true);
-        wrongTls = server(tls(path, "other.test.invalid", "apple-ads-wrong"), false);
-        Testcontainers.exposeHostPorts(
-                api.getAddress().getPort(),
-                issuer.getAddress().getPort(),
-                wrongTls.getAddress().getPort());
+        HttpsServer createdApi = null;
+        HttpsServer createdIssuer = null;
+        HttpsServer createdWrongTls = null;
+        try {
+            SSLContext tls = tls(path, HOST, "apple-ads-tls");
+            createdApi = server(tls, false);
+            createdIssuer = server(tls, true);
+            createdWrongTls = server(tls(path, "other.test.invalid", "apple-ads-wrong"), false);
+            Testcontainers.exposeHostPorts(
+                    createdApi.getAddress().getPort(),
+                    createdIssuer.getAddress().getPort(),
+                    createdWrongTls.getAddress().getPort());
+        } catch (Exception | Error failure) {
+            stopAfterFailure(createdWrongTls, failure);
+            stopAfterFailure(createdIssuer, failure);
+            stopAfterFailure(createdApi, failure);
+            try {
+                executor.shutdownNow();
+                if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    failure.addSuppressed(
+                            new IOException("Apple Ads fixture worker did not terminate"));
+                }
+            } catch (InterruptedException interrupted) {
+                failure.addSuppressed(interrupted);
+                if (!(failure instanceof InterruptedException)) {
+                    Thread.currentThread().interrupt();
+                }
+            } catch (RuntimeException | Error cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+        api = createdApi;
+        issuer = createdIssuer;
+        wrongTls = createdWrongTls;
     }
 
     Scenario select(String version, String mode) {
@@ -119,6 +147,145 @@ final class AppleAdsFixture implements AutoCloseable {
 
     String wrong() {
         return origin(wrongTls);
+    }
+
+    /**
+     * Provides independent page populations for account, entity parent and report parent reads.
+     *
+     * <p>The large modes cross a 1,000-entity page and a report page with many emitted daily facts.
+     */
+    static List<Long> ids(Scenario scenario, Query q) {
+        if ("empty".equals(scenario.mode)
+                || (scenario.mode.startsWith("empty-object") && q.report)) {
+            return List.of();
+        }
+        if ("big-page".equals(scenario.mode)) {
+            return LongStream.rangeClosed(1, 1001).boxed().collect(Collectors.toList());
+        }
+        if ("long-report".equals(scenario.mode) || "surrogate-report".equals(scenario.mode)) {
+            return LongStream.rangeClosed(1000, 1063).boxed().collect(Collectors.toList());
+        }
+        switch (q.dataset) {
+            case "campaigns":
+                return CAMPAIGN_IDS;
+            case "adgroups":
+                return groups(q.campaign);
+            case "keywords":
+                return q.report ? keywords(groups(q.campaign)) : keywords(List.of(q.group));
+            default:
+                List<Long> groups = q.report ? groups(q.campaign) : List.of(q.group);
+                return groups.stream().map(group -> 2000 + group).collect(Collectors.toList());
+        }
+    }
+
+    static List<Long> groups(long campaign) {
+        if (campaign == 101) {
+            return List.of(301L, 302L, 303L);
+        }
+        return campaign == 102 ? List.of(401L) : List.of();
+    }
+
+    static long parent(long group) {
+        return group == 401L ? 102L : 101L;
+    }
+
+    static long reportGroup(String resource, long id) {
+        switch (resource) {
+            case "adgroups":
+                return id;
+            case "keywords":
+                return id % 1000;
+            case "ads":
+                return id - 2000;
+            default:
+                return 0;
+        }
+    }
+
+    static long account(boolean platform) {
+        return Long.parseLong(platform ? ACCOUNT : ORG);
+    }
+
+    static ObjectNode entity(boolean platform, String dataset, long id, long campaign, long group) {
+        ObjectNode data =
+                JSON.createObjectNode()
+                        .put("id", id)
+                        .put(platform ? "adAccountId" : "orgId", account(platform))
+                        .put("name", "Café 广告 " + id)
+                        .put("deleted", false)
+                        .put("variation", new BigDecimal("0.1200300004712000"));
+        data.putNull("remark");
+        if (!dataset.equals("campaigns")) {
+            data.put("campaignId", campaign);
+        }
+        if (group > 0) {
+            data.put("adGroupId", group);
+        }
+        return data;
+    }
+
+    static ObjectNode metadata(
+            boolean platform, String dataset, long campaign, long group, long id) {
+        String idField;
+        switch (dataset) {
+            case "campaigns":
+                idField = "campaignId";
+                break;
+            case "adgroups":
+                idField = "adGroupId";
+                break;
+            case "keywords":
+                idField = "keywordId";
+                break;
+            default:
+                idField = "adId";
+                break;
+        }
+        ObjectNode metadata =
+                JSON.createObjectNode()
+                        .put(platform ? "id" : idField, id)
+                        .put(platform ? "adAccountId" : "orgId", account(platform))
+                        .put("name", "行 " + id);
+        if (campaign > 0) {
+            metadata.put("campaignId", campaign);
+        }
+        if (group > 0) {
+            metadata.put("adGroupId", group);
+        }
+        if (!platform) {
+            metadata.put("countryOrRegion", "US");
+        }
+        return metadata;
+    }
+
+    static ObjectNode metrics(Scenario scenario, long id, LocalDate day, String country) {
+        ObjectNode value = JSON.createObjectNode().put("impressions", 10000 + id);
+        value.putObject("localSpend")
+                .put("amount", scenario.changed ? "12.00" : "9007199254740993.0100")
+                .put("currency", "USD");
+        value.put("decimal", new BigDecimal("0.1234567890012345"));
+        if (day != null) {
+            value.put("date", day.toString());
+        }
+        if (country != null) {
+            value.put("countryOrRegion", country);
+        }
+        return value;
+    }
+
+    /**
+     * Stops the three peer endpoints and joins the owned worker pool. The suite's outer resource
+     * boundary preserves a primary failure and any directly caught cleanup interruption.
+     */
+    @Override
+    public void close() throws IOException, InterruptedException {
+        issuer.stop(0);
+        api.stop(0);
+        wrongTls.stop(0);
+        executor.shutdownNow();
+        if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+            throw new IOException("Apple Ads fixture worker did not terminate");
+        }
     }
 
     private static String origin(HttpsServer server) {
@@ -159,8 +326,29 @@ final class AppleAdsFixture implements AutoCloseable {
                         .redirectErrorStream(true)
                         .redirectOutput(path.resolve(alias + ".log").toFile())
                         .start();
-        if (!keytool.waitFor(30, TimeUnit.SECONDS) || keytool.exitValue() != 0) {
+        boolean completed;
+        try {
+            completed = keytool.waitFor(30, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
             keytool.destroyForcibly();
+            try {
+                if (!keytool.waitFor(5, TimeUnit.SECONDS)) {
+                    interrupted.addSuppressed(
+                            new IOException("Fixture certificate process did not terminate"));
+                }
+            } catch (InterruptedException cleanupInterrupted) {
+                interrupted.addSuppressed(cleanupInterrupted);
+            }
+            throw interrupted;
+        }
+        if (!completed) {
+            keytool.destroyForcibly();
+            if (!keytool.waitFor(5, TimeUnit.SECONDS)) {
+                throw new IOException("Fixture certificate process did not terminate");
+            }
+            throw new IllegalStateException("Fixture certificate generation timed out");
+        }
+        if (keytool.exitValue() != 0) {
             throw new IllegalStateException("Fixture certificate generation failed");
         }
         char[] password = PASSWORD.toCharArray();
@@ -191,31 +379,47 @@ final class AppleAdsFixture implements AutoCloseable {
 
     private HttpsServer server(SSLContext tls, boolean oauth) throws IOException {
         HttpsServer instance = HttpsServer.create(new InetSocketAddress(0), 16);
-        instance.setHttpsConfigurator(new HttpsConfigurator(tls));
-        instance.setExecutor(executor);
-        instance.createContext(
-                "/",
-                exchange -> {
-                    Scenario selected = current;
-                    Event event = new Event(exchange, oauth);
-                    selected.events.add(event);
-                    try {
-                        if (oauth) {
-                            issue(selected, event, exchange);
-                        } else {
-                            query(selected, event, exchange);
+        try {
+            instance.setHttpsConfigurator(new HttpsConfigurator(tls));
+            instance.setExecutor(executor);
+            instance.createContext(
+                    "/",
+                    exchange -> {
+                        Scenario selected = current;
+                        Event event = new Event(exchange, oauth);
+                        selected.events.add(event);
+                        try {
+                            if (oauth) {
+                                issue(selected, event, exchange);
+                            } else {
+                                query(selected, event, exchange);
+                            }
+                        } catch (IOException disconnected) {
+                            event.closed = true;
+                        } catch (RuntimeException invalid) {
+                            selected.errors.add(
+                                    event.path + ": " + invalid.getClass().getSimpleName());
+                            fail(exchange, 400);
+                        } finally {
+                            exchange.close();
                         }
-                    } catch (IOException disconnected) {
-                        event.closed = true;
-                    } catch (RuntimeException invalid) {
-                        selected.errors.add(event.path + ": " + invalid.getClass().getSimpleName());
-                        fail(exchange, 400);
-                    } finally {
-                        exchange.close();
-                    }
-                });
-        instance.start();
-        return instance;
+                    });
+            instance.start();
+            return instance;
+        } catch (RuntimeException | Error failure) {
+            stopAfterFailure(instance, failure);
+            throw failure;
+        }
+    }
+
+    private static void stopAfterFailure(HttpsServer server, Throwable failure) {
+        if (server != null) {
+            try {
+                server.stop(0);
+            } catch (RuntimeException | Error cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+        }
     }
 
     /**
@@ -345,12 +549,55 @@ final class AppleAdsFixture implements AutoCloseable {
             return;
         }
         ObjectNode payload = response(scenario, parsed);
-        if ("gzip".equals(scenario.mode)) {
+        if (Set.of("native-bom", "bad-utf8", "surrogate-report").contains(scenario.mode)) {
+            send(ex, 200, nativeBody(scenario, parsed, payload));
+        } else if ("gzip".equals(scenario.mode)) {
             ex.getResponseHeaders().set("Content-Encoding", "gzip");
             send(ex, 200, gzip(JSON.writeValueAsBytes(payload)));
         } else {
             json(ex, payload);
         }
+    }
+
+    /**
+     * Serves independent byte-compatibility controls. BOMs exercise native encoding selection; a
+     * lone surrogate is a valid JSON escape, while the bad-byte envelope is otherwise valid.
+     */
+    private static byte[] nativeBody(Scenario scenario, Query query, ObjectNode payload)
+            throws IOException {
+        if ("bad-utf8".equals(scenario.mode)) payload.put("unknown_value", "APPLE_BAD_UTF8");
+        String body = JSON.writeValueAsString(payload);
+        if ("surrogate-report".equals(scenario.mode)) {
+            body =
+                    body.replace(
+                            "\"APPLE_ADS_SURROGATE\"",
+                            scenario.surrogateChanged ? "\"\\ud801\"" : "\"\\ud800\"");
+        }
+        if ("bad-utf8".equals(scenario.mode)) {
+            int at = body.indexOf("APPLE_BAD_UTF8");
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            bytes.write(body.substring(0, at).getBytes(StandardCharsets.UTF_8));
+            bytes.write(255);
+            bytes.write(
+                    body.substring(at + "APPLE_BAD_UTF8".length())
+                            .getBytes(StandardCharsets.UTF_8));
+            return bytes.toByteArray();
+        }
+        if ("native-bom".equals(scenario.mode)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            if (query.offset == 0) {
+                bytes.write(254);
+                bytes.write(255);
+                bytes.write(body.getBytes(StandardCharsets.UTF_16BE));
+            } else {
+                bytes.write(239);
+                bytes.write(187);
+                bytes.write(191);
+                bytes.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            return bytes.toByteArray();
+        }
+        return body.getBytes(StandardCharsets.UTF_8);
     }
 
     private static boolean holding(Scenario scenario, Query q) {
@@ -573,56 +820,44 @@ final class AppleAdsFixture implements AutoCloseable {
                     .put(q.platform ? "offset" : "startIndex", offset)
                     .put(q.platform ? "pageSize" : "itemsPerPage", q.limit);
         }
+        if (scenario.mode.startsWith("empty-object") && q.platform && q.report) {
+            ((ObjectNode) envelope.path("result")).removeAll();
+            paging.put("totalCount", "empty-object-positive".equals(scenario.mode) ? 1 : 0);
+            paging.put("pageSize", "empty-object-positive".equals(scenario.mode) ? q.limit : 0);
+            return envelope;
+        }
         if ("short".equals(scenario.mode) || "report-short".equals(scenario.mode)) {
             return envelope;
         }
         int remaining = Math.min(q.offset + q.limit, ids.size());
         for (int i = q.offset; i < remaining; i++) {
             Long id = ids.get(i);
-            rows.add(
+            ObjectNode value =
                     q.report
                             ? report(scenario, q, id)
-                            : entity(q.platform, q.dataset, id, q.campaign, q.group));
+                            : entity(q.platform, q.dataset, id, q.campaign, q.group);
+            if ("native-bom".equals(scenario.mode)) {
+                value.put("unknown-" + id + "-" + "k".repeat(4096), "Café 兼容 " + id);
+                value.put(
+                        "exact_integer", new BigInteger("123456789012345678901234567890123456789"));
+            }
+            if ("field-siblings".equals(scenario.mode) && q.report) {
+                value.putObject("insights")
+                        .putObject("bidRecommendation")
+                        .putObject("suggestedBidAmount")
+                        .put("amount", "1.2300")
+                        .put("currency", "USD");
+                value.putObject("other").put("enabled", true).putNull("optional");
+            }
+            if ("surrogate-report".equals(scenario.mode) && q.report && id == 1063L) {
+                value.put("unpublished_note", "APPLE_ADS_SURROGATE");
+            }
+            rows.add(value);
         }
         if ("scope".equals(scenario.mode) && !rows.isEmpty()) {
             ((ObjectNode) rows.get(0)).put(q.platform ? "adAccountId" : "orgId", 42);
         }
         return envelope;
-    }
-
-    /**
-     * Provides independent page populations for account, entity parent and report parent reads.
-     *
-     * <p>The large modes cross a 1,000-entity page and a report page with many emitted daily facts.
-     */
-    static List<Long> ids(Scenario scenario, Query q) {
-        if ("empty".equals(scenario.mode)) {
-            return List.of();
-        }
-        if ("big-page".equals(scenario.mode)) {
-            return LongStream.rangeClosed(1, 1001).boxed().collect(Collectors.toList());
-        }
-        if ("long-report".equals(scenario.mode)) {
-            return LongStream.rangeClosed(1000, 1063).boxed().collect(Collectors.toList());
-        }
-        switch (q.dataset) {
-            case "campaigns":
-                return CAMPAIGN_IDS;
-            case "adgroups":
-                return groups(q.campaign);
-            case "keywords":
-                return q.report ? keywords(groups(q.campaign)) : keywords(List.of(q.group));
-            default:
-                List<Long> groups = q.report ? groups(q.campaign) : List.of(q.group);
-                return groups.stream().map(group -> 2000 + group).collect(Collectors.toList());
-        }
-    }
-
-    static List<Long> groups(long campaign) {
-        if (campaign == 101) {
-            return List.of(301L, 302L, 303L);
-        }
-        return campaign == 102 ? List.of(401L) : List.of();
     }
 
     private static List<Long> keywords(List<Long> groups) {
@@ -635,45 +870,6 @@ final class AppleAdsFixture implements AutoCloseable {
             }
         }
         return ids;
-    }
-
-    static long parent(long group) {
-        return group == 401L ? 102L : 101L;
-    }
-
-    static long reportGroup(String resource, long id) {
-        switch (resource) {
-            case "adgroups":
-                return id;
-            case "keywords":
-                return id % 1000;
-            case "ads":
-                return id - 2000;
-            default:
-                return 0;
-        }
-    }
-
-    static long account(boolean platform) {
-        return Long.parseLong(platform ? ACCOUNT : ORG);
-    }
-
-    static ObjectNode entity(boolean platform, String dataset, long id, long campaign, long group) {
-        ObjectNode data =
-                JSON.createObjectNode()
-                        .put("id", id)
-                        .put(platform ? "adAccountId" : "orgId", account(platform))
-                        .put("name", "Café 广告 " + id)
-                        .put("deleted", false)
-                        .put("variation", new BigDecimal("0.1200300004712000"));
-        data.putNull("remark");
-        if (!dataset.equals("campaigns")) {
-            data.put("campaignId", campaign);
-        }
-        if (group > 0) {
-            data.put("adGroupId", group);
-        }
-        return data;
     }
 
     private static ObjectNode report(Scenario scenario, Query q, long id) {
@@ -699,55 +895,6 @@ final class AppleAdsFixture implements AutoCloseable {
             }
         }
         return result;
-    }
-
-    static ObjectNode metadata(
-            boolean platform, String dataset, long campaign, long group, long id) {
-        String idField;
-        switch (dataset) {
-            case "campaigns":
-                idField = "campaignId";
-                break;
-            case "adgroups":
-                idField = "adGroupId";
-                break;
-            case "keywords":
-                idField = "keywordId";
-                break;
-            default:
-                idField = "adId";
-                break;
-        }
-        ObjectNode metadata =
-                JSON.createObjectNode()
-                        .put(platform ? "id" : idField, id)
-                        .put(platform ? "adAccountId" : "orgId", account(platform))
-                        .put("name", "行 " + id);
-        if (campaign > 0) {
-            metadata.put("campaignId", campaign);
-        }
-        if (group > 0) {
-            metadata.put("adGroupId", group);
-        }
-        if (!platform) {
-            metadata.put("countryOrRegion", "US");
-        }
-        return metadata;
-    }
-
-    static ObjectNode metrics(Scenario scenario, long id, LocalDate day, String country) {
-        ObjectNode value = JSON.createObjectNode().put("impressions", 10000 + id);
-        value.putObject("localSpend")
-                .put("amount", scenario.changed ? "12.00" : "9007199254740993.0100")
-                .put("currency", "USD");
-        value.put("decimal", new BigDecimal("0.1234567890012345"));
-        if (day != null) {
-            value.put("date", day.toString());
-        }
-        if (country != null) {
-            value.put("countryOrRegion", country);
-        }
-        return value;
     }
 
     private static void expect(Object expected, Object actual) {
@@ -828,14 +975,6 @@ final class AppleAdsFixture implements AutoCloseable {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    @Override
-    public void close() {
-        issuer.stop(0);
-        api.stop(0);
-        wrongTls.stop(0);
-        executor.shutdownNow();
     }
 
     /**
@@ -919,6 +1058,8 @@ final class AppleAdsFixture implements AutoCloseable {
         final AtomicInteger calls = new AtomicInteger();
         volatile boolean release;
         volatile boolean changed;
+        // Only the unpublished tail escape differs on this family's single native SP restore.
+        volatile boolean surrogateChanged;
 
         Scenario(String version, String mode) {
             this.version = version;

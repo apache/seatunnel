@@ -92,6 +92,7 @@ final class AppleAdsHttp implements AutoCloseable {
         this.config = config;
         JsonFactory factory =
                 new JsonFactory()
+                        .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                         .setStreamReadConstraints(
                                 StreamReadConstraints.builder()
@@ -143,6 +144,32 @@ final class AppleAdsHttp implements AutoCloseable {
             accessToken = null;
         }
         throw resource.fail("HTTP 401 after renewing the Apple access token");
+    }
+
+    /**
+     * Checks sticky cancellation and the existing monotonic acquisition ceiling before success or
+     * another wait. It does not reset interruption or reinterpret the socket timeout option.
+     */
+    long remaining(AppleAdsResource resource, long deadline) throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("AppleAds source closed");
+        }
+        long nanos = deadline - System.nanoTime();
+        if (nanos <= 0) {
+            throw resource.fail("HTTPS operation deadline exceeded");
+        }
+        return nanos;
+    }
+
+    /**
+     * Aborts the published raw TCP owner, including an active TLS handshake/read/close. No TLS
+     * close-notify exchange or collector lock is required by this idempotent cancellation path.
+     */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        closeSocket(active);
+        watchdog.shutdownNow();
     }
 
     private void authorize(AppleAdsResource resource, long deadline) throws InterruptedException {
@@ -354,7 +381,10 @@ final class AppleAdsHttp implements AutoCloseable {
             }
         }
         byte[] bytes = output.toByteArray();
-        try (JsonParser parser = json.getFactory().createParser(bytes)) {
+        // Both passes share one response-owned factory. Native byte canonicalization stays on;
+        // only this short-lived root sees incoming names, and the template never parses a body.
+        ObjectMapper response = json.copy();
+        try (JsonParser parser = response.getFactory().createParser(bytes)) {
             int tokens = 0;
             while (parser.nextToken() != null) {
                 if (++tokens > 500000) {
@@ -365,7 +395,7 @@ final class AppleAdsHttp implements AutoCloseable {
                 }
             }
         }
-        JsonNode root = json.readTree(bytes);
+        JsonNode root = response.readTree(bytes);
         remaining(resource, deadline);
         if (root == null || !root.isObject()) {
             throw resource.fail("expected a JSON object");
@@ -406,24 +436,6 @@ final class AppleAdsHttp implements AutoCloseable {
             remaining(resource, deadline);
             nanos -= System.nanoTime() - started;
         }
-    }
-
-    long remaining(AppleAdsResource resource, long deadline) throws InterruptedException {
-        if (closed || Thread.currentThread().isInterrupted()) {
-            throw new InterruptedException("AppleAds source closed");
-        }
-        long nanos = deadline - System.nanoTime();
-        if (nanos <= 0) {
-            throw resource.fail("HTTPS operation deadline exceeded");
-        }
-        return nanos;
-    }
-
-    @Override
-    public synchronized void close() {
-        closed = true;
-        closeSocket(active);
-        watchdog.shutdownNow();
     }
 
     private static void closeSocket(Socket raw) {
@@ -525,16 +537,16 @@ final class AppleAdsHttp implements AutoCloseable {
             return read;
         }
 
+        @Override
+        public void close() {
+            // The HTTPS call closes instead of draining the entity.
+        }
+
         private void check(int read) {
             count += read;
             if (count > limit) {
                 throw resource.fail("wire response exceeds max_response_bytes");
             }
-        }
-
-        @Override
-        public void close() {
-            // The HTTPS call closes instead of draining the entity.
         }
     }
 }

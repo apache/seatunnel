@@ -182,11 +182,96 @@ final class AppleAdsReader implements SourceReader<SeaTunnelRow, AppleAdsSplit> 
                 });
     }
 
+    /**
+     * Captures the complete active traversal after the latest row accepted by the collector.
+     *
+     * <p>An in-flight request has no effect on the saved position until its result is consumed.
+     */
+    @Override
+    public List<AppleAdsSplit> snapshotState(long checkpointId) {
+        synchronized (checkpoint) {
+            return progress == null ? Collections.emptyList() : List.of(progress.copy());
+        }
+    }
+
+    /**
+     * Installs the account split after checking mode, account and date configuration identity.
+     *
+     * <p>Assignment has no provider side effects and the recovered cutoffs remain fixed.
+     */
+    @Override
+    public void addSplits(List<AppleAdsSplit> incoming) {
+        synchronized (checkpoint) {
+            if (incoming.isEmpty()) {
+                return;
+            }
+            if (incoming.size() != 1 || progress != null || context.getIndexOfSubtask() != 0) {
+                throw new IllegalStateException("Invalid AppleAds split assignment");
+            }
+            AppleAdsSplit assigned = incoming.get(0);
+            assigned.validate(config);
+            progress = assigned.copy();
+        }
+    }
+
+    /**
+     * Records the terminal assignment signal without publishing rows. The poll thread observes it
+     * alongside the saved traversal so an idle nonzero reader can finish without a request.
+     */
+    @Override
+    public void handleNoMoreSplits() {
+        synchronized (checkpoint) {
+            noMoreSplits = true;
+        }
+    }
+
+    /**
+     * Has no provider acknowledgement to perform: the engine persists copied source positions. A
+     * completed checkpoint does not reopen a terminal batch or advance a remote cursor.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
+     * Cancels a pending read and closes its active TLS connection.
+     *
+     * <p>The hook is idempotent and does not acquire the engine's checkpoint lock.
+     */
+    @Override
+    public void cancel() {
+        synchronized (lifecycle) {
+            closed = true;
+            if (http != null) {
+                http.close();
+            }
+            if (pending != null) {
+                pending.cancel(true);
+            }
+            if (worker != null) {
+                worker.shutdownNow();
+            }
+        }
+    }
+
+    /**
+     * Delegates to the same sticky abort path as cancellation. No TLS close handshake is awaited
+     * while holding a collector lock.
+     */
+    @Override
+    public void close() {
+        cancel();
+    }
+
     private AppleAdsApi.Window window(LocalDate first) {
         LocalDate last = first.plusDays(config.window - 1L);
         return new AppleAdsApi.Window(first, last.isAfter(progress.last) ? progress.last : last);
     }
 
+    /**
+     * Checks a refetched complete page before any accepted prefix is skipped. Parent frames are
+     * revalidated when traversal returns to them; this does not promise an immutable account
+     * snapshot.
+     */
     private static void verify(AppleAdsSplit.Frame frame, AppleAdsApi.Page page) {
         if (frame.total >= 0 && frame.total != page.total) {
             throw frame.stage.fail("pagination total changed within the parent or report window");
@@ -269,6 +354,10 @@ final class AppleAdsReader implements SourceReader<SeaTunnelRow, AppleAdsSplit> 
         }
     }
 
+    /**
+     * Publishes and advances while holding collector then state lock, with a final sticky-cancel
+     * check. One successful collect precedes its cursor commit; fetch/decode never runs here.
+     */
     private void commit(Collector<SeaTunnelRow> output, Runnable change) {
         synchronized (output.getCheckpointLock()) {
             synchronized (checkpoint) {
@@ -277,73 +366,5 @@ final class AppleAdsReader implements SourceReader<SeaTunnelRow, AppleAdsSplit> 
                 }
             }
         }
-    }
-
-    /**
-     * Captures the complete active traversal after the latest row accepted by the collector.
-     *
-     * <p>An in-flight request has no effect on the saved position until its result is consumed.
-     */
-    @Override
-    public List<AppleAdsSplit> snapshotState(long checkpointId) {
-        synchronized (checkpoint) {
-            return progress == null ? Collections.emptyList() : List.of(progress.copy());
-        }
-    }
-
-    /**
-     * Installs the account split after checking mode, account and date configuration identity.
-     *
-     * <p>Assignment has no provider side effects and the recovered cutoffs remain fixed.
-     */
-    @Override
-    public void addSplits(List<AppleAdsSplit> incoming) {
-        synchronized (checkpoint) {
-            if (incoming.isEmpty()) {
-                return;
-            }
-            if (incoming.size() != 1 || progress != null || context.getIndexOfSubtask() != 0) {
-                throw new IllegalStateException("Invalid AppleAds split assignment");
-            }
-            AppleAdsSplit assigned = incoming.get(0);
-            assigned.validate(config);
-            progress = assigned.copy();
-        }
-    }
-
-    @Override
-    public void handleNoMoreSplits() {
-        synchronized (checkpoint) {
-            noMoreSplits = true;
-        }
-    }
-
-    @Override
-    public void notifyCheckpointComplete(long checkpointId) {}
-
-    /**
-     * Cancels a pending read and closes its active TLS connection.
-     *
-     * <p>The hook is idempotent and does not acquire the engine's checkpoint lock.
-     */
-    @Override
-    public void cancel() {
-        synchronized (lifecycle) {
-            closed = true;
-            if (http != null) {
-                http.close();
-            }
-            if (pending != null) {
-                pending.cancel(true);
-            }
-            if (worker != null) {
-                worker.shutdownNow();
-            }
-        }
-    }
-
-    @Override
-    public void close() {
-        cancel();
     }
 }
