@@ -355,7 +355,7 @@ class AmazonAdsCheckpointTest {
                             return null;
                         })
                 .when(collector)
-                .collect(any());
+                .collect(any(SeaTunnelRow.class));
         try (MockedConstruction<AmazonAdsTransport> transports =
                 mockConstruction(
                         AmazonAdsTransport.class,
@@ -507,7 +507,7 @@ class AmazonAdsCheckpointTest {
                 json,
                 new ByteArrayInputStream(bytes.toByteArray()),
                 null,
-                () -> {});
+                () -> Long.MAX_VALUE);
     }
 
     private static AmazonAdsConfig portfolioConfig() {
