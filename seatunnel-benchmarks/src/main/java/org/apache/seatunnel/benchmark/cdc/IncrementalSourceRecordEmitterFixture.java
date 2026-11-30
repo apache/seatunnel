@@ -176,6 +176,9 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
             }
             filterAndEmit();
             verifyBatch();
+            if (filterBatch() != BATCH_EVENTS) {
+                throw new IllegalStateException("The stream filter dropped change records");
+            }
             if (sourceContext.getMetricsContext().counter("CDCRecordFetchDelay").getCount()
                     != FETCH_DELAY_MS) {
                 throw new IllegalStateException("Unexpected CDC fetch delay");
@@ -291,6 +294,22 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
         output.size = 0;
         emitter.emitRecord(new SourceRecords(accepted), output, splitState);
         return output.size;
+    }
+
+    /**
+     * Runs only the stream filter over the prepared events. A table whose snapshot high watermark
+     * was already passed keeps every change record, so this measures the per-record cost of the
+     * filter on the steady state of an incremental read.
+     */
+    public int filterBatch() {
+        refreshTimestampsIfNeeded();
+        int accepted = 0;
+        for (SourceRecord record : records) {
+            if (IncrementalSourceStreamFetcherBridge.shouldEmit(fetcher, record)) {
+                accepted++;
+            }
+        }
+        return accepted;
     }
 
     public void verifyBatch() {

@@ -79,6 +79,13 @@ public class IncrementalSourceRecordEmitterBenchmark extends BenchmarkBase {
         return fixture.filterAndEmit();
     }
 
+    @Benchmark
+    @OutputTimeUnit(TimeUnit.SECONDS)
+    @OperationsPerInvocation(IncrementalSourceRecordEmitterFixture.BATCH_EVENTS)
+    public int filterOnly() {
+        return fixture.filterBatch();
+    }
+
     @TearDown(Level.Iteration)
     public void verifyIteration() {
         fixture.verifyBatch();

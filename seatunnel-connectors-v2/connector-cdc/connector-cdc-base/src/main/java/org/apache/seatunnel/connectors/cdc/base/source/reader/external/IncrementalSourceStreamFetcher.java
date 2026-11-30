@@ -266,8 +266,15 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
     /** Returns the record should emit or not. */
     boolean shouldEmit(SourceRecord sourceRecord) {
         if (taskContext.isDataChangeRecord(sourceRecord)) {
-            Offset position = taskContext.getStreamOffset(sourceRecord);
             TableId tableId = getTableId(sourceRecord);
+            // A table that already reached its pure binlog phase accepts every change record, so
+            // the binlog offset is not needed for it. Checking the cached table set before
+            // materializing the offset keeps the steady state of an incremental read from
+            // building one offset map (plus its string values) per record just to discard it.
+            if (isInPureBinlogPhase(tableId)) {
+                return true;
+            }
+            Offset position = taskContext.getStreamOffset(sourceRecord);
             if (!taskContext.isExactlyOnce()) {
                 log.trace(
                         "The table {} is not support exactly-once, so ignore the watermark check",
@@ -302,6 +309,15 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             return false;
         }
         return true;
+    }
+
+    /**
+     * Returns whether the record's table is already known to emit every change record, i.e. the
+     * table reached the pure binlog phase in this split or in a previous one. Exactly-once is
+     * required: without it a record is accepted by comparing it with the split start watermark.
+     */
+    private boolean isInPureBinlogPhase(TableId tableId) {
+        return taskContext.isExactlyOnce() && pureBinlogPhaseTables.contains(tableId);
     }
 
     private boolean hasEnterPureBinlogPhase(TableId tableId, Offset position) {
