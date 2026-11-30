@@ -1287,7 +1287,7 @@ class EbayFinanceIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "EbayFinance")
                             .put("parallelism", 1)
-                            .put("result_table_name", "ebayfinance_rows")
+                            .put("plugin_output", "ebayfinance_rows")
                             .put("client_id", EbayFinancePeer.ACCESS_KEY)
                             .put("client_secret", secret)
                             .put("refresh_token", EbayFinancePeer.REFRESH_TOKEN)
