@@ -187,6 +187,11 @@ public class ClickhouseTypeConverter
         return builder.build();
     }
 
+    /**
+     * Keeps UTC DateTime64 mapping limited to top-level columns. Re-entry through this helper
+     * rejects TIMESTAMP_TZ in nested arrays or maps, while delegation retains the existing mappings
+     * for every other nested type.
+     */
     private BasicTypeDefine<ClickhouseType> reconvertNestedColumn(Column column) {
         if (column.getDataType().getSqlType() == SqlType.TIMESTAMP_TZ) {
             throw CommonError.convertToConnectorTypeError(
