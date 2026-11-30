@@ -28,8 +28,19 @@ import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutTcpIpJoiner;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Property;
+import org.apache.logging.log4j.core.layout.PatternLayout;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -49,6 +60,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -88,10 +100,11 @@ import java.util.stream.Collectors;
  * <p><b>Determinism.</b> The worker is started on a dedicated daemon thread with a fixed port and
  * is configured with the fixed address its master will later occupy, exactly like a separated
  * deployment. The test waits until the worker port accepts connections and until the master address
- * is still unbound, then waits one join retry interval, so the failed attempt and the temporary
- * blacklist are genuinely exercised before the master is launched. Every later observation is an
- * Awaitility poll of real cluster membership, the real ResourceManager registry and the real worker
- * slot profile.
+ * is still unbound, then waits for the joiner's own retry-state log line, which it emits only after
+ * the configured master address was tried, failed and temporarily blacklisted. That observation,
+ * not a sleep, gates the master launch, so a descheduled worker cannot let the first real
+ * connection succeed and hide a broken retry. Every later observation is an Awaitility poll of real
+ * cluster membership, the real ResourceManager registry and the real worker slot profile.
  */
 @Slf4j
 public class WorkerStartupBeforeMasterIT {
@@ -113,12 +126,16 @@ public class WorkerStartupBeforeMasterIT {
     private static final long CANCEL_TIMEOUT_SECONDS = 60;
 
     /**
-     * One join retry interval plus margin. The worker's first join attempt runs immediately after
-     * its member socket is bound, so waiting this long before the master starts guarantees that the
-     * configured master address was tried once, failed, was temporarily blacklisted and is being
-     * retried.
+     * The joiner logs this once, at INFO, on the first retry pass in which the configured master
+     * address has been tried, failed and temporarily blacklisted. It is the test-owned proof that
+     * the worker exercised the failed candidate before the master is published; a bound socket plus
+     * a sleep only proves the socket was bound.
      */
-    private static final long WORKER_JOIN_RETRY_SETTLE_MILLIS = 2500;
+    private static final String JOIN_RETRY_STATE_FRAGMENT =
+            "temporarily blacklisted. It will keep retrying";
+
+    /** Bound for the worker to reach that retry state before the master is allowed to start. */
+    private static final long WORKER_JOIN_OBSERVATION_TIMEOUT_SECONDS = 120;
 
     @Test
     public void testWorkerStartedBeforeMasterJoinsAndRunsAJob() throws Exception {
@@ -136,6 +153,7 @@ public class WorkerStartupBeforeMasterIT {
         SeaTunnelClient engineClient = null;
         ClientJobProxy job = null;
         ExecutorService workerStarter = null;
+        JoinRetryCapture joinRetryCapture = null;
 
         try {
             // A real separated deployment: the worker knows the configured master address before
@@ -157,6 +175,9 @@ public class WorkerStartupBeforeMasterIT {
                                 thread.setDaemon(true);
                                 return thread;
                             });
+            // Installed before the worker starts: the engine routes Hazelcast's ILogger to Log4j2,
+            // and the worker shares this JVM's Log4j2 context.
+            joinRetryCapture = JoinRetryCapture.install();
             Future<HazelcastInstanceImpl> workerFuture =
                     workerStarter.submit(
                             () ->
@@ -166,7 +187,19 @@ public class WorkerStartupBeforeMasterIT {
             Assertions.assertFalse(
                     isListening(masterPort),
                     "the master address must be unbound while the worker starts first");
-            Thread.sleep(WORKER_JOIN_RETRY_SETTLE_MILLIS);
+            JoinRetryCapture finalJoinRetryCapture = joinRetryCapture;
+            Awaitility.await()
+                    .atMost(WORKER_JOIN_OBSERVATION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            finalJoinRetryCapture.sawJoinRetryState(),
+                                            "the worker must have tried the configured master"
+                                                    + " address, failed and temporarily"
+                                                    + " blacklisted it before the master starts;"
+                                                    + " captured joiner lines: "
+                                                    + finalJoinRetryCapture.lines()));
 
             masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
             workerNode = getWithinDeadline(workerFuture, CLUSTER_TIMEOUT_SECONDS);
@@ -315,6 +348,9 @@ public class WorkerStartupBeforeMasterIT {
             }
             if (workerStarter != null) {
                 workerStarter.shutdownNow();
+            }
+            if (joinRetryCapture != null) {
+                joinRetryCapture.close();
             }
         }
     }
@@ -534,6 +570,65 @@ public class WorkerStartupBeforeMasterIT {
             }
         } finally {
             executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Captures the lite member joiner's own retry-state message. The engine routes Hazelcast's
+     * {@code ILogger} to Log4j2, so the log line emitted by {@link
+     * LiteNodeDropOutTcpIpJoiner#logRetryState} is observable in-process; a dedicated INFO-level
+     * logger configuration is registered so the assertion does not depend on the level the
+     * surrounding Log4j2 configuration gives that logger, and it stays additive so the regular
+     * console output is unchanged.
+     */
+    private static final class JoinRetryCapture extends AbstractAppender implements AutoCloseable {
+
+        private final LoggerContext loggerContext;
+        private final List<String> lines = new CopyOnWriteArrayList<>();
+
+        private JoinRetryCapture(LoggerContext loggerContext) {
+            super(
+                    "WorkerStartupBeforeMasterIT-join-retry-capture",
+                    null,
+                    PatternLayout.createDefaultLayout(),
+                    false,
+                    Property.EMPTY_ARRAY);
+            this.loggerContext = loggerContext;
+        }
+
+        static JoinRetryCapture install() {
+            LoggerContext loggerContext = (LoggerContext) LogManager.getContext(false);
+            JoinRetryCapture capture = new JoinRetryCapture(loggerContext);
+            capture.start();
+            String loggerName = LiteNodeDropOutTcpIpJoiner.class.getName();
+            LoggerConfig loggerConfig = new LoggerConfig(loggerName, Level.INFO, true);
+            loggerConfig.addAppender(capture, Level.INFO, null);
+            Configuration configuration = loggerContext.getConfiguration();
+            configuration.addLogger(loggerName, loggerConfig);
+            loggerContext.updateLoggers();
+            return capture;
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            lines.add(event.getMessage().getFormattedMessage());
+        }
+
+        /** Whether the joiner reported the temporary-blacklist retry state at least once. */
+        boolean sawJoinRetryState() {
+            return lines.stream().anyMatch(line -> line.contains(JOIN_RETRY_STATE_FRAGMENT));
+        }
+
+        List<String> lines() {
+            return lines;
+        }
+
+        @Override
+        public void close() {
+            stop();
+            String loggerName = LiteNodeDropOutTcpIpJoiner.class.getName();
+            loggerContext.getConfiguration().removeLogger(loggerName);
+            loggerContext.updateLoggers();
         }
     }
 }
