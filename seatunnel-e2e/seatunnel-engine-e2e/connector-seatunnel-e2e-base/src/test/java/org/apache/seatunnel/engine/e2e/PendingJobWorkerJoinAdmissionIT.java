@@ -89,7 +89,11 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class PendingJobWorkerJoinAdmissionIT {
 
-    /** One-slot streaming fixture: FakeSource -> Console, checkpointing every second. */
+    /**
+     * Two-slot streaming fixture: FakeSource -> Console with {@code parallelism} = 1, i.e. one
+     * source enumerator coordinator task group plus one data task group, checkpointing every
+     * second.
+     */
     private static final String CONF_FILE = "stream_fake_to_console_pending_worker_join.conf";
 
     /** Upper bound to wait for the cluster to reach an expected member/worker count. */
