@@ -52,7 +52,9 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 public class DebeziumRowConverter implements Serializable {
-    private static final long serialVersionUID = 1L;
+    /** Descriptor used by the 3.1.0 converter stored in deployed jobs. */
+    private static final long serialVersionUID = -4519623276415567256L;
+
     private static final String DECIMAL_SCALE_KEY = "scale";
     private static final String DECIMAL_VALUE_KEY = "value";
 
@@ -60,12 +62,17 @@ public class DebeziumRowConverter implements Serializable {
     private final SeaTunnelRowType rowType;
     private final String[] rootFieldNames;
     private final SeaTunnelDataType<?>[] rootFieldTypes;
+    /**
+     * Text decimal handling for newly submitted jobs. An older serialized converter has no value
+     * here and uses precise decoding.
+     */
     private final DebeziumDecimalHandlingMode decimalHandlingMode;
 
     public DebeziumRowConverter(SeaTunnelRowType rowType) {
         this(rowType, DebeziumDecimalHandlingMode.PRECISE);
     }
 
+    /** Creates a converter using precise decoding when no explicit mode is set. */
     public DebeziumRowConverter(
             SeaTunnelRowType rowType, DebeziumDecimalHandlingMode decimalHandlingMode) {
         this.rowType = rowType;
@@ -243,7 +250,9 @@ public class DebeziumRowConverter implements Serializable {
         if (value.isNumber()) {
             return value.decimalValue();
         }
-        if (value.isTextual() && decimalHandlingMode != DebeziumDecimalHandlingMode.PRECISE) {
+        if (value.isTextual()
+                && decimalHandlingMode != null
+                && decimalHandlingMode != DebeziumDecimalHandlingMode.PRECISE) {
             try {
                 return new BigDecimal(value.textValue());
             } catch (NumberFormatException e) {
