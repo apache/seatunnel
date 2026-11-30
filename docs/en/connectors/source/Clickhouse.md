@@ -64,6 +64,7 @@ They can be downloaded via install-plugin.sh or from the Maven central repositor
 | table_list        | Array  | NO       | -                      | The list of tables to be read.                                                                                                                                                                                                                                                                              |
 | clickhouse.config | Map    | No       | -                      | In addition to the above mandatory parameters that must be specified by `clickhouse-jdbc` , users can also specify multiple optional parameters, which cover all the [parameters](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration) provided by `clickhouse-jdbc`. |
 | server_time_zone  | String | No       | ZoneId.systemDefault() | The session time zone in database server. If not set, then ZoneId.systemDefault() is used to determine the server time zone.                                                                                                                                                                                |
+| read_timestamp_tz | Boolean | No | false | Read scalar `DateTime64` columns with an explicit timezone as `TIMESTAMP_TZ` in UTC. |
 | split.size        | Int    | No       | Integer.MAX_VALUE      | The number of ClickHouse parts grouped into each SeaTunnel split at the outer source level. Only used when a single table's `table_list` configuration is flattened to the outer layer; inside `table_list` entries configure `split_size` instead. The minimum value is `1`. Smaller values create more splits for higher parallelism. |
 | common-options    |        | No       | -                      | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details.                                                                                                                                                                                          |
 
@@ -81,6 +82,10 @@ Table list configuration:
 Note: When this configuration corresponds to a single table, you can flatten the configuration items in table_list to the outer layer. In that flattened form, configure `split.size` instead of `split_size`.
 
 Note: Each `table_list` entry (or the flattened outer-level configuration) must set at least one of `table_path` or `sql`. The connector fails with `table_path` and `sql` parameter cannot be both empty when both are missing.
+
+### Timezone-aware timestamps
+
+Enable `read_timestamp_tz = true` to preserve the instant and fractional precision of explicitly zoned scalar `DateTime64` columns, including nullable columns. ClickHouse converts the values to UTC before sending them. Columns without an explicit timezone keep the existing `TIMESTAMP` mapping. The option applies to all tables in the source. If an opted-in column is a nullable sort key, the source streams the query results to include all null keys. Use the same setting when restoring a job. Spark’s timestamp conversion retains millisecond precision.
 
 ## Parallel Reader
 The Clickhouse source connector supports parallel reading of data.
