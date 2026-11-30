@@ -263,6 +263,10 @@ public final class CoapSource
             return new EnumeratorState(fingerprint, pending);
         }
 
+        /** Split assignment requires no additional action when a checkpoint completes. */
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {}
+
         private void assign() {
             if (running && pending != null && context.registeredReaders().contains(0)) {
                 context.assignSplit(0, pending);

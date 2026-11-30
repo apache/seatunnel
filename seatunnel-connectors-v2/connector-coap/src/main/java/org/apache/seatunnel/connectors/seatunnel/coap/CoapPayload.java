@@ -180,7 +180,7 @@ final class CoapPayload {
                                 .build(),
                         settings.maxBytes);
             case AVRO:
-                return settings.options.get(CoapOptions.AVRO_CONTAINER)
+                return settings.options.get(CoapSinkOptions.AVRO_CONTAINER)
                         ? avroContainer(rowType, settings.maxBytes)
                         : bounded(new AvroSerializationSchema(rowType), settings.maxBytes);
             case PROTOBUF:

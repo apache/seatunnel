@@ -93,13 +93,13 @@ class CoapSettings implements Serializable {
 
         Listener(ReadonlyConfig options) {
             super(options, true);
-            address = bindAddress(options.get(CoapOptions.BIND_HOST));
-            port = bounded(options, CoapOptions.PORT, 1, 65535);
-            path = segments(options.get(CoapOptions.RESOURCE));
-            queue = bounded(options, CoapOptions.QUEUE, 1, 8192);
-            peers = bounded(options, CoapOptions.PEERS, 1, 1024);
-            concurrency = bounded(options, CoapOptions.CONCURRENCY, 1, 32);
-            limit = options.get(CoapOptions.LIMIT);
+            address = bindAddress(options.get(CoapSourceOptions.BIND_HOST));
+            port = bounded(options, CoapSourceOptions.PORT, 1, 65535);
+            path = segments(options.get(CoapSourceOptions.RESOURCE));
+            queue = bounded(options, CoapSourceOptions.QUEUE, 1, 8192);
+            peers = bounded(options, CoapSourceOptions.PEERS, 1, 1024);
+            concurrency = bounded(options, CoapSourceOptions.CONCURRENCY, 1, 32);
+            limit = options.get(CoapSourceOptions.LIMIT);
             if (limit < 0) {
                 throw invalid("stop_after_messages must be nonnegative");
             }
@@ -151,12 +151,12 @@ class CoapSettings implements Serializable {
         final String payloadField;
 
         Sender(ReadonlyConfig options) {
-            super(options, hasBody(options.get(CoapOptions.METHOD)));
-            uri = uri(options.get(CoapOptions.URI));
-            method = options.get(CoapOptions.METHOD);
-            requestType = options.get(CoapOptions.REQUEST_TYPE);
-            timeout = bounded(options, CoapOptions.TIMEOUT, 1, 120000);
-            payloadField = options.get(CoapOptions.PAYLOAD_FIELD);
+            super(options, hasBody(options.get(CoapSinkOptions.METHOD)));
+            uri = uri(options.get(CoapSinkOptions.URI));
+            method = options.get(CoapSinkOptions.METHOD);
+            requestType = options.get(CoapSinkOptions.REQUEST_TYPE);
+            timeout = bounded(options, CoapSinkOptions.TIMEOUT, 1, 120000);
+            payloadField = options.get(CoapSinkOptions.PAYLOAD_FIELD);
             if (hasBody()
                     && (format == CoapOptions.Format.XML
                             || format == CoapOptions.Format.LOG

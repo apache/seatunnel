@@ -28,80 +28,21 @@ import java.util.Map;
 /** Options shared by the CoAP transport and its direction-specific factories. */
 final class CoapOptions {
     static final String IDENTIFIER = "CoAP";
-    static final Option<String> BIND_HOST =
-            Options.key("bind_host")
-                    .stringType()
-                    .defaultValue("0.0.0.0")
-                    .withDescription("Numeric address of the UDP listener.");
-    static final Option<Integer> PORT =
-            Options.key("port").intType().defaultValue(5683).withDescription("UDP listener port.");
-    static final Option<String> RESOURCE =
-            Options.key("resource_path")
-                    .stringType()
-                    .defaultValue("/sdc")
-                    .withDescription("Absolute path of the CoAP listener resource.");
-    static final Option<String> URI =
-            Options.key("url")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Absolute unicast coap URI of the receiver.");
     static final Option<Format> FORMAT =
             Options.key("format")
                     .enumType(Format.class)
                     .defaultValue(Format.JSON)
                     .withDescription("Message payload format.");
-    static final Option<Method> METHOD =
-            Options.key("method")
-                    .enumType(Method.class)
-                    .defaultValue(Method.POST)
-                    .withDescription("Method used for each input row.");
-    static final Option<RequestType> REQUEST_TYPE =
-            Options.key("request_type")
-                    .enumType(RequestType.class)
-                    .defaultValue(RequestType.NON)
-                    .withDescription("Confirmable CON or non-confirmable NON request.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(5000)
-                    .withDescription("Maximum time to wait for a response for one row.");
     static final Option<Integer> BODY_SIZE =
             Options.key("max_payload_bytes")
                     .intType()
                     .defaultValue(65536)
                     .withDescription("Maximum assembled payload size, in bytes.");
-    static final Option<Integer> QUEUE =
-            Options.key("queue_capacity")
-                    .intType()
-                    .defaultValue(128)
-                    .withDescription(
-                            "Maximum complete inbound messages waiting for the source reader.");
-    static final Option<Integer> PEERS =
-            Options.key("max_peers")
-                    .intType()
-                    .defaultValue(64)
-                    .withDescription("Maximum simultaneously tracked source peer addresses.");
-    static final Option<Integer> CONCURRENCY =
-            Options.key("max_concurrent_requests")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Maximum source protocol workers.");
     static final Option<Integer> BLOCK_TIMEOUT =
             Options.key("blockwise_timeout_ms")
                     .intType()
                     .defaultValue(30000)
                     .withDescription("Inactivity limit for a partial blockwise transfer.");
-    static final Option<Long> LIMIT =
-            Options.key("stop_after_messages")
-                    .longType()
-                    .defaultValue(0L)
-                    .withDescription(
-                            "Stop after this many accepted messages, or zero for continuous collection.");
-    static final Option<String> PAYLOAD_FIELD =
-            Options.key("payload_field")
-                    .stringType()
-                    .defaultValue("payload")
-                    .withDescription("Input STRING or BYTES field for text or binary payloads.");
     static final Option<String> CSV_DELIMITER =
             Options.key("csv_delimiter")
                     .stringType()
@@ -210,11 +151,6 @@ final class CoapOptions {
                     .booleanType()
                     .defaultValue(false)
                     .withDescription("Omit collectd interval values from emitted rows.");
-    static final Option<Boolean> AVRO_CONTAINER =
-            Options.key("avro_container")
-                    .booleanType()
-                    .defaultValue(true)
-                    .withDescription("Write one Avro object container per row.");
 
     /** Message representations supported by one or both connector directions. */
     enum Format {

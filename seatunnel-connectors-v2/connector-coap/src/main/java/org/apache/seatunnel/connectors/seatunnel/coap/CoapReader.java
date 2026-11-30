@@ -168,6 +168,10 @@ final class CoapReader implements SourceReader<SeaTunnelRow, CoapSource.Split> {
         return split == null ? Collections.emptyList() : Collections.singletonList(split);
     }
 
+    /** Checkpoint completion needs no remote acknowledgement for volatile UDP admission. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     @Override
     public void addSplits(List<CoapSource.Split> splits) {
         if (splits.size() != 1 || !assignment.compareAndSet(null, splits.get(0))) {

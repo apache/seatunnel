@@ -217,6 +217,9 @@ class CoapIT extends TestSuiteBase {
                             message(0, 2, 81, 1, PATH, BINARY, -1, -1, new byte[] {11, 12}),
                             message(0, 2, 82, 2, PATH, BINARY, 9, 54, partial)));
             awaitCheckpoint(source.id);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertRows(name, "Cww="));
             success(engine.savepointJob(source.id));
             source.result();
             engine.awaitListener(false);

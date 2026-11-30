@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.coap;
 
 import org.apache.seatunnel.api.configuration.util.OptionRule;
-import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.table.connector.TableSource;
@@ -40,41 +39,7 @@ public final class CoapSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return OptionRule.builder()
-                .optional(
-                        CoapOptions.BIND_HOST,
-                        CoapOptions.PORT,
-                        CoapOptions.RESOURCE,
-                        CoapOptions.FORMAT,
-                        CoapOptions.BODY_SIZE,
-                        CoapOptions.QUEUE,
-                        CoapOptions.PEERS,
-                        CoapOptions.CONCURRENCY,
-                        CoapOptions.BLOCK_TIMEOUT,
-                        CoapOptions.LIMIT,
-                        CoapOptions.CSV_DELIMITER,
-                        CoapOptions.AVRO_SCHEMA,
-                        CoapOptions.PROTOBUF_SCHEMA,
-                        CoapOptions.PROTOBUF_MESSAGE,
-                        CoapOptions.XML_PATH,
-                        CoapOptions.XML_NAMESPACES,
-                        CoapOptions.XML_PRESERVE_ROOT,
-                        CoapOptions.RECORD_HEADER_FIELD,
-                        CoapOptions.LOG_MODE,
-                        CoapOptions.LOG_PATTERN,
-                        CoapOptions.LOG_GROUPS,
-                        CoapOptions.GROK_DEFINITIONS,
-                        CoapOptions.DATAGRAM_MODE,
-                        CoapOptions.DATAGRAM_SEPARATOR,
-                        CoapOptions.NETFLOW_TEMPLATES,
-                        CoapOptions.NETFLOW_TEMPLATE_TIMEOUT,
-                        CoapOptions.COLLECTD_USER,
-                        CoapOptions.COLLECTD_PASSWORD,
-                        CoapOptions.COLLECTD_TYPES,
-                        CoapOptions.COLLECTD_CONVERT_TIME,
-                        CoapOptions.COLLECTD_OMIT_INTERVAL,
-                        ConnectorCommonOptions.SCHEMA)
-                .build();
+        return CoapSourceOptions.optionRule();
     }
 
     @Override

@@ -35,21 +35,7 @@ public final class CoapSinkFactory implements TableSinkFactory {
 
     @Override
     public OptionRule optionRule() {
-        return OptionRule.builder()
-                .required(CoapOptions.URI)
-                .optional(
-                        CoapOptions.FORMAT,
-                        CoapOptions.METHOD,
-                        CoapOptions.REQUEST_TYPE,
-                        CoapOptions.TIMEOUT,
-                        CoapOptions.BODY_SIZE,
-                        CoapOptions.BLOCK_TIMEOUT,
-                        CoapOptions.PAYLOAD_FIELD,
-                        CoapOptions.CSV_DELIMITER,
-                        CoapOptions.PROTOBUF_SCHEMA,
-                        CoapOptions.PROTOBUF_MESSAGE,
-                        CoapOptions.AVRO_CONTAINER)
-                .build();
+        return CoapSinkOptions.optionRule();
     }
 
     @Override
