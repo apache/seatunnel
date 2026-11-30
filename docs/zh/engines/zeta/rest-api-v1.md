@@ -746,6 +746,8 @@ network:
 
 
 
+ID 参数为嵌套值或非法数值（非整数或超出 long 范围）时，诊断会标明固定字段 `params.jobId` 或 `params.restoreSourceJobId`，但不会回显其值或任意客户端键名。
+
 #### 请求体
 
 ```json

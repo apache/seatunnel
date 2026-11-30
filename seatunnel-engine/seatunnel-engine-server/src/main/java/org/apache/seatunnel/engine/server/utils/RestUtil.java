@@ -137,8 +137,8 @@ public class RestUtil {
      * so that an integral number such as {@code "jobId": 123} is accepted like {@code "jobId":
      * "123"}. Entries with a {@code null} value are skipped. A nested object or array value, and a
      * number that is not an integer within the {@code long} range, are rejected because they have
-     * no meaningful string form. The error messages name only the JSON type, never the key or the
-     * value: both come from the client, and the message is written to the server log.
+     * no meaningful string form. Diagnostics identify only server-defined ID fields and JSON types;
+     * arbitrary client keys and values are never echoed into the server log.
      */
     private static Map<String, String> toStringParams(Object params) {
         Map<String, String> stringParams = new HashMap<>();
@@ -155,10 +155,11 @@ public class RestUtil {
         ((Map<?, ?>) params)
                 .forEach(
                         (key, value) -> {
+                            String field = safeParamField(key);
                             if (value instanceof Map || value instanceof Collection) {
                                 throw new IllegalArgumentException(
                                         "'"
-                                                + REST_SUBMIT_JOBS_PARAMS
+                                                + field
                                                 + "' values must be a string, number or boolean,"
                                                 + " but one was a JSON "
                                                 + jsonTypeOf(value));
@@ -166,7 +167,7 @@ public class RestUtil {
                             if (value instanceof Number && !isLongValue((Number) value)) {
                                 throw new IllegalArgumentException(
                                         "'"
-                                                + REST_SUBMIT_JOBS_PARAMS
+                                                + field
                                                 + "' number values must be integers within the"
                                                 + " long range");
                             }
@@ -175,6 +176,17 @@ public class RestUtil {
                             }
                         });
         return stringParams;
+    }
+
+    /** Identifies only fixed protocol fields, never an arbitrary client-supplied key. */
+    private static String safeParamField(Object key) {
+        if (RestConstant.JOB_ID.equals(key)) {
+            return "params.jobId";
+        }
+        if (RestConstant.RESTORE_SOURCE_JOB_ID.equals(key)) {
+            return "params.restoreSourceJobId";
+        }
+        return REST_SUBMIT_JOBS_PARAMS;
     }
 
     /**

@@ -129,7 +129,7 @@ class RestUtilSubmitJobsParamsTest {
                                                     + "}]"),
                             "jobId " + number);
             Assertions.assertEquals(
-                    "'params' number values must be integers within the long range",
+                    "'params.jobId' number values must be integers within the long range",
                     exception.getMessage());
         }
     }

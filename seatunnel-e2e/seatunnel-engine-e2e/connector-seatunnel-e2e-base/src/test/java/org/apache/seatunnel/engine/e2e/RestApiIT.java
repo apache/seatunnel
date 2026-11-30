@@ -486,14 +486,16 @@ public class RestApiIT {
     private static void verifyLogLink(String logListV1) {
         Pattern pattern = Pattern.compile("href\\s*=\\s*\"([^\"]+)\"");
         Matcher matcher = pattern.matcher(logListV1);
+        int links = 0;
         while (matcher.find()) {
             String link = matcher.group(1);
-            Assertions.assertTrue(
-                    given().get(link)
-                            .body()
-                            .prettyPrint()
-                            .contains("Init JobMaster for Job fake_to_file"));
+            // Worker logs need not contain the coordinator's initialization message. Validate
+            // successful retrieval and this job's identity, regardless of logger backend/role.
+            String content = given().get(link).then().statusCode(200).extract().asString();
+            Assertions.assertTrue(content.contains(Long.toString(clientJobProxy.getJobId())), link);
+            links++;
         }
+        Assertions.assertTrue(links > 0, "Expected at least one retrievable job log link");
     }
 
     @Test

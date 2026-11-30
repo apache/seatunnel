@@ -142,6 +142,30 @@ class JobInfoServiceSubmitJobsTest {
     }
 
     @Test
+    void testNestedIdNamesOnlyTheFixedFieldAndSubmitsNothing() {
+        for (String key : new String[] {"jobId", "restoreSourceJobId"}) {
+            RecordingJobInfoService service = new RecordingJobInfoService();
+            IllegalArgumentException failure =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () ->
+                                    service.submitJobs(
+                                            bytes(
+                                                    "[{"
+                                                            + JOB
+                                                            + "}, {\"params\": {\""
+                                                            + key
+                                                            + "\": {\"private-key\": \"private-value\"}}, "
+                                                            + JOB
+                                                            + "}]")));
+            Assertions.assertTrue(failure.getMessage().contains("params." + key));
+            Assertions.assertFalse(failure.getMessage().contains("private-key"));
+            Assertions.assertFalse(failure.getMessage().contains("private-value"));
+            Assertions.assertTrue(service.submittedParams.isEmpty());
+        }
+    }
+
+    @Test
     void testStringJobIdsMustBeLongs() {
         for (String key : new String[] {"jobId", "restoreSourceJobId"}) {
             RecordingJobInfoService service = new RecordingJobInfoService();
