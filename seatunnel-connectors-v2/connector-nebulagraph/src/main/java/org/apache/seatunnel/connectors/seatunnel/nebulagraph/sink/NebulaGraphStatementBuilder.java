@@ -85,6 +85,7 @@ final class NebulaGraphStatementBuilder {
                 propertyNames.stream()
                         .map(NebulaGraphStatementBuilder::quoteIdentifier)
                         .collect(Collectors.joining(","));
+        // Replay overwrites the same ranked edge but preserves an existing vertex.
         String statement =
                 (edge ? "INSERT EDGE " : "INSERT VERTEX IF NOT EXISTS ")
                         + quotedTarget

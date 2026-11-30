@@ -42,8 +42,9 @@ import com.vesoft.nebula.client.graph.net.Session;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -236,17 +237,11 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
             disabledReason = "This test inspects the Zeta client diagnostic")
     public void rejectsStreamingEdgeJob(TestContainer container) throws Exception {
         String jobId = String.valueOf(JobIdGenerator.newJobId());
-        CompletableFuture<Container.ExecResult> job =
-                executeJobAsync(
-                        container, EDGE_CONFIG, jobId, "jobMode=STREAMING", "edgeType=follows");
         Container.ExecResult result;
-        try {
-            result = job.get(60, TimeUnit.SECONDS);
-        } finally {
-            if (!job.isDone()) {
-                container.cancelJob(jobId);
-                job.get(30, TimeUnit.SECONDS);
-            }
+        try (JobSubmission job =
+                new JobSubmission(
+                        container, EDGE_CONFIG, jobId, "jobMode=STREAMING", "edgeType=follows")) {
+            result = job.awaitResult(60);
         }
         String output = result.getStdout() + result.getStderr();
         assertNotEquals(0, result.getExitCode(), output);
@@ -262,15 +257,15 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
             throws Exception {
         execute("DELETE VERTEX \"streaming-person\"");
         String jobId = String.valueOf(JobIdGenerator.newJobId());
-        CompletableFuture<Container.ExecResult> job =
-                executeJobAsync(
+        JobSubmission job =
+                new JobSubmission(
                         container, "/nebulagraph/fake_to_nebulagraph_vertex_streaming.conf", jobId);
-        try {
+        try (job) {
             Awaitility.await()
                     .atMost(90, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
-                                if (job.isDone()) {
+                                if (job.result.isDone()) {
                                     throw new IllegalStateException(
                                             "Vertex job ended before cancellation.");
                                 }
@@ -283,27 +278,57 @@ public class NebulaGraphIT extends TestSuiteBase implements TestResource {
                                 assertEquals(1, rows.rowsSize());
                                 assertEquals(30L, rows.rowValues(0).get("age").asLong());
                             });
-        } finally {
-            if (!job.isDone()) {
-                Container.ExecResult cancelled = container.cancelJob(jobId);
-                assertEquals(0, cancelled.getExitCode(), cancelled.getStderr());
-            }
-            Container.ExecResult result = job.get(90, TimeUnit.SECONDS);
-            assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
         }
+        Container.ExecResult result = job.awaitResult(90);
+        assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
         assertEquals("CANCELED", container.getJobStatus(jobId));
     }
 
-    private static CompletableFuture<Container.ExecResult> executeJobAsync(
-            TestContainer container, String config, String jobId, String... variables) {
-        return CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        return container.executeJob(config, jobId, variables);
-                    } catch (IOException | InterruptedException e) {
-                        throw new CompletionException(e);
-                    }
-                });
+    /** Owns the submission and cancellation tasks for one test job. */
+    private static final class JobSubmission implements AutoCloseable {
+        private final ExecutorService executor =
+                Executors.newFixedThreadPool(
+                        2,
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "nebulagraph-e2e-job");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        private final TestContainer container;
+        private final String jobId;
+        private final Future<Container.ExecResult> result;
+
+        private JobSubmission(
+                TestContainer container, String config, String jobId, String... variables) {
+            this.container = container;
+            this.jobId = jobId;
+            result = executor.submit(() -> container.executeJob(config, jobId, variables));
+        }
+
+        private Container.ExecResult awaitResult(long timeoutSeconds) throws Exception {
+            return result.get(timeoutSeconds, TimeUnit.SECONDS);
+        }
+
+        @Override
+        public void close() throws Exception {
+            // Shut down even if cancellation or joining fails, preserving that original failure.
+            try (AutoCloseable shutdown = this::shutdownExecutor) {
+                if (!result.isDone()) {
+                    Future<Container.ExecResult> cancel =
+                            executor.submit(() -> container.cancelJob(jobId));
+                    Container.ExecResult response = cancel.get(30, TimeUnit.SECONDS);
+                    assertEquals(0, response.getExitCode(), response.getStderr());
+                }
+                awaitResult(90);
+            }
+        }
+
+        private void shutdownExecutor() throws InterruptedException {
+            executor.shutdownNow();
+            assertTrue(
+                    executor.awaitTermination(10, TimeUnit.SECONDS),
+                    "NebulaGraph E2E job or cancellation task did not terminate");
+        }
     }
 
     private void assertEdgeStrength(String key, long strength) throws Exception {

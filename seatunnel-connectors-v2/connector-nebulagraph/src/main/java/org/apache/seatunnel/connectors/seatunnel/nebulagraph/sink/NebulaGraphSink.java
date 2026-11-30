@@ -34,6 +34,9 @@ import java.util.Optional;
 
 public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
 
+    // Preserve serialized vertex sinks in job plans written by SeaTunnel 3.1.0.
+    private static final long serialVersionUID = 5621974284765894184L;
+
     private final NebulaGraphSinkConfig config;
     private final CatalogTable catalogTable;
 
@@ -47,6 +50,10 @@ public class NebulaGraphSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
         return NebulaGraphSinkOptions.CONNECTOR_IDENTITY;
     }
 
+    /**
+     * Rejects streaming edge writes at submission. Batch edge writes overwrite the same directed,
+     * ranked key on replay. Vertex sinks retain their existing batch and streaming modes.
+     */
     @Override
     public void setJobContext(JobContext jobContext) {
         if (config.writesEdges() && jobContext.getJobMode() == JobMode.STREAMING) {

@@ -31,7 +31,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+/** Configuration for either a vertex tag or a directed edge type. */
 public final class NebulaGraphSinkConfig implements Serializable {
+
+    // Preserve vertex sink configurations written by SeaTunnel 3.1.0.
+    private static final long serialVersionUID = -6257173594098930289L;
 
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
@@ -41,9 +45,11 @@ public final class NebulaGraphSinkConfig implements Serializable {
     private final String space;
     private final String tag;
     private final String vidField;
+    // Edge-only fields stay null in vertex configs, including those restored from 3.1.0.
     private final String edgeType;
     private final String srcVidField;
     private final String dstVidField;
+    // Unspecified edge ranks use NebulaGraph's default rank of zero.
     private final String rankField;
     private final List<String> writeFields;
     private final NebulaGraphWriteMode writeMode;

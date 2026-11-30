@@ -32,15 +32,22 @@ import org.apache.seatunnel.connectors.seatunnel.nebulagraph.exception.NebulaGra
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.ObjectInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,6 +68,44 @@ class NebulaGraphSinkWriterTest {
                         BasicType.LONG_TYPE,
                         BasicType.INT_TYPE
                     });
+
+    @Test
+    void restoresReleasedVertexSinkAndWritesItsConfiguredProperties() throws Exception {
+        try (InputStream resource =
+                getClass()
+                        .getResourceAsStream(
+                                "/serialization/nebulagraph-3.1.0-vertex-sink.base64")) {
+            assertNotNull(resource);
+            String fixture = new String(resource.readAllBytes(), StandardCharsets.US_ASCII);
+            String[] parts = fixture.split("-----BEGIN BASE64-----", 2);
+            assertEquals(2, parts.length);
+            byte[] bytes = Base64.getMimeDecoder().decode(parts[1]);
+            try (ObjectInputStream input = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
+                NebulaGraphSink sink = (NebulaGraphSink) input.readObject();
+                NebulaGraphSinkConfig config = (NebulaGraphSinkConfig) input.readObject();
+                sink.setJobContext(new JobContext().setJobMode(JobMode.STREAMING));
+                assertFalse(config.writesEdges());
+                assertEquals("test", config.getSpace());
+                assertEquals(3, config.getBatchSize());
+
+                RecordingClient client = new RecordingClient();
+                NebulaGraphSinkWriter writer =
+                        new NebulaGraphSinkWriter(
+                                config,
+                                sink.getWriteCatalogTable().get().getSeaTunnelRowType(),
+                                client);
+                writer.write(new SeaTunnelRow(new Object[] {"p1", 31}));
+                writer.prepareCommit();
+                writer.close();
+                assertEquals(1, client.statements.size());
+                assertTrue(
+                        client.statements
+                                .get(0)
+                                .startsWith("INSERT VERTEX IF NOT EXISTS `person`"));
+                assertEquals(Collections.singletonMap("value_0_0", 31L), client.parameters.get(0));
+            }
+        }
+    }
 
     @Test
     void flushesAtBatchBoundaryAndCheckpoint() throws Exception {

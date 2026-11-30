@@ -48,6 +48,10 @@ final class NebulaGraphRowConverter {
     private final List<String> propertyNames;
     private final List<Integer> propertyIndexes;
 
+    /**
+     * Resolves and validates the vertex ID or the edge endpoints and optional rank against the
+     * schema.
+     */
     NebulaGraphRowConverter(NebulaGraphSinkConfig config, SeaTunnelRowType rowType) {
         this.rowType = rowType;
         String vidField = config.writesEdges() ? config.getSrcVidField() : config.getVidField();
@@ -87,6 +91,7 @@ final class NebulaGraphRowConverter {
         }
     }
 
+    /** Converts the non-null key fields and takes a copy of the properties for the writer batch. */
     NebulaGraphWriteRow convert(SeaTunnelRow row) {
         if (row.getArity() != rowType.getTotalFields()) {
             throw invalid(
