@@ -81,6 +81,19 @@ SeaTunnel 的 sink 设计支持多种复杂度层级：
 - sink 收到重复 commit 请求会怎样
 - 目标表 schema 变化后会怎样
 
+## Writer 输入结束
+
+`SinkWriter.finish()` 在最后一条输入记录之后、最终 `prepareCommit`/`snapshotState`
+之前调用。它可校验或刷新缓冲输入，但不能提交事务或释放资源；重复调用必须安全，
+失败必须向上传播以阻止最终提交。默认实现为空，保持现有连接器的行为。
+
+输入仍在继续的 checkpoint、不排空输入的 savepoint、取消和失败清理不会调用此方法。
+Zeta 已结束的 idle task 在关闭它的 checkpoint 前完成 writer；Flink 排空输入的停止操作
+会在 savepoint 前完成输入。
+Spark 在每个分区 writer 结束时调用，包括每个微批；Spark 不在 epoch 间携带 writer 状态。
+`close()` 在所有终止路径上释放资源，不能据此判断输入正常结束。
+包装 writer 应先排空输入队列，再转发 `finish()`。
+
 ## Schema Evolution 契约
 
 `SupportSchemaEvolutionSinkWriter.applySchemaChange` 必须在返回前完成结构切换，并将失败传播给任务。

@@ -83,6 +83,22 @@ Do not stop after a happy-path write test. Verify what happens when:
 - the sink sees duplicate commit requests
 - the target table schema changes
 
+## Writer Input Completion
+
+`SinkWriter.finish()` is called after the last input record and before the final
+`prepareCommit`/`snapshotState`. Use it to validate or flush buffered input; it must
+not commit transactions or release resources. It must tolerate repeated calls and
+propagate failures so the final commit cannot proceed. Its default implementation
+is a no-op for existing connectors.
+
+Checkpoints with continuing input, non-draining savepoints, cancellation and failure
+cleanup do not complete input. A finished Zeta idle task completes its writer before
+its closing checkpoint; a Flink draining stop completes input before its savepoint.
+Spark calls it when each partition writer ends,
+including each micro-batch; Spark does not carry writer state between epochs.
+`close()` releases resources on every termination path and must not infer successful
+input completion. Wrappers must forward `finish()` after draining their input queues.
+
 ## Schema Evolution Contract
 
 `SupportSchemaEvolutionSinkWriter.applySchemaChange` must finish the schema transition before

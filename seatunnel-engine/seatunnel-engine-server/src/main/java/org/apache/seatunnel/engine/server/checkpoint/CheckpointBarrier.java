@@ -80,6 +80,11 @@ public class CheckpointBarrier implements Barrier, Serializable {
     }
 
     @Override
+    public boolean isEndOfInput(TaskLocation task) {
+        return !checkpointType.isSavepoint() && prepareClose(task);
+    }
+
+    @Override
     public Set<TaskLocation> closedTasks() {
         return Collections.unmodifiableSet(closedTasks);
     }

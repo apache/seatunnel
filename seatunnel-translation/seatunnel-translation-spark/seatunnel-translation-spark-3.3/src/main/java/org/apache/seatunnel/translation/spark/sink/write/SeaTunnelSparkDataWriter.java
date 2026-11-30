@@ -29,15 +29,13 @@ import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.connector.write.DataWriter;
 import org.apache.spark.sql.connector.write.WriterCommitMessage;
 
-import lombok.extern.slf4j.Slf4j;
-
 import javax.annotation.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Optional;
 
-@Slf4j
 public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter<InternalRow> {
 
     protected final SinkWriter<SeaTunnelRow, CommitInfoT, StateT> sinkWriter;
@@ -45,6 +43,7 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
     @Nullable protected final SinkCommitter<CommitInfoT> sinkCommitter;
     protected CommitInfoT latestCommitInfoT;
     protected long epochId;
+    private boolean closed;
     protected volatile MultiTableResourceManager resourceManager;
 
     private final MultiTableManager multiTableManager;
@@ -79,6 +78,7 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
 
     @Override
     public WriterCommitMessage commit() throws IOException {
+        sinkWriter.finish();
         Optional<CommitInfoT> commitInfoTOptional = sinkWriter.prepareCommit(epochId);
         commitInfoTOptional.ifPresent(commitInfoT -> latestCommitInfoT = commitInfoT);
         sinkWriter.snapshotState(epochId++);
@@ -92,29 +92,39 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
         SeaTunnelSparkWriterCommitMessage<CommitInfoT> seaTunnelSparkWriterCommitMessage =
                 new SeaTunnelSparkWriterCommitMessage<>(latestCommitInfoT);
         cleanCommitInfo();
-        sinkWriter.close();
-        context.getEventListener().onEvent(new WriterCloseEvent());
-        try {
-            if (resourceManager != null) {
-                resourceManager.close();
-            }
-        } catch (Throwable e) {
-            log.error("close resourceManager error", e);
-        }
+        closeResources();
         return seaTunnelSparkWriterCommitMessage;
     }
 
     @Override
     public void abort() throws IOException {
-        sinkWriter.abortPrepare();
-        if (sinkCommitter != null) {
-            if (latestCommitInfoT == null) {
-                sinkCommitter.abort(Collections.emptyList());
-            } else {
-                sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+        try (Closeable cleanup = this::closeResources) {
+            sinkWriter.abortPrepare();
+            if (sinkCommitter != null) {
+                if (latestCommitInfoT == null) {
+                    sinkCommitter.abort(Collections.emptyList());
+                } else {
+                    sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+                }
             }
+            cleanCommitInfo();
         }
-        cleanCommitInfo();
+    }
+
+    private void closeResources() throws IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try (Closeable cleanup =
+                () -> {
+                    if (resourceManager != null) {
+                        resourceManager.close();
+                    }
+                }) {
+            sinkWriter.close();
+            context.getEventListener().onEvent(new WriterCloseEvent());
+        }
     }
 
     private void cleanCommitInfo() {
@@ -122,5 +132,7 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
     }
 
     @Override
-    public void close() throws IOException {}
+    public void close() throws IOException {
+        closeResources();
+    }
 }

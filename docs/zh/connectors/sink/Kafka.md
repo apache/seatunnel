@@ -110,7 +110,7 @@ NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢
 
 Writer 缓存序列化字节与路由，上游复用行对象不会改变前镜像。所有 semantics 模式的 checkpoint 均保存缓存，旧 checkpoint 没有缓存字段时仍可恢复。含待配对缓存的状态必须保持 writer 分配、并行度并继续启用合并，扩缩容或关闭合并会明确拒绝。这不会提升所选模式的投递保证。
 
-交错事件及键、topic、表变化保留 DELETE/INSERT，不会合并无关记录。配对使用包括 schema 在内的完整源表 ID。未配对 AFTER 输出 INSERT；仍有 BEFORE 时关闭 writer 会报错，但已发生的写入、checkpoint 失败或中止不会被配对错误覆盖。Writer 接口不能区分上游取消、savepoint 后停止与正常关闭，因此前两种路径仍可能报告输入不完整；已成功捕获该镜像的 checkpoint 仍保留它。不会静默丢弃或发送 tombstone。完整更新必须提供两个镜像。
+交错事件及键、topic、表变化保留 DELETE/INSERT，不会合并无关记录。配对使用包括 schema 在内的完整源表 ID。未配对 AFTER 输出 INSERT；正常输入结束时若仍有 BEFORE，writer 会在最终 prepare/commit 之前报错。取消和失败清理只释放资源，不会触发完整性校验。Zeta 和 Flink 的普通 checkpoint 及不排空输入的 savepoint 保留未配对镜像，恢复后可与 AFTER 配对。Spark 在每个分区 writer（包括每个微批）提交前校验完整性，不在微批间携带 writer 状态，因此完整更新必须在同一分区的同一微批内提供两个镜像。不会静默丢弃 BEFORE 或发送 tombstone。
 
 所有键字段均不能为 null。开启合并后，Kafka key 使用固定 INSERT 类型、不带事件时间的 Canal 外层结构，确保不同变更类型的 key 字节一致。消息 value 仍携带真实变更类型和事件时间，使用 `kafka_message_value_fields` 投影时也会保留。必须使用 Kafka 默认的按键分区方式；`assign_partitions`、自定义 `kafka.config.partitioner.class` 和 `partitioner.ignore.keys=true` 会被拒绝，因为这些配置无法保证相同路由。
 

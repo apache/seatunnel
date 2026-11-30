@@ -55,8 +55,6 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
 
     private String transactionPrefix;
     private long lastCheckpointId = 0;
-    // Once an operation fails or is aborted, close must only release resources.
-    private boolean failed;
     private SeaTunnelRowType seaTunnelRowType;
 
     private final KafkaProduceSender<byte[], byte[]> kafkaProducerSender;
@@ -134,21 +132,16 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
     /** Serializes once, then buffers only an opt-in Canal before-image until the next event. */
     @Override
     public void write(SeaTunnelRow element) {
-        try {
-            ProducerRecord<byte[], byte[]> producerRecord =
-                    seaTunnelRowSerializer.serializeRow(element);
-            if (canalUpdateBuffer == null) {
-                kafkaProducerSender.send(producerRecord);
-            } else {
-                canalUpdateBuffer.write(
-                        element.getRowKind(),
-                        element.getTableId(),
-                        producerRecord,
-                        kafkaProducerSender::send);
-            }
-        } catch (RuntimeException | Error e) {
-            failed = true;
-            throw e;
+        ProducerRecord<byte[], byte[]> producerRecord =
+                seaTunnelRowSerializer.serializeRow(element);
+        if (canalUpdateBuffer == null) {
+            kafkaProducerSender.send(producerRecord);
+        } else {
+            canalUpdateBuffer.write(
+                    element.getRowKind(),
+                    element.getTableId(),
+                    producerRecord,
+                    kafkaProducerSender::send);
         }
     }
 
@@ -157,70 +150,55 @@ public class KafkaSinkWriter implements SinkWriter<SeaTunnelRow, KafkaCommitInfo
      */
     @Override
     public List<KafkaSinkState> snapshotState(long checkpointId) {
-        try {
-            List<KafkaSinkState> states =
-                    new ArrayList<>(kafkaProducerSender.snapshotState(checkpointId));
-            if (canalUpdateBuffer != null) {
-                byte[] pending = canalUpdateBuffer.snapshot();
-                if (states.isEmpty()) {
-                    states.add(
-                            new KafkaSinkState(
-                                    null,
-                                    transactionPrefix,
-                                    checkpointId,
-                                    new Properties(),
-                                    pending));
-                } else {
-                    KafkaSinkState state = states.get(0);
-                    states.set(
-                            0,
-                            new KafkaSinkState(
-                                    state.getTransactionId(),
-                                    state.getTransactionIdPrefix(),
-                                    state.getCheckpointId(),
-                                    state.getKafkaProperties(),
-                                    pending));
-                }
+        List<KafkaSinkState> states =
+                new ArrayList<>(kafkaProducerSender.snapshotState(checkpointId));
+        if (canalUpdateBuffer != null) {
+            byte[] pending = canalUpdateBuffer.snapshot();
+            if (states.isEmpty()) {
+                states.add(
+                        new KafkaSinkState(
+                                null, transactionPrefix, checkpointId, new Properties(), pending));
+            } else {
+                KafkaSinkState state = states.get(0);
+                states.set(
+                        0,
+                        new KafkaSinkState(
+                                state.getTransactionId(),
+                                state.getTransactionIdPrefix(),
+                                state.getCheckpointId(),
+                                state.getKafkaProperties(),
+                                pending));
             }
-            this.lastCheckpointId = checkpointId;
-            this.kafkaProducerSender.beginTransaction(
-                    generateTransactionId(this.transactionPrefix, this.lastCheckpointId + 1));
-            return states;
-        } catch (RuntimeException | Error e) {
-            failed = true;
-            throw e;
         }
+        this.lastCheckpointId = checkpointId;
+        this.kafkaProducerSender.beginTransaction(
+                generateTransactionId(this.transactionPrefix, this.lastCheckpointId + 1));
+        return states;
     }
 
     @Override
     public Optional<KafkaCommitInfo> prepareCommit() {
-        try {
-            return kafkaProducerSender.prepareCommit();
-        } catch (RuntimeException | Error e) {
-            failed = true;
-            throw e;
-        }
+        return kafkaProducerSender.prepareCommit();
     }
 
     @Override
     public void abortPrepare() {
-        failed = true;
         kafkaProducerSender.abortTransaction();
     }
 
-    /**
-     * Releases the transport. A known write/checkpoint failure or abort must not be replaced by an
-     * unmatched-image error; otherwise incomplete input remains an explicit failure. The writer API
-     * does not identify upstream cancellation, so it cannot classify every close as normal
-     * completion.
-     */
+    /** Rejects an incomplete Canal pair before the engine prepares its final commit. */
+    @Override
+    public void finish() {
+        if (canalUpdateBuffer != null) {
+            canalUpdateBuffer.checkComplete();
+        }
+    }
+
+    /** Releases transport resources on completion, cancellation or failure. */
     @Override
     public void close() {
         try {
             kafkaProducerSender.close();
-            if (canalUpdateBuffer != null && !failed) {
-                canalUpdateBuffer.checkComplete();
-            }
         } catch (Exception e) {
             throw new KafkaConnectorException(
                     CommonErrorCodeDeprecated.WRITER_OPERATION_FAILED,

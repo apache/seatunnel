@@ -31,7 +31,6 @@ import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
-import org.apache.seatunnel.connectors.seatunnel.kafka.exception.KafkaConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaSinkState;
 import org.apache.seatunnel.format.json.canal.CanalJsonDeserializationSchema;
 
@@ -323,15 +322,33 @@ class KafkaCanalUpdateWriterTest {
     }
 
     @Test
-    void closeWithPendingFailsAfterReleasingTransport() throws Exception {
+    void finishRejectsPendingBeforeCommitButCloseOnlyReleasesTransport() throws Exception {
         KafkaProduceSender<byte[], byte[]> sender = sender("NON");
         KafkaSinkWriter writer = writer(config("NON"), Collections.emptyList(), sender);
         writer.write(row(RowKind.UPDATE_BEFORE, 1, "1", "orders"));
-        KafkaConnectorException failure =
-                Assertions.assertThrows(KafkaConnectorException.class, writer::close);
-        Assertions.assertInstanceOf(IllegalStateException.class, failure.getCause());
+        Assertions.assertThrows(IllegalStateException.class, writer::finish);
+        verify(sender, never()).prepareCommit();
+        Assertions.assertDoesNotThrow(writer::close);
         verify(sender).close();
         verify(sender, never()).send(any());
+    }
+
+    @Test
+    void savepointClosePreservesPendingStateForRestore() throws Exception {
+        KafkaProduceSender<byte[], byte[]> sender = sender("NON");
+        KafkaSinkWriter writer = writer(config("NON"), Collections.emptyList(), sender);
+        writer.write(row(RowKind.UPDATE_BEFORE, 1, "1", "orders"));
+        writer.prepareCommit();
+        List<KafkaSinkState> state = writer.snapshotState(7L);
+        Assertions.assertDoesNotThrow(writer::close);
+        KafkaProduceSender<byte[], byte[]> restoredSender = sender("NON");
+        KafkaSinkWriter restored = writer(config("NON"), state, restoredSender);
+        restored.write(row(RowKind.UPDATE_AFTER, 1, "2", "orders"));
+        restored.finish();
+        restored.finish();
+        restored.prepareCommit();
+        verify(restoredSender).send(any());
+        restored.close();
     }
 
     @Test

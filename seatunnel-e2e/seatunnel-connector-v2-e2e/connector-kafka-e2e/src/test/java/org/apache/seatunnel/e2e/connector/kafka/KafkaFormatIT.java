@@ -124,6 +124,7 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
     // ---------------------------Canal Format Parameter---------------------------------------
 
     private static final String CANAL_KAFKA_SINK_TOPIC = "test-canal-sink";
+    private static final String CANAL_INCOMPLETE_TOPIC = "test-canal-incomplete";
     private static final String CANAL_MERGE_KAFKA_SINK_TOPIC = "test-canal-merge-sink";
     private static final String CANAL_DATA_PATH = "/canal/canal_data.txt";
     private static final String CANAL_KAFKA_SOURCE_TOPIC = "test-cdc_mds";
@@ -148,6 +149,7 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
                     DEBEZIUM_KAFKA_SOURCE_TOPIC,
                     CANAL_KAFKA_SINK_TOPIC,
                     CANAL_MERGE_KAFKA_SINK_TOPIC,
+                    CANAL_INCOMPLETE_TOPIC,
                     OGG_KAFKA_SINK_TOPIC,
                     MAXWELL_KAFKA_SINK_TOPIC,
                     DEBEZIUM_KAFKA_SINK_TOPIC);
@@ -410,6 +412,22 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
         // Check Canal
         checkCanalFormat(defaultStartOffset);
         checkCanalMergedUpdates(mergeStartOffset);
+    }
+
+    @TestTemplate
+    public void testCanalIncompleteInputFailsBeforeCommit(TestContainer container)
+            throws IOException, InterruptedException {
+        TopicPartition partition = new TopicPartition(CANAL_INCOMPLETE_TOPIC, 0);
+        long startOffset =
+                kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition);
+        Container.ExecResult result =
+                container.executeJob("/canalFormatIT/kafka_incomplete_update.conf");
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains("unmatched UPDATE_BEFORE"), output);
+        Assertions.assertEquals(
+                startOffset,
+                kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
     }
 
     @TestTemplate
