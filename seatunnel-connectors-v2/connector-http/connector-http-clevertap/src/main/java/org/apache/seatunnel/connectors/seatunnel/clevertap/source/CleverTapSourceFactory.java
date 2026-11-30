@@ -49,12 +49,15 @@ public class CleverTapSourceFactory implements TableSourceFactory {
                         CleverTapSourceOptions.PASSCODE,
                         CleverTapSourceOptions.EVENT_NAME,
                         CleverTapSourceOptions.FROM_DATE,
-                        CleverTapSourceOptions.TO_DATE,
                         ConnectorCommonOptions.SCHEMA)
                 .optional(
                         CleverTapSourceOptions.REGION,
                         CleverTapSourceOptions.BASE_URL,
+                        CleverTapSourceOptions.TO_DATE,
                         CleverTapSourceOptions.BATCH_SIZE,
+                        CleverTapSourceOptions.TIMEZONE,
+                        CleverTapSourceOptions.LOOKBACK_SECONDS,
+                        HttpSourceOptions.POLL_INTERVAL_MILLS,
                         HttpCommonOptions.HEADERS,
                         HttpCommonOptions.RETRY,
                         HttpCommonOptions.RETRY_BACKOFF_MULTIPLIER_MS,

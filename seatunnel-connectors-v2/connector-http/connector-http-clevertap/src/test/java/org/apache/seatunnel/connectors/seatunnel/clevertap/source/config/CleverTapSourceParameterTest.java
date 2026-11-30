@@ -111,4 +111,36 @@ public class CleverTapSourceParameterTest {
         blank.put("passcode", " ");
         Assertions.assertThrows(IllegalArgumentException.class, () -> build(blank));
     }
+
+    @Test
+    public void testStreamingOptionsAndOptionalToDate() {
+        Map<String, Object> options = validOptions();
+        options.remove("to_date");
+        options.put("timezone", "Asia/Kolkata");
+        options.put("lookback_seconds", 300);
+        options.put("poll_interval_millis", 120000);
+
+        CleverTapSourceParameter parameter = build(options);
+
+        Assertions.assertNull(parameter.getToDate());
+        Assertions.assertEquals("Asia/Kolkata", parameter.getZone().getId());
+        Assertions.assertEquals(300, parameter.getLookbackSeconds());
+        Assertions.assertEquals(120000, parameter.getPollIntervalMillis());
+        Assertions.assertEquals(60000, build(validOptions()).getPollIntervalMillis());
+    }
+
+    @Test
+    public void testRejectInvalidStreamingValues() {
+        Map<String, Object> badZone = validOptions();
+        badZone.put("timezone", "Mars/Olympus");
+        Assertions.assertThrows(IllegalArgumentException.class, () -> build(badZone));
+
+        Map<String, Object> negativeLookback = validOptions();
+        negativeLookback.put("lookback_seconds", -1);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> build(negativeLookback));
+
+        Map<String, Object> negativeInterval = validOptions();
+        negativeInterval.put("poll_interval_millis", -5);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> build(negativeInterval));
+    }
 }

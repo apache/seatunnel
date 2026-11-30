@@ -58,9 +58,12 @@ public class CleverTapSource extends AbstractSingleSplitSource<SeaTunnelRow> {
 
     @Override
     public Boundedness getBoundedness() {
-        if (!JobMode.BATCH.equals(jobContext.getJobMode())) {
-            throw new UnsupportedOperationException(
-                    "CleverTap source connector only supports batch mode");
+        if (JobMode.STREAMING.equals(jobContext.getJobMode())) {
+            return Boundedness.UNBOUNDED;
+        }
+        if (sourceParameter.getToDate() == null) {
+            throw new IllegalArgumentException(
+                    "CleverTap option 'to_date' is required in BATCH mode");
         }
         return Boundedness.BOUNDED;
     }

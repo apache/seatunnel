@@ -67,7 +67,25 @@ public final class CleverTapSourceOptions {
             Options.key("to_date")
                     .intType()
                     .noDefaultValue()
-                    .withDescription("End date, inclusive, in YYYYMMDD format");
+                    .withDescription(
+                            "End date, inclusive, in YYYYMMDD format. Required in batch mode;"
+                                    + " in streaming mode it defaults to today");
+
+    public static final Option<String> TIMEZONE =
+            Options.key("timezone")
+                    .stringType()
+                    .defaultValue("UTC")
+                    .withDescription(
+                            "Time zone used to work out today's date when to_date is not set"
+                                    + " (streaming mode). Use the time zone of your CleverTap account");
+
+    public static final Option<Integer> LOOKBACK_SECONDS =
+            Options.key("lookback_seconds")
+                    .intType()
+                    .defaultValue(0)
+                    .withDescription(
+                            "Streaming mode: also look at records up to this many seconds older than"
+                                    + " the newest one already read, to pick up late-arriving events");
 
     public static final Option<Integer> BATCH_SIZE =
             Options.key("batch_size")

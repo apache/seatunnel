@@ -24,7 +24,9 @@ import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpRequestMethod;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpSourceOptions;
 
+import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
@@ -44,10 +46,47 @@ public class CleverTapSourceParameter extends HttpParameter {
     private static final DateTimeFormatter DATE_FORMAT =
             DateTimeFormatter.ofPattern("uuuuMMdd").withResolverStyle(ResolverStyle.STRICT);
 
+    private static final int DEFAULT_POLL_INTERVAL_MS = 60_000;
+
     private int pageSize;
+    private String eventName;
+    private int fromDate;
+    private Integer toDate;
+    private ZoneId zone;
+    private long lookbackSeconds;
 
     public int getPageSize() {
         return pageSize;
+    }
+
+    public String getEventName() {
+        return eventName;
+    }
+
+    public int getFromDate() {
+        return fromDate;
+    }
+
+    /** End date from the config, or null in streaming mode where it means "today". */
+    public Integer getToDate() {
+        return toDate;
+    }
+
+    public ZoneId getZone() {
+        return zone;
+    }
+
+    public long getLookbackSeconds() {
+        return lookbackSeconds;
+    }
+
+    /** JSON body of the cursor request for the given inclusive YYYYMMDD range. */
+    public String requestBody(int from, int to) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("event_name", eventName);
+        body.put("from", from);
+        body.put("to", to);
+        return JsonUtils.toJsonString(body);
     }
 
     @Override
@@ -56,14 +95,33 @@ public class CleverTapSourceParameter extends HttpParameter {
                 requireNonBlank(pluginConfig.get(CleverTapSourceOptions.ACCOUNT_ID), "account_id");
         String passcode =
                 requireNonBlank(pluginConfig.get(CleverTapSourceOptions.PASSCODE), "passcode");
-        String eventName =
+        eventName =
                 requireNonBlank(pluginConfig.get(CleverTapSourceOptions.EVENT_NAME), "event_name");
-        int from = validateDate(pluginConfig.get(CleverTapSourceOptions.FROM_DATE), "from_date");
-        int to = validateDate(pluginConfig.get(CleverTapSourceOptions.TO_DATE), "to_date");
-        if (from > to) {
+        fromDate = validateDate(pluginConfig.get(CleverTapSourceOptions.FROM_DATE), "from_date");
+        toDate =
+                pluginConfig
+                        .getOptional(CleverTapSourceOptions.TO_DATE)
+                        .map(value -> validateDate(value, "to_date"))
+                        .orElse(null);
+        if (toDate != null && fromDate > toDate) {
             throw new IllegalArgumentException(
                     "CleverTap option 'from_date' must not be after 'to_date'");
         }
+        zone = parseZone(pluginConfig.get(CleverTapSourceOptions.TIMEZONE));
+        lookbackSeconds = pluginConfig.get(CleverTapSourceOptions.LOOKBACK_SECONDS);
+        if (lookbackSeconds < 0) {
+            throw new IllegalArgumentException(
+                    "CleverTap option 'lookback_seconds' must not be negative");
+        }
+        int pollInterval =
+                pluginConfig
+                        .getOptional(HttpSourceOptions.POLL_INTERVAL_MILLS)
+                        .orElse(DEFAULT_POLL_INTERVAL_MS);
+        if (pollInterval < 0) {
+            throw new IllegalArgumentException(
+                    "CleverTap option 'poll_interval_millis' must not be negative");
+        }
+        setPollIntervalMillis(pollInterval);
         pageSize = pluginConfig.get(CleverTapSourceOptions.BATCH_SIZE);
         if (pageSize < 1 || pageSize > MAX_BATCH_SIZE) {
             throw new IllegalArgumentException(
@@ -86,11 +144,9 @@ public class CleverTapSourceParameter extends HttpParameter {
         setHeaders(headers);
         validateCredentialScheme(ACCOUNT_ID_HEADER, PASSCODE_HEADER);
 
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("event_name", eventName);
-        body.put("from", from);
-        body.put("to", to);
-        setBody(JsonUtils.toJsonString(body));
+        if (toDate != null) {
+            setBody(requestBody(fromDate, toDate));
+        }
 
         setRetry(pluginConfig.getOptional(HttpCommonOptions.RETRY).orElse(0));
         setRetryBackoffMultiplierMillis(
@@ -119,6 +175,17 @@ public class CleverTapSourceParameter extends HttpParameter {
                     "CleverTap option 'region' must be a region key such as in1, sg1 or us1");
         }
         return "https://" + key + ".api.clevertap.com";
+    }
+
+    private static ZoneId parseZone(String timezone) {
+        try {
+            return ZoneId.of(requireNonBlank(timezone, "timezone"));
+        } catch (DateTimeException e) {
+            throw new IllegalArgumentException(
+                    "CleverTap option 'timezone' must be a valid time zone ID such as UTC or"
+                            + " Asia/Kolkata",
+                    e);
+        }
     }
 
     private static int validateDate(Integer value, String optionName) {

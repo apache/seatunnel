@@ -6,14 +6,14 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 
 ## 描述
 
-通过 [Get Events API](https://developer.clevertap.com/docs/get-events-api) 读取 CleverTap 中单个事件的原始记录。连接器先为指定事件和日期范围请求游标,然后按游标逐页读取,直到响应中不再返回 `next_cursor`。该连接器为有界批处理源。
+通过 [Get Events API](https://developer.clevertap.com/docs/get-events-api) 读取 CleverTap 中单个事件的原始记录。连接器先为指定事件和日期范围请求游标,然后按游标逐页读取,直到响应中不再返回 `next_cursor`。该连接器可作为有界批处理源运行;在流模式下会持续轮询,只输出新记录。
 
 如需持续的批量导出,或读取该 API 不返回的通知类事件,请使用 CleverTap 的 S3 / GCS / 数据仓库导出,并配合对应的 SeaTunnel 源连接器。
 
 ## 主要特性
 
 - [x] [批处理](../../introduction/concepts/connector-v2-features.md)
-- [ ] [流处理](../../introduction/concepts/connector-v2-features.md)
+- [x] [流处理](../../introduction/concepts/connector-v2-features.md)
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
 - [x] [列投影](../../introduction/concepts/connector-v2-features.md)
 - [ ] [并行度](../../introduction/concepts/connector-v2-features.md)
@@ -27,11 +27,14 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 | passcode | String | 是 | - | CleverTap 账号 Passcode,通过 `X-CleverTap-Passcode` 发送。 |
 | event_name | String | 是 | - | 要导出的单个事件名称,例如 `App Launched`。 |
 | from_date | int | 是 | - | 起始日期(含),格式 `YYYYMMDD`。 |
-| to_date | int | 是 | - | 结束日期(含),格式 `YYYYMMDD`,不得早于 `from_date`。 |
+| to_date | int | 批处理必填 | - | 结束日期(含),格式 `YYYYMMDD`,不得早于 `from_date`。批处理模式必填;流模式下默认为 `timezone` 时区的今天。 |
 | schema | Config | 是 | - | 输出 schema,按字段名从每条记录中读取。 |
 | region | String | 否 | - | 数据中心区域标识,如 `in1`、`sg1`、`us1`、`aps3`、`mec1`。未设置时使用默认地址 `https://api.clevertap.com`。 |
 | base_url | String | 否 | - | 完整的 API 基础地址,优先于 `region`,例如用于代理。 |
 | batch_size | int | 否 | 500 | 每页记录数,范围 1 到 5000。 |
+| poll_interval_millis | int | 否 | 60000 | 流模式:两次轮询的间隔(毫秒)。 |
+| timezone | String | 否 | UTC | 流模式:未设置 `to_date` 时用于计算“今天”的时区,请使用 CleverTap 账号的时区。 |
+| lookback_seconds | int | 否 | 0 | 流模式:同时读取比已读最新记录早最多该秒数的记录,用于获取延迟到达的事件。 |
 | headers | Map | 否 | - | 额外的 HTTP 请求头。连接器会设置 CleverTap 认证头和 JSON 头。 |
 | retry | int | 否 | 0 | I/O 失败后 HTTP 请求的最大重试次数。 |
 | retry_backoff_multiplier_ms | int | 否 | 100 | 重试退避倍数(毫秒)。 |
@@ -44,6 +47,16 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 
 每条 CleverTap 记录会以 JSON 形式交给 schema,因此 schema 可以引用其中任意字段,例如 `ts`(账号时区下的 14 位 `yyyyMMddHHmmss` 数字)、`profile`(包含 `objectId`、`email`、`platform`、`profileData` 等)、`event_props` 和 `session_props`。
 
+## 流模式
+
+设置 `job.mode = "STREAMING"` 即可持续读取。Get Events API 只接受整天的日期范围,因此每次轮询会读取从已输出的最新记录所在日期到今天的所有天,连接器会跳过已经发送过的记录,只输出新记录。
+
+- 进度(最新的 `ts` 以及近期窗口内每条记录的指纹)保存在 checkpoint 中,重启后不会重复发送。
+- 同一秒内的记录通过内容区分,内容完全相同的两条记录会被视为一条。
+- 每次轮询仍会下载该事件当天的全部数据,成本会随一天中时间推移而增加。请根据事件量选择合适的 `poll_interval_millis`;CleverTap 对每个账号最多允许 3 个并发的 Get Events 请求。
+- 事件可能延迟到达。设置 `lookback_seconds` 可读取比最新记录稍早的记录;超出该窗口才到达的记录不会被读取。
+- 每条记录都需要 `ts` 字段(API 会返回)。`ts` 为账号时区时间,请将 `timezone` 设置为一致。
+
 ## 使用说明
 
 - 一个作业只导出一个事件,多个事件请配置多个源。
@@ -53,7 +66,7 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 - 通知类事件(Notification Sent、Bounce、Control Group、Rendered、System Control Group)无法通过该 API 获取。
 - 请通过 SeaTunnel 变量替换或部署平台的密钥机制保管 `account_id` 和 `passcode`,不要写入共享配置文件。
 
-## 任务示例
+## 任务示例(批处理)
 
 ```hocon
 env {
@@ -77,6 +90,44 @@ source {
           objectId = string
           email = string
           platform = string
+        }
+        event_props = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {
+  }
+}
+```
+
+## 任务示例(流处理)
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+  checkpoint.interval = 10000
+}
+
+source {
+  CleverTap {
+    region = "in1"
+    account_id = "${CLEVERTAP_ACCOUNT_ID}"
+    passcode = "${CLEVERTAP_PASSCODE}"
+    event_name = "App Launched"
+    from_date = 20240101
+    timezone = "Asia/Kolkata"
+    poll_interval_millis = 300000
+    lookback_seconds = 600
+    schema = {
+      fields {
+        ts = bigint
+        profile = {
+          objectId = string
+          email = string
         }
         event_props = string
       }
