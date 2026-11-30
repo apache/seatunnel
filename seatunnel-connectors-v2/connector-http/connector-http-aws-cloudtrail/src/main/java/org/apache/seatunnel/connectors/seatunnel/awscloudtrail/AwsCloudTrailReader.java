@@ -242,6 +242,11 @@ final class AwsCloudTrailReader implements SourceReader<SeaTunnelRow, Cursor> {
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; CloudTrail does not acknowledge reads.
+    }
+
+    @Override
     public void addSplits(List<Cursor> splits) {
         synchronized (progress) {
             if (window != null || splits.size() != 1) {

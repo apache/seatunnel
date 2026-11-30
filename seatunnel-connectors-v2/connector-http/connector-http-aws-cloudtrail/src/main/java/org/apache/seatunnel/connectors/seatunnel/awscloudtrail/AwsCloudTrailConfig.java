@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.awscloudtrail;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 
 import java.io.Serializable;
@@ -31,6 +30,22 @@ import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.regex.Pattern;
+
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.ACCESS_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.CONNECT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.FILTER_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.FILTER_VALUE;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.READ_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.REGION;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.REQUEST_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.SECRET_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.SECURITY_TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.awscloudtrail.AwsCloudTrailSourceOptions.START_DATE;
 
 /**
  * Validates CloudTrail lookup credentials, regional DNS endpoints, time bounds, and request limits.
@@ -94,52 +109,6 @@ final class AwsCloudTrailConfig implements Serializable {
     private static final long HISTORY_SECONDS = 90L * 86400L;
     static final String IDENTIFIER = "AwsCloudTrail";
     static final String RESOURCE = "management_events";
-
-    static final Option<String> ACCESS_KEY =
-            Options.key("access_key")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("AWS access key ID.");
-    static final Option<String> SECRET_KEY =
-            Options.key("secret_key")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("AWS secret access key.");
-    static final Option<String> SECURITY_TOKEN =
-            setting("security_token", "", "AWS session token for temporary credentials.");
-    static final Option<String> REGION =
-            setting("region", "us-east-1", "CloudTrail control plane region.");
-    static final Option<String> START_DATE =
-            setting(
-                    "start_date",
-                    "",
-                    "Inclusive UTC date or second-precision ISO offset timestamp.");
-    static final Option<String> END_DATE =
-            setting("end_date", "", "Inclusive UTC date or second-precision ISO offset timestamp.");
-    static final Option<String> FILTER_KEY =
-            setting("lookup_attribute_key", "", "Optional supported LookupEvents attribute key.");
-    static final Option<String> FILTER_VALUE =
-            setting("lookup_attribute_value", "", "Value for the one optional lookup filter.");
-    static final Option<Integer> PAGE_SIZE =
-            integer("page_size", 50, "Maximum events to request per page.");
-    static final Option<Integer> MAX_PAGES =
-            integer("max_pages", 2000, "Maximum completed pages for a lookup window.");
-    static final Option<Integer> MAX_RESPONSE_BYTES =
-            integer("max_response_bytes", 8388608, "Separate wire and decoded response limits.");
-    static final Option<Integer> CONNECT_TIMEOUT =
-            integer("connect_timeout_ms", 10000, "TCP connection timeout in milliseconds.");
-    static final Option<Integer> READ_TIMEOUT =
-            integer(
-                    "read_timeout_ms",
-                    15000,
-                    "TLS handshake and inactivity timeout in milliseconds.");
-    static final Option<Integer> REQUEST_TIMEOUT =
-            integer(
-                    "request_timeout_ms",
-                    60000,
-                    "Per-page HTTPS deadline including pacing and retries.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            integer("max_attempts", 3, "Total attempts for retryable HTTP status responses.");
 
     final String access;
     final String secret;
@@ -264,17 +233,6 @@ final class AwsCloudTrailConfig implements Serializable {
         }
         throw invalid(
                 option + " must be a UTC date or an ISO offset timestamp at second precision");
-    }
-
-    private static Option<String> setting(String key, String defaultValue, String description) {
-        return Options.key(key)
-                .stringType()
-                .defaultValue(defaultValue)
-                .withDescription(description);
-    }
-
-    private static Option<Integer> integer(String key, int defaultValue, String description) {
-        return Options.key(key).intType().defaultValue(defaultValue).withDescription(description);
     }
 
     private static int number(ReadonlyConfig input, Option<Integer> option, int min, int max) {

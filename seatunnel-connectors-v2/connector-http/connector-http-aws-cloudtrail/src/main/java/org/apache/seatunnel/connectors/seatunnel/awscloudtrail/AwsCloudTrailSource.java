@@ -251,6 +251,11 @@ public final class AwsCloudTrailSource
             return new State(identity, pending);
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // Progress is captured in snapshotState; CloudTrail does not acknowledge reads.
+        }
+
         private void verify(String fingerprint) {
             if (!identity.equals(fingerprint)) {
                 throw AwsCloudTrailConfig.invalid(

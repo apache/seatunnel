@@ -43,21 +43,23 @@ public final class AwsCloudTrailSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(AwsCloudTrailConfig.ACCESS_KEY, AwsCloudTrailConfig.SECRET_KEY)
+                .required(
+                        AwsCloudTrailSourceOptions.ACCESS_KEY,
+                        AwsCloudTrailSourceOptions.SECRET_KEY)
                 .optional(
-                        AwsCloudTrailConfig.REGION,
-                        AwsCloudTrailConfig.SECURITY_TOKEN,
-                        AwsCloudTrailConfig.START_DATE,
-                        AwsCloudTrailConfig.END_DATE,
-                        AwsCloudTrailConfig.FILTER_KEY,
-                        AwsCloudTrailConfig.FILTER_VALUE,
-                        AwsCloudTrailConfig.PAGE_SIZE,
-                        AwsCloudTrailConfig.MAX_PAGES,
-                        AwsCloudTrailConfig.MAX_RESPONSE_BYTES,
-                        AwsCloudTrailConfig.CONNECT_TIMEOUT,
-                        AwsCloudTrailConfig.READ_TIMEOUT,
-                        AwsCloudTrailConfig.REQUEST_TIMEOUT,
-                        AwsCloudTrailConfig.MAX_ATTEMPTS)
+                        AwsCloudTrailSourceOptions.REGION,
+                        AwsCloudTrailSourceOptions.SECURITY_TOKEN,
+                        AwsCloudTrailSourceOptions.START_DATE,
+                        AwsCloudTrailSourceOptions.END_DATE,
+                        AwsCloudTrailSourceOptions.FILTER_KEY,
+                        AwsCloudTrailSourceOptions.FILTER_VALUE,
+                        AwsCloudTrailSourceOptions.PAGE_SIZE,
+                        AwsCloudTrailSourceOptions.MAX_PAGES,
+                        AwsCloudTrailSourceOptions.MAX_RESPONSE_BYTES,
+                        AwsCloudTrailSourceOptions.CONNECT_TIMEOUT,
+                        AwsCloudTrailSourceOptions.READ_TIMEOUT,
+                        AwsCloudTrailSourceOptions.REQUEST_TIMEOUT,
+                        AwsCloudTrailSourceOptions.MAX_ATTEMPTS)
                 .build();
     }
 
