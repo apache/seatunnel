@@ -96,8 +96,13 @@ public final class SavepointDedupeGate {
         /** Id of the checkpoint whose {@code snapshotState} is (or was) held. */
         private final AtomicLong heldCheckpointId = new AtomicLong(-1L);
 
-        /** True from the moment a held {@code snapshotState} parks until it returns. */
-        private final AtomicBoolean holding = new AtomicBoolean(false);
+        /**
+         * Epoch whose held {@code snapshotState} is parked right now, {@code 0} when none is.
+         *
+         * <p>A returning hold only clears its own epoch, so the return of a released hold cannot
+         * make the gate look idle while a successor hold is already parked behind the observer.
+         */
+        private final AtomicInteger parkedEpoch = new AtomicInteger();
 
         /** Incremented every time a held {@code snapshotState} parks; the test waits on it. */
         private final AtomicInteger holdEpoch = new AtomicInteger();
@@ -138,11 +143,12 @@ public final class SavepointDedupeGate {
                 if (!holdArmed.compareAndSet(true, false)) {
                     return;
                 }
-                // Publish the hold before its epoch, so a reader that observes the epoch also
-                // observes holding == true.
-                holding.set(true);
+                // Publish the parked epoch before the epoch counter, so a reader that observes the
+                // epoch also observes this hold as parked.
+                epoch = holdEpoch.get() + 1;
                 heldCheckpointId.set(checkpointId);
-                epoch = holdEpoch.incrementAndGet();
+                parkedEpoch.set(epoch);
+                holdEpoch.set(epoch);
             }
             try {
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(180);
@@ -161,7 +167,9 @@ public final class SavepointDedupeGate {
                     }
                 }
             } finally {
-                holding.set(false);
+                // Scoped to this epoch: a successor that parked in the meantime keeps its own epoch
+                // visible, so acknowledging this return cannot hide the successor hold.
+                parkedEpoch.compareAndSet(epoch, 0);
                 holdReturnedEpoch.incrementAndGet();
             }
         }
@@ -175,7 +183,7 @@ public final class SavepointDedupeGate {
         public boolean awaitHeld(int afterEpoch, long timeout, TimeUnit unit) {
             long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
             while (System.nanoTime() < deadlineNanos) {
-                if (holdEpoch.get() > afterEpoch && holding.get()) {
+                if (parkedEpoch.get() > afterEpoch) {
                     return true;
                 }
                 try {
@@ -188,11 +196,21 @@ public final class SavepointDedupeGate {
             return false;
         }
 
-        /** Waits until the hold identified by {@code epoch} has returned to the task. */
+        /**
+         * Waits until the hold identified by {@code epoch} has returned to the task.
+         *
+         * <p>The acknowledgment is derived from the returned-epoch counter alone. It must not also
+         * require the gate to be globally idle: after {@link #releaseAndRearmNextHold(int)} the
+         * next barrier may take the arm and park as {@code epoch + 1} before the test thread gets
+         * to observe the release, and {@code holding} would then describe that successor hold. The
+         * released epoch has still returned correctly in that schedule, so requiring {@code
+         * !holding} would time out a healthy fixture and prevent the caller from ever reaching
+         * {@link #awaitHeld(int, long, TimeUnit)} to consume the parked successor.
+         */
         public boolean awaitHoldReturned(int epoch, long timeout, TimeUnit unit) {
             long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
             while (System.nanoTime() < deadlineNanos) {
-                if (holdReturnedEpoch.get() >= epoch && !holding.get()) {
+                if (holdReturnedEpoch.get() >= epoch) {
                     return true;
                 }
                 try {
@@ -237,7 +255,7 @@ public final class SavepointDedupeGate {
         }
 
         public boolean isHolding() {
-            return holding.get();
+            return parkedEpoch.get() != 0;
         }
 
         public int restoreCalls() {
