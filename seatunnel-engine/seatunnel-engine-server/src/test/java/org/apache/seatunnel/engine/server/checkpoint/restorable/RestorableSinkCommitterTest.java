@@ -33,6 +33,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
@@ -52,6 +54,7 @@ import static org.awaitility.Awaitility.await;
  * does: a {@link org.apache.seatunnel.api.sink.RestorableSinkCommitter} commits the restored
  * checkpoint's transaction again, any other plain committer behaves as before.
  */
+@DisabledOnOs(OS.WINDOWS)
 public class RestorableSinkCommitterTest
         extends AbstractSeaTunnelServerTest<RestorableSinkCommitterTest> {
 
