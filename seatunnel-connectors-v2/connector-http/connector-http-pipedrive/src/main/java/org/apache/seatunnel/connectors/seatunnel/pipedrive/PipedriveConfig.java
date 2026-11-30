@@ -37,6 +37,11 @@ import static org.apache.seatunnel.connectors.seatunnel.pipedrive.PipedriveSourc
 import static org.apache.seatunnel.connectors.seatunnel.pipedrive.PipedriveSourceOptions.UPDATED_SINCE;
 import static org.apache.seatunnel.connectors.seatunnel.pipedrive.PipedriveSourceOptions.UPDATED_UNTIL;
 
+/**
+ * Validated bounded Deals v2 request configuration. Validation precedes client creation;
+ * credentials are retained only for request headers and must never be included in diagnostics or
+ * URI parameters.
+ */
 final class PipedriveConfig implements Serializable {
     final String token;
     final URI dealsUri;

@@ -56,6 +56,8 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
                     .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
                     .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    // Guards client ownership and activeRequest publication/abort; never the collector checkpoint
+    // lock. Blocking HTTP runs outside this monitor so close can cancel it and wake retry waits.
     private final Object lifecycle = new Object();
     private volatile boolean closed;
     private CloseableHttpClient client;
@@ -175,6 +177,11 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
         }
     }
 
+    /**
+     * Fetches one page with bounded retries for 429/5xx only. Transport, parsing and permanent
+     * status errors fail without exposing response bodies or credentials. Unconsumed responses are
+     * aborted before close can drain them; lifecycle publication allows concurrent cancellation.
+     */
     private JsonNode requestPage(String cursor) throws Exception {
         for (int attempt = 0; ; attempt++) {
             URIBuilder uri =
@@ -301,6 +308,11 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
         }
     }
 
+    /**
+     * Resolves Retry-After seconds or an HTTP date, falling back to the configured backoff only
+     * when the header is absent or invalid. Delays above 60 seconds fail instead of retrying early.
+     * The caller waits on the lifecycle monitor so cancellation can wake the wait immediately.
+     */
     private static long retryDelay(String value, long fallback) {
         try {
             long seconds = Long.parseLong(value);
