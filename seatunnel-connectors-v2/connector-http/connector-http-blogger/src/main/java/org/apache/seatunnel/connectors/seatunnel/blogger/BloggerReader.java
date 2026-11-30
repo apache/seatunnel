@@ -255,6 +255,11 @@ final class BloggerReader implements SourceReader<SeaTunnelRow, Cursor> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; no provider acknowledgement is required.
+    }
+
     /**
      * Accepts the sole resource split and checks that each active child has a pinned parent page.
      *
