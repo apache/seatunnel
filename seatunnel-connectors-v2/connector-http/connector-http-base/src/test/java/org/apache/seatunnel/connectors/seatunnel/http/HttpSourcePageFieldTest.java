@@ -47,6 +47,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Checks default page requests across locations while explicit fields and cursor mode stay intact.
+ * Distinct observed page numbers detect accidental duplicate-page reads.
+ */
 @Timeout(15)
 class HttpSourcePageFieldTest {
     private HttpServer server;
