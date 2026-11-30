@@ -71,6 +71,13 @@ public class TimerFlushIT {
     private static final String MOCK_PROVIDER_PATH = "/v1/chat/completions";
     private static final String SYNTHETIC_ROW = "synthetic-private-llm-row";
     private static final String SYNTHETIC_RESPONSE = "synthetic-private-llm-response";
+    private static final String NON_NUMERIC_INFERENCE = "not-an-integer";
+
+    private enum LlmTestMode {
+        BATCH_SUCCESS,
+        PROVIDER_FAILURE,
+        DOWNSTREAM_FAILURE
+    }
 
     @TempDir private Path tempDir;
     private HazelcastInstanceImpl hazelcastInstance;
@@ -172,21 +179,11 @@ public class TimerFlushIT {
                                     .asText();
                     int rows = JsonUtils.parseArray(input).size();
                     requestSizes.add(rows);
-                    String values = JsonUtils.toJsonString(Collections.nCopies(rows, "accepted"));
-                    reply(
-                            request,
-                            200,
-                            JsonUtils.toJsonString(
-                                    Map.of(
-                                            "choices",
-                                            Collections.singletonList(
-                                                    Map.of(
-                                                            "message",
-                                                            Map.of("content", values))))));
+                    reply(request, 200, llmResponse(Collections.nCopies(rows, "accepted")));
                 });
         provider.start();
         try (SeaTunnelClient client = newLlmTestClient()) {
-            ClientJobProxy job = submitLlmTestJob(client, provider, false);
+            ClientJobProxy job = submitLlmTestJob(client, provider, LlmTestMode.BATCH_SUCCESS);
             Assertions.assertEquals(
                     JobStatus.FINISHED,
                     job.doWaitForJobComplete().get(30, TimeUnit.SECONDS).getStatus());
@@ -199,6 +196,16 @@ public class TimerFlushIT {
     @Test
     @Timeout(60)
     void llmTimerFailureFailsJobAndRejectsPendingSavepoint() throws Exception {
+        assertTimerFailureRejectsPendingSavepoint(LlmTestMode.PROVIDER_FAILURE);
+    }
+
+    @Test
+    @Timeout(60)
+    void downstreamFailureAfterSuccessfulLlmTimerFlushRejectsPendingSavepoint() throws Exception {
+        assertTimerFailureRejectsPendingSavepoint(LlmTestMode.DOWNSTREAM_FAILURE);
+    }
+
+    private void assertTimerFailureRejectsPendingSavepoint(LlmTestMode mode) throws Exception {
         CountDownLatch timerRequest = new CountDownLatch(1);
         CountDownLatch releaseReply = new CountDownLatch(1);
         AtomicInteger requests = new AtomicInteger();
@@ -220,12 +227,19 @@ public class TimerFlushIT {
                             return;
                         }
                     }
-                    reply(request, 500, SYNTHETIC_RESPONSE);
+                    if (mode == LlmTestMode.PROVIDER_FAILURE) {
+                        reply(request, 500, SYNTHETIC_RESPONSE);
+                    } else {
+                        reply(
+                                request,
+                                200,
+                                llmResponse(Collections.singletonList(NON_NUMERIC_INFERENCE)));
+                    }
                 });
         provider.start();
 
         try (SeaTunnelClient client = newLlmTestClient()) {
-            ClientJobProxy job = submitLlmTestJob(client, provider, true);
+            ClientJobProxy job = submitLlmTestJob(client, provider, mode);
             try {
                 Assertions.assertTrue(timerRequest.await(15, TimeUnit.SECONDS));
                 SeaTunnelServer server =
@@ -248,11 +262,19 @@ public class TimerFlushIT {
                 Assertions.assertThrows(
                         ExecutionException.class, () -> savepoint.get(10, TimeUnit.SECONDS));
                 String error = result.getError();
-                Assertions.assertTrue(error.contains("LLM inference failed"), error);
-                Assertions.assertTrue(error.contains("500"), error);
-                Assertions.assertFalse(error.contains(SYNTHETIC_ROW), error);
-                Assertions.assertFalse(error.contains(SYNTHETIC_RESPONSE), error);
-                Assertions.assertEquals(2, requests.get(), "Batch failure and its row fallback");
+                if (mode == LlmTestMode.PROVIDER_FAILURE) {
+                    Assertions.assertTrue(error.contains("LLM inference failed"), error);
+                    Assertions.assertTrue(error.contains("500"), error);
+                    Assertions.assertFalse(error.contains(SYNTHETIC_ROW), error);
+                    Assertions.assertFalse(error.contains(SYNTHETIC_RESPONSE), error);
+                    Assertions.assertEquals(
+                            2, requests.get(), "Batch failure and its row fallback");
+                } else {
+                    Assertions.assertTrue(error.contains("NumberFormatException"), error);
+                    Assertions.assertTrue(error.contains(NON_NUMERIC_INFERENCE), error);
+                    Assertions.assertEquals(
+                            1, requests.get(), "One successful inference with no fallback");
+                }
                 Assertions.assertTrue(TimerFlushTestSinkWriter.FLUSHED_ROWS.isEmpty());
             } finally {
                 releaseReply.countDown();
@@ -271,11 +293,20 @@ public class TimerFlushIT {
     }
 
     private ClientJobProxy submitLlmTestJob(
-            SeaTunnelClient client, HttpServer provider, boolean streaming) throws Exception {
+            SeaTunnelClient client, HttpServer provider, LlmTestMode mode) throws Exception {
+        boolean streaming = mode != LlmTestMode.BATCH_SUCCESS;
+        boolean hasDownstreamTransform = mode == LlmTestMode.DOWNSTREAM_FAILURE;
+        String downstreamTransform =
+                hasDownstreamTransform
+                        ? ", Sql { plugin_input = llm_inferred, plugin_output = llm_parsed,"
+                                + " query = \"SELECT CAST(llm_output AS INT) AS parsed FROM llm_inferred\" }"
+                        : "";
         String sink =
                 streaming
-                        ? "TimerFlushTest {}"
-                        : "Assert { rules { row_rules = [{rule_type = MIN_ROW, rule_value = 5},"
+                        ? "TimerFlushTest { plugin_input = "
+                                + (hasDownstreamTransform ? "llm_parsed" : "llm_inferred")
+                                + " }"
+                        : "Assert { plugin_input = llm_inferred, rules { row_rules = [{rule_type = MIN_ROW, rule_value = 5},"
                                 + " {rule_type = MAX_ROW, rule_value = 5}] } }";
         JobConfig config = new JobConfig();
         config.setName(streaming ? "llm-timer-failure" : "llm-batch-success");
@@ -284,11 +315,11 @@ public class TimerFlushIT {
                 path,
                 String.format(
                         "env { job.mode = %s, parallelism = 1, job.retry.times = 0, checkpoint.interval = 300000%s }%n"
-                                + "source { FakeSource { row.num = %d, split.num = 1,"
+                                + "source { FakeSource { row.num = %d, split.num = 1, plugin_output = input_rows,"
                                 + " schema { fields { text = string } }%s } }%n"
-                                + "transform { LLM { model_provider = OPENAI, model = mock-model,"
-                                + " api_key = mock-key, process_batch_size = 2,"
-                                + " openai.api_path = \"http://127.0.0.1:%d%s\" } }%n"
+                                + "transform { LLM { model_provider = OPENAI, model = mock-model, plugin_input = input_rows,"
+                                + " api_key = mock-key, process_batch_size = 2, plugin_output = llm_inferred,"
+                                + " openai.api_path = \"http://127.0.0.1:%d%s\" }%s }%n"
                                 + "sink { %s }%n",
                         streaming ? "STREAMING" : "BATCH",
                         streaming ? ", sink.flush.interval = 200" : "",
@@ -298,8 +329,19 @@ public class TimerFlushIT {
                                 : "",
                         provider.getAddress().getPort(),
                         MOCK_PROVIDER_PATH,
+                        downstreamTransform,
                         sink));
         return client.createExecutionContext(path.toString(), config, seaTunnelConfig).execute();
+    }
+
+    private static String llmResponse(List<String> outputs) {
+        return JsonUtils.toJsonString(
+                Map.of(
+                        "choices",
+                        Collections.singletonList(
+                                Map.of(
+                                        "message",
+                                        Map.of("content", JsonUtils.toJsonString(outputs))))));
     }
 
     private static void reply(HttpExchange request, int status, String body) throws IOException {
