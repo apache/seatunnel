@@ -37,7 +37,7 @@ import java.util.concurrent.TimeoutException;
  * group.
  */
 final class FacebookPagesReader implements SourceReader<SeaTunnelRow, FacebookPagesSplit> {
-    private static final int ROWS_PER_POLL = 4;
+    private static final int ROWS_PER_POLL = 1;
 
     private final FacebookPagesConfig config;
     private final Context context;

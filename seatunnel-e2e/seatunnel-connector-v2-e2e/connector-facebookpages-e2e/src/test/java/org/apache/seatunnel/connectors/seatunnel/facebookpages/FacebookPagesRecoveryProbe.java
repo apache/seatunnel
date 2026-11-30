@@ -106,7 +106,9 @@ public final class FacebookPagesRecoveryProbe {
                     "assignment/snapshot maps and navigation are independent");
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (before.values.size() < 4 && System.nanoTime() - until < 0) {
+                int prior = before.values.size();
                 reader.pollNext(before);
+                require(before.values.size() - prior <= 1, "each poll publishes at most one row");
                 Thread.sleep(5);
             }
             require(before.values.size() == 4, "exactly four of five nodes published");
