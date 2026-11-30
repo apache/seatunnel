@@ -40,6 +40,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TestAerospikeFastjsonPackagingIT {
     @Test
+    void connectorComputesStockKeyDigestWithoutGnuCrypto() throws Exception {
+        Path artifact = Path.of(System.getProperty("aerospike.connectorJar"));
+        try (JarFile jar = new JarFile(artifact.toFile())) {
+            assertFalse(
+                    jar.stream()
+                            .map(ZipEntry::getName)
+                            .anyMatch(
+                                    name ->
+                                            name.startsWith("gnu/crypto/")
+                                                    && name.endsWith(".class")),
+                    "The shaded connector must not contain GNU Crypto classes");
+        }
+
+        // Run the same key construction as the sink using only the installed connector JAR.
+        try (URLClassLoader loader =
+                new URLClassLoader(new URL[] {artifact.toUri().toURL()}, null)) {
+            Class<?> keyClass = loader.loadClass("com.aerospike.client.Key");
+            Object key =
+                    keyClass.getConstructor(String.class, String.class, String.class)
+                            .newInstance("test", "seatunnel_sink", "20");
+            assertArrayEquals(
+                    Base64.getDecoder().decode("J4citZpRhhiZ9vmK6Ra0Htn30wI="),
+                    (byte[]) keyClass.getField("digest").get(key));
+        }
+    }
+
+    @Test
     void connectorIncludesTheFastjsonDecimalFormatterLicense() throws Exception {
         Path artifact = Path.of(System.getProperty("aerospike.connectorJar"));
         try (JarFile jar = new JarFile(artifact.toFile())) {
