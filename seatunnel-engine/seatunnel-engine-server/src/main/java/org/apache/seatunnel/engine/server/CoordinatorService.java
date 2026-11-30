@@ -1088,8 +1088,24 @@ public class CoordinatorService {
      * @return true when the job holds no known allocation any more
      */
     private boolean releaseTerminalJobOwnedSlots(long jobId) {
-        if (ownedSlotProfilesIMap == null || resourceManager == null) {
+        if (ownedSlotProfilesIMap == null) {
             return true;
+        }
+        if (resourceManager == null) {
+            // The registry is lazy. On a fresh or stepped-down coordinator that only processes
+            // terminal jobs, nothing has initialized it yet, and an absent registry knows no owner:
+            // treating that as "every allocation is released" would drop the cleanup obligation
+            // while the Workers still hold the slots. Initialize it here, which also synchronizes
+            // the worker profiles this cleanup reads, and keep the obligation if that fails.
+            try {
+                getResourceManager();
+            } catch (Exception e) {
+                logger.warning(
+                        String.format(
+                                "Could not initialize the resource manager for the terminal cleanup of job %s, keeping its cleanup obligation: %s",
+                                jobId, ExceptionUtils.getMessage(e)));
+                return false;
+            }
         }
         Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> recorded = new LinkedHashMap<>();
         try {

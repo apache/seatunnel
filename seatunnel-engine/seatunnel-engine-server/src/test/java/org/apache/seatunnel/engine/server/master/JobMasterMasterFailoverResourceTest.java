@@ -497,6 +497,85 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     /**
+     * A successor master must also adopt the allocations of a pipeline whose ownership write never
+     * committed while the write of a sibling pipeline did.
+     *
+     * <p>A pre-apply round writes one ownership record per pipeline. The write can succeed for the
+     * first pipeline and fail for the second, and the Master can then die before retrying. Both
+     * pipelines' allocations are still alive on the Workers, but only one of them has a record. A
+     * successor that treats any surviving record as complete recovery reuses the recorded pipeline
+     * and asks the cluster for the capacity of the unrecorded one, which a fixed pool already
+     * exhausted by the job cannot provide, so the job never leaves Pending despite holding its own
+     * slots. The reconciliation must therefore cover the documented remainder: allocations that no
+     * surviving record maps, while the recorded allocations keep their authoritative mapping.
+     */
+    @Test
+    void testSuccessorAdoptsUnrecordedRemainderAfterPartialOwnershipWrite() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("master-failover-partial-reconcile").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        Data jobImmutableInformationData =
+                createJobImmutableInformationData(
+                        jobId, "stream_two_pipelines_savepoint_partial_failure.conf");
+        JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
+        original.init(System.currentTimeMillis(), false);
+        Assertions.assertTrue(original.preApplyResources());
+        persistPreAppliedSlots(original);
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> realOwnershipMap =
+                nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+        Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> allocatedOwnership =
+                readPersistedSlots(realOwnershipMap, original);
+        List<PipelineLocation> pipelines = new ArrayList<>(allocatedOwnership.keySet());
+        Assertions.assertEquals(
+                2, pipelines.size(), "the fixture must expose two pipelines of one job");
+        PipelineLocation recordedPipeline = pipelines.get(0);
+        PipelineLocation unrecordedPipeline = pipelines.get(1);
+        // Only the first pipeline's ownership write committed; the second pipeline's allocation is
+        // alive on its Workers but no record describes it.
+        realOwnershipMap.remove(unrecordedPipeline);
+        Assertions.assertNull(realOwnershipMap.get(unrecordedPipeline));
+
+        List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
+        JobMaster successor = newJobMaster(jobId, jobImmutableInformationData);
+        successor.init(System.currentTimeMillis(), true);
+        try {
+            Assertions.assertTrue(
+                    successor.preApplyResources(),
+                    "a successor must reuse the recorded pipeline and adopt the unrecorded remainder"
+                            + " instead of asking for capacity the job already occupies");
+            Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> rewrittenOwnership =
+                    readPersistedSlots(realOwnershipMap, successor);
+            Assertions.assertEquals(
+                    allocatedOwnership.keySet(),
+                    rewrittenOwnership.keySet(),
+                    "the adopted remainder must be recorded again for its pipeline");
+            Assertions.assertFalse(
+                    rewrittenOwnership.get(unrecordedPipeline).isEmpty(),
+                    "the unrecorded pipeline must get its allocation back");
+            Set<SlotProfile> allocated = new HashSet<>();
+            allocatedOwnership.values().forEach(profiles -> allocated.addAll(profiles.values()));
+            Set<SlotProfile> adopted = new HashSet<>();
+            rewrittenOwnership.values().forEach(profiles -> adopted.addAll(profiles.values()));
+            Assertions.assertEquals(
+                    allocated,
+                    adopted,
+                    "the successor must adopt exactly the allocations the Workers already hold,"
+                            + " never acquire a new one");
+            Assertions.assertFalse(
+                    rewrittenOwnership.get(recordedPipeline).isEmpty(),
+                    "the recorded pipeline keeps its authoritative mapping");
+            adopted.forEach(
+                    slotProfile ->
+                            Assertions.assertTrue(
+                                    resourceManager.slotActiveCheck(slotProfile),
+                                    "every adopted allocation must stay active for the job"));
+        } finally {
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+            releasePersistedSlots(resourceManager, original, jobId);
+        }
+    }
+
+    /**
      * A failed admission round must leave the allocations it keeps in the distributed ownership
      * record, so a successor master can adopt them instead of stranding the capacity.
      *

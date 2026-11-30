@@ -719,7 +719,7 @@ public class JobMaster {
             return false;
         }
 
-        return admitPreAppliedResources(preApplyResourceFutures, isSubPlan);
+        return admitPreAppliedResources(preApplyResourceFutures, isSubPlan, attemptSequence);
     }
 
     /**
@@ -736,11 +736,13 @@ public class JobMaster {
      *
      * @param preApplyResourceFutures allocation futures of the round
      * @param isSubPlan whether the round allocated for a single pipeline
+     * @param attemptSequence sequence of the admission round that allocated the slots
      * @return true when the plan owns the slots of this round
      */
     private boolean admitPreAppliedResources(
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
-            boolean isSubPlan) {
+            boolean isSubPlan,
+            long attemptSequence) {
         synchronized (admissionSlotCleanupLock) {
             if (admissionClosed || physicalPlan.getJobStatus().isEndState()) {
                 LOGGER.info(
@@ -748,7 +750,12 @@ public class JobMaster {
                                 "Job %d reached a terminal state while a pre-apply round was running, releasing the %d confirmed slot(s) of that round instead of admitting them",
                                 jobImmutableInformation.getJobId(),
                                 preApplyResourceFutures.size()));
-                releaseAdmissionOwnedSlots(collectPreAppliedSlotProfiles(preApplyResourceFutures));
+                // Record the round in the attempt ledger before releasing it. The confirmed
+                // ownership records survive this round, and if the release cannot be confirmed a
+                // later terminal cleanup needs the ledger entry as its handle on the allocation;
+                // dropping the result of a failed release would leave no owner for those slots.
+                retainFailedAdmissionSlots(
+                        collectPreAppliedSlotProfiles(preApplyResourceFutures), attemptSequence);
                 return false;
             }
             if (isSubPlan) {
@@ -1505,14 +1512,19 @@ public class JobMaster {
             return null;
         }
         SlotProfile slotProfile = getOwnedSlotProfiles(taskGroupLocation);
-        if (slotProfile != null && resourceManager.slotActiveCheck(slotProfile)) {
-            return slotProfile;
+        if (slotProfile != null) {
+            // A record for this task group is authoritative. Even an inactive allocation is not
+            // replaced by an adopted one: the record names the allocation this task group owned,
+            // and a slot the Workers now hold under a newer sequence belongs to a newer attempt of
+            // the same job, not to this task group. Only a task group with no record at all can
+            // have its allocation rediscovered from the Workers.
+            return resourceManager.slotActiveCheck(slotProfile) ? slotProfile : null;
         }
         return claimReconciledOwnedSlot();
     }
 
     /**
-     * Adopts a slot the Workers still hold for this job when no ownership record survived, so a
+     * Adopts a slot the Workers still hold for this job when no ownership record describes it, so a
      * master that dies before its ownership write commits cannot strand fixed capacity.
      *
      * <p>The distributed ownership record is written after the allocation, so a master that fails
@@ -1521,12 +1533,16 @@ public class JobMaster {
      * rediscovers the allocation from the Workers instead of asking for capacity the job already
      * occupies, and the successful round re-records it under the task group it was handed to.
      *
+     * <p>The reconciliation is per remaining allocation, not per job: an ownership write can
+     * succeed for one pipeline of a round and fail for another, and the surviving records of the
+     * first pipeline must not hide the allocations of the second. Only the documented remainder is
+     * adopted: a slot that a surviving record already maps is skipped, because that record is the
+     * authoritative mapping for its task group and re-adopting it could hand one allocation to two
+     * task groups or reuse a slot reassigned to a newer attempt of this job.
+     *
      * <p>The allocation identity is preserved, not invented: the profile returned here is the exact
      * Worker/slot/sequence the Worker reports, so releasing it later cannot affect a slot
-     * reassigned to another attempt. The fallback only applies when the job has no ownership record
-     * at all: a surviving record describes this job's allocation and is the authoritative mapping,
-     * so a slot reassigned to another attempt of the same job is never adopted through this path. A
-     * slot is handed to at most one task group of this round.
+     * reassigned to another attempt. A slot is handed to at most one task group of this round.
      *
      * @return an active slot owned by this job that no ownership record describes, or null
      */
@@ -1535,9 +1551,6 @@ public class JobMaster {
         Set<SlotProfile> recorded;
         try {
             recorded = recordedOwnedSlotProfiles();
-            if (!recorded.isEmpty()) {
-                return null;
-            }
             candidates = activeSlotsOwnedByJob();
         } catch (Exception e) {
             LOGGER.warning(
@@ -1547,6 +1560,10 @@ public class JobMaster {
             return null;
         }
         for (SlotProfile candidate : candidates) {
+            if (recorded.contains(candidate)) {
+                // A surviving ownership record already describes this allocation.
+                continue;
+            }
             if (!reconciledSlotProfiles.add(candidate)) {
                 continue;
             }
