@@ -59,6 +59,7 @@ Usage: seatunnel.sh [options]
     -s, --savepoint, --savepoint-job          savepoint job by jobId
     --sample-limit                            Maximum rows forwarded from each source by sample dry-run mode (default: 10, max: 10000)
     --sample-print-data                       Print sampled row values to persistent logs (default: false)
+    --sample-timeout                          Seconds the sample dry-run may run after submission before the local job is cancelled and the command fails (default: no timeout)
     --set-job-id                              Set custom job id for job
     -i, --variable                            Variable substitution, such as -i
                                               city=beijing, or -i date=20190318.We use
@@ -148,6 +149,7 @@ sh bin/seatunnel.sh --master local --config $SEATUNNEL_HOME/config/v2.batch.conf
 - 仅当设置 `--sample-print-data` 时，才输出限定数量的 source 和 transform 行数据。默认不输出行内容，因为持久化的引擎日志可能暴露敏感数据。
 - 所有 action 都使用并行度 `1`，包括已配置更高并行度的 source，以确保行数限制作用于整个 source，并使预览输出具有确定性。
 - 默认最多从每个 source 向样例管道发送 `10` 行，`--sample-limit` 最大为 `10000`。source reader 停止前可能会完成当前正在执行的 poll 或批次。
+- 当每个 source 都达到行数限制或自然结束时，预览才会结束。未达到限制的 source（例如空 topic 或空闲的流式 source）会让预览一直运行；可通过 `--sample-timeout <秒数>` 设置上限。计时从作业提交开始。到达期限后，客户端取消本地作业，在发出取消请求后最多等待 30 秒获取作业的最终状态，然后以说明超时和最终作业状态的错误结束；已输出的 schema 以及通过 `--sample-print-data` 已打印的行保留在日志中。默认不设超时。取消通过中断 source 任务实现，因此阻塞在不响应中断的调用中的 reader 仍要等该调用返回才会结束。
 - 使用内部无操作 sink 替换配置的 sink，跳过 sink 插件创建和 save-mode 操作，并禁用 checkpoint。
 - 可能从外部 source 读取数据，但不会向配置的目标系统写入数据。
 - 仅支持本地执行。不支持集群模式、异步提交、恢复、savepoint、校验或作业控制操作。未选择 sample 模式时，sample 相关选项也会被拒绝。

@@ -72,6 +72,13 @@ public class ClientCommandArgs extends AbstractCommandArgs {
     private boolean samplePrintData;
 
     @Parameter(
+            names = {"--sample-timeout"},
+            description =
+                    "Seconds the sample dry-run may run after submission before the local job is cancelled and the command fails (default: no timeout)",
+            validateWith = SampleTimeoutValidator.class)
+    private Integer sampleTimeoutSeconds;
+
+    @Parameter(
             names = {"-m", "--master", "-e", "--deploy-mode"},
             description = "SeaTunnel job submit master, support [local, cluster]",
             validateWith = MasterTypeValidator.class,
@@ -331,9 +338,24 @@ public class ClientCommandArgs extends AbstractCommandArgs {
     }
 
     private void validateSampleOptions() {
-        if (dryRun != DryRun.SAMPLE && (sampleLimit != null || samplePrintData)) {
+        if (dryRun != DryRun.SAMPLE
+                && (sampleLimit != null || samplePrintData || sampleTimeoutSeconds != null)) {
             throw new ParameterException(
-                    "--sample-limit and --sample-print-data require --dry-run sample.");
+                    "--sample-limit, --sample-print-data and --sample-timeout require --dry-run sample.");
+        }
+    }
+
+    /** Validates that a sample timeout is a positive number of seconds. */
+    public static class SampleTimeoutValidator implements IParameterValidator {
+        @Override
+        public void validate(String name, String value) throws ParameterException {
+            try {
+                if (Integer.parseInt(value) < 1) {
+                    throw new ParameterException(name + " must be greater than zero.");
+                }
+            } catch (NumberFormatException e) {
+                throw new ParameterException(name + " must be an integer number of seconds.", e);
+            }
         }
     }
 

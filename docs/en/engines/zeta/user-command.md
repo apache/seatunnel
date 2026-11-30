@@ -46,6 +46,7 @@ Usage: seatunnel.sh [options]
     -s, --savepoint, --savepoint-job            Savepoint the job by jobId.
     --sample-limit                              Maximum rows forwarded from each source by sample dry-run mode (default: 10, max: 10000).
     --sample-print-data                         Print sampled row values to persistent logs (default: false).
+    --sample-timeout                            Seconds the sample dry-run may run after submission before the local job is cancelled and the command fails (default: no timeout).
     --set-job-id                                Set custom job id for job.
     -i, --variable                              Variable substitution, such as -i city=beijing, or -i date=20190318. We use ',' as a separator. When inside "", ',' are treated as normal characters instead of delimiters. (default: []).
 
@@ -134,6 +135,7 @@ The `--dry-run sample` mode has the following behavior:
 - Prints bounded source and transform row values only when `--sample-print-data` is set. Row values are hidden by default because persistent engine logs may expose sensitive data.
 - Uses parallelism `1` for every action, including sources configured with higher parallelism, so the row limit is source-wide and the preview output is deterministic.
 - Forwards at most `10` rows from each source into the sample pipeline by default, with a maximum `--sample-limit` of `10000`. A source reader may finish its active poll or batch before it stops.
+- Finishes when every source has either reached the row limit or ended naturally. A source that stays below the limit, such as an empty topic or an idle streaming source, keeps the preview running; set `--sample-timeout <seconds>` to bound it. The timer starts when the job is submitted. At the deadline the client cancels the local job, waits up to 30 seconds after the cancel request for its end state, and fails with a message that names the timeout and the final job status; the schema output and any rows already printed with `--sample-print-data` stay in the log. The default is no timeout. Cancellation interrupts the source task, so a reader blocked in a call that ignores interruption still ends only when that call returns.
 - Replaces configured sinks with an internal no-op sink, skips sink plugin creation and save-mode actions, and disables checkpoints.
 - May read from external sources, but does not write to configured target systems.
 - Supports local execution only. Cluster mode, asynchronous submission, restore, savepoint, validation, and job-control operations are rejected. Sample options are also rejected when sample mode is not selected.
