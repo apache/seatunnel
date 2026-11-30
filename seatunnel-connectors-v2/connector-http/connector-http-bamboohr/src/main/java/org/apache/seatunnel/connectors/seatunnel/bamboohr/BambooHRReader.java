@@ -348,6 +348,11 @@ final class BambooHRReader implements SourceReader<SeaTunnelRow, Cursor> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Snapshot state captures progress; completion does not acknowledge the provider.
+    }
+
     /**
      * Restores only the cursor. A partially consumed response is refetched and verified separately.
      */
