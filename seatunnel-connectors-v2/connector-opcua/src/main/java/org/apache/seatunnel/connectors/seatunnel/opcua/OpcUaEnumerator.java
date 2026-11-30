@@ -90,6 +90,11 @@ final class OpcUaEnumerator implements SourceSplitEnumerator<OpcUaSplit, OpcUaEn
         return new State(key, pending);
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // The snapshot already holds pending assignment; completion has no provider-side effect.
+    }
+
     private void assign() {
         if (started && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);

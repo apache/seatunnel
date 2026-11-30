@@ -178,6 +178,12 @@ final class OpcUaReader implements SourceReader<SeaTunnelRow, OpcUaSplit> {
         // Empty before assignment and the terminal OPC UA split are distinct states.
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Published split state is captured by snapshotState; OPC UA has no checkpoint
+        // acknowledgement.
+    }
+
     /** Cancel pending protocol work without waiting for the engine checkpoint lock. */
     @Override
     public void cancel() {
