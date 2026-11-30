@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.appfigures;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
@@ -38,6 +40,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -98,6 +102,44 @@ class AppfiguresRecoveryIT {
         } finally {
             PEER_EXECUTOR.shutdownNow();
         }
+    }
+
+    @Test
+    void responseParsersIsolateNamesAndPreserveByteEncodings() throws Exception {
+        String name = "provider_extension_field_shared_across_responses";
+        String body =
+                "{\""
+                        + name
+                        + "\":{\"text\":\"\u7eb8\ud83c\udf31\",\"amount\":12345678901234.12345678}}";
+        byte[] utf8 = body.getBytes(StandardCharsets.UTF_8);
+        JsonNode first = AppfiguresJson.object(utf8, AppfiguresResource.DATA_CATEGORIES);
+        JsonNode second = AppfiguresJson.object(utf8, AppfiguresResource.DATA_CATEGORIES);
+        String firstName = first.fieldNames().next();
+        String secondName = second.fieldNames().next();
+        assertEquals(name, firstName);
+        assertEquals(name, secondName);
+        assertNotSame(firstName, secondName, "response parsers must not share retained names");
+        assertEquals("\u7eb8\ud83c\udf31", first.path(name).path("text").asText());
+        assertEquals(
+                new BigDecimal("12345678901234.12345678"),
+                first.path(name).path("amount").decimalValue());
+
+        ByteArrayOutputStream utf16 = new ByteArrayOutputStream();
+        utf16.write(new byte[] {(byte) 0xff, (byte) 0xfe});
+        utf16.write(body.getBytes(StandardCharsets.UTF_16LE));
+        JsonNode decoded =
+                AppfiguresJson.object(utf16.toByteArray(), AppfiguresResource.DATA_CATEGORIES);
+        assertEquals(first, decoded);
+
+        ByteArrayOutputStream invalid = new ByteArrayOutputStream();
+        invalid.write("{\"value\":\"".getBytes(StandardCharsets.UTF_8));
+        invalid.write(new byte[] {(byte) 0xc3, 0x28});
+        invalid.write("\"}".getBytes(StandardCharsets.UTF_8));
+        assertThrows(
+                AppfiguresFailure.class,
+                () ->
+                        AppfiguresJson.object(
+                                invalid.toByteArray(), AppfiguresResource.DATA_CATEGORIES));
     }
 
     @Test

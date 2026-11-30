@@ -33,9 +33,10 @@ import java.io.IOException;
  * <p>Only sanitized diagnostics leave this layer, including for malformed HTTP 200 bodies.
  */
 final class AppfiguresJson {
-    static final ObjectMapper MAPPER =
+    private static final ObjectMapper MAPPER =
             new ObjectMapper(
                             JsonFactory.builder()
+                                    .disable(JsonFactory.Feature.INTERN_FIELD_NAMES)
                                     .streamReadConstraints(
                                             StreamReadConstraints.builder()
                                                     .maxNestingDepth(80)
@@ -52,7 +53,8 @@ final class AppfiguresJson {
     static JsonNode object(byte[] bytes, AppfiguresResource resource) throws AppfiguresFailure {
         JsonNode value;
         try {
-            value = MAPPER.readTree(bytes);
+            // Each response owns its symbol table; rendering never parses into the template.
+            value = MAPPER.copy().readTree(bytes);
         } catch (IOException | RuntimeException e) {
             throw new AppfiguresFailure(resource, "invalid JSON response");
         }
