@@ -235,7 +235,9 @@ public class CheckpointManager {
                                                         restoreMode,
                                                         checkpointId);
                                             } else if (restoreMode == RestoreMode.SAVEPOINT
-                                                    && restoreSourceJobId != null) {
+                                                    && restoreSourceJobId != null
+                                                    && savepointSourceHasStoredState(
+                                                            restoreSourceJobId)) {
                                                 // The savepoint holds no state for this pipeline.
                                                 // That
                                                 // is only valid for a pipeline that finished
@@ -247,6 +249,9 @@ public class CheckpointManager {
                                                 // restored as a fresh pipeline: that would replay
                                                 // data
                                                 // the source job already delivered.
+                                                // A source job that stores no checkpoint at all
+                                                // cannot explain any state loss either way, so the
+                                                // guard is not applied to that degenerate input.
                                                 if (!markPipelineCompletedBeforeSavepoint(
                                                         restoreSourceJobId, plan.getPipelineId())) {
                                                     throw new IllegalStateException(
@@ -295,6 +300,28 @@ public class CheckpointManager {
                                         restoreMode))
                 .max(Comparator.comparingLong(PipelineState::getCheckpointId))
                 .orElse(null);
+    }
+
+    /**
+     * Returns whether the savepoint source job stores at least one checkpoint.
+     *
+     * <p>A restore can only classify a pipeline missing from the savepoint when the savepoint
+     * itself has state. A source job that stores no checkpoint at all gives no evidence that any
+     * pipeline state was lost, so the fail-closed guard must not turn that degenerate input into a
+     * hard restore failure; the pipeline is restored the way it was before the guard existed.
+     *
+     * @return whether the source job has at least one stored checkpoint
+     */
+    private boolean savepointSourceHasStoredState(Long sourceJobId) throws Exception {
+        List<PipelineState> storedCheckpoints =
+                checkpointStorage.getLatestCheckpoint(String.valueOf(sourceJobId));
+        if (storedCheckpoints == null || storedCheckpoints.isEmpty()) {
+            log.warn(
+                    "savepoint source job {} stores no checkpoint; the missing savepoint state of this pipeline cannot be classified as unexplained state loss",
+                    sourceJobId);
+            return false;
+        }
+        return true;
     }
 
     /**
