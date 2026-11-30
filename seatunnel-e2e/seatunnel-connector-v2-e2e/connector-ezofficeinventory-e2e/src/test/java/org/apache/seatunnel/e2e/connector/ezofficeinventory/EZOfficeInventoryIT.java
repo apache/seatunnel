@@ -622,7 +622,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
             running.get(30, TimeUnit.SECONDS);
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(s.name + ".disconnected"));
+                    .until(() -> engine.exists(s.name + ".disconnect"));
         } finally {
             engine.touch(s.name + ".release");
             if (!running.isDone()) {
@@ -643,7 +643,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
             fails(body, List.of(page("members", null, 1).put("mode", "trickle")), "deadline");
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(body.name + ".disconnected"));
+                    .until(() -> engine.exists(body.name + ".disconnect"));
         } finally {
             engine.touch(body.name + ".release");
         }
