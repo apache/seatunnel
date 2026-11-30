@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.apify;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
@@ -42,18 +43,18 @@ public final class ApifyDatasetSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(ApifyDatasetConfig.TOKEN)
+                .required(ApifyDatasetSourceOptions.TOKEN)
                 .optional(
-                        ApifyDatasetConfig.DATASET_ID,
-                        ApifyDatasetConfig.RESOURCES,
-                        ApifyDatasetConfig.API_URL,
-                        ApifyDatasetConfig.PAGE_SIZE,
-                        ApifyDatasetConfig.MAX_PAGES,
-                        ApifyDatasetConfig.MAX_RESPONSE,
-                        ApifyDatasetConfig.CONNECT_TIMEOUT,
-                        ApifyDatasetConfig.READ_TIMEOUT,
-                        ApifyDatasetConfig.REQUEST_TIMEOUT,
-                        ApifyDatasetConfig.MAX_ATTEMPTS)
+                        ApifyDatasetSourceOptions.DATASET_ID,
+                        ApifyDatasetSourceOptions.RESOURCES,
+                        ApifyDatasetSourceOptions.API_URL,
+                        ApifyDatasetSourceOptions.PAGE_SIZE,
+                        ApifyDatasetSourceOptions.MAX_PAGES,
+                        ApifyDatasetSourceOptions.MAX_RESPONSE,
+                        ApifyDatasetSourceOptions.CONNECT_TIMEOUT,
+                        ApifyDatasetSourceOptions.READ_TIMEOUT,
+                        ApifyDatasetSourceOptions.REQUEST_TIMEOUT,
+                        ApifyDatasetSourceOptions.MAX_ATTEMPTS)
                 .build();
     }
 

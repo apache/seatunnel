@@ -244,6 +244,11 @@ final class ApifyDatasetReader implements SourceReader<SeaTunnelRow, Cursor> {
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; no provider acknowledgement is required.
+    }
+
+    @Override
     public void addSplits(List<Cursor> splits) {
         if (splits.size() != 1 || !position.compareAndSet(null, splits.get(0))) {
             throw ApifyDatasetConfig.invalid("expected one assigned scan");
