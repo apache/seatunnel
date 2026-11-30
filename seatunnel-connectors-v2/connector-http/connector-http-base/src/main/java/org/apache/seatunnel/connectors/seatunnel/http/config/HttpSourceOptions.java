@@ -162,7 +162,15 @@ public class HttpSourceOptions extends HttpCommonOptions {
                     .booleanType()
                     .defaultValue(false)
                     .withDescription("When the json field is missing, return null");
-    /** Validates the streaming buffer size before narrowing it to a Java array length. */
+    /**
+     * Validates the streaming buffer length in the inclusive range [1, Integer.MAX_VALUE].
+     * Representability as an int does not guarantee that the worker has enough heap to allocate it.
+     * This does not change the separate buffered BinaryResponseCollector contract.
+     *
+     * @param chunkSize configured streaming chunk size in bytes
+     * @return the checked array length
+     * @throws HttpConnectorException if the size is outside the accepted range
+     */
     public static int validateBinaryChunkSize(long chunkSize) {
         if (chunkSize <= 0 || chunkSize > Integer.MAX_VALUE) {
             throw new HttpConnectorException(

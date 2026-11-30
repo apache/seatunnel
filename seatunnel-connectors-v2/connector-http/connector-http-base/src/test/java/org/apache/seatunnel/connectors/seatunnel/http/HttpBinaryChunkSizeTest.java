@@ -57,6 +57,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Checks invalid streaming sizes before network I/O and reconstructs valid chunked payloads.
+ * Integer bounds are checked without allocating a maximum-sized buffer; buffered behavior is kept.
+ */
 @Timeout(15)
 class HttpBinaryChunkSizeTest {
     private static final byte[] PAYLOAD = {1, 2, 3, 4, 5};
