@@ -614,7 +614,7 @@ class EverhourIT extends TestSuiteBase {
             running.get(30, TimeUnit.SECONDS);
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(s.name + ".disconnected"));
+                    .until(() -> engine.exists(s.name + ".disconnect"));
         } finally {
             engine.touch(s.name + ".release");
             if (!running.isDone()) {
@@ -635,7 +635,7 @@ class EverhourIT extends TestSuiteBase {
             fails(body, List.of(array("clients", null).put("mode", "trickle")), "deadline");
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
-                    .until(() -> engine.exists(body.name + ".disconnected"));
+                    .until(() -> engine.exists(body.name + ".disconnect"));
         } finally {
             engine.touch(body.name + ".release");
         }
@@ -1072,7 +1072,7 @@ class EverhourIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Everhour")
                             .put("parallelism", 1)
-                            .put("result_table_name", "everhour_rows")
+                            .put("plugin_output", "everhour_rows")
                             .put("api_key", EverhourPeer.SECRET)
                             .put("tls_trust_certificate", trust)
                             .put("page_size", page)
