@@ -1064,7 +1064,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "EbayFulfillment")
                             .put("parallelism", 1)
-                            .put("result_table_name", "ebayfulfillment_rows")
+                            .put("plugin_output", "ebayfulfillment_rows")
                             .put("client_id", EbayFulfillmentPeer.ACCESS_KEY)
                             .put("client_secret", secret)
                             .put("refresh_token", EbayFulfillmentPeer.REFRESH_TOKEN)
