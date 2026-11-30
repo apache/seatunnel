@@ -40,6 +40,11 @@ final class FacebookPagesSplit implements SourceSplit {
     int resourceIndex, parentIndex, pageCount, row;
     String digest;
 
+    @Override
+    public String splitId() {
+        return "facebookpages-0";
+    }
+
     FacebookPagesSplit(String scope, Instant upper) {
         this.scope = scope;
         this.upper = upper;
