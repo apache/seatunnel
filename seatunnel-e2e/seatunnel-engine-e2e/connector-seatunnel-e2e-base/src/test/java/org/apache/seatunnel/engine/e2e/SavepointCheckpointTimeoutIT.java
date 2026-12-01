@@ -310,12 +310,27 @@ public class SavepointCheckpointTimeoutIT {
             // The job ends FAILED and failed-job checkpoints are retained; the fixture also enables
             // checkpoint.retain-after-job-cancelled as belt-and-braces, so checkpoint storage is
             // not wiped by terminal cleanup and this is a real look at what was published.
+            // The two storage reads are master-bound as well: give them the same test-local RPC
+            // deadline as the rest of the fixture, so a stuck read fails with its own description
+            // instead of a CI timeout.
             Assertions.assertTrue(
-                    jobClient.getCheckpointData(jobId, RestoreMode.SAVEPOINT).isEmpty(),
+                    callWithinDeadline(
+                                    teardownCalls,
+                                    "stored savepoint read after JobMaster removal",
+                                    TEARDOWN_CALL_TIMEOUT_SECONDS,
+                                    () -> jobClient.getCheckpointData(jobId, RestoreMode.SAVEPOINT))
+                            .isEmpty(),
                     "a savepoint whose checkpoint expired must not be published as stored"
                             + " savepoint data");
             Assertions.assertTrue(
-                    jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT).isEmpty(),
+                    callWithinDeadline(
+                                    teardownCalls,
+                                    "completed checkpoint read after JobMaster removal",
+                                    TEARDOWN_CALL_TIMEOUT_SECONDS,
+                                    () ->
+                                            jobClient.getCheckpointData(
+                                                    jobId, RestoreMode.CHECKPOINT))
+                            .isEmpty(),
                     "no completed checkpoint should exist: the periodic interval is one hour and"
                             + " the only checkpoint was the expired savepoint");
 
