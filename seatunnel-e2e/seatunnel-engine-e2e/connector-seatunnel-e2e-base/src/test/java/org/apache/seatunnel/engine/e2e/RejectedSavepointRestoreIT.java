@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
@@ -177,6 +178,21 @@ public class RejectedSavepointRestoreIT {
                     rejectedProxy.getJobId(),
                     "A savepoint restore must keep the source job id");
             awaitJobStatus(rejectedProxy, JobStatus.FAILED);
+            // The restore must have been rejected by the scheduler for the missing slot, not by an
+            // unrelated early restore failure that happens to end in FAILED as well. The terminal
+            // result carries the coordinator's own failure reason.
+            JobResult rejectedResult = rejectedProxy.waitForJobCompleteV2();
+            Assertions.assertEquals(
+                    JobStatus.FAILED,
+                    rejectedResult.getStatus(),
+                    "The resource-rejected restore must resolve as FAILED");
+            Assertions.assertNotNull(
+                    rejectedResult.getError(),
+                    "A restore rejected for lack of slots must report a failure reason");
+            Assertions.assertTrue(
+                    rejectedResult.getError().contains("NoEnoughResourceException"),
+                    "The rejected restore must fail on the missing slot, but the error was: "
+                            + rejectedResult.getError());
             awaitJobMasterRemoved(masterNode, savepointSourceJobId);
             Assertions.assertTrue(
                     savepointIds(jobClient, savepointSourceJobId).contains(savepointId),
