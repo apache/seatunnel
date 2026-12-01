@@ -118,6 +118,12 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
     private static final String WAREHOUSE = "file://" + CATALOG_DIR;
     private static Catalog CATALOG;
 
+    private static final int ROWS_PER_SNAPSHOT = 10;
+    private static final int SNAPSHOT_COUNT = 10;
+
+    /** Snapshot ids of the seeded appends, captured in commit order. */
+    private static final List<Long> APPEND_SNAPSHOT_IDS = new ArrayList<>();
+
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
             container -> {
@@ -187,6 +193,45 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
     }
 
+    /**
+     * Reads the table through the snapshot-locating options. The seed routine appends one snapshot
+     * per ten rows in ascending {@code f1} order, so each snapshot holds a known row range (0..9,
+     * 10..19, 20..29, ...) and the ids are the ones returned by the real commits rather than a
+     * position in the table's snapshot iteration.
+     *
+     * <p>The two jobs are checked-in templates: the snapshot ids are runtime values, so they are
+     * passed as {@code -i} variables instead of being written into a classpath resource. Row counts
+     * alone could accept another range of the same size, so each job also pins the {@code f1}
+     * bounds; with dense unique ids the count, minimum and maximum together identify the scanned
+     * row set.
+     */
+    @TestTemplate
+    public void testIcebergSourceSnapshotOptions(TestContainer container)
+            throws IOException, InterruptedException {
+        Assertions.assertTrue(
+                APPEND_SNAPSHOT_IDS.size() >= 3,
+                "expected the seed routine to commit at least three append snapshots");
+        long firstId = APPEND_SNAPSHOT_IDS.get(0);
+        long thirdId = APPEND_SNAPSHOT_IDS.get(2);
+
+        // use_snapshot_id: reading as of the first snapshot returns exactly f1 0..9.
+        Container.ExecResult useSnapshotIdResult =
+                container.executeJob(
+                        "/iceberg/iceberg_snapshot_use_snapshot_id.conf",
+                        Collections.singletonList("snapshot_id=" + firstId));
+        Assertions.assertEquals(
+                0, useSnapshotIdResult.getExitCode(), useSnapshotIdResult.getStderr());
+
+        // start_snapshot_id (exclusive) + end_snapshot_id (inclusive): the appends of the second
+        // and third snapshots, i.e. f1 10..29.
+        Container.ExecResult incrementalRangeResult =
+                container.executeJob(
+                        "/iceberg/iceberg_snapshot_incremental_range.conf",
+                        Arrays.asList("start_id=" + firstId, "end_id=" + thirdId));
+        Assertions.assertEquals(
+                0, incrementalRangeResult.getExitCode(), incrementalRangeResult.getStderr());
+    }
+
     private void initializeIcebergTable() {
 
         Map<String, Object> configs = new HashMap<>();
@@ -232,30 +277,44 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         Table table = CATALOG.loadTable(TABLE);
         FileAppenderFactory appenderFactory = new GenericAppenderFactory(SCHEMA);
         List<Record> records = new ArrayList<>();
-        for (int i = 0; i < 100; i++) {
+        APPEND_SNAPSHOT_IDS.clear();
+        for (int i = 0; i < ROWS_PER_SNAPSHOT * SNAPSHOT_COUNT; i++) {
             records.add(record.copy("f1", Long.valueOf(i)));
-            if (i % 10 == 0) {
-                String externalFilePath =
-                        String.format(CATALOG_DIR + "external_file/datafile_%s.avro", i);
-                FileAppender<Record> fileAppender =
-                        appenderFactory.newAppender(
-                                Files.localOutput(externalFilePath),
-                                FileFormat.fromFileName(externalFilePath));
-                try (FileAppender<Record> fileAppenderCloseable = fileAppender) {
-                    fileAppenderCloseable.addAll(records);
-                    records.clear();
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
-                DataFile datafile =
-                        DataFiles.builder(PartitionSpec.unpartitioned())
-                                .withInputFile(
-                                        HadoopInputFile.fromLocation(
-                                                externalFilePath, new Configuration()))
-                                .withMetrics(fileAppender.metrics())
-                                .build();
-                table.newAppend().appendFile(datafile).commit();
+            if (records.size() == ROWS_PER_SNAPSHOT) {
+                appendSnapshot(table, appenderFactory, records, i + 1 - ROWS_PER_SNAPSHOT);
+                records.clear();
             }
         }
+        Assertions.assertEquals(
+                SNAPSHOT_COUNT,
+                APPEND_SNAPSHOT_IDS.size(),
+                "expected one append snapshot per seeded batch");
+    }
+
+    /** Appends one data file and records the snapshot id returned by the real commit. */
+    private void appendSnapshot(
+            Table table,
+            FileAppenderFactory appenderFactory,
+            List<Record> records,
+            int firstRowId) {
+        String externalFilePath =
+                String.format(CATALOG_DIR + "external_file/datafile_%s.avro", firstRowId);
+        FileAppender<Record> fileAppender =
+                appenderFactory.newAppender(
+                        Files.localOutput(externalFilePath),
+                        FileFormat.fromFileName(externalFilePath));
+        try (FileAppender<Record> fileAppenderCloseable = fileAppender) {
+            fileAppenderCloseable.addAll(records);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        DataFile datafile =
+                DataFiles.builder(PartitionSpec.unpartitioned())
+                        .withInputFile(
+                                HadoopInputFile.fromLocation(externalFilePath, new Configuration()))
+                        .withMetrics(fileAppender.metrics())
+                        .build();
+        table.newAppend().appendFile(datafile).commit();
+        APPEND_SNAPSHOT_IDS.add(table.currentSnapshot().snapshotId());
     }
 }
