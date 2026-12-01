@@ -82,13 +82,13 @@ source = [
     base_url = "https://example.au.deputy.com"
     token = ${DEPUTY_TOKEN}
     resources = ["locations", "employees", "timesheets"]
-    result_table_name = "deputy_records"
+    plugin_output = "deputy_records"
   }
 ]
 
 sink = [
   Console {
-    source_table_name = "deputy_records"
+    plugin_input = "deputy_records"
   }
 ]
 ```

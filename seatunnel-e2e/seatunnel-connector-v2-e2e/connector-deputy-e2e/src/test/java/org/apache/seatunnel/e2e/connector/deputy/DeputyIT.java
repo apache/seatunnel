@@ -827,7 +827,7 @@ class DeputyIT extends TestSuiteBase {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "Deputy")
-                            .put("result_table_name", "deputy_rows")
+                            .put("plugin_output", "deputy_rows")
                             .put("parallelism", 1)
                             .put("base_url", "https://" + DeputyPeer.HOST)
                             .put("token", DeputyPeer.SECRET)
