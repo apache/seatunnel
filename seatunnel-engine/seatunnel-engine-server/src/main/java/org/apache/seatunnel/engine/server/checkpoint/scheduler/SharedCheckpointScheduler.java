@@ -179,7 +179,7 @@ public class SharedCheckpointScheduler implements AutoCloseable {
     }
 
     /** Exposed for tests asserting that the timer thread count does not grow with pipelines. */
-    public int getTimerPoolSize() {
+    int getTimerPoolSize() {
         return timer.getPoolSize();
     }
 

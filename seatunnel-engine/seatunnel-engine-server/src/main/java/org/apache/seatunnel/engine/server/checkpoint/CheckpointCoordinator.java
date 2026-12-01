@@ -166,9 +166,9 @@ public class CheckpointCoordinator {
     /**
      * Timer lease borrowed from the member-wide checkpoint scheduler. Used only to re-arm the
      * periodic trigger and to arm the checkpoint-timeout watchdog; the heavy barrier work runs on
-     * {@link #executorService}.
+     * {@link #executorService}. Replaced under {@link #lock} but read from callbacks without it.
      */
-    private transient PipelineCheckpointScheduler scheduler;
+    private transient volatile PipelineCheckpointScheduler scheduler;
 
     private final AtomicLong latestTriggerTimestamp = new AtomicLong(0);
 
