@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-dremio.md';
+
 # Dremio
 
 `Dremio` reads the top-level catalog visible to an access token in a bounded SeaTunnel job. Use source parallelism 1. Each output row represents one native catalog entity. The source supports Dremio Software and the project-scoped Dremio Cloud API. [Software catalog API](https://docs.dremio.com/current/reference/api/catalog/) · [Cloud catalog API](https://docs.dremio.com/dremio-cloud/api/catalog/)
@@ -69,12 +72,12 @@ source {
   Dremio {
     endpoint = "https://dremio.example.net"
     token = ${DREMIO_TOKEN}
-    result_table_name = "dremio_catalog"
+    plugin_output = "dremio_catalog"
   }
 }
 sink {
   Console {
-    source_table_name = "dremio_catalog"
+    plugin_input = "dremio_catalog"
   }
 }
 ```
@@ -87,7 +90,9 @@ source {
     deployment = "CLOUD"
     project_id = "73fca69a-0385-4781-8320-342a5063e492"
     token = ${DREMIO_TOKEN}
-    result_table_name = "dremio_catalog"
+    plugin_output = "dremio_catalog"
   }
 }
 ```
+
+<ChangeLog />

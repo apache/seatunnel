@@ -761,7 +761,7 @@ class DremioIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "Dremio")
                             .put("parallelism", 1)
-                            .put("result_table_name", "dremio_rows")
+                            .put("plugin_output", "dremio_rows")
                             .put("token", DremioPeer.SECRET)
                             .put("endpoint", "https://" + DremioPeer.HOST)
                             .put("request_timeout_ms", timeout)

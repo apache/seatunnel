@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-dremio.md';
+
 # Dremio
 
 `Dremio` Source 在 SeaTunnel 有界作业中读取访问令牌可见的顶层目录。源并行度为 1，每行对应一个原生目录项。支持 Dremio Software 及按项目读取的 Dremio Cloud API。 [Software 目录 API](https://docs.dremio.com/current/reference/api/catalog/) · [Cloud 目录 API](https://docs.dremio.com/dremio-cloud/api/catalog/)
@@ -69,12 +72,12 @@ source {
   Dremio {
     endpoint = "https://dremio.example.net"
     token = ${DREMIO_TOKEN}
-    result_table_name = "dremio_catalog"
+    plugin_output = "dremio_catalog"
   }
 }
 sink {
   Console {
-    source_table_name = "dremio_catalog"
+    plugin_input = "dremio_catalog"
   }
 }
 ```
@@ -87,7 +90,9 @@ source {
     deployment = "CLOUD"
     project_id = "73fca69a-0385-4781-8320-342a5063e492"
     token = ${DREMIO_TOKEN}
-    result_table_name = "dremio_catalog"
+    plugin_output = "dremio_catalog"
   }
 }
 ```
+
+<ChangeLog />

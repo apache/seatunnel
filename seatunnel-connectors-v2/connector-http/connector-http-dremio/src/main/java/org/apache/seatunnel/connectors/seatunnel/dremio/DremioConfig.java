@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.dremio;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import okhttp3.HttpUrl;
 
@@ -32,6 +30,16 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.AUTH;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.DEPLOYMENT;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.PROJECT;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.dremio.DremioSourceOptions.TRUST;
+
 /**
  * Couples the root catalog route and authorization scheme to one Dremio deployment.
  *
@@ -43,57 +51,6 @@ final class DremioConfig implements Serializable {
     private static final Pattern PROJECT_UUID =
             Pattern.compile(
                     "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Raw Dremio access or authentication token, without an authorization prefix.");
-    static final Option<Deployment> DEPLOYMENT =
-            Options.key("deployment")
-                    .enumType(Deployment.class)
-                    .defaultValue(Deployment.SOFTWARE)
-                    .withDescription("Dremio Software instance or Dremio Cloud project.");
-    static final Option<AuthScheme> AUTH =
-            Options.key("auth_scheme")
-                    .enumType(AuthScheme.class)
-                    .defaultValue(AuthScheme.BEARER)
-                    .withDescription(
-                            "Bearer or the legacy self-contained authentication token for Software only.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Dremio HTTPS origin without an API path. Required for Software.");
-    static final Option<String> PROJECT =
-            Options.key("project_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("UUID of the Dremio Cloud project. For Cloud only.");
-    static final Option<Integer> ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Maximum attempts for the catalog read, including the first.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Catalog response deadline including retry delays and decoding.");
-    static final Option<Integer> BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(16 * 1024 * 1024)
-                    .withDescription("Maximum decoded response bytes for the root catalog.");
-    static final Option<String> TRUST =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Optional inline PEM certificate chain for a private Dremio HTTPS origin.");
 
     final Deployment deployment;
     final AuthScheme auth;
@@ -171,13 +128,6 @@ final class DremioConfig implements Serializable {
                                 Objects.toString(projectId, ""),
                                 digest(Objects.toString(trustCertificate, "")),
                                 Integer.toString(maxBytes)));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN)
-                .optional(DEPLOYMENT, AUTH, ENDPOINT, PROJECT, ATTEMPTS, TIMEOUT, BYTES, TRUST)
-                .build();
     }
 
     HttpUrl target() {

@@ -44,7 +44,7 @@ public final class DremioSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return DremioConfig.rules();
+        return DremioSourceOptions.rules();
     }
 
     /**
