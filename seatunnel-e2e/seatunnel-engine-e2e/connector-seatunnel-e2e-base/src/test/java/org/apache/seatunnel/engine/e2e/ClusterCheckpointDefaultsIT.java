@@ -263,20 +263,22 @@ public class ClusterCheckpointDefaultsIT {
                     "Shutting down the active master; the last completed checkpoint of job {} is id {}",
                     streamingJobId,
                     failoverBoundaryId);
-            long failoverTransitionTimestamp = System.currentTimeMillis();
             masterNode1.shutdown();
             masterNode1 = null;
             awaitClusterSize(masterNode2, 2);
             // The surviving master must own the job master again before the new checkpoints are
-            // attributed to it; only then can their trigger timestamps be compared with the
-            // boundary captured just before the failover.
+            // attributed to it. The trigger boundary is captured only after that ownership is
+            // confirmed: a boundary taken before the shutdown would still admit a checkpoint that
+            // the old master had triggered and that only completed after the switch, so the sample
+            // would not be evidence of the new attempt's cadence.
             awaitJobMasterOwnedBy(masterNode2, streamingJobId);
             awaitJobStatus(streamingJob, JobStatus.RUNNING);
+            long failoverTriggerBoundary = System.currentTimeMillis();
             List<Long> afterFailover =
                     awaitCheckpointsTriggeredAfter(
                             masterNode2,
                             streamingJobId,
-                            failoverTransitionTimestamp,
+                            failoverTriggerBoundary,
                             CHECKPOINTS_PER_PHASE,
                             "after master failover");
             assertCadence(
@@ -295,23 +297,30 @@ public class ClusterCheckpointDefaultsIT {
             awaitJobMasterOwnedBy(masterNode2, streamingJobId);
             awaitJobOwnsSlots(workerNode, streamingJobId);
             long workerLossBoundaryId = latestCompletedCheckpointId(masterNode2, streamingJobId);
+            int restoreCountBeforeWorkerLoss = pipelineRestoreCount(masterNode2, streamingJobId);
             log.info(
-                    "Shutting down the worker that owns job {}; the last completed checkpoint is id {}",
+                    "Shutting down the worker that owns job {}; the last completed checkpoint is id {}"
+                            + " and the pipeline restore count is {}",
                     streamingJobId,
-                    workerLossBoundaryId);
-            long workerLossTransitionTimestamp = System.currentTimeMillis();
+                    workerLossBoundaryId,
+                    restoreCountBeforeWorkerLoss);
             workerNode.shutdown();
             workerNode = null;
             awaitJobStatus(streamingJob, JobStatus.RUNNING);
-            // Slot ownership on the replacement worker is only granted to the restored task
-            // attempt, so it is the observation that the restore really ran there. The checkpoints
-            // counted afterwards are the ones triggered beyond the pre-loss boundary timestamp.
+            // Slot ownership on the replacement worker is granted before the task attempt
+            // initializes, so it alone does not show that the pipeline restored from its
+            // checkpoint. Require the pipeline restore counter to advance as well, and only then
+            // capture the boundary that attributes the counted checkpoints to the restored
+            // attempt; a checkpoint triggered before the restore cannot enter the sample set.
             awaitJobOwnsSlots(replacementWorkerNode, streamingJobId);
+            awaitPipelineRestoreCountAbove(
+                    masterNode2, streamingJobId, restoreCountBeforeWorkerLoss);
+            long workerRestoreTriggerBoundary = System.currentTimeMillis();
             List<Long> afterRestore =
                     awaitCheckpointsTriggeredAfter(
                             masterNode2,
                             streamingJobId,
-                            workerLossTransitionTimestamp,
+                            workerRestoreTriggerBoundary,
                             CHECKPOINTS_PER_PHASE,
                             "after worker replacement");
             assertCadence(
@@ -547,6 +556,43 @@ public class ClusterCheckpointDefaultsIT {
                                                 + jobId));
     }
 
+    /**
+     * Fails unless the job master this node owns has restored its pipeline since {@code
+     * restoreCountBefore} was sampled. The counter lives in the in-memory physical plan of the
+     * current master, so the read must target the master that owns the job master.
+     */
+    private static void awaitPipelineRestoreCountAbove(
+            HazelcastInstanceImpl master, long jobId, int restoreCountBefore) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () -> {
+                            int restoreCount = pipelineRestoreCount(master, jobId);
+                            Assertions.assertTrue(
+                                    restoreCount > restoreCountBefore,
+                                    "Waiting for job "
+                                            + jobId
+                                            + " to restore its pipeline: the restore count was "
+                                            + restoreCountBefore
+                                            + " before the worker loss and is "
+                                            + restoreCount
+                                            + " now");
+                        });
+    }
+
+    /** Sum of the pipeline restore counters of the job master, or -1 while it is not readable. */
+    private static int pipelineRestoreCount(HazelcastInstanceImpl master, long jobId) {
+        JobMaster jobMaster = jobMaster(master, jobId);
+        if (jobMaster == null || jobMaster.getPhysicalPlan() == null) {
+            return -1;
+        }
+        return jobMaster.getPhysicalPlan().getPipelineList().stream()
+                .mapToInt(subPlan -> subPlan.getPipelineRestoreNum())
+                .sum();
+    }
+
     private static JobMaster jobMaster(HazelcastInstanceImpl node, long jobId) {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         CoordinatorService coordinatorService = server.getCoordinatorService();
@@ -636,11 +682,11 @@ public class ClusterCheckpointDefaultsIT {
      * Waits for at least {@code expectedCheckpoints} completed checkpoints that were triggered
      * after {@code afterTriggerTimestamp} and returns their trigger timestamps, sorted.
      *
-     * <p>The trigger timestamp, captured just before the topology change, attributes every counted
-     * checkpoint to the attempt that runs after it: a checkpoint that the previous attempt had
-     * already triggered cannot satisfy the bound even when it completes afterwards. Trigger
-     * timestamps, unlike completion timestamps, measure the scheduling cadence itself and are not
-     * stretched by variable checkpoint work.
+     * <p>The boundary must be sampled after the recovered attempt is confirmed, so every counted
+     * checkpoint is attributed to that attempt: a checkpoint that the previous attempt had already
+     * triggered cannot satisfy the bound even when it completes afterwards. Trigger timestamps,
+     * unlike completion timestamps, measure the scheduling cadence itself and are not stretched by
+     * variable checkpoint work.
      */
     private static List<Long> awaitCheckpointsTriggeredAfter(
             HazelcastInstanceImpl monitorNode,
