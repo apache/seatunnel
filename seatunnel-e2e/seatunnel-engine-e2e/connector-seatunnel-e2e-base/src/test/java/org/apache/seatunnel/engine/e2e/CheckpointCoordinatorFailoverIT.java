@@ -406,6 +406,19 @@ public class CheckpointCoordinatorFailoverIT {
                                 Assertions.assertTrue(
                                         scheduler.isShutdown(),
                                         "A canceled recovered pipeline must leave its scheduler lease closed");
+                                // Closed alone does not prove that nothing is still armed.
+                                Set<?> outstanding =
+                                        (Set<?>)
+                                                ReflectionUtils.getField(scheduler, "outstanding")
+                                                        .orElseThrow(
+                                                                () ->
+                                                                        new IllegalStateException(
+                                                                                "Missing outstanding tasks"));
+                                Assertions.assertTrue(
+                                        outstanding.isEmpty(),
+                                        "A canceled recovered pipeline must leave no checkpoint task armed, but "
+                                                + outstanding.size()
+                                                + " remain");
                             });
         } finally {
             if (engineClient != null) {

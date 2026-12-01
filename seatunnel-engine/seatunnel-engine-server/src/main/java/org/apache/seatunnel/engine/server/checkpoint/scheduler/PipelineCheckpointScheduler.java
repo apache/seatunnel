@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.checkpoint.scheduler;
 
 import org.apache.seatunnel.api.tracing.MDCTracer;
 
+import lombok.extern.slf4j.Slf4j;
+
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
@@ -31,6 +33,7 @@ import java.util.concurrent.TimeUnit;
  * own set of outstanding tasks, so cancelling one pipeline never touches another pipeline's timers.
  * Instances are obtained from {@link SharedCheckpointScheduler#lease(long, int)}.
  */
+@Slf4j
 public final class PipelineCheckpointScheduler {
 
     private final SharedCheckpointScheduler parent;
@@ -70,15 +73,13 @@ public final class PipelineCheckpointScheduler {
                 new PipelineCheckpointTask(
                         MDCTracer.tracing(command), jobId, pipelineId, outstanding::remove);
         if (isShutdown()) {
-            task.cancel(false);
-            return task;
+            return refuse(task);
         }
         outstanding.add(task);
         // close() may have run between the check above and the add, after its cancelAll() had
         // already taken its snapshot.
         if (closed) {
-            task.cancel(false);
-            return task;
+            return refuse(task);
         }
         // The parent may have been closed between the check above and the schedule call, in which
         // case dispatchAfter has already cancelled the task and returns no timer future.
@@ -89,17 +90,26 @@ public final class PipelineCheckpointScheduler {
         return task;
     }
 
+    private PipelineCheckpointTask refuse(PipelineCheckpointTask task) {
+        log.info(
+                "Checkpoint scheduler lease of job {} pipeline {} is closed, dropping a late task",
+                jobId,
+                pipelineId);
+        task.cancel(false);
+        return task;
+    }
+
     /**
      * Cancels every task this pipeline still has outstanding, leaving other pipelines untouched.
      *
-     * <p>The lease stays usable afterwards; use {@link #close()} to also refuse later tasks.
+     * <p>The lease stays usable afterwards; {@link #close()} also refuses later tasks. Cancelling a
+     * task unregisters it, so a task scheduled concurrently stays registered and cancellable.
      */
-    public void cancelAll() {
+    void cancelAll() {
         // Copy first: cancelling removes entries from the same set.
         for (PipelineCheckpointTask task : outstanding.toArray(new PipelineCheckpointTask[0])) {
             task.cancel(false);
         }
-        outstanding.clear();
     }
 
     /**
