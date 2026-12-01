@@ -517,7 +517,7 @@ class CriteoIT extends TestSuiteBase {
         program(stalled.name, List.of(token("old"), adsets(stalled).put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> result =
-                tasks.submit(() -> engine.executeJob(stalled.file, id, stalled.variables()));
+                tasks.submit(() -> engine.executeSettings(stalled, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -554,7 +554,7 @@ class CriteoIT extends TestSuiteBase {
         s.secret = CriteoPeer.ROTATED_SECRET;
         String phase = s.name + "-restored";
         program(phase, List.of(grant("old", 900, true), report(s, s.last, s.last, suffix)));
-        success(engine.restoreJob(s.file, id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed(phase, 2);
         assertRows(
                 s.name,
@@ -578,7 +578,7 @@ class CriteoIT extends TestSuiteBase {
                                 adsets(s, suffix).put("mode", "partial")));
         String phase = s.name + "-restored";
         program(phase, List.of(token("old"), adsets(s, suffix)));
-        success(engine.restoreJob(s.file, id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed(phase, 2);
         assertRows(
                 s.name,
@@ -596,7 +596,7 @@ class CriteoIT extends TestSuiteBase {
         s.currency = "EUR";
         String phase = s.name + "-changed";
         program(phase, List.of());
-        Container.ExecResult result = engine.restoreJob(s.file, id, s.variables());
+        Container.ExecResult result = engine.executeSettings(s, id, true);
         String output = result.getStdout() + result.getStderr();
         assertNotEquals(0, result.getExitCode(), output);
         assertTrue(
@@ -615,7 +615,7 @@ class CriteoIT extends TestSuiteBase {
         program(s.name, List.of(token("old"), report(s, DAY, DAY), adsets(s, item)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file, id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(40, TimeUnit.SECONDS)
@@ -637,7 +637,7 @@ class CriteoIT extends TestSuiteBase {
         String phase = s.name + "-restored";
         program(phase, List.of());
         Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file, id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -787,7 +787,7 @@ class CriteoIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file, id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -860,7 +860,7 @@ class CriteoIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file, jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -970,28 +970,31 @@ class CriteoIT extends TestSuiteBase {
             return settings;
         }
 
-        String[] variables() {
-            return new String[] {
-                "api.output=" + name,
-                "api.client=" + CriteoPeer.CLIENT,
-                "api.secret=" + secret,
-                "api.certificate=" + certificate,
-                "api.resources=" + JSON.valueToTree(resources),
-                "api.start=" + first,
-                "api.end=" + last,
-                "api.currency=" + currency,
-                "api.advertisers=" + JSON.valueToTree(advertisers),
-                "api.adsets=" + JSON.valueToTree(adsets),
-                "api.window=" + window,
-                "api.rows=" + rowLimit,
-                "api.parallel=" + parallel,
-                "api.request=" + request,
-                "api.operation=" + operation,
-                "api.interval=" + interval,
-                "api.retries=" + retries,
-                "api.retry_delay=" + retryDelay,
-                "api.bytes=" + bytes
-            };
+        ObjectNode source() {
+            ObjectNode source =
+                    JSON.createObjectNode()
+                            .put("plugin_output", "marketing_rows")
+                            .put("access_key", CriteoPeer.CLIENT)
+                            .put("client_secret", secret)
+                            .put("report_window_days", window)
+                            .put("max_rows_per_response", rowLimit)
+                            .put("tls_trust_certificate", certificate)
+                            .put("connect_timeout_ms", 1000)
+                            .put("request_timeout_ms", request)
+                            .put("operation_timeout_ms", operation)
+                            .put("request_interval_ms", interval)
+                            .put("max_retries", retries)
+                            .put("max_retry_delay_ms", retryDelay)
+                            .put("max_response_bytes", bytes);
+            source.set("resources", JSON.valueToTree(resources));
+            source.set("advertiser_ids", JSON.valueToTree(advertisers));
+            source.set("adset_ids", JSON.valueToTree(adsets));
+            if (!"/criteo-adsets.conf".equals(file)) {
+                source.put("start_date", first.toString());
+                source.put("end_date", last.toString());
+                source.put("currency", currency);
+            }
+            return source;
         }
     }
 
@@ -1008,6 +1011,30 @@ class CriteoIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Materialize the typed job before plugin discovery, then keep the standard
+            // E2E entry point (including its thread cleanup checks).
+            Path template = ContainerUtil.getResourcesFile(settings.file).toPath();
+            String document = Files.readString(template);
+            String sourceMarker = "CriteoMarketing { parallelism = 1 }";
+            if (!document.contains(sourceMarker)) {
+                throw new IOException("Missing CriteoMarketing source in the fixture template");
+            }
+            document = document.replace(sourceMarker, "CriteoMarketing " + settings.source());
+            document = document.replace("parallelism = 1", "parallelism = " + settings.parallel);
+            Path config = Files.createTempFile(template.getParent(), "criteo-job-", ".conf");
+            try {
+                Files.writeString(config, document);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore ? restoreJob(file, jobId, output) : executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
         }
 
         /**
