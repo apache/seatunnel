@@ -441,7 +441,7 @@ class EmailOctopusIT extends TestSuiteBase {
         program(s.name, List.of(page("campaigns", 1, 50, null).put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -493,7 +493,7 @@ class EmailOctopusIT extends TestSuiteBase {
                                 page("campaigns", 2, 50, null, b).put("mode", "partial")));
         assertRows(s.name, List.of(expected("campaigns", a)));
         program("page-restored", List.of(page("campaigns", 2, 50, null, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("page-restored", 1);
         assertRows(s.name, List.of(expected("campaigns", a), expected("campaigns", b)));
     }
@@ -511,7 +511,7 @@ class EmailOctopusIT extends TestSuiteBase {
                                 page("lists", 1, 50, null, b).put("mode", "partial")));
         assertRows(s.name, List.of(expected("campaigns", a)));
         program("resource-restored", List.of(page("lists", 1, 50, null, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("resource-restored", 1);
         assertRows(s.name, List.of(expected("campaigns", a), expected("lists", b)));
     }
@@ -569,7 +569,7 @@ class EmailOctopusIT extends TestSuiteBase {
         program(s.name, List.of(page("campaigns", 1, 50, null, row)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -585,7 +585,7 @@ class EmailOctopusIT extends TestSuiteBase {
         consumed(s.name, 1);
         program("terminal-restored", List.of());
         Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -660,7 +660,7 @@ class EmailOctopusIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -733,7 +733,7 @@ class EmailOctopusIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -804,8 +804,7 @@ class EmailOctopusIT extends TestSuiteBase {
     /**
      * Supplies native collections and bounded request options through engine configuration.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are encoded in the runtime HOCON job, not passed in the command.
      */
     private static final class Settings {
         final String name;
@@ -827,14 +826,9 @@ class EmailOctopusIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "EmailOctopus")
                             .put("parallelism", 1)
                             .put("plugin_output", "emailoctopus_rows")
                             .put("api_key", EmailOctopusPeer.SECRET)
@@ -855,7 +849,7 @@ class EmailOctopusIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -871,6 +865,29 @@ class EmailOctopusIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Materialize the typed job before plugin discovery, then keep the standard
+            // E2E entry point (including its thread cleanup checks).
+            Path template = ContainerUtil.getResourcesFile(settings.config).toPath();
+            String document = Files.readString(template);
+            String sourceMarker = "EmailOctopus { parallelism = 1 }";
+            if (!document.contains(sourceMarker)) {
+                throw new IOException("Missing EmailOctopus source in the fixture template");
+            }
+            document = document.replace(sourceMarker, "EmailOctopus " + settings.source());
+            Path config = Files.createTempFile(template.getParent(), "emailoctopus-job-", ".conf");
+            try {
+                Files.writeString(config, document);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore ? restoreJob(file, jobId, output) : executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
         }
 
         /**
