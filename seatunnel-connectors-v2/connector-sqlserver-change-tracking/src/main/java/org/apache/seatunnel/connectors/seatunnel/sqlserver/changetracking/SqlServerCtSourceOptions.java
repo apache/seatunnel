@@ -27,7 +27,7 @@ import java.util.List;
  *
  * <p>Credentials have the same names as other SeaTunnel JDBC connectors.
  */
-final class SqlServerCtOptions {
+final class SqlServerCtSourceOptions {
     static final String NAME = "SqlServerChangeTracking";
     static final Option<String> HOST = text("host", "SQL Server DNS name or IP address.");
     static final Option<String> DATABASE =
@@ -88,7 +88,7 @@ final class SqlServerCtOptions {
     static final Option<Integer> MAX_PAGE_BYTES =
             size("max_page_bytes", 8388608, "Maximum variable-length data retained for one page.");
 
-    private SqlServerCtOptions() {}
+    private SqlServerCtSourceOptions() {}
 
     private static Option<String> text(String key, String description) {
         return Options.key(key).stringType().noDefaultValue().withDescription(description);

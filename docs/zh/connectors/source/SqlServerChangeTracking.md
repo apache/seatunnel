@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-sqlserver-change-tracking.md';
+
 # SqlServerChangeTracking Source
 
 读取一个 SQL Server 数据库中表的 Change Tracking 净变化。每轮同步使用 SQL Server 提供的版本号和主键。新增和更新可附带同一数据库快照中的当前行，删除始终保留变更跟踪返回的主键。
@@ -78,3 +80,7 @@ source {
 ```
 
 [Microsoft SQL Server Change Tracking 文档](https://learn.microsoft.com/zh-cn/sql/relational-databases/track-changes/work-with-change-tracking-sql-server)
+
+## 变更日志
+
+<ChangeLog />

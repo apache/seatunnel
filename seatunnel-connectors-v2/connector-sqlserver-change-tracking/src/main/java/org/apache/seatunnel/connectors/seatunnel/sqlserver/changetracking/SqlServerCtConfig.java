@@ -54,40 +54,44 @@ final class SqlServerCtConfig implements Serializable {
     final List<SqlServerCtTableGroup> groups;
 
     SqlServerCtConfig(ReadonlyConfig options) {
-        host = checkText(options.get(SqlServerCtOptions.HOST), "host", 253, false);
+        host = checkText(options.get(SqlServerCtSourceOptions.HOST), "host", 253, false);
         if (!host.matches("[a-zA-Z0-9.:%_-]+") || host.startsWith(".")) {
             throw invalid("host must be a SQL Server DNS name or IP address");
         }
-        database = checkText(options.get(SqlServerCtOptions.DATABASE), "database", 128, false);
-        username = checkText(options.get(SqlServerCtOptions.USERNAME), "username", 256, false);
-        password = checkText(options.get(SqlServerCtOptions.PASSWORD), "password", 1024, false);
+        database =
+                checkText(options.get(SqlServerCtSourceOptions.DATABASE), "database", 128, false);
+        username =
+                checkText(options.get(SqlServerCtSourceOptions.USERNAME), "username", 256, false);
+        password =
+                checkText(options.get(SqlServerCtSourceOptions.PASSWORD), "password", 1024, false);
         generation =
                 checkText(
-                        options.getOptional(SqlServerCtOptions.DATABASE_GENERATION).orElse(""),
+                        options.getOptional(SqlServerCtSourceOptions.DATABASE_GENERATION)
+                                .orElse(""),
                         "database_generation",
                         128,
                         true);
-        port = range(options, SqlServerCtOptions.PORT, 1, 65535);
-        String order = options.get(SqlServerCtOptions.TABLE_ORDER);
+        port = range(options, SqlServerCtSourceOptions.PORT, 1, 65535);
+        String order = options.get(SqlServerCtSourceOptions.TABLE_ORDER);
         if (!"catalog".equals(order) && !"alphabetical".equals(order)) {
             throw invalid("table_order must be catalog or alphabetical");
         }
         alphabetical = "alphabetical".equals(order);
-        includeCurrent = options.get(SqlServerCtOptions.INCLUDE_CURRENT);
-        scanOnce = options.get(SqlServerCtOptions.SCAN_ONCE);
-        trustCertificate = options.get(SqlServerCtOptions.TRUST_CERTIFICATE);
-        loginTimeout = range(options, SqlServerCtOptions.LOGIN_TIMEOUT, 1, 120);
-        queryTimeout = range(options, SqlServerCtOptions.QUERY_TIMEOUT, 1, 120);
-        socketTimeout = range(options, SqlServerCtOptions.SOCKET_TIMEOUT, 1000, 180000);
-        snapshotTimeout = range(options, SqlServerCtOptions.SNAPSHOT_TIMEOUT, 1000, 900000);
-        pollInterval = range(options, SqlServerCtOptions.POLL_INTERVAL, 50, 60000);
-        pageSize = range(options, SqlServerCtOptions.PAGE_SIZE, 1, 4096);
-        maxRowBytes = range(options, SqlServerCtOptions.MAX_ROW_BYTES, 1024, 8388608);
-        maxPageBytes = range(options, SqlServerCtOptions.MAX_PAGE_BYTES, 1024, 33554432);
+        includeCurrent = options.get(SqlServerCtSourceOptions.INCLUDE_CURRENT);
+        scanOnce = options.get(SqlServerCtSourceOptions.SCAN_ONCE);
+        trustCertificate = options.get(SqlServerCtSourceOptions.TRUST_CERTIFICATE);
+        loginTimeout = range(options, SqlServerCtSourceOptions.LOGIN_TIMEOUT, 1, 120);
+        queryTimeout = range(options, SqlServerCtSourceOptions.QUERY_TIMEOUT, 1, 120);
+        socketTimeout = range(options, SqlServerCtSourceOptions.SOCKET_TIMEOUT, 1000, 180000);
+        snapshotTimeout = range(options, SqlServerCtSourceOptions.SNAPSHOT_TIMEOUT, 1000, 900000);
+        pollInterval = range(options, SqlServerCtSourceOptions.POLL_INTERVAL, 50, 60000);
+        pageSize = range(options, SqlServerCtSourceOptions.PAGE_SIZE, 1, 4096);
+        maxRowBytes = range(options, SqlServerCtSourceOptions.MAX_ROW_BYTES, 1024, 8388608);
+        maxPageBytes = range(options, SqlServerCtSourceOptions.MAX_PAGE_BYTES, 1024, 33554432);
         if (maxPageBytes < maxRowBytes) {
             throw invalid("max_page_bytes must be at least max_row_bytes");
         }
-        List<SqlServerCtTableGroup> selected = options.get(SqlServerCtOptions.GROUPS);
+        List<SqlServerCtTableGroup> selected = options.get(SqlServerCtSourceOptions.GROUPS);
         if (selected == null
                 || selected.isEmpty()
                 || selected.size() > 32

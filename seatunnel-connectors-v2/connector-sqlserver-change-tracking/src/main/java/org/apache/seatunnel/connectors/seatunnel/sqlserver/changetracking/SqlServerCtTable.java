@@ -101,7 +101,7 @@ final class SqlServerCtTable implements Serializable {
         table.primaryKey(PrimaryKey.of("PRIMARY", List.of(primaryKey)));
         catalog =
                 CatalogTable.of(
-                        TableIdentifier.of(SqlServerCtOptions.NAME, database, schema, name),
+                        TableIdentifier.of(SqlServerCtSourceOptions.NAME, database, schema, name),
                         table.build(),
                         Map.of(),
                         List.of(),

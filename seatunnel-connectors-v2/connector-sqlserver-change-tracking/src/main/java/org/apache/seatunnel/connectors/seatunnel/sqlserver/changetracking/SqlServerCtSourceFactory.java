@@ -36,25 +36,25 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.DATABASE;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.DATABASE_GENERATION;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.GROUPS;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.HOST;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.INCLUDE_CURRENT;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.LOGIN_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.MAX_PAGE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.MAX_ROW_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.PASSWORD;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.POLL_INTERVAL;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.PORT;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.QUERY_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.SCAN_ONCE;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.SNAPSHOT_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.SOCKET_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.TABLE_ORDER;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtOptions.USERNAME;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.DATABASE;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.DATABASE_GENERATION;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.GROUPS;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.HOST;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.INCLUDE_CURRENT;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.LOGIN_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.MAX_PAGE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.MAX_ROW_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.PASSWORD;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.POLL_INTERVAL;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.PORT;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.QUERY_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.SCAN_ONCE;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.SNAPSHOT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.SOCKET_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.TABLE_ORDER;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking.SqlServerCtSourceOptions.USERNAME;
 
 /**
  * Registers a separate SQL Server Change Tracking source with an independent SQL lifecycle.
@@ -65,7 +65,7 @@ import static org.apache.seatunnel.connectors.seatunnel.sqlserver.changetracking
 public final class SqlServerCtSourceFactory implements TableSourceFactory {
     @Override
     public String factoryIdentifier() {
-        return SqlServerCtOptions.NAME;
+        return SqlServerCtSourceOptions.NAME;
     }
 
     @Override

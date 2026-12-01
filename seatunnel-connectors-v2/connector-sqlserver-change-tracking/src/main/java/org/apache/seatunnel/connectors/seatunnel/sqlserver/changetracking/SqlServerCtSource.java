@@ -50,7 +50,7 @@ public final class SqlServerCtSource
 
     @Override
     public String getPluginName() {
-        return SqlServerCtOptions.NAME;
+        return SqlServerCtSourceOptions.NAME;
     }
 
     @Override
@@ -122,7 +122,7 @@ public final class SqlServerCtSource
 
         @Override
         public String splitId() {
-            return SqlServerCtOptions.NAME + "-" + scope;
+            return SqlServerCtSourceOptions.NAME + "-" + scope;
         }
     }
 

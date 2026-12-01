@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-sqlserver-change-tracking.md';
+
 # SqlServerChangeTracking Source
 
 Read SQL Server Change Tracking for tables in one database. Each synchronization uses the version and primary key reported by SQL Server. An insert or update can include the current row from the same database snapshot. A deletion always retains the tracked primary key.
@@ -78,3 +80,7 @@ source {
 ```
 
 [Microsoft SQL Server Change Tracking documentation](https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/work-with-change-tracking-sql-server)
+
+## Change Log
+
+<ChangeLog />
