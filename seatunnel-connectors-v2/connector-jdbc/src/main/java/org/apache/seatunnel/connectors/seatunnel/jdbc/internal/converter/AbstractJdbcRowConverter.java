@@ -66,11 +66,15 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
     protected static final LocalDateTime[] TYPE_ARRAY_LOCAL_DATETIME = new LocalDateTime[0];
 
     /**
-     * Explicit serialization identifier. The converter is {@link java.io.Serializable} through
-     * {@link JdbcRowConverter}, and the metadata caches below add state to subclasses, so pin the
-     * identifier instead of letting the compiler derive one from the current member list.
+     * Serialization identifier of the released converter class. The converter is {@link
+     * java.io.Serializable} through {@link JdbcRowConverter}; the released {@code connector-jdbc}
+     * 3.1.0 class declared no explicit identifier, and its compiler-derived value is {@code
+     * -3491972169969348866L}. The identifier is pinned to that value so a stream written by the
+     * released class, including one holding a serialized {@code JdbcInputFormat} with a converter,
+     * still validates here. The metadata caches below are transient, so the added state does not
+     * change the wire form either.
      */
-    private static final long serialVersionUID = 1L;
+    private static final long serialVersionUID = -3491972169969348866L;
 
     // Remember only the last schema in each direction. A different schema instance, including
     // one produced by schema evolution, always gets its own conversion metadata.

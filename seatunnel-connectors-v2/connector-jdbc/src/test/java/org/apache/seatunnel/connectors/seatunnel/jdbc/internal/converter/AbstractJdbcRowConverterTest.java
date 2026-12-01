@@ -24,6 +24,11 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 
 public class AbstractJdbcRowConverterTest {
@@ -71,12 +76,40 @@ public class AbstractJdbcRowConverterTest {
     }
 
     @Test
-    public void testSerializationIdentifierIsPinned() {
-        // The converter is Serializable through JdbcRowConverter. An explicit identifier keeps the
-        // wire form of a serialized converter independent of the member list, so the metadata
-        // caches and the package-private seam cannot break a caller that serializes one directly.
+    public void testSerializationIdentifierMatchesTheReleasedClass() {
+        // connector-jdbc 3.1.0 declared no explicit identifier; serialver against the released
+        // class file yields -3491972169969348866L. Pinning that value keeps a stream written by
+        // the released class, including a serialized JdbcInputFormat holding a converter,
+        // readable here instead of failing validation with an InvalidClassException.
         Assertions.assertEquals(
-                1L, ObjectStreamClass.lookup(AbstractJdbcRowConverter.class).getSerialVersionUID());
+                -3491972169969348866L,
+                ObjectStreamClass.lookup(AbstractJdbcRowConverter.class).getSerialVersionUID());
+    }
+
+    @Test
+    public void testDeserializedConverterRebuildsItsMetadataCaches()
+            throws IOException, ClassNotFoundException {
+        TestRowConverter converter = new TestRowConverter();
+        TableSchema schema = schema("id", "name");
+        AbstractJdbcRowConverter.WriteMetadata metadata =
+                converter.resolveWriteMetadata(schema, schema);
+
+        ByteArrayOutputStream serialized = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(serialized)) {
+            out.writeObject(converter);
+        }
+        TestRowConverter restored;
+        try (ObjectInputStream in =
+                new ObjectInputStream(new ByteArrayInputStream(serialized.toByteArray()))) {
+            restored = (TestRowConverter) in.readObject();
+        }
+
+        // The metadata caches are transient by design, so an instance restored from a stream starts
+        // cold and rebuilds its layout on first use instead of carrying a stale one.
+        Assertions.assertNotSame(metadata, restored.resolveWriteMetadata(schema, schema));
+        Assertions.assertSame(
+                restored.resolveWriteMetadata(schema, schema),
+                restored.resolveWriteMetadata(schema, schema));
     }
 
     private static TableSchema schema(String... columnNames) {
