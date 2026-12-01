@@ -600,20 +600,25 @@ class AkeneoSourceIT extends TestSuiteBase {
     void restoresTheCompletedSourceWithoutReauthenticating() throws Exception {
         select("catalog");
         String job = nextJob();
-        try (JobScope ignored = scope(job)) {
-            CompletableFuture<Container.ExecResult> running =
-                    submit(TERMINAL, job, recovery(2, 24));
+        String restored = nextJob();
+        try (JobScope ignored = scope(job, restored)) {
+            CompletableFuture<Container.ExecResult> running = submit(TERMINAL, job, recovery(2, 4));
             await().atMost(40, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
                                 assertRows(
                                         Collections.singletonList(row("categories", "furniture")));
                                 assertEquals("RUNNING", engine.getJobStatus(job));
-                                assertTrue(engine.completedPipeline(job));
+                                assertTrue(engine.hasTerminalAndPeriodicCheckpoints(job));
                             });
-            success(engine.savepointJob(job));
-            success(running.get(60, TimeUnit.SECONDS));
-            success(engine.restoreJob(TERMINAL, job, recovery(2, 100000).toArray(new String[0])));
+            // The bounded pipeline has already closed its coordinator. A new job-wide
+            // savepoint cannot include it; restore its completed-point and the live
+            // pipeline's periodic checkpoint retained by the fixture on cancellation.
+            success(engine.cancelJob(job));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .until(() -> "CANCELED".equals(engine.getJobStatus(job)));
+            running.get(60, TimeUnit.SECONDS);
+            success(engine.restoreJobWithCheckpoint(TERMINAL, job, restored, recovery(2, 100000)));
             assertEquals(Arrays.asList(TOKEN, CATEGORY_ROUTE), paths());
             assertRows(Collections.singletonList(row("categories", "furniture")));
         }
@@ -1288,14 +1293,16 @@ class AkeneoSourceIT extends TestSuiteBase {
                     : pipelines.get(0).path("counts").path("completed").asLong();
         }
 
-        boolean completedPipeline(String job) throws Exception {
-            for (JsonNode item : rest("/jobs/checkpoints/" + job, null).path("pipelines")) {
-                if ("completed-point"
-                        .equals(item.path("latestCompleted").path("checkpointType").asText())) {
-                    return true;
-                }
+        boolean hasTerminalAndPeriodicCheckpoints(String job) {
+            boolean terminal = false;
+            boolean periodic = false;
+            JsonNode pipelines = rest("/jobs/checkpoints/" + job, null).path("pipelines");
+            for (JsonNode pipeline : pipelines) {
+                String type = pipeline.path("latestCompleted").path("checkpointType").asText();
+                terminal |= "completed-point".equals(type);
+                periodic |= "checkpoint".equals(type);
             }
-            return false;
+            return pipelines.size() == 2 && terminal && periodic;
         }
 
         /**
