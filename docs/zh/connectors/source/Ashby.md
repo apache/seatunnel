@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-ashby.md';
 
+# Ashby
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-ashby.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Ashby
 
 每个 Ashby Source 读取一项招聘资源，并行度为 1。安装 `connector-http-ashby` 后，使用 `Ashby` 作为 Source 标识。请为 API 密钥授予资源表中的读取权限。连接器通过 TLS 使用 Basic 认证，以密钥作为用户名，密码为空。 [Ashby 认证](https://developers.ashbyhq.com/reference/authentication)
 

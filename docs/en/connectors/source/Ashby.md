@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-ashby.md';
 
+# Ashby
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-ashby.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Ashby
 
 Read one Ashby recruiting resource per source with parallelism 1. Install `connector-http-ashby` and use the `Ashby` source identifier. Give the API key the read permission listed for your resource. SeaTunnel sends the key as the Basic authentication username with an empty password over TLS. [Ashby authentication](https://developers.ashbyhq.com/reference/authentication)
 

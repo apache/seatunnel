@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>Native pagination and the independently scoped synchronization token are separate inputs.
  */
-final class AshbyOptions {
+final class AshbySourceOptions {
     static final Option<String> RESOURCE =
             Options.key("resource")
                     .stringType()
@@ -99,5 +99,5 @@ final class AshbyOptions {
                     .noDefaultValue()
                     .withDescription("Worker-local PEM trust anchor for a custom origin.");
 
-    private AshbyOptions() {}
+    private AshbySourceOptions() {}
 }

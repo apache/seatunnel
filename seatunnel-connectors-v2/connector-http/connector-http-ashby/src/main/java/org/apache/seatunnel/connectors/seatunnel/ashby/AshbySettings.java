@@ -30,19 +30,19 @@ import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.Locale;
 
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.APPLICATION_CHILD_INTERVAL_MS;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.ENDPOINT;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.MAX_REQUESTS_PER_PASS;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.POLL_INTERVAL_MS;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.REQUEST_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.START_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.SYNC_TOKEN;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.TOKEN;
-import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbyOptions.TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.APPLICATION_CHILD_INTERVAL_MS;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.MAX_REQUESTS_PER_PASS;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.POLL_INTERVAL_MS;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.REQUEST_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.SYNC_TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.ashby.AshbySourceOptions.TRUST_CERTIFICATE;
 
 /**
  * Read configuration and immutable scope identity for one organization and resource.
