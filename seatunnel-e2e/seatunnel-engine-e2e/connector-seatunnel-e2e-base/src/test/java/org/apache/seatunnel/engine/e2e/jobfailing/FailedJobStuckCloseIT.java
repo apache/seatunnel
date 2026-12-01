@@ -57,6 +57,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -119,6 +121,9 @@ public class FailedJobStuckCloseIT {
     private static final long MASTER_RESTORE_TIMEOUT_SECONDS = 60L;
     private static final long PROBE_JOB_TIMEOUT_MINUTES = 2L;
 
+    /** Upper bound for the teardown client close; it must never keep the members alive. */
+    private static final long CLOSE_TIMEOUT_SECONDS = 30L;
+
     @Test
     public void testFailedJobReleasesEverythingWithoutWaitingForStuckClose() throws Exception {
         String testCaseName = "testFailedJobReleasesEverythingWithoutWaitingForStuckClose";
@@ -130,6 +135,16 @@ public class FailedJobStuckCloseIT {
         HazelcastInstanceImpl masterNode2 = null;
         HazelcastInstanceImpl workerNode = null;
         SeaTunnelClient engineClient = null;
+        // The job-completion wait is long-running and can outlive an early assertion failure, so it
+        // runs on a test-owned executor whose tasks are cancelled on teardown instead of on the
+        // common pool.
+        ExecutorService ownedWaits =
+                Executors.newCachedThreadPool(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "failed-job-stuck-close-wait");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
 
         FinalCheckpointCloseHoldGate.arm(holdKey);
         try {
@@ -214,7 +229,7 @@ public class FailedJobStuckCloseIT {
                             });
 
             CompletableFuture<JobResult> completeFuture =
-                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobCompleteV2);
+                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobCompleteV2, ownedWaits);
 
             // The failure is injected only now, on a known pipeline and write, so the sequence
             // below
@@ -371,9 +386,10 @@ public class FailedJobStuckCloseIT {
             FinalCheckpointCloseHoldGate.clear(holdKey);
             FailOnDemandGate.clear(failKey);
 
-            if (engineClient != null) {
-                engineClient.close();
-            }
+            ownedWaits.shutdownNow();
+            // The client and every member are released independently: a hanging or failing client
+            // close must not skip the member shutdowns.
+            closeClientQuietly(engineClient);
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
             shutdownQuietly(workerNode);
@@ -395,9 +411,7 @@ public class FailedJobStuckCloseIT {
                         jobConfig,
                         getSeaTunnelConfig(testClusterName));
         ClientJobProxy probe = environment.execute();
-        JobResult probeResult =
-                CompletableFuture.supplyAsync(probe::waitForJobCompleteV2)
-                        .get(PROBE_JOB_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+        JobResult probeResult = awaitJobResult(probe, PROBE_JOB_TIMEOUT_MINUTES);
         Assertions.assertEquals(
                 JobStatus.FINISHED,
                 probeResult.getStatus(),
@@ -569,6 +583,52 @@ public class FailedJobStuckCloseIT {
         TestUtils.createTestConfigFileFromTemplate(
                 TEST_TEMPLATE_FILE_NAME, values, targetConfigFilePath);
         return targetConfigFilePath;
+    }
+
+    /** Waits for the job result on an owned executor that is abandoned after the bounded wait. */
+    private static JobResult awaitJobResult(ClientJobProxy job, long timeoutMinutes)
+            throws Exception {
+        ExecutorService waiter =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "failed-job-stuck-close-probe");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            return waiter.submit(job::waitForJobCompleteV2).get(timeoutMinutes, TimeUnit.MINUTES);
+        } finally {
+            waiter.shutdownNow();
+        }
+    }
+
+    /**
+     * Closes the engine client with a deadline, so a hanging join cannot keep the two masters and
+     * the worker alive.
+     */
+    private static void closeClientQuietly(SeaTunnelClient engineClient) {
+        if (engineClient == null) {
+            return;
+        }
+        ExecutorService closer =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "failed-job-stuck-close-teardown");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            closer.submit(
+                            () -> {
+                                engineClient.close();
+                                return null;
+                            })
+                    .get(CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Throwable closeFailure) {
+            log.warn("Could not close the engine client during teardown", closeFailure);
+        } finally {
+            closer.shutdownNow();
+        }
     }
 
     private static void shutdownQuietly(HazelcastInstanceImpl node) {
