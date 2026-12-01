@@ -67,11 +67,11 @@ public final class EasyPostRecoveryProbe {
         options.put("resources", List.of(resource));
         options.put("start_date", "2026-02-01T00:00:00Z");
         if (mode.equals("zero")) {
-            zero(new EasyPostConfig(ReadonlyConfig.fromMap(options)), options);
+            zero(new EasyPostSourceOptions(ReadonlyConfig.fromMap(options)), options);
             return;
         }
         options.put("end_date", "2026-02-02T00:00:00Z");
-        EasyPostConfig config = new EasyPostConfig(ReadonlyConfig.fromMap(options));
+        EasyPostSourceOptions config = new EasyPostSourceOptions(ReadonlyConfig.fromMap(options));
         Rows before = new Rows();
         EasyPostSplit saved;
         try (EasyPostReader reader = opened(config, new Context())) {
@@ -158,7 +158,8 @@ public final class EasyPostRecoveryProbe {
                 "exact record identity, offset timestamp and expected payload");
     }
 
-    private static void zero(EasyPostConfig config, Map<String, Object> options) throws Exception {
+    private static void zero(EasyPostSourceOptions config, Map<String, Object> options)
+            throws Exception {
         Instant before = Instant.now();
         EasyPostSplit origin = EasyPostSplit.first(config);
         require(
@@ -202,7 +203,8 @@ public final class EasyPostRecoveryProbe {
                         .entrySet()) {
             Map<String, Object> changed = new HashMap<>(options);
             changed.put(change.getKey(), change.getValue());
-            EasyPostConfig other = new EasyPostConfig(ReadonlyConfig.fromMap(changed));
+            EasyPostSourceOptions other =
+                    new EasyPostSourceOptions(ReadonlyConfig.fromMap(changed));
             boolean rejected = false;
             try (EasyPostReader reader = opened(other, new Context())) {
                 try {
@@ -216,8 +218,8 @@ public final class EasyPostRecoveryProbe {
             }
             require(rejected, "scope change is rejected before opening HTTPS");
         }
-        EasyPostConfig standard =
-                new EasyPostConfig(
+        EasyPostSourceOptions standard =
+                new EasyPostSourceOptions(
                         ReadonlyConfig.fromMap(
                                 Map.of(
                                         "token",
@@ -232,7 +234,8 @@ public final class EasyPostRecoveryProbe {
                 "standard provider origin, route and URL-encoded query");
     }
 
-    private static void terminal(EasyPostConfig config, EasyPostSplit state) throws Exception {
+    private static void terminal(EasyPostSourceOptions config, EasyPostSplit state)
+            throws Exception {
         Context context = new Context();
         Rows rows = new Rows();
         try (EasyPostReader reader = opened(config, context)) {
@@ -244,7 +247,7 @@ public final class EasyPostRecoveryProbe {
         }
     }
 
-    private static EasyPostReader opened(EasyPostConfig config, Context context) {
+    private static EasyPostReader opened(EasyPostSourceOptions config, Context context) {
         EasyPostReader reader = new EasyPostReader(context, config, "records");
         reader.open();
         return reader;

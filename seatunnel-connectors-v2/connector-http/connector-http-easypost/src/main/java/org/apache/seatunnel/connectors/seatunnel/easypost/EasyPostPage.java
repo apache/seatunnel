@@ -48,7 +48,7 @@ final class EasyPostPage {
 
     static EasyPostPage read(
             EasyPostTransport client,
-            EasyPostConfig config,
+            EasyPostSourceOptions config,
             EasyPostSplit split,
             String tableId,
             long deadline)
@@ -69,7 +69,7 @@ final class EasyPostPage {
         String last = null;
         for (JsonNode item : items) {
             last = resource.recordId(item);
-            String id = EasyPostConfig.digest(last);
+            String id = EasyPostSourceOptions.digest(last);
             if (!identities.add(id)) {
                 throw resource.failure("duplicate native record identifier or overlapping page");
             }

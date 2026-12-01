@@ -111,7 +111,7 @@ final class EasyPostJson {
                                             OutputStream.nullOutputStream(), digest))) {
                 writeCanonical(output, root);
             }
-            return EasyPostConfig.hex(digest.digest());
+            return EasyPostSourceOptions.hex(digest.digest());
         } catch (IOException | NoSuchAlgorithmException | RuntimeException invalid) {
             throw new EasyPostReadException("could not fingerprint EasyPost response");
         }

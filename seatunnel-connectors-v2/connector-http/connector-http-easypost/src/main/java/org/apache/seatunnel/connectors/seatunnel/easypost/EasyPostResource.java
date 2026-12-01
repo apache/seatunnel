@@ -69,7 +69,7 @@ enum EasyPostResource {
                 return resource;
             }
         }
-        throw EasyPostConfig.invalid("resources", "unknown EasyPost resource");
+        throw EasyPostSourceOptions.invalid("resources", "unknown EasyPost resource");
     }
 
     String recordId(JsonNode item) throws EasyPostReadException {
@@ -108,7 +108,7 @@ enum EasyPostResource {
     Instant parseTime(JsonNode value) throws EasyPostReadException {
         if (value.isTextual()) {
             try {
-                return EasyPostConfig.instant(value.textValue());
+                return EasyPostSourceOptions.instant(value.textValue());
             } catch (DateTimeException invalid) {
                 // A malformed response may contain sensitive provider data.
             }

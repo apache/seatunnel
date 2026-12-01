@@ -58,7 +58,7 @@ import java.util.concurrent.TimeUnit;
 final class EasyPostTransport implements AutoCloseable {
     private static final String RETRY_AFTER = "Retry-After";
 
-    private final EasyPostConfig options;
+    private final EasyPostSourceOptions options;
     private final OkHttpClient client;
 
     // Binding and removing the current call uses the same monitor as close.
@@ -67,7 +67,7 @@ final class EasyPostTransport implements AutoCloseable {
     // The acquisition worker updates this clock after an attempt has finished.
     private long nextRequestAt = System.nanoTime();
 
-    EasyPostTransport(EasyPostConfig options) throws EasyPostReadException {
+    EasyPostTransport(EasyPostSourceOptions options) throws EasyPostReadException {
         this.options = options;
         OkHttpClient.Builder builder =
                 new OkHttpClient.Builder()

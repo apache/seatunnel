@@ -36,14 +36,16 @@ final class EasyPostEnumerator
     // Final assignment is independent of whether the assigned split was restored or new.
     private boolean finalAssignmentSent;
 
-    EasyPostEnumerator(Context<EasyPostSplit> context, EasyPostConfig config, Snapshot saved) {
+    EasyPostEnumerator(
+            Context<EasyPostSplit> context, EasyPostSourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw EasyPostConfig.invalid("parallelism", "EasyPost requires source parallelism 1");
+            throw EasyPostSourceOptions.invalid(
+                    "parallelism", "EasyPost requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw EasyPostConfig.invalid("checkpoint", "read scope changed");
+            throw EasyPostSourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? EasyPostSplit.first(config) : saved.pending;
     }
@@ -103,7 +105,8 @@ final class EasyPostEnumerator
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw EasyPostConfig.invalid("checkpoint", "could not return the EasyPost split");
+            throw EasyPostSourceOptions.invalid(
+                    "checkpoint", "could not return the EasyPost split");
         }
         pending = splits.get(0);
         offer();

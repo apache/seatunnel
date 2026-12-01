@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-easypost.md';
+
 # EasyPost
 
 `EasyPost` reads nine EasyPost v2 list resources in a bounded SeaTunnel Zeta job with source parallelism 1. The API key supplied in `token` is the HTTPS Basic username with an empty password. This source only uses GET. [EasyPost authentication](https://docs.easypost.com/docs/authentication)
@@ -94,3 +96,7 @@ sink {
   Console {}
 }
 ```
+
+## Changelog
+
+<ChangeLog />

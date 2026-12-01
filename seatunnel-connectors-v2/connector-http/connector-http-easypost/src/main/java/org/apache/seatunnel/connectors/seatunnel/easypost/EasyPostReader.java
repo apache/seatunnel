@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class EasyPostReader implements SourceReader<SeaTunnelRow, EasyPostSplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final EasyPostConfig options;
+    private final EasyPostSourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -60,7 +60,7 @@ final class EasyPostReader implements SourceReader<SeaTunnelRow, EasyPostSplit> 
     private long deadline;
     private boolean ended;
 
-    EasyPostReader(Context context, EasyPostConfig options, String tableId) {
+    EasyPostReader(Context context, EasyPostSourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -224,7 +224,7 @@ final class EasyPostReader implements SourceReader<SeaTunnelRow, EasyPostSplit> 
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw EasyPostConfig.invalid("checkpoint", "expected one EasyPost split");
+                throw EasyPostSourceOptions.invalid("checkpoint", "expected one EasyPost split");
             }
             EasyPostSplit restored = splits.get(0);
             restored.validate(options);

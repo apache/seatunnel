@@ -66,10 +66,11 @@ final class EasyPostSplit implements SourceSplit {
         this.fingerprint = fingerprint;
     }
 
-    static EasyPostSplit first(EasyPostConfig config) {
+    static EasyPostSplit first(EasyPostSourceOptions config) {
         Instant through = config.end == null && config.start != null ? Instant.now() : config.end;
         if (config.start != null && through.isBefore(config.start)) {
-            throw EasyPostConfig.invalid("start_date", "must be at or before the scan start");
+            throw EasyPostSourceOptions.invalid(
+                    "start_date", "must be at or before the scan start");
         }
         return new EasyPostSplit(config.scope, through, 0, 0, null, List.of(), List.of(), 0, null);
     }
@@ -79,11 +80,11 @@ final class EasyPostSplit implements SourceSplit {
         return "easypost-resource-scan";
     }
 
-    boolean terminal(EasyPostConfig config) {
+    boolean terminal(EasyPostSourceOptions config) {
         return viewIndex == config.views.size();
     }
 
-    EasyPostResource resource(EasyPostConfig config) {
+    EasyPostResource resource(EasyPostSourceOptions config) {
         return config.views.get(viewIndex);
     }
 
@@ -106,7 +107,7 @@ final class EasyPostSplit implements SourceSplit {
     }
 
     EasyPostSplit nextPage(String next, List<String> keys) throws EasyPostReadException {
-        String digest = EasyPostConfig.digest(next);
+        String digest = EasyPostSourceOptions.digest(next);
         if (recentCursors.contains(digest)) {
             throw new EasyPostReadException("pagination cursor repeated");
         }
@@ -132,9 +133,9 @@ final class EasyPostSplit implements SourceSplit {
      *
      * <p>A restored cursor must match the last identity of its preceding native page.
      */
-    void validate(EasyPostConfig config) {
+    void validate(EasyPostSourceOptions config) {
         if (!config.scope.equals(scope)) {
-            throw EasyPostConfig.invalid("checkpoint", "read scope changed");
+            throw EasyPostSourceOptions.invalid("checkpoint", "read scope changed");
         }
         if ((through == null) != (config.start == null)
                 || (config.start != null && through.isBefore(config.start))
@@ -147,14 +148,14 @@ final class EasyPostSplit implements SourceSplit {
                 || (published == 0 ? fingerprint != null : !digest(fingerprint))
                 || !validDigests(priorPage, config.pageSize)
                 || !validDigests(recentCursors, CURSOR_HISTORY)) {
-            throw EasyPostConfig.invalid("checkpoint", "invalid saved EasyPost position");
+            throw EasyPostSourceOptions.invalid("checkpoint", "invalid saved EasyPost position");
         }
         if (cursor == null && (!priorPage.isEmpty() || !recentCursors.isEmpty())) {
-            throw EasyPostConfig.invalid("checkpoint", "unexpected cursor history");
+            throw EasyPostSourceOptions.invalid("checkpoint", "unexpected cursor history");
         }
         if (terminal(config)) {
             if (cursor != null || published != 0) {
-                throw EasyPostConfig.invalid("checkpoint", "invalid terminal position");
+                throw EasyPostSourceOptions.invalid("checkpoint", "invalid terminal position");
             }
             return;
         }
@@ -166,12 +167,12 @@ final class EasyPostSplit implements SourceSplit {
                                 || !EasyPostResource.validId(cursor, resource.idPrefix)
                                 || priorPage.isEmpty()
                                 || recentCursors.isEmpty()
-                                || !EasyPostConfig.digest(cursor)
+                                || !EasyPostSourceOptions.digest(cursor)
                                         .equals(priorPage.get(priorPage.size() - 1))
                                 || !priorPage
                                         .get(priorPage.size() - 1)
                                         .equals(recentCursors.get(recentCursors.size() - 1))))) {
-            throw EasyPostConfig.invalid("checkpoint", "invalid saved resource position");
+            throw EasyPostSourceOptions.invalid("checkpoint", "invalid saved resource position");
         }
     }
 

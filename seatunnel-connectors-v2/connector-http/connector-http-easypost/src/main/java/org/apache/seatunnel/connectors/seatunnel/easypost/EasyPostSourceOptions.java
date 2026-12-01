@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
  *
  * <p>Only a digest of the configured credential is incorporated into checkpoint scope.
  */
-final class EasyPostConfig implements Serializable {
+final class EasyPostSourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final String PROVIDER = "https://api.easypost.com";
 
@@ -135,7 +135,7 @@ final class EasyPostConfig implements Serializable {
     final int maxBytes;
     final String scope;
 
-    EasyPostConfig(ReadonlyConfig config) {
+    EasyPostSourceOptions(ReadonlyConfig config) {
         token = config.get(TOKEN);
         if (token == null
                 || token.isEmpty()

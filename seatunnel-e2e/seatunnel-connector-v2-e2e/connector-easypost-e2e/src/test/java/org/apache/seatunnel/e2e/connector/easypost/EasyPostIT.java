@@ -1241,7 +1241,7 @@ class EasyPostIT extends TestSuiteBase {
                             .put("parallelism", 1)
                             .put("token", EasyPostPeer.SECRET)
                             .put("endpoint", "https://" + EasyPostPeer.HOST)
-                            .put("result_table_name", "easypost_rows")
+                            .put("plugin_output", "easypost_rows")
                             .put("max_attempts", attempts)
                             .put("request_timeout_ms", timeout)
                             .put("max_response_bytes", bytes)

@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-easypost.md';
+
 # EasyPost
 
 `EasyPost` Source 在 SeaTunnel Zeta 有界作业中读取 EasyPost v2 的九种资源，源并行度为 1。通过 `token` 提供 API 密钥。HTTPS Basic 鉴权使用密钥作为用户名，密码为空。连接器只发送 GET 请求。 [EasyPost 鉴权](https://docs.easypost.com/docs/authentication)
@@ -94,3 +96,7 @@ sink {
   Console {}
 }
 ```
+
+## 变更日志
+
+<ChangeLog />

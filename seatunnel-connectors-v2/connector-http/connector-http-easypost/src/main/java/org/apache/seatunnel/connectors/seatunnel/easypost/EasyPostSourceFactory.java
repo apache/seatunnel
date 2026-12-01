@@ -44,7 +44,7 @@ public final class EasyPostSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return EasyPostConfig.rules();
+        return EasyPostSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class EasyPostSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        EasyPostConfig config = new EasyPostConfig(context.getOptions());
+        EasyPostSourceOptions config = new EasyPostSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new EasyPostSource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new EasyPostSource(new EasyPostConfig(context.getOptions()))
+        return new EasyPostSource(new EasyPostSourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 

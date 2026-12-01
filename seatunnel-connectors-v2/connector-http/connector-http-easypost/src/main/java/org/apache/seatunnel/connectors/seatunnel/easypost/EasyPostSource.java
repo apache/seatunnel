@@ -40,10 +40,10 @@ public final class EasyPostSource
     private static final long serialVersionUID = 1L;
     static final String NAME = "EasyPost";
 
-    private final EasyPostConfig options;
+    private final EasyPostSourceOptions options;
     private final CatalogTable table;
 
-    EasyPostSource(EasyPostConfig options) {
+    EasyPostSource(EasyPostSourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()
