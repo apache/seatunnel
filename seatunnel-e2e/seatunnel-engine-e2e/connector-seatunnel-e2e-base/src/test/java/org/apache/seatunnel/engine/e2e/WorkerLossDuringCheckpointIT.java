@@ -54,6 +54,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -124,6 +126,9 @@ public class WorkerLossDuringCheckpointIT {
     private static final int SLOT_NUM = 4;
 
     private static final long STATE_TIMEOUT_SECONDS = 180L;
+
+    /** Upper bound for a client control call; it must never delay the test-owned teardown. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
 
     /** Completed checkpoints required before the interrupted one is requested. */
     private static final long REQUIRED_CHECKPOINTS = 2L;
@@ -291,7 +296,7 @@ public class WorkerLossDuringCheckpointIT {
             Assertions.assertFalse(terminal.isDone(), "the recovered job must not terminate");
 
             // (5) The job is still operable and gives everything back.
-            jobClient.cancelJob(jobId);
+            runBounded("cancel recovered job", () -> jobClient.cancelJob(jobId));
             awaitJobStatus(job, JobStatus.CANCELED);
             JobResult result = job.waitForJobCompleteV2();
             Assertions.assertEquals(
@@ -307,28 +312,76 @@ public class WorkerLossDuringCheckpointIT {
                     jobClient.getJobStatus(jobId),
                     "the finished-job status must remain CANCELED");
         } finally {
+            // The snapshot gate is released first so a parked writer cannot keep the cancel below
+            // from completing.
             CheckpointHoldSinkWriter.disarmSnapshotHold();
             CheckpointHoldSinkWriter.releaseSnapshotHold();
-            if (job != null) {
-                try {
-                    job.cancelJob();
-                } catch (Throwable ignored) {
-                    // The job is expected to be terminal already.
-                }
+            final ClientJobProxy jobToCancel = job;
+            if (jobToCancel != null) {
+                runBoundedQuietly("cancel job", jobToCancel::cancelJob);
             }
-            if (engineClient != null) {
-                engineClient.close();
+            // The client and every owned member are torn down independently: one failing close
+            // must never skip the remaining shutdowns.
+            final SeaTunnelClient clientToClose = engineClient;
+            if (clientToClose != null) {
+                runBoundedQuietly("close engine client", clientToClose::close);
             }
-            if (survivingWorker != null) {
-                survivingWorker.shutdown();
+            final HazelcastInstanceImpl survivingWorkerToStop = survivingWorker;
+            if (survivingWorkerToStop != null) {
+                runBoundedQuietly("shut down surviving worker", survivingWorkerToStop::shutdown);
             }
-            if (firstWorker != null) {
-                firstWorker.shutdown();
+            final HazelcastInstanceImpl firstWorkerToStop = firstWorker;
+            if (firstWorkerToStop != null) {
+                runBoundedQuietly("shut down first worker", firstWorkerToStop::shutdown);
             }
-            if (masterNode != null) {
-                masterNode.shutdown();
+            final HazelcastInstanceImpl masterToStop = masterNode;
+            if (masterToStop != null) {
+                runBoundedQuietly("shut down master", masterToStop::shutdown);
             }
         }
+    }
+
+    /**
+     * Runs a client control call on a test-owned daemon executor and waits at most {@link
+     * #CANCEL_TIMEOUT_SECONDS}.
+     *
+     * <p>{@link ClientJobProxy#cancelJob()} and the client close join a remote operation without
+     * any test-controlled timeout. Running them here keeps the test in control when the master does
+     * not answer; the daemon thread is abandoned after the bounded wait.
+     */
+    private static void runBounded(String action, ThrowingRunnable call) throws Exception {
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(runnable, "worker-loss-checkpoint-" + action);
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            executor.submit(
+                            () -> {
+                                call.run();
+                                return null;
+                            })
+                    .get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** Best-effort bounded control call used on teardown; it never replaces the actual failure. */
+    private static void runBoundedQuietly(String action, ThrowingRunnable call) {
+        try {
+            runBounded(action, call);
+        } catch (Throwable controlFailure) {
+            log.warn("Could not {} during teardown", action, controlFailure);
+        }
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
     }
 
     private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
