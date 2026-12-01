@@ -44,10 +44,12 @@ import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * End-to-end guard for the retention of finished-job history in the Zeta state store.
@@ -56,10 +58,11 @@ import java.util.concurrent.TimeUnit;
  * the finished-job IMaps so that clients and the Web UI can still read them after the {@code
  * JobMaster} is gone. That history must be <i>bounded</i>: every entry is written with a finite TTL
  * derived from {@code history-job-expire-minutes}, and when the window passes the entries are
- * evicted, the configured expiry listeners run once per store, and the job becomes unknown to the
- * coordinator. Job state that belongs to a <i>running</i> job is different: it is the input to
- * failover restoration and to every status query, so it must never carry an expiry, no matter how
- * long the job runs. Evicting one job's history must not touch another job's live state.
+ * evicted, each configured expiry listener is observed to fire at least once for its store, and the
+ * job becomes unknown to the coordinator. Job state that belongs to a <i>running</i> job is
+ * different: it is the input to failover restoration and to every status query, so it must never
+ * carry an expiry, no matter how long the job runs. Evicting one job's history must not touch
+ * another job's live state.
  *
  * <p><b>Why this is a boundary with real regression risk.</b> The three finished-job IMaps and the
  * running-job state IMap are all cluster-wide in-memory structures. A missing TTL silently turns
@@ -126,6 +129,14 @@ public class FinishedJobHistoryRetentionIT {
     private static final long EXPIRY_TIMEOUT_SECONDS = 180L;
     private static final long CANCEL_TIMEOUT_SECONDS = 60L;
 
+    /**
+     * Deadline for the best-effort cancellation attempted during teardown. It is shorter than
+     * {@link #CANCEL_TIMEOUT_SECONDS} because teardown only needs to give a still-wedged request a
+     * bounded chance to finish; it must never keep the suite waiting for a master that already
+     * swallowed the main path's request.
+     */
+    private static final long TEARDOWN_CANCEL_TIMEOUT_SECONDS = 30L;
+
     @Test
     public void testFinishedJobHistoryExpiresWhileRunningJobStateDoesNot() throws Exception {
         String testClusterName = TestUtils.getClusterName("FinishedJobHistoryRetentionIT");
@@ -141,6 +152,8 @@ public class FinishedJobHistoryRetentionIT {
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         seaTunnelConfig.getEngineConfig().setHistoryJobExpireMinutes(RETENTION_MINUTES);
         seaTunnelConfig.getEngineConfig().setStateCleanupDelayMillis(STATE_CLEANUP_DELAY_MILLIS);
+        // The deploy mode is process-wide state shared with every other test in the JVM.
+        DeployMode previousDeployMode = Common.getDeployMode();
 
         try {
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
@@ -289,10 +302,10 @@ public class FinishedJobHistoryRetentionIT {
                                                 + " window");
                             });
 
-            // Each finished-job store must report the eviction through its expiration listener.
-            // The listener runs asynchronously: the final get above may itself detect the expiry
-            // and only enqueue the event, so poll a fresh snapshot instead of reading the counters
-            // once.
+            // Each finished-job store must report the eviction through its expiration listener at
+            // least once. The listener runs asynchronously: the final get above may itself detect
+            // the expiry and only enqueue the event, so poll a fresh snapshot instead of reading
+            // the counters once.
             Awaitility.await()
                     .atMost(HISTORY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(200, TimeUnit.MILLISECONDS)
@@ -369,21 +382,30 @@ public class FinishedJobHistoryRetentionIT {
                     finishedJobStateImap.getEntryView(streamingJobId).getTtl(),
                     "cancelled job state");
         } finally {
-            if (streamingJob != null) {
-                try {
-                    streamingJob.cancelJob();
-                } catch (Throwable e) {
-                    log.warn("Teardown cancellation of the streaming job failed", e);
+            // Teardown must not hide the failure that brought us here, and it must not hang
+            // either: the main path may already have timed out on this very cancellation, so
+            // calling cancelJob() synchronously here could block on the same wedged master.
+            try {
+                cancelJobBestEffort(streamingJob);
+                if (cancelExecutor != null) {
+                    cancelExecutor.shutdownNow();
                 }
-            }
-            if (cancelExecutor != null) {
-                cancelExecutor.shutdownNow();
-            }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
+                if (engineClient != null) {
+                    try {
+                        engineClient.close();
+                    } catch (Throwable e) {
+                        log.warn("Teardown of the engine client failed", e);
+                    }
+                }
+                if (node != null) {
+                    try {
+                        node.shutdown();
+                    } catch (Throwable e) {
+                        log.warn("Teardown of the cluster member failed", e);
+                    }
+                }
+            } finally {
+                Common.setDeployMode(previousDeployMode);
             }
         }
     }
@@ -424,7 +446,10 @@ public class FinishedJobHistoryRetentionIT {
     /**
      * A history entry must carry an entry TTL inside the configured window and must not be much
      * shorter than it: the entry is read a few seconds after the job ended, so its TTL metadata is
-     * still close to the full window.
+     * expected to be close to the full window. The check accepts any value in {@code
+     * (RETENTION_MILLIS / 2, RETENTION_MILLIS]} and does not pin the exact configured TTL; it
+     * rejects a missing TTL and a unit change (seconds instead of minutes), which are the
+     * regressions this assertion targets.
      */
     private static void assertBoundedRetention(long ttlMillis, String what) {
         Assertions.assertTrue(
@@ -468,7 +493,7 @@ public class FinishedJobHistoryRetentionIT {
                         });
         try {
             future.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (java.util.concurrent.TimeoutException e) {
+        } catch (TimeoutException e) {
             future.cancel(true);
             throw new AssertionError(
                     "Timed out after "
@@ -476,12 +501,57 @@ public class FinishedJobHistoryRetentionIT {
                             + "s cancelling job "
                             + job.getJobId(),
                     e);
-        } catch (java.util.concurrent.ExecutionException e) {
+        } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             if (cause instanceof Exception) {
                 throw (Exception) cause;
             }
             throw new AssertionError("Cancelling the job failed", cause);
+        }
+    }
+
+    /**
+     * Best-effort cancellation used by teardown: it runs on its own daemon thread, waits at most
+     * {@link #TEARDOWN_CANCEL_TIMEOUT_SECONDS} and never throws. Using a fresh executor instead of
+     * the main path's one keeps the attempt independent of a request that is still stuck there, and
+     * swallowing the outcome keeps the original failure visible to the test report.
+     */
+    private static void cancelJobBestEffort(ClientJobProxy job) {
+        if (job == null) {
+            return;
+        }
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(runnable, "finished-job-history-teardown-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<Void> future =
+                    executor.submit(
+                            () -> {
+                                try {
+                                    job.cancelJob();
+                                } catch (Throwable e) {
+                                    log.warn("Teardown cancellation of the job failed", e);
+                                }
+                                return null;
+                            });
+            future.get(TEARDOWN_CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            log.warn(
+                    "Teardown cancellation did not return within {}s; continuing with teardown",
+                    TEARDOWN_CANCEL_TIMEOUT_SECONDS,
+                    e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Teardown cancellation was interrupted", e);
+        } catch (ExecutionException e) {
+            log.warn("Teardown cancellation failed", e.getCause() == null ? e : e.getCause());
+        } finally {
+            executor.shutdownNow();
         }
     }
 }
