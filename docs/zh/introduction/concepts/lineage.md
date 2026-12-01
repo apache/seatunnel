@@ -132,7 +132,10 @@ openlineage.retry_times: 3
 openlineage.run_facet: seatunnel_properties
 openlineage.heartbeat_min_interval_ms: 3600000
 openlineage.producer: https://seatunnel.apache.org/<version>
+openlineage.auth_token: <placeholder-not-a-real-token>
 ```
+
+上面的 `openlineage.auth_token` 只是占位符，不是凭据。不要把真实 token 粘贴到这个示例或这些文档中。真实 token 来自环境变量 `OPENLINEAGE_AUTH_TOKEN` 或集群配置，不能写在作业 `env {}` 中。
 
 ### 在集群上安装血缘产物
 
@@ -186,6 +189,8 @@ JobManager 的 status hook 为每个正常结束的作业上报 `COMPLETE`，att
 客户端用自己的配置目录和环境解析 `START`，以及“作业根本没有启动”时的 `FAIL`。JobManager 再用
 自己的配置目录和环境重新解析 `RUNNING`、`COMPLETE`、`FAIL` 和 `ABORT`。接收端 URL 要在两边都配置。
 接收端要求 token 时，token 也要在两边都配置；它不会写进提交的作业。
+
+Token 保护不是集群级总开关。JobManager 仍然按现有优先级解析非敏感字段：作业 `env {}`，然后是进程环境，然后是集群配置，因此作业仍然可以覆盖是否启用，以及目标 URL。这里不增加作业无法覆盖这些字段的集群侧设置。
 
 `FAIL` 和 `ABORT` 由 status hook 上报，作业根本没有启动的情况除外：提交
 失败时——没有可用 slot、凭据被拒绝，或者 JobManager 无法加载 status hook——由客户端上报

@@ -145,7 +145,10 @@ openlineage.retry_times: 3
 openlineage.run_facet: seatunnel_properties
 openlineage.heartbeat_min_interval_ms: 3600000
 openlineage.producer: https://seatunnel.apache.org/<version>
+openlineage.auth_token: <placeholder-not-a-real-token>
 ```
+
+`openlineage.auth_token` above is a placeholder, not a credential. Do not paste a real token into this example or into these docs. A real token comes from the `OPENLINEAGE_AUTH_TOKEN` environment variable or from cluster configuration, and must not be placed in the job `env {}` block.
 
 ### Installing the lineage artifact on the cluster
 
@@ -208,6 +211,11 @@ configuration directory and environment. The JobManager resolves `RUNNING`, `COM
 `ABORT` again from its own configuration directory and environment. Set the receiver URL on both
 processes. When the receiver requires a token, set that token on both as well; it is not written
 into the submitted job.
+
+Token protection is not a cluster-level kill switch. The JobManager still resolves non-sensitive
+fields with the existing precedence of job `env {}`, then process environment, then cluster
+configuration, so a job can still override enablement or the target URL. No cluster-side setting is
+added that a job cannot override for those fields.
 
 `FAIL` and `ABORT` come from the status hook, except for a job that never started: a submission
 that fails — no available slots, a rejected credential, or a JobManager that cannot load the status
