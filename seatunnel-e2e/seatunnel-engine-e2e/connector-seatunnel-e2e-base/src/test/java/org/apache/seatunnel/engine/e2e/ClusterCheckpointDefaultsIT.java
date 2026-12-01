@@ -31,9 +31,12 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -44,11 +47,17 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -118,6 +127,9 @@ public class ClusterCheckpointDefaultsIT {
 
     /** Upper bound for every job-status transition, including a failover or a restore. */
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 180L;
+
+    /** Deadline of one client control call, so a stuck coordinator cannot hang the fixture. */
+    private static final long CONTROL_CALL_TIMEOUT_SECONDS = 60L;
 
     /** Upper bound for a whole phase of checkpoint arrivals. */
     private static final long CHECKPOINT_ARRIVAL_TIMEOUT_MILLIS = 180000L;
@@ -240,23 +252,31 @@ public class ClusterCheckpointDefaultsIT {
             cancelJob(postOverrideJob);
             postOverrideJob = null;
 
-            // Phase 4: the new master must rebuild the same cadence after a master switch.
-            long lastBeforeFailover =
-                    Collections.max(
-                            completedCheckpoints(masterNode2, streamingJob.getJobId()).values());
+            // Phase 4: the new master must rebuild the same cadence after a master switch. Verify
+            // the live ownership first: if the job master is not on the master that is about to be
+            // shut down, this phase would measure an unrelated transition.
+            long streamingJobId = streamingJob.getJobId();
+            awaitJobMasterOwnedBy(masterNode1, streamingJobId);
+            awaitJobOwnsSlots(workerNode, streamingJobId);
+            long failoverBoundaryId = latestCompletedCheckpointId(masterNode2, streamingJobId);
             log.info(
-                    "Shutting down the active master; last completed checkpoint of job {} finished at {}",
-                    streamingJob.getJobId(),
-                    lastBeforeFailover);
+                    "Shutting down the active master; the last completed checkpoint of job {} is id {}",
+                    streamingJobId,
+                    failoverBoundaryId);
+            long failoverTransitionTimestamp = System.currentTimeMillis();
             masterNode1.shutdown();
             masterNode1 = null;
             awaitClusterSize(masterNode2, 2);
+            // The surviving master must own the job master again before the new checkpoints are
+            // attributed to it; only then can their trigger timestamps be compared with the
+            // boundary captured just before the failover.
+            awaitJobMasterOwnedBy(masterNode2, streamingJobId);
             awaitJobStatus(streamingJob, JobStatus.RUNNING);
             List<Long> afterFailover =
-                    awaitCheckpointsAfter(
+                    awaitCheckpointsTriggeredAfter(
                             masterNode2,
-                            streamingJob.getJobId(),
-                            lastBeforeFailover,
+                            streamingJobId,
+                            failoverTransitionTimestamp,
                             CHECKPOINTS_PER_PHASE,
                             "after master failover");
             assertCadence(
@@ -272,20 +292,26 @@ public class ClusterCheckpointDefaultsIT {
                     SeaTunnelServerStarter.createWorkerHazelcastInstance(
                             newClusterConfig(clusterName));
             awaitClusterSize(masterNode2, 3);
-            long lastBeforeWorkerLoss =
-                    Collections.max(
-                            completedCheckpoints(masterNode2, streamingJob.getJobId()).values());
+            awaitJobMasterOwnedBy(masterNode2, streamingJobId);
+            awaitJobOwnsSlots(workerNode, streamingJobId);
+            long workerLossBoundaryId = latestCompletedCheckpointId(masterNode2, streamingJobId);
             log.info(
-                    "Shutting down the worker that owns job {}; last completed checkpoint finished at {}",
-                    streamingJob.getJobId(),
-                    lastBeforeWorkerLoss);
+                    "Shutting down the worker that owns job {}; the last completed checkpoint is id {}",
+                    streamingJobId,
+                    workerLossBoundaryId);
+            long workerLossTransitionTimestamp = System.currentTimeMillis();
             workerNode.shutdown();
             workerNode = null;
+            awaitJobStatus(streamingJob, JobStatus.RUNNING);
+            // Slot ownership on the replacement worker is only granted to the restored task
+            // attempt, so it is the observation that the restore really ran there. The checkpoints
+            // counted afterwards are the ones triggered beyond the pre-loss boundary timestamp.
+            awaitJobOwnsSlots(replacementWorkerNode, streamingJobId);
             List<Long> afterRestore =
-                    awaitCheckpointsAfter(
+                    awaitCheckpointsTriggeredAfter(
                             masterNode2,
-                            streamingJob.getJobId(),
-                            lastBeforeWorkerLoss,
+                            streamingJobId,
+                            workerLossTransitionTimestamp,
                             CHECKPOINTS_PER_PHASE,
                             "after worker replacement");
             assertCadence(
@@ -296,9 +322,11 @@ public class ClusterCheckpointDefaultsIT {
                     true);
             awaitJobStatus(streamingJob, JobStatus.RUNNING);
 
-            // Phase 6: the long-lived job is still controllable and hands its slots back.
+            // Phase 6: the long-lived job is still controllable and hands its slots back. Assert
+            // the release of the cancelled job id directly instead of inferring it from a probe.
             cancelJob(streamingJob);
             streamingJob = null;
+            awaitNoSlotsOwnedBy(replacementWorkerNode, streamingJobId);
 
             ClientJobProxy probeJob =
                     submit(
@@ -306,35 +334,80 @@ public class ClusterCheckpointDefaultsIT {
                             clientSeaTunnelConfig,
                             BATCH_PROBE_CONF,
                             testCaseName + "-probe");
+            long probeJobId = probeJob.getJobId();
             Assertions.assertEquals(
                     JobStatus.FINISHED,
-                    probeJob.waitForJobComplete(),
+                    callWithinDeadline(
+                            "wait for probe job " + probeJobId + " to finish",
+                            JOB_STATUS_TIMEOUT_SECONDS,
+                            probeJob::waitForJobComplete),
                     "The probe job must finish, which proves the cancelled jobs released their slots");
+            awaitNoSlotsOwnedBy(replacementWorkerNode, probeJobId);
         } finally {
-            if (streamingJob != null) {
-                cancelQuietly(streamingJob);
-            }
-            if (overrideJob != null) {
-                cancelQuietly(overrideJob);
-            }
-            if (postOverrideJob != null) {
-                cancelQuietly(postOverrideJob);
-            }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (replacementWorkerNode != null) {
-                replacementWorkerNode.shutdown();
-            }
-            if (workerNode != null) {
-                workerNode.shutdown();
-            }
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
+            final ClientJobProxy streamingJobToCancel = streamingJob;
+            quietly(
+                    "cancel the streaming job",
+                    () -> {
+                        if (streamingJobToCancel != null) {
+                            cancelQuietly(streamingJobToCancel);
+                        }
+                    });
+            final ClientJobProxy overrideJobToCancel = overrideJob;
+            quietly(
+                    "cancel the override job",
+                    () -> {
+                        if (overrideJobToCancel != null) {
+                            cancelQuietly(overrideJobToCancel);
+                        }
+                    });
+            final ClientJobProxy postOverrideJobToCancel = postOverrideJob;
+            quietly(
+                    "cancel the post-override job",
+                    () -> {
+                        if (postOverrideJobToCancel != null) {
+                            cancelQuietly(postOverrideJobToCancel);
+                        }
+                    });
+            final SeaTunnelClient clientToClose = engineClient;
+            quietly(
+                    "close the client",
+                    () -> {
+                        if (clientToClose != null) {
+                            clientToClose.close();
+                        }
+                    });
+            final HazelcastInstanceImpl replacementWorkerToStop = replacementWorkerNode;
+            quietly(
+                    "shut down the replacement worker",
+                    () -> {
+                        if (replacementWorkerToStop != null) {
+                            replacementWorkerToStop.shutdown();
+                        }
+                    });
+            final HazelcastInstanceImpl workerToStop = workerNode;
+            quietly(
+                    "shut down the worker",
+                    () -> {
+                        if (workerToStop != null) {
+                            workerToStop.shutdown();
+                        }
+                    });
+            final HazelcastInstanceImpl secondMasterToStop = masterNode2;
+            quietly(
+                    "shut down the second master",
+                    () -> {
+                        if (secondMasterToStop != null) {
+                            secondMasterToStop.shutdown();
+                        }
+                    });
+            final HazelcastInstanceImpl firstMasterToStop = masterNode1;
+            quietly(
+                    "shut down the first master",
+                    () -> {
+                        if (firstMasterToStop != null) {
+                            firstMasterToStop.shutdown();
+                        }
+                    });
         }
     }
 
@@ -394,27 +467,135 @@ public class ClusterCheckpointDefaultsIT {
                                                 + expectedStatus));
     }
 
-    private static void cancelJob(ClientJobProxy job) {
+    private static void cancelJob(ClientJobProxy job) throws Exception {
         Assertions.assertNotNull(job);
-        job.cancelJob();
-        Awaitility.await()
-                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(500, TimeUnit.MILLISECONDS)
-                .ignoreExceptions()
-                .untilAsserted(
-                        () ->
-                                Assertions.assertEquals(
-                                        JobStatus.CANCELED,
-                                        job.getJobStatus(),
-                                        "Waiting for job " + job.getJobId() + " to be cancelled"));
+        cancelWithinDeadline(job);
+        awaitJobStatus(job, JobStatus.CANCELED);
     }
 
     private static void cancelQuietly(ClientJobProxy job) {
         try {
-            job.cancelJob();
+            cancelWithinDeadline(job);
         } catch (Throwable e) {
             log.warn("Ignoring the failure to cancel job {} during teardown", job.getJobId(), e);
         }
+    }
+
+    /**
+     * Cancels a job on a test-owned daemon executor and waits for the call with a deadline. The
+     * client cancel joins a coordinator RPC, so an unanswered request must fail the test instead of
+     * hanging the assertions or the teardown that follow.
+     */
+    private static void cancelWithinDeadline(ClientJobProxy job) throws Exception {
+        callWithinDeadline(
+                "cancel job " + job.getJobId(),
+                CONTROL_CALL_TIMEOUT_SECONDS,
+                () -> {
+                    job.cancelJob();
+                    return null;
+                });
+    }
+
+    /**
+     * Runs a client call on a test-owned daemon executor and returns its value within a deadline.
+     */
+    private static <T> T callWithinDeadline(String action, long timeoutSeconds, Callable<T> call)
+            throws Exception {
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(runnable, "cluster-checkpoint-defaults-control");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<T> future = executor.submit(call);
+            try {
+                return future.get(timeoutSeconds, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                future.cancel(true);
+                throw new AssertionError(
+                        "Timed out after " + timeoutSeconds + " s while trying to " + action,
+                        timeout);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** Runs one teardown step, so a throwing step cannot skip the remaining resources. */
+    private static void quietly(String action, Runnable runnable) {
+        try {
+            runnable.run();
+        } catch (Throwable t) {
+            log.warn("Failed to {} during teardown", action, t);
+        }
+    }
+
+    /** Fails unless the given node currently owns the job master of {@code jobId}. */
+    private static void awaitJobMasterOwnedBy(HazelcastInstanceImpl node, long jobId) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertNotNull(
+                                        jobMaster(node, jobId),
+                                        "Waiting for this master to own the job master of job "
+                                                + jobId));
+    }
+
+    private static JobMaster jobMaster(HazelcastInstanceImpl node, long jobId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        return coordinatorService == null ? null : coordinatorService.getJobMaster(jobId);
+    }
+
+    private static void awaitJobOwnsSlots(HazelcastInstanceImpl worker, long jobId) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        ownsSlots(worker, jobId),
+                                        "Waiting for the worker to run task slots of job "
+                                                + jobId));
+    }
+
+    private static void awaitNoSlotsOwnedBy(HazelcastInstanceImpl worker, long jobId) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertFalse(
+                                        ownsSlots(worker, jobId),
+                                        "Job "
+                                                + jobId
+                                                + " must release all of its slots, but still owns "
+                                                + ownedSlotCount(worker, jobId)));
+    }
+
+    private static boolean ownsSlots(HazelcastInstanceImpl worker, long jobId) {
+        return Arrays.stream(liveWorkerProfile(worker).getAssignedSlots())
+                .anyMatch(slot -> slot.getOwnerJobID() == jobId);
+    }
+
+    private static long ownedSlotCount(HazelcastInstanceImpl worker, long jobId) {
+        return Arrays.stream(liveWorkerProfile(worker).getAssignedSlots())
+                .filter(slot -> slot.getOwnerJobID() == jobId)
+                .count();
+    }
+
+    private static WorkerProfile liveWorkerProfile(HazelcastInstanceImpl worker) {
+        SeaTunnelServer server =
+                worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        return server.getSlotService().getWorkerProfile();
     }
 
     private static Map<Long, Long> awaitCheckpoints(
@@ -442,37 +623,88 @@ public class ClusterCheckpointDefaultsIT {
         return completed;
     }
 
-    private static List<Long> awaitCheckpointsAfter(
+    /** The newest completed checkpoint id of the job, i.e. the boundary of a topology change. */
+    private static long latestCompletedCheckpointId(HazelcastInstanceImpl monitorNode, long jobId) {
+        Map<Long, Long> completed = completedCheckpoints(monitorNode, jobId);
+        Assertions.assertFalse(
+                completed.isEmpty(),
+                "Job " + jobId + " must complete a checkpoint before the topology changes");
+        return Collections.max(completed.keySet());
+    }
+
+    /**
+     * Waits for at least {@code expectedCheckpoints} completed checkpoints that were triggered
+     * after {@code afterTriggerTimestamp} and returns their trigger timestamps, sorted.
+     *
+     * <p>The trigger timestamp, captured just before the topology change, attributes every counted
+     * checkpoint to the attempt that runs after it: a checkpoint that the previous attempt had
+     * already triggered cannot satisfy the bound even when it completes afterwards. Trigger
+     * timestamps, unlike completion timestamps, measure the scheduling cadence itself and are not
+     * stretched by variable checkpoint work.
+     */
+    private static List<Long> awaitCheckpointsTriggeredAfter(
             HazelcastInstanceImpl monitorNode,
             long jobId,
-            long afterExclusive,
+            long afterTriggerTimestamp,
             int expectedCheckpoints,
             String phase)
             throws InterruptedException {
         long deadline = System.currentTimeMillis() + CHECKPOINT_ARRIVAL_TIMEOUT_MILLIS;
-        List<Long> timestamps = Collections.emptyList();
+        List<Long> triggerTimestamps = Collections.emptyList();
         while (System.currentTimeMillis() < deadline) {
-            timestamps =
-                    completedCheckpoints(monitorNode, jobId).values().stream()
-                            .filter(timestamp -> timestamp > afterExclusive)
+            triggerTimestamps =
+                    completedCheckpointTriggers(monitorNode, jobId).values().stream()
+                            .filter(triggerTimestamp -> triggerTimestamp > afterTriggerTimestamp)
                             .sorted()
                             .collect(Collectors.toList());
-            if (timestamps.size() >= expectedCheckpoints) {
-                return timestamps;
+            if (triggerTimestamps.size() >= expectedCheckpoints) {
+                return triggerTimestamps;
             }
             Thread.sleep(200L);
         }
         Assertions.fail(
                 String.format(
-                        "Job %d completed %d new checkpoint(s) during the %s phase, expected at least"
-                                + " %d after timestamp %d within %d ms",
+                        "Job %d triggered %d checkpoint(s) during the %s phase, expected at least %d"
+                                + " after timestamp %d within %d ms",
                         jobId,
-                        timestamps.size(),
+                        triggerTimestamps.size(),
                         phase,
                         expectedCheckpoints,
-                        afterExclusive,
+                        afterTriggerTimestamp,
                         CHECKPOINT_ARRIVAL_TIMEOUT_MILLIS));
-        return timestamps;
+        return triggerTimestamps;
+    }
+
+    /** Completed checkpoints of the job keyed by checkpoint id, with their trigger timestamps. */
+    private static Map<Long, Long> completedCheckpointTriggers(
+            HazelcastInstanceImpl monitorNode, long jobId) {
+        Map<Long, Long> triggered = new TreeMap<>();
+        try {
+            CheckpointOverview overview = readCheckpointOverview(monitorNode, jobId);
+            if (overview == null) {
+                return triggered;
+            }
+            for (PipelineCheckpointOverview pipeline : overview.getPipelines().values()) {
+                addTrigger(pipeline.getLatestCompleted(), triggered);
+                for (CheckpointHistoryEntry entry : pipeline.getHistory()) {
+                    CheckpointInfo info = entry.getCheckpointInfo();
+                    if (info != null && info.getStatus() == CheckpointStatus.COMPLETED) {
+                        addTrigger(info, triggered);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // The checkpoint overview is served by the active master; during a master switch the
+            // request can fail transiently and the next poll retries it.
+            log.warn("Could not read the checkpoint overview of job {}: {}", jobId, e.getMessage());
+        }
+        return triggered;
+    }
+
+    private static void addTrigger(CheckpointInfo info, Map<Long, Long> triggered) {
+        if (info != null && info.getCompletedTimestamp() != null) {
+            triggered.put(info.getCheckpointId(), info.getTriggerTimestamp());
+        }
     }
 
     private static Map<Long, Long> completedCheckpoints(
