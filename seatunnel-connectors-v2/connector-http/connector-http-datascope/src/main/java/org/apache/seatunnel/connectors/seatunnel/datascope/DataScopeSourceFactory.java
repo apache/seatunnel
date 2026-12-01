@@ -44,7 +44,7 @@ public final class DataScopeSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return DataScopeConfig.rules();
+        return DataScopeSourceOptions.rules();
     }
 
     /**

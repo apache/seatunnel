@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-datascope.md';
+
 # DataScope
 
 The DataScope source reads locations, form answers, list elements and notifications in a bounded job with source parallelism 1. It sends the project API key as the value of the HTTPS `Authorization` header. The DataScope user associated with the key needs export permission for form answers. [DataScope API reference](https://dscope.github.io/docs/)
@@ -80,12 +83,16 @@ source {
     start_date = "2026-10-01"
     end_date = "2026-11-01"
     account_timezone = "America/Santiago"
-    result_table_name = "datascope_records"
+    plugin_output = "datascope_records"
   }
 }
 sink {
   Console {
-    source_table_name = "datascope_records"
+    plugin_input = "datascope_records"
   }
 }
 ```
+
+## Change Log
+
+<ChangeLog />

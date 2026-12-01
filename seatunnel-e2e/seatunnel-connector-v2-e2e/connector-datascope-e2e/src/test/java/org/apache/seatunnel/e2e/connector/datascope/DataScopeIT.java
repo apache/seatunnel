@@ -943,7 +943,7 @@ class DataScopeIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "DataScope")
                             .put("parallelism", parallelism)
-                            .put("result_table_name", "datascope_rows")
+                            .put("plugin_output", "datascope_rows")
                             .put("token", DataScopePeer.SECRET)
                             .put("endpoint", "https://" + DataScopePeer.HOST)
                             .put("trust_certificate", trust)

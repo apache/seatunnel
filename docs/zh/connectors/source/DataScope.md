@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-datascope.md';
+
 # DataScope
 
 DataScope Source 以有界任务读取地点、表单答案、列表元素和通知，Source 并行度为 1。API 密钥通过 HTTPS 的 `Authorization` 请求头发送。读取表单答案时，密钥对应的 DataScope 用户需要导出权限。 [DataScope API 参考](https://dscope.github.io/docs/)
@@ -80,12 +83,16 @@ source {
     start_date = "2026-10-01"
     end_date = "2026-11-01"
     account_timezone = "America/Santiago"
-    result_table_name = "datascope_records"
+    plugin_output = "datascope_records"
   }
 }
 sink {
   Console {
-    source_table_name = "datascope_records"
+    plugin_input = "datascope_records"
   }
 }
 ```
+
+## 变更日志
+
+<ChangeLog />
