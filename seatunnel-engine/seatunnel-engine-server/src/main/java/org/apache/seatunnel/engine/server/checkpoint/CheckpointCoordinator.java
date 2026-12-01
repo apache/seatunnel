@@ -210,6 +210,12 @@ public class CheckpointCoordinator {
 
     private final String readyToCloseImapKey;
 
+    /**
+     * Status this pipeline's coordinator had in the running job state map when this coordinator was
+     * created, or {@code null} when the pipeline had not checkpointed on this cluster yet.
+     */
+    private final CheckpointCoordinatorStatus statusBeforeRestore;
+
     @SneakyThrows
     public CheckpointCoordinator(
             CheckpointManager manager,
@@ -267,8 +273,18 @@ public class CheckpointCoordinator {
         this.checkpointCoordinatorFuture = new CompletableFuture();
 
         // For job restore from master node active switch
-        CheckpointCoordinatorStatus checkpointCoordinatorStatus =
+        this.statusBeforeRestore =
                 (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+
+        // A coordinator created for a fresh run has to seed its own status. The terminal status
+        // written when the final checkpoint completes is the only durable proof of that completion
+        // (the COMPLETED_POINT checkpoint itself is not kept in checkpoint storage), and a master
+        // switch happening after it can only be resolved by reading that status back.
+        if (statusBeforeRestore == null) {
+            // Written directly instead of through updateStatus(): that method deliberately treats a
+            // missing entry as "already cleaned" and refuses to recreate it.
+            runningJobStateIMap.set(checkpointStateImapKey, CheckpointCoordinatorStatus.RUNNING);
+        }
 
         // This is not a new job
         if (isStartWithSavePoint) {
@@ -276,12 +292,12 @@ public class CheckpointCoordinator {
             return;
         }
 
-        // If checkpointCoordinatorStatus is not null it means this CheckpointCoordinator is created
+        // If statusBeforeRestore is not null it means this CheckpointCoordinator is created
         // by job restore from master node active switch
-        if (checkpointCoordinatorStatus != null) {
-            if (checkpointCoordinatorStatus.isEndState()) {
+        if (statusBeforeRestore != null) {
+            if (statusBeforeRestore.isEndState()) {
                 this.checkpointCoordinatorFuture.complete(
-                        new CheckpointCoordinatorState(checkpointCoordinatorStatus, null));
+                        new CheckpointCoordinatorState(statusBeforeRestore, null));
             } else {
                 updateStatus(CheckpointCoordinatorStatus.RUNNING);
             }
@@ -724,6 +740,41 @@ public class CheckpointCoordinator {
     }
 
     protected void restoreCoordinator(boolean alreadyStarted) {
+        restoreCoordinator(alreadyStarted, false);
+    }
+
+    /**
+     * Restores this coordinator for a pipeline that is taken over again.
+     *
+     * <p>When the coordinator is recreated because the active master was lost while this run had
+     * already reached a terminal checkpoint status, that status is the only durable proof that the
+     * pipeline finished its checkpoint work. A {@code COMPLETED_POINT_TYPE} checkpoint is not
+     * written to checkpoint storage, so the restored coordinator cannot re-derive the completion
+     * from the checkpoint it loads, and the ready-to-close handshake that triggers a new final
+     * checkpoint was already consumed by the completed one. Resetting the coordinator to RUNNING in
+     * that case leaves the pipeline end-state computation waiting forever on a checkpoint future
+     * that can never complete, which keeps the job RUNNING although every task has finished.
+     * Keeping the terminal status lets the pipeline end as soon as its remaining tasks close.
+     *
+     * @param alreadyStarted whether the pipeline was already running before the restore
+     * @param masterFailoverRestore whether the coordinator is recreated after a master switch
+     */
+    protected void restoreCoordinator(boolean alreadyStarted, boolean masterFailoverRestore) {
+        if (masterFailoverRestore
+                && statusBeforeRestore != null
+                && statusBeforeRestore.isEndState()) {
+            checkpointCoordinatorFuture = new CompletableFuture<>();
+            checkpointCoordinatorFuture.complete(
+                    new CheckpointCoordinatorState(statusBeforeRestore, null));
+            updateStatus(statusBeforeRestore);
+            LOG.info(
+                    "Restored CheckpointCoordinator keeps the terminal status {} reached before the"
+                            + " master switch, job id: {}, pipeline id: {}",
+                    statusBeforeRestore,
+                    jobId,
+                    pipelineId);
+            return;
+        }
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();

@@ -1095,6 +1095,59 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    /**
+     * Regression: a coordinator that is recreated because the active master was lost must keep the
+     * terminal checkpoint status the run had already reached. A {@code COMPLETED_POINT_TYPE}
+     * checkpoint is not written to checkpoint storage, so the persisted status is the only proof
+     * that the pipeline's checkpoint work finished; resetting it to RUNNING would leave the
+     * pipeline end-state computation waiting on a coordinator future that can never complete.
+     */
+    @Test
+    void testMasterFailoverRestoreKeepsTerminalCheckpointStatus() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointConfig checkpointConfig = new CheckpointConfig();
+            checkpointConfig.setStorage(new CheckpointStorageConfig());
+            TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(Collections.singleton(taskLocation))
+                            .startingSubtasks(Collections.singleton(taskLocation))
+                            .build();
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> runningJobStateIMap = Mockito.mock(IMap.class);
+            Mockito.when(runningJobStateIMap.get("checkpoint_state_1_1"))
+                    .thenReturn(CheckpointCoordinatorStatus.FINISHED);
+
+            CheckpointCoordinator coordinator =
+                    new CheckpointCoordinator(
+                            Mockito.mock(CheckpointManager.class),
+                            Mockito.mock(CheckpointStorage.class),
+                            checkpointConfig,
+                            1L,
+                            plan,
+                            Mockito.mock(CheckpointIDCounter.class),
+                            null,
+                            executorService,
+                            runningJobStateIMap,
+                            true,
+                            null);
+
+            coordinator.restoreCoordinator(false, true);
+
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FINISHED,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .get()
+                            .getCheckpointCoordinatorStatus(),
+                    "A master-failover restore must keep the terminal status of the finished run");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
     @Test
     void testDuplicateSchemaChangeAfterCheckpointCompletionIsIgnored() {
         ExecutorService executorService = Executors.newCachedThreadPool();
