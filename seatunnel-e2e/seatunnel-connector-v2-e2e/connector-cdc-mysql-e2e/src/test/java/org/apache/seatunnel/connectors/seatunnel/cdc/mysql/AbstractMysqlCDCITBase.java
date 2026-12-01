@@ -1111,9 +1111,14 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                 });
         awaitSinksMatchSource(SOURCE_TABLE_1, SOURCE_TABLE_2);
 
+        // The first incremental split delivers changes of the existing tables before any restore.
+        // Neither table is in the pure binlog phase yet, so every record resolves its table id and
+        // compares its binlog offset with the split start watermark.
         insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 100, 110);
         insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_2, 100, 110);
         awaitSinksMatchSource(SOURCE_TABLE_1, SOURCE_TABLE_2);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110);
 
         Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
 
@@ -1135,15 +1140,61 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                     }
                     return null;
                 });
+        // A further change of the same existing table, written while the restored job snapshots
+        // the added table. The restored split starts from the saved offset and its phase is empty
+        // again, so the rows above and these rows have to be replayed exactly once: dropping them
+        // loses changes and replaying them twice appends a duplicate row to the append sink.
         insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 300, 310);
 
         awaitSinksMatchSource(tables);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110, 200, 210, 300, 310);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110, 200, 210);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 1, 100);
 
+        // The same existing table keeps receiving changes once the added table finished its
+        // snapshot, which is the steady state of the restored incremental read.
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 400, 410);
         insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_2, 400, 410);
         insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 400, 410);
         awaitSinksMatchSource(tables);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110, 200, 210, 300, 310, 400, 410);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110, 200, 210, 400, 410);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 1, 100, 400, 410);
 
         Assertions.assertEquals(0, container.cancelJob(String.valueOf(jobId)).getExitCode());
+    }
+
+    /**
+     * Asserts the exact change identities the append-only sink received for a table: the ids given
+     * as {@code [fromId, toIdExclusive)} pairs, in ascending order and each exactly once.
+     *
+     * <p>That sink table has no primary key, so a change emitted twice leaves an extra row and a
+     * change that was never delivered leaves a missing one. Comparing the ids therefore checks the
+     * identity and the multiplicity of the downstream changes, which the row comparison in {@link
+     * #awaitSinksMatchSource(String...)} cannot attribute to a single restore stage.
+     */
+    private void awaitAppendSinkChangeIds(String tableName, int... idRanges) {
+        List<Integer> expectedIds = new ArrayList<>();
+        for (int i = 0; i < idRanges.length; i += 2) {
+            for (int id = idRanges[i]; id < idRanges[i + 1]; id++) {
+                expectedIds.add(id);
+            }
+        }
+        String sql = "select id from " + APPEND_SINK_DATABASE + "." + tableName + " order by id";
+        await().atMost(300000, TimeUnit.MILLISECONDS)
+                .pollInterval(1000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<List<Object>> rows = query(sql);
+                            List<Integer> actualIds = new ArrayList<>(rows.size());
+                            for (List<Object> row : rows) {
+                                actualIds.add(((Number) row.get(0)).intValue());
+                            }
+                            Assertions.assertIterableEquals(
+                                    expectedIds,
+                                    actualIds,
+                                    APPEND_SINK_DATABASE + "." + tableName + " change identities");
+                        });
     }
 
     /**

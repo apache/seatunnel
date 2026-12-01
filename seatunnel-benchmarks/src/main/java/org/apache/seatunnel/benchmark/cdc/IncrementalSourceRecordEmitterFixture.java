@@ -78,6 +78,7 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
 
     public static final int BATCH_EVENTS = 256;
 
+    private static final int FILTER_ONLY_NOT_OBSERVED = -1;
     private static final String DATABASE = "inventory";
     private static final String TABLE = "customers";
     private static final String TABLE_ID = DATABASE + "." + TABLE;
@@ -94,10 +95,10 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
     private final List<SourceRecord> records = new ArrayList<>(BATCH_EVENTS);
     private final RowCollector output;
 
-    /** Accepted count of the most recent {@link #filterBatch()} iteration. */
-    private int lastFilterOnlyAccepted;
+    /** Accepted count of the most recent timed {@link #filterBatch()} call. */
+    private int lastFilterOnlyAccepted = FILTER_ONLY_NOT_OBSERVED;
 
-    /** Whether {@link #filterBatch()} has run at least once outside the setup preflight. */
+    /** Whether {@link #filterBatch()} has run at least once since the setup preflight. */
     private boolean filterOnlyObserved;
 
     private IncrementalSourceStreamFetcher fetcher;
@@ -185,6 +186,10 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
             if (filterBatch() != BATCH_EVENTS) {
                 throw new IllegalStateException("The stream filter dropped change records");
             }
+            // The preflight above called the filter-only method, so drop its result before the
+            // timed iterations start; otherwise the iteration teardown would keep verifying the
+            // setup count even when no timed filter-only iteration ran.
+            clearFilterOnlyObservation();
             if (sourceContext.getMetricsContext().counter("CDCRecordFetchDelay").getCount()
                     != FETCH_DELAY_MS) {
                 throw new IllegalStateException("Unexpected CDC fetch delay");
@@ -321,9 +326,19 @@ public final class IncrementalSourceRecordEmitterFixture implements AutoCloseabl
     }
 
     /**
-     * Verifies the accepted count of the most recent filter-only iteration. The timed method only
-     * returns that count, so {@link #verifyBatch()} would check the rows emitted during setup and
-     * could not notice a filter that dropped a later record.
+     * Forgets the last filter-only result so that {@link #verifyFilterOnlyBatch()} only checks a
+     * count produced after this call.
+     */
+    private void clearFilterOnlyObservation() {
+        lastFilterOnlyAccepted = FILTER_ONLY_NOT_OBSERVED;
+        filterOnlyObserved = false;
+    }
+
+    /**
+     * Verifies the accepted count of the most recent timed filter-only iteration. The timed method
+     * only returns that count, so {@link #verifyBatch()} would check the rows emitted during setup
+     * and could not notice a filter that dropped a later record. A benchmark run that never
+     * executed the timed filter-only method has nothing to verify and is skipped.
      */
     public void verifyFilterOnlyBatch() {
         if (!filterOnlyObserved) {
