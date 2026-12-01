@@ -424,6 +424,48 @@ public class TextFormatSchemaTest {
                 new String(serializationSchema.serialize(row), StandardCharsets.UTF_8));
     }
 
+    @Test
+    void testMalformedStringKeepsLegacyReplacementBytesWithNonDefaultCharset() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType<?>[] {STRING_TYPE});
+        TextSerializationSchema serializationSchema =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .charset(StandardCharsets.UTF_16BE)
+                        .build();
+
+        // An isolated high surrogate is not valid Unicode text. The former per-field UTF-8 round
+        // trip replaced it with '?' before the configured charset encoded the line, so UTF-16BE
+        // emitted 00 3F. The fast path must keep that normalization for malformed input.
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {"a\uD800b"});
+
+        Assertions.assertArrayEquals(
+                new byte[] {0x00, 0x61, 0x00, 0x3F, 0x00, 0x62},
+                serializationSchema.serialize(row));
+    }
+
+    @Test
+    void testWellFormedStringKeepsFastPathWithNonDefaultCharset() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType<?>[] {STRING_TYPE});
+        TextSerializationSchema serializationSchema =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .charset(StandardCharsets.UTF_16BE)
+                        .build();
+
+        // A supplementary character is a valid surrogate pair and must be encoded unchanged.
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {"a\uD83D\uDE00b"});
+
+        Assertions.assertArrayEquals(
+                new byte[] {0x00, 0x61, (byte) 0xD8, 0x3D, (byte) 0xDE, 0x00, 0x00, 0x62},
+                serializationSchema.serialize(row));
+    }
+
     private String formatDecimal(BigDecimal bd) {
         return bd.stripTrailingZeros().toPlainString();
     }
