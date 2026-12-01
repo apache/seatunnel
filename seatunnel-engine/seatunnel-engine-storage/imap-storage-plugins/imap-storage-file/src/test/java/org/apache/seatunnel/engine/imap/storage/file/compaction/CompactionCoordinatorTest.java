@@ -27,11 +27,17 @@ import org.junit.jupiter.api.Test;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -41,6 +47,9 @@ import static org.awaitility.Awaitility.await;
 class CompactionCoordinatorTest {
     private static final Path DIRECTORY = new Path("file:///compaction-coordinator-test");
     private static final Path INPUT = new Path(DIRECTORY, "segment-1-wal.txt");
+    private static final Path SECOND = new Path(DIRECTORY, "segment-2-wal.txt");
+    private static final Path THIRD = new Path(DIRECTORY, "segment-3-wal.txt");
+    private static final Path SNAPSHOT = new Path(DIRECTORY, "snapshot-1-wal.txt");
     private static final long MAX_BYTES = 1024 * 1024;
     private static final long MAX_KEYS = 100;
 
@@ -59,6 +68,7 @@ class CompactionCoordinatorTest {
                         super.read(input, consumer);
                     }
                 };
+        storage.put(INPUT, mutation(1, null));
         Closeable registration = register(planner, storage, 50);
         try {
             Assertions.assertTrue(entered.await(5, TimeUnit.SECONDS));
@@ -68,16 +78,16 @@ class CompactionCoordinatorTest {
                     System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2),
                     "stopping must not wait indefinitely for filesystem I/O");
             Assertions.assertThrows(IOException.class, registration::close);
-            Assertions.assertEquals(0, storage.published.get());
-            Assertions.assertEquals(0, storage.deleted.get());
+            storage.assertPaths(INPUT);
+            storage.assertContents(INPUT, mutation(1, null));
         } finally {
             release.countDown();
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertDoesNotThrow(registration::close));
         }
-        Assertions.assertEquals(0, planner.committed.get());
-        Assertions.assertEquals(0, storage.published.get());
-        Assertions.assertEquals(0, storage.deleted.get());
+        Assertions.assertNull(planner.committedSnapshot.get());
+        storage.assertPaths(INPUT);
+        storage.assertContents(INPUT, mutation(1, null));
     }
 
     @Test
@@ -94,6 +104,7 @@ class CompactionCoordinatorTest {
                         return super.publish(plan, mutations);
                     }
                 };
+        storage.put(INPUT, mutation(1, null));
         Closeable registration = register(planner, storage, 50);
         try {
             Assertions.assertTrue(entered.await(5, TimeUnit.SECONDS));
@@ -103,66 +114,61 @@ class CompactionCoordinatorTest {
             await().atMost(5, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertDoesNotThrow(registration::close));
         }
-        Assertions.assertEquals(1, storage.published.get());
-        Assertions.assertEquals(0, planner.committed.get());
-        Assertions.assertEquals(0, storage.deleted.get());
+        Assertions.assertNull(planner.committedSnapshot.get());
+        storage.assertPaths(INPUT, SNAPSHOT);
+        storage.assertContents(SNAPSHOT, mutation(1, null));
+        storage.assertContents(INPUT, mutation(1, null));
     }
 
     @Test
     void shouldRetryRecoverableReadFailure() throws Exception {
-        Planner planner = new Planner(plan(INPUT));
+        Planner planner = new Planner(plan(INPUT, SECOND));
+        AtomicBoolean failOnce = new AtomicBoolean(true);
         Storage storage =
                 new Storage() {
                     @Override
                     public void read(Path input, RecordConsumer<IMapFileData> consumer)
                             throws IOException {
-                        if (reads.getAndIncrement() == 0) {
+                        if (input.equals(SECOND) && failOnce.getAndSet(false)) {
                             throw new IOException("temporary read failure");
                         }
-                        consumer.accept(mutation(1, null));
+                        super.read(input, consumer);
                     }
                 };
+        storage.put(INPUT, mutation(1, null));
+        storage.put(SECOND, mutation(2, 100L));
+        storage.put(THIRD, mutation(3, null)); // Not selected by the planner.
         try (Closeable ignored = register(planner, storage, 1000)) {
             await().atMost(5, TimeUnit.SECONDS)
-                    .untilAsserted(() -> Assertions.assertEquals(1, storage.deleted.get()));
-            Assertions.assertEquals(1, planner.committed.get());
-            Assertions.assertEquals(2, storage.reads.get());
-            Assertions.assertEquals(1, storage.published.get());
-            Assertions.assertEquals(1, storage.deleted.get());
+                    .untilAsserted(() -> storage.assertPaths(SNAPSHOT, THIRD));
+            Assertions.assertFalse(failOnce.get());
+            Assertions.assertEquals(SNAPSHOT, planner.committedSnapshot.get());
+            storage.assertContents(SNAPSHOT, mutation(2, 100L));
+            storage.assertContents(THIRD, mutation(3, null));
         }
     }
 
     @Test
     void shouldNotRereadDeferredPlanUntilSelectedInputsChange() throws Exception {
-        Path second = new Path(DIRECTORY, "segment-2-wal.txt");
-        Path third = new Path(DIRECTORY, "segment-3-wal.txt");
-        Planner planner = new Planner(plan(INPUT, second));
-        Storage storage =
-                new Storage() {
-                    @Override
-                    public void read(Path input, RecordConsumer<IMapFileData> consumer)
-                            throws IOException {
-                        reads.incrementAndGet();
-                        consumer.accept(
-                                input.equals(third)
-                                        ? mutation(2, null)
-                                        : mutation(1, input.equals(INPUT) ? null : 100L));
-                    }
-                };
+        Planner planner = new Planner(plan(INPUT, SECOND));
+        Storage storage = new Storage();
+        storage.put(INPUT, mutation(1, null));
+        storage.put(SECOND, mutation(1, 100L));
         try (Closeable ignored = register(planner, storage, 1000)) {
             await().atMost(5, TimeUnit.SECONDS)
-                    .untilAsserted(() -> Assertions.assertTrue(planner.selections.get() >= 2));
+                    .untilAsserted(() -> Assertions.assertTrue(planner.selections.get() >= 3));
             Assertions.assertEquals(2, storage.reads.get());
-            Assertions.assertEquals(0, storage.published.get());
-            Assertions.assertEquals(0, storage.deleted.get());
+            Assertions.assertNull(planner.committedSnapshot.get());
+            storage.assertPaths(INPUT, SECOND);
+            storage.assertContents(INPUT, mutation(1, null));
+            storage.assertContents(SECOND, mutation(1, 100L));
 
-            planner.selected.set(plan(INPUT, second, third));
-            await().atMost(5, TimeUnit.SECONDS)
-                    .untilAsserted(() -> Assertions.assertEquals(3, storage.deleted.get()));
-            Assertions.assertEquals(1, planner.committed.get());
+            storage.put(THIRD, mutation(2, null));
+            planner.selected.set(plan(INPUT, SECOND, THIRD));
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> storage.assertPaths(SNAPSHOT));
             Assertions.assertEquals(5, storage.reads.get());
-            Assertions.assertEquals(1, storage.published.get());
-            Assertions.assertEquals(3, storage.deleted.get());
+            Assertions.assertEquals(SNAPSHOT, planner.committedSnapshot.get());
+            storage.assertContents(SNAPSHOT, mutation(2, null));
         }
     }
 
@@ -178,6 +184,7 @@ class CompactionCoordinatorTest {
                         throw new AssertionError("synthetic fatal compaction failure");
                     }
                 };
+        failedStorage.put(INPUT, mutation(1, null));
         AtomicInteger otherAttempts = new AtomicInteger();
         CompactionPlanner otherPlanner =
                 new CompactionPlanner() {
@@ -197,8 +204,9 @@ class CompactionCoordinatorTest {
             await().atMost(6, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertTrue(otherAttempts.get() >= 3));
             Assertions.assertEquals(1, failedReads.get());
-            Assertions.assertEquals(0, failedStorage.published.get());
-            Assertions.assertEquals(0, failedStorage.deleted.get());
+            Assertions.assertNull(failedPlanner.committedSnapshot.get());
+            failedStorage.assertPaths(INPUT);
+            failedStorage.assertContents(INPUT, mutation(1, null));
         }
     }
 
@@ -216,7 +224,7 @@ class CompactionCoordinatorTest {
         return IMapFileData.builder()
                 .key(new byte[] {1})
                 .keyClassName("key")
-                .value(new byte[] {2})
+                .value(new byte[] {(byte) timestamp})
                 .valueClassName("value")
                 .timestamp(timestamp)
                 .expirationTime(expirationTime)
@@ -238,7 +246,7 @@ class CompactionCoordinatorTest {
     private static final class Planner implements CompactionPlanner {
         private final AtomicReference<CompactionPlan> selected;
         private final AtomicInteger selections = new AtomicInteger();
-        private final AtomicInteger committed = new AtomicInteger();
+        private final AtomicReference<Path> committedSnapshot = new AtomicReference<>();
 
         private Planner(CompactionPlan plan) {
             selected = new AtomicReference<>(plan);
@@ -252,31 +260,53 @@ class CompactionCoordinatorTest {
 
         @Override
         public void committed(CompactionPlan plan, Path snapshot) {
-            committed.incrementAndGet();
-            selected.set(null);
+            Assertions.assertTrue(selected.compareAndSet(plan, null), "Unexpected plan at commit");
+            committedSnapshot.set(snapshot);
         }
     }
 
     private static class Storage implements CompactionStorage {
-        protected final AtomicInteger reads = new AtomicInteger();
-        private final AtomicInteger published = new AtomicInteger();
-        private final AtomicInteger deleted = new AtomicInteger();
+        private final Map<Path, List<IMapFileData>> files = new ConcurrentHashMap<>();
+        private final AtomicInteger reads = new AtomicInteger();
+        private final AtomicInteger snapshotNumber = new AtomicInteger();
+
+        void put(Path path, IMapFileData... mutations) {
+            files.put(path, Arrays.asList(mutations));
+        }
+
+        void assertPaths(Path... expected) {
+            Assertions.assertEquals(new HashSet<>(Arrays.asList(expected)), files.keySet());
+        }
+
+        void assertContents(Path path, IMapFileData... expected) {
+            Assertions.assertEquals(Arrays.asList(expected), files.get(path), path.toString());
+        }
 
         @Override
         public void read(Path input, RecordConsumer<IMapFileData> consumer) throws IOException {
             reads.incrementAndGet();
-            consumer.accept(mutation(1, null));
+            List<IMapFileData> records = files.get(input);
+            if (records == null) {
+                throw new IOException("Missing compaction input: " + input);
+            }
+            for (IMapFileData record : records) {
+                consumer.accept(record);
+            }
         }
 
         @Override
         public Path publish(CompactionPlan plan, Collection<IMapFileData> mutations) {
-            published.incrementAndGet();
-            return new Path(DIRECTORY, "snapshot-wal.txt");
+            Path snapshot =
+                    new Path(
+                            plan.getOutputDirectory(),
+                            "snapshot-" + snapshotNumber.incrementAndGet() + "-wal.txt");
+            files.put(snapshot, new ArrayList<>(mutations));
+            return snapshot;
         }
 
         @Override
         public void delete(Path input) {
-            deleted.incrementAndGet();
+            files.remove(input);
         }
     }
 }

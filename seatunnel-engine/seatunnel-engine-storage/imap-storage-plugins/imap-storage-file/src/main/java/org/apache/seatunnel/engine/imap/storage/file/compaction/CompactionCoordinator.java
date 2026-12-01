@@ -39,6 +39,8 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public final class CompactionCoordinator {
     private static final long STOP_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(5);
+    // Guarded by the class monitor. The executor is kept while a registration is open or a run is
+    // still in flight, because a closed registration can leave a run blocked in storage I/O.
     private static ScheduledThreadPoolExecutor executor;
     private static int registrations;
     private static int activeRuns;
@@ -56,7 +58,13 @@ public final class CompactionCoordinator {
                 CompactionConfig.MAX_KEYS.defaultValue());
     }
 
-    /** Registers independent input selection and storage with the shared executor. */
+    /**
+     * Registers independent input selection and storage with the shared executor.
+     *
+     * <p>The caller owns the returned registration. Closing it requests a stop and waits a bounded
+     * time for an in-flight run. The storage directory may be removed only after a close has
+     * returned normally, because a failed close means that storage I/O is still in flight.
+     */
     public static Closeable register(
             CompactionPlanner planner,
             CompactionStorage storage,
@@ -67,6 +75,7 @@ public final class CompactionCoordinator {
                 planner, storage, intervalSeconds, maxMemoryBytes, maxKeys, STOP_TIMEOUT_MILLIS);
     }
 
+    /** Same contract as the public overload, with a stop timeout that tests can shorten. */
     static synchronized Closeable register(
             CompactionPlanner planner,
             CompactionStorage storage,
@@ -138,11 +147,23 @@ public final class CompactionCoordinator {
         private final CompactionStorage storage;
         private final long maxMemoryBytes;
         private final long maxKeys;
+        // Only the compaction thread retires committed inputs and retries failed deletions.
         private final Set<Path> pendingDeletion = new LinkedHashSet<>();
+        // Guards closed and running. It is never held during storage I/O, so the closing thread
+        // can always request a stop.
         private final Object lifecycle = new Object();
+        // Set once by the closing thread. No later run starts, and an in-flight run checks it
+        // between storage calls and exits at the next check.
         private volatile boolean closed;
+        // True from the start of a run until its last storage call has returned. Bounded shutdown
+        // waits on it: while it stays true, the storage directory must not be removed.
         private boolean running;
+        // Written only by the compaction thread, after a fatal Error. No later run of this task
+        // starts, and its inputs are retained until the storage is initialized again.
         private boolean failed;
+        // Written only by the compaction thread: the plan last deferred by a capacity limit or an
+        // ambiguous TTL. An identical plan is skipped without reading its inputs again. The task
+        // retries once the planner selects different inputs or another output directory.
         private CompactionPlan deferredPlan;
 
         private Task(

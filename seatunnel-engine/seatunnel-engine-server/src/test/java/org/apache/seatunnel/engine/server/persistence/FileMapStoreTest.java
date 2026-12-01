@@ -49,17 +49,19 @@ import com.hazelcast.map.IMap;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -334,31 +336,40 @@ public class FileMapStoreTest {
         if (!Files.isDirectory(mapDirectory)) {
             return false;
         }
-        WALReader reader =
-                new WALReader(
-                        FileSystem.getLocal(new Configuration()),
-                        FileConfiguration.HDFS,
-                        new ProtoStuffSerializer());
+        List<Path> snapshots;
         try (Stream<Path> files = Files.walk(mapDirectory)) {
-            Iterator<Path> snapshots =
+            snapshots =
                     files.filter(
                                     path ->
                                             path.getFileName().toString().contains("snapshot-")
                                                     && path.getFileName()
                                                             .toString()
                                                             .endsWith("wal.txt"))
-                            .iterator();
-            while (snapshots.hasNext()) {
-                try {
-                    if (expected.equals(
-                            reader.loadAllData(
-                                    new org.apache.hadoop.fs.Path(snapshots.next().toUri()),
-                                    Collections.emptySet()))) {
-                        return true;
-                    }
-                } catch (FileNotFoundException ignored) {
-                    // A newer compaction can replace this snapshot between listing and opening it.
+                            .collect(Collectors.toList());
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof NoSuchFileException) {
+                // The walk is lazy, so compaction can delete a replaced input or snapshot after
+                // its directory entry was listed and before the walk visits it. The awaiting
+                // caller walks again. Any other I/O failure stays visible.
+                return false;
+            }
+            throw e;
+        }
+        WALReader reader =
+                new WALReader(
+                        FileSystem.getLocal(new Configuration()),
+                        FileConfiguration.HDFS,
+                        new ProtoStuffSerializer());
+        for (Path snapshot : snapshots) {
+            try {
+                if (expected.equals(
+                        reader.loadAllData(
+                                new org.apache.hadoop.fs.Path(snapshot.toUri()),
+                                Collections.emptySet()))) {
+                    return true;
                 }
+            } catch (FileNotFoundException ignored) {
+                // A newer compaction can replace this snapshot between listing and opening it.
             }
         }
         return false;

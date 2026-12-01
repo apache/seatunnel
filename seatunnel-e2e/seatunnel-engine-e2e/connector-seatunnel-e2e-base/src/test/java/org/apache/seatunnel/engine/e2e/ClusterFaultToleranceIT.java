@@ -56,7 +56,9 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
@@ -1220,6 +1222,14 @@ public class ClusterFaultToleranceIT {
                                     && path.getFileName().toString().endsWith("wal.txt")
                                     && !excludedRegions.contains(path.getParent())
                                     && Files.isRegularFile(path));
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof NoSuchFileException) {
+                // The walk is lazy, so compaction can delete a replaced input or snapshot after
+                // its directory entry was listed and before the walk visits it. The awaiting
+                // caller walks again. Any other I/O failure stays visible.
+                return false;
+            }
+            throw e;
         }
     }
 

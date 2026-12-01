@@ -55,6 +55,10 @@ public final class SegmentedHdfsWriter extends HdfsWriter {
         openNextSegment();
     }
 
+    /**
+     * Opens the next segment. {@code current} is assigned only after the stream has been created,
+     * so a failed open leaves no active segment and the following write opens another one.
+     */
     private void openNextSegment() throws IOException {
         Path next = new Path(directory, String.format("segment-%020d-wal.txt", ++index));
         open(fs, next, serializer);
@@ -94,6 +98,13 @@ public final class SegmentedHdfsWriter extends HdfsWriter {
         }
     }
 
+    /**
+     * Closes the active segment before reporting it, because the report decides whether the file
+     * can ever be reclaimed. Only a nonempty segment whose close succeeded is reported as sealed:
+     * it is then an immutable compaction input that a snapshot may replace and delete. A failed
+     * close is reported instead, which keeps that segment and every later one out of compaction.
+     * Either way the following write opens a fresh segment.
+     */
     private void seal() throws IOException {
         Path sealed = current;
         try {
