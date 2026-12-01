@@ -56,7 +56,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -97,6 +103,17 @@ import java.util.stream.Stream;
  * restores resumed from the committed offsets instead of replaying or skipping a range; a counter
  * reset that overwrites checkpoint artifacts surfaces here as duplicated or missing offsets.
  *
+ * <p><b>Why every epoch is parked at a bounded offset.</b> The fixture reads a finite input and
+ * emits every five milliseconds, so a delayed test thread or a delayed RPC would let a healthy job
+ * read the rest of the input while the test still prepares the next savepoint request. A later
+ * status or checkpoint-history assertion cannot tell that lost setup window apart from the engine
+ * regression this test guards. The first {@code SAVEPOINT_CYCLES} epochs therefore run with the
+ * fixture's pause gate closed at a bounded, non-terminal offset: the gate holds the reader at
+ * {@code OFFSETS_PER_GATED_EPOCH} offsets per epoch, which makes the committed output of an epoch
+ * exactly that parked prefix and proves the savepoint was taken in the middle of the input. The job
+ * config is rewritten with the next epoch's pause point before every restore, and the epoch after
+ * the last savepoint is submitted with the gate disabled so it drains the remaining range.
+ *
  * <p><b>Why the id and progress oracles are anchored to the restored epoch.</b> Comparing only the
  * eventual savepoint id of two cycles would accept a counter that rewinds to {@code 1} and is then
  * caught up by periodic checkpoints before the next savepoint is requested, so every restored run
@@ -116,8 +133,14 @@ public class RepeatedSavepointRestoreIT {
     /** Total number of offsets produced by the sequence fixture ({@code end_offset}). */
     private static final long TOTAL_OFFSETS = 20000L;
 
-    /** Committed offsets that must be visible before the first savepoint is requested. */
-    private static final int FIRST_SAVEPOINT_COMMITTED_OFFSETS = 1000;
+    /**
+     * Offsets the fixture gate lets the single reader emit per gated epoch, and therefore the size
+     * of the committed prefix an epoch has reached when its savepoint is requested. It has to be a
+     * multiple of the template's {@code records_per_poll} so the reader parks exactly on the gate
+     * instead of overshooting it by up to one poll, and it stays far below {@link #TOTAL_OFFSETS}
+     * so every gated epoch is non-terminal by construction.
+     */
+    private static final long OFFSETS_PER_GATED_EPOCH = 1000L;
 
     /** How many savepoint/restore cycles the test drives before the final drain. */
     private static final int SAVEPOINT_CYCLES = 3;
@@ -139,6 +162,21 @@ public class RepeatedSavepointRestoreIT {
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120L;
     private static final long OFFSET_PROGRESS_TIMEOUT_SECONDS = 180L;
     private static final long JOB_CLEANUP_TIMEOUT_SECONDS = 120L;
+
+    /**
+     * Deadline for the blocking savepoint RPC. The call only returns after the master finished the
+     * savepoint and the job reached its terminal state, so it has to exceed the 60 seconds
+     * checkpoint timeout of the template, and it is still bounded so a stalled request fails the
+     * test instead of hanging it past the surefire timeout.
+     */
+    private static final long SAVEPOINT_RPC_DEADLINE_SECONDS = 180L;
+
+    /**
+     * Deadline for the best-effort status read and cancellation of the cleanup path. Cleanup runs
+     * in {@code finally}, so it must stay reachable (and bounded) even when the client connection
+     * is already broken.
+     */
+    private static final long CLEANUP_RPC_DEADLINE_SECONDS = 60L;
 
     @Test
     public void testCheckpointIdsKeepIncreasingAcrossRepeatedSavepointRestores() throws Exception {
@@ -165,7 +203,7 @@ public class RepeatedSavepointRestoreIT {
         try {
             Map<String, String> values = new HashMap<>();
             values.put("dynamic_sink_path", sinkDir.toString());
-            TestUtils.createTestConfigFileFromTemplate(CONF_FILE, values, confFile.toString());
+            writeTestConfig(values, confFile, OFFSETS_PER_GATED_EPOCH);
 
             masterNode =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
@@ -201,11 +239,28 @@ public class RepeatedSavepointRestoreIT {
             long jobId = jobProxy.getJobId();
             awaitJobStatus(jobProxy, JobStatus.RUNNING);
 
-            awaitCommittedOffsetCount(sinkDir, FIRST_SAVEPOINT_COMMITTED_OFFSETS, "first run");
+            // Controlled partial-progress precondition. The fixture gate parks the single reader on
+            // the first epoch's pause point, so the committed prefix of this epoch is fixed and the
+            // savepoint below provably interrupts a half-read input. Nothing the test thread does
+            // slowly can let the job read past the gate.
+            awaitCommittedOffsets(sinkDir, parkedPrefix(1), "while the gate holds the first epoch");
 
             List<Long> savepointIds = new ArrayList<>();
             for (int cycle = 1; cycle <= SAVEPOINT_CYCLES; cycle++) {
+                long parkedOffset = cycle * OFFSETS_PER_GATED_EPOCH;
                 int committedBeforeStop = readCommittedOffsets(sinkDir).size();
+                Assertions.assertEquals(
+                        parkedOffset,
+                        committedBeforeStop,
+                        "Cycle "
+                                + cycle
+                                + " must stop the job while the fixture gate holds the single"
+                                + " reader at offset "
+                                + parkedOffset
+                                + ", but "
+                                + committedBeforeStop
+                                + " offsets were already committed: "
+                                + summarize(readCommittedOffsets(sinkDir)));
                 JobPipelineCheckpointData savepoint =
                         stopWithSavepoint(jobClient, jobProxy, masterNode, jobId, cycle);
                 Assertions.assertEquals(
@@ -216,20 +271,26 @@ public class RepeatedSavepointRestoreIT {
                                 + " must publish a savepoint-type checkpoint, but published "
                                 + savepoint.getCheckpointType());
                 savepointIds.add(savepoint.getCheckpointId());
-                // The stop-with-savepoint just committed the rows buffered by the previous run, so
-                // the quiescent watermark has to be read after it returned (the job reached
-                // SAVEPOINT_DONE and its master was removed). A sample taken before the stop would
-                // already be satisfied by those old rows and could not prove fresh progress.
+                // The parked reader has already committed its whole prefix and cannot emit anything
+                // else, so the quiescent watermark read after the savepoint was published (the job
+                // reached SAVEPOINT_DONE and its master was removed) must be the same prefix. A
+                // larger value would mean the job kept reading through the setup window, which is
+                // exactly what the gate is meant to prevent.
                 int committedAfterStop = readCommittedOffsets(sinkDir).size();
-                Assertions.assertTrue(
-                        committedAfterStop >= committedBeforeStop,
+                Assertions.assertEquals(
+                        committedBeforeStop,
+                        committedAfterStop,
                         "The committed output of cycle "
                                 + cycle
-                                + " shrank from "
+                                + " moved from "
                                 + committedBeforeStop
                                 + " to "
                                 + committedAfterStop
-                                + " rows while the savepoint was published");
+                                + " rows while the savepoint was published, but the fixture gate"
+                                + " holds the reader at offset "
+                                + parkedOffset
+                                + "; the job read past the gate instead of being interrupted at a"
+                                + " bounded, non-terminal offset");
                 log.warn(
                         "Cycle {} of job {} stopped at savepoint {}: {} committed offsets before"
                                 + " the stop, {} quiescent offsets after it was published",
@@ -259,7 +320,13 @@ public class RepeatedSavepointRestoreIT {
 
                 // Bring the job back for the next cycle (and for the final drain). The restore
                 // always resumes from the latest savepoint of this job, so cycle N+1 must start
-                // beyond the offsets committed in cycle N.
+                // beyond the offsets committed in cycle N. The config is rewritten with the next
+                // epoch's pause point (or with the gate disabled for the drain) before the restore,
+                // so the restored run advances to a bounded, non-terminal offset and parks there
+                // instead of racing the next savepoint request over the rest of the input.
+                long nextPauseOffset =
+                        cycle < SAVEPOINT_CYCLES ? parkedOffset + OFFSETS_PER_GATED_EPOCH : -1L;
+                writeTestConfig(values, confFile, nextPauseOffset);
                 long restoreRequestedAt = System.currentTimeMillis();
                 jobProxy =
                         engineClient
@@ -281,8 +348,12 @@ public class RepeatedSavepointRestoreIT {
                         cycle);
 
                 if (cycle < SAVEPOINT_CYCLES) {
-                    awaitCommittedOffsetCount(
-                            sinkDir, committedAfterStop + 1, "restored run of cycle " + cycle);
+                    // The restored run must keep making committed progress, and the gate bounds how
+                    // far it gets: exactly the next parked prefix, never the rest of the input.
+                    awaitCommittedOffsets(
+                            sinkDir,
+                            parkedPrefix(cycle + 1),
+                            "while the gate holds the restored run of cycle " + cycle);
                 }
             }
 
@@ -325,6 +396,10 @@ public class RepeatedSavepointRestoreIT {
      * Requests a stop-with-savepoint, waits for the job to reach {@code SAVEPOINT_DONE}, waits for
      * the savepoint data to be published and for the job master to be cleaned up (otherwise the
      * next restore could race the terminating master), and returns the published savepoint.
+     *
+     * <p>The savepoint RPC joins a Hazelcast future without a timeout, so it runs under a
+     * test-owned deadline: a stalled request fails this call instead of leaving the test stuck
+     * inside it, and the {@code finally} cleanup of the test is still reached.
      */
     private static JobPipelineCheckpointData stopWithSavepoint(
             JobClient jobClient,
@@ -333,7 +408,13 @@ public class RepeatedSavepointRestoreIT {
             long jobId,
             int cycle)
             throws Exception {
-        jobClient.savePointJob(jobId);
+        callWithDeadline(
+                "the stop-with-savepoint request of cycle " + cycle + " for job " + jobId,
+                SAVEPOINT_RPC_DEADLINE_SECONDS,
+                () -> {
+                    jobClient.savePointJob(jobId);
+                    return null;
+                });
         awaitJobStatus(jobProxy, JobStatus.SAVEPOINT_DONE);
         JobPipelineCheckpointData savepoint = awaitLatestSavepoint(jobClient, jobId);
         Assertions.assertFalse(
@@ -428,30 +509,107 @@ public class RepeatedSavepointRestoreIT {
                         });
     }
 
+    /**
+     * Best-effort cancellation of the job left behind by the test.
+     *
+     * <p>Both the status read and the cancel call are blocking client RPCs, and this method runs in
+     * {@code finally}: without a deadline a stalled request would keep the cleanup (client close,
+     * node shutdown) unreachable. The deadline turns that into a bounded wait that is logged, so
+     * cleanup always proceeds and never masks the assertion that failed the test.
+     */
     private static void cancelQuietly(ClientJobProxy proxy) {
         try {
-            if (!proxy.getJobStatus().isEndState()) {
-                proxy.cancelJob();
+            JobStatus status =
+                    callWithDeadline(
+                            "the status read of job " + proxy.getJobId(),
+                            CLEANUP_RPC_DEADLINE_SECONDS,
+                            proxy::getJobStatus);
+            if (!status.isEndState()) {
+                callWithDeadline(
+                        "the cancellation of job " + proxy.getJobId(),
+                        CLEANUP_RPC_DEADLINE_SECONDS,
+                        () -> {
+                            proxy.cancelJob();
+                            return null;
+                        });
             }
         } catch (Exception e) {
             log.warn("Failed to cancel job {}: {}", proxy.getJobId(), e.getMessage());
         }
     }
 
-    private static void awaitCommittedOffsetCount(Path sinkDir, int expected, String phase) {
-        Awaitility.await()
-                .atMost(OFFSET_PROGRESS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(200, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
-                                Assertions.assertTrue(
-                                        readCommittedOffsets(sinkDir).size() >= expected,
-                                        "Waiting for at least "
-                                                + expected
-                                                + " committed offsets "
-                                                + phase
-                                                + ", but the sink holds only "
-                                                + summarize(readCommittedOffsets(sinkDir))));
+    /**
+     * Runs a blocking client RPC on a daemon thread and gives up on it after {@code
+     * deadlineSeconds}.
+     *
+     * <p>The engine client's savepoint and cancel operations join a Hazelcast future without a
+     * timeout, so a stalled RPC would block the calling test thread indefinitely. The test-owned
+     * deadline keeps the call bounded: the caller fails with the description of the RPC that
+     * stalled, and the daemon thread is abandoned instead of holding the JVM or the cleanup path.
+     */
+    private static <T> T callWithDeadline(
+            String description, long deadlineSeconds, Callable<T> call) throws Exception {
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "repeated-restore-rpc");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<T> future = executor.submit(call);
+            try {
+                return future.get(deadlineSeconds, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                future.cancel(true);
+                throw new IllegalStateException(
+                        "Gave up on "
+                                + description
+                                + " after "
+                                + deadlineSeconds
+                                + " seconds; the client RPC did not return",
+                        e);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Error) {
+                    throw (Error) cause;
+                }
+                if (cause instanceof Exception) {
+                    throw (Exception) cause;
+                }
+                throw e;
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Writes the job config with the fixture gate closed at {@code pauseOffsetsPerSplit} offsets of
+     * the single split, so the reader of that epoch parks at a bounded, non-terminal offset. A
+     * negative value leaves the gate open, which is what the epoch that drains the remaining input
+     * is submitted with.
+     */
+    private static void writeTestConfig(
+            Map<String, String> values, Path confFile, long pauseOffsetsPerSplit)
+            throws IOException {
+        values.put("pause_after_offsets_per_split", Long.toString(pauseOffsetsPerSplit));
+        TestUtils.createTestConfigFileFromTemplate(CONF_FILE, values, confFile.toString());
+    }
+
+    /**
+     * Offsets the sink holds once the fixture gate has parked the reader of the given one-based
+     * epoch: exactly the prefix {@code [0, epoch * OFFSETS_PER_GATED_EPOCH)}. The gate prevents the
+     * reader from emitting anything past that offset, so the committed output of a parked epoch is
+     * an exact set and not a lower bound that a fast job could overtake.
+     */
+    private static Set<Long> parkedPrefix(int epoch) {
+        long parked = epoch * OFFSETS_PER_GATED_EPOCH;
+        Set<Long> expected = new HashSet<>();
+        for (long offset = 0; offset < parked; offset++) {
+            expected.add(offset);
+        }
+        return expected;
     }
 
     private static void awaitCommittedOffsets(Path sinkDir, Set<Long> expected, String phase) {
