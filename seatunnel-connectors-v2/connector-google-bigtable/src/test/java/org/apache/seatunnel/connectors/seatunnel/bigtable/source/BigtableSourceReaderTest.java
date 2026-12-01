@@ -578,12 +578,12 @@ class BigtableSourceReaderTest {
     }
 
     /**
-     * An exact UTF-8 qualifier and a malformed qualifier can both decode to the same configured
-     * name. The exact byte match must win, and the latest cell must still be the value the row
-     * carries.
+     * An exact UTF-8 qualifier and a malformed qualifier can both map to the same configured name.
+     * The reader keeps the first cell it encounters in row order, whatever lookup matched it, so
+     * with the exact cell first the exact value is the one the row carries.
      */
     @Test
-    void testExactUtf8QualifierWinsOverAMalformedOne() throws Exception {
+    void testFirstCellInRowOrderWinsBetweenExactAndMalformedQualifiers() throws Exception {
         SeaTunnelRowType type =
                 new SeaTunnelRowType(
                         new String[] {"rowkey", "cf:na\uFFFDme"},
@@ -610,6 +610,42 @@ class BigtableSourceReaderTest {
                                                 ByteString.copyFromUtf8("legacy")))));
 
         assertEquals("exact", row.getField(1));
+    }
+
+    /**
+     * The reversed order of the case above: the malformed qualifier comes first even though it is
+     * the older cell. The reader does not re-rank matches, so the legacy-decoded match supplies the
+     * value and the later exact cell is ignored. This pins the first-match result the reader
+     * inherited from the previous implementation for either input order.
+     */
+    @Test
+    void testFirstCellInRowOrderWinsWhenTheMalformedQualifierComesFirst() throws Exception {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"rowkey", "cf:na\uFFFDme"},
+                        new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+        byte[] malformed = new byte[] {'n', 'a', (byte) 0xFE, 'm', 'e'};
+
+        SeaTunnelRow row =
+                readSingleRow(
+                        type,
+                        Row.create(
+                                ByteString.copyFromUtf8("row-1"),
+                                Arrays.asList(
+                                        RowCell.create(
+                                                "cf",
+                                                ByteString.copyFrom(malformed),
+                                                1_000L,
+                                                Collections.emptyList(),
+                                                ByteString.copyFromUtf8("legacy")),
+                                        RowCell.create(
+                                                "cf",
+                                                ByteString.copyFromUtf8("na\uFFFDme"),
+                                                2_000L,
+                                                Collections.emptyList(),
+                                                ByteString.copyFromUtf8("exact")))));
+
+        assertEquals("legacy", row.getField(1));
     }
 
     @SuppressWarnings("unchecked")
