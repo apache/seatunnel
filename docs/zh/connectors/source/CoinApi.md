@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-import ChangeLog from "../changelog/connector-http-coinapi.md";
+import ChangeLog from '../changelog/connector-http-coinapi.md';
 
 # CoinAPI
 
@@ -78,12 +78,12 @@ source {
     period = "1MIN"
     start_date = "2024-02-01T00:00:00Z"
     end_date = "2024-02-01T00:05:00Z"
-    result_table_name = "market_history"
+    plugin_output = "market_history"
   }
 }
 sink {
   Console {
-    source_table_name = "market_history"
+    plugin_input = "market_history"
   }
 }
 ```
