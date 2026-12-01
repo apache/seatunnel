@@ -155,7 +155,12 @@ public class DefaultSlotService implements SlotService {
     }
 
     /**
-     * {@inheritDoc}
+     * Rebuilds the slot service only if it is idle; otherwise this is a no-op.
+     *
+     * <p>Idle means no assigned slots and no live slot contexts. A rebuild gives the service a new
+     * slot service sequence and a full set of unassigned slots. When it is not idle, the method
+     * logs the retained slot ids, their owner job ids and the live contexts, and keeps all state.
+     * Retained slots are not reconciled with the master; only {@link #releaseSlot} frees them.
      *
      * <p>Runs under the same monitor as {@link #requestSlot}, {@link #releaseSlot} and {@link
      * #getWorkerProfile}, so no slot can be assigned between the idle check and the rebuild.
