@@ -537,7 +537,7 @@ class EnchargeIT extends TestSuiteBase {
         program(s.name, List.of(page("people", null, 0, 100).put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -586,7 +586,7 @@ class EnchargeIT extends TestSuiteBase {
                                 page("segment_people", "1", 0, 100, raw).put("mode", "partial")));
         assertRows(s.name, List.of());
         program("discovery-restored", List.of(page("segment_people", "1", 0, 100, raw)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("discovery-restored", 1);
         assertRows(s.name, List.of(expected("segment_people", "p", "1", raw)));
     }
@@ -604,7 +604,7 @@ class EnchargeIT extends TestSuiteBase {
                                 page("segment_people", "1", 0, 100, a),
                                 page("segment_people", "2", 0, 100, b).put("mode", "partial")));
         program("parent-restored", List.of(page("segment_people", "2", 0, 100, b)));
-        success(engine.restoreJob(parent.file(), id, parent.variables()));
+        success(engine.executeSettings(parent, id, true));
         consumed("parent-restored", 1);
         assertRows(
                 parent.name,
@@ -622,7 +622,7 @@ class EnchargeIT extends TestSuiteBase {
         program(
                 "offset-restored",
                 List.of(page("people", null, 1, 1, b), page("people", null, 2, 1)));
-        success(engine.restoreJob(offset.file(), offsetId, offset.variables()));
+        success(engine.executeSettings(offset, offsetId, true));
         consumed("offset-restored", 2);
         assertRows(
                 offset.name,
@@ -701,7 +701,7 @@ class EnchargeIT extends TestSuiteBase {
         program(s.name, List.of(page("people", null, 0, 100, row)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -721,7 +721,7 @@ class EnchargeIT extends TestSuiteBase {
         consumed(s.name, 1);
         program("terminal-restored", List.of());
         Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -797,7 +797,7 @@ class EnchargeIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -870,7 +870,7 @@ class EnchargeIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -941,8 +941,7 @@ class EnchargeIT extends TestSuiteBase {
     /**
      * Supplies native resource/account selections and bounded segment discovery options.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are encoded in the runtime HOCON job, not passed in the command.
      */
     private static final class Settings {
         final String name;
@@ -967,14 +966,9 @@ class EnchargeIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Encharge")
                             .put("parallelism", 1)
                             .put("plugin_output", "encharge_rows")
                             .put("api_key", EnchargePeer.SECRET)
@@ -998,7 +992,7 @@ class EnchargeIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1014,6 +1008,29 @@ class EnchargeIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Materialize the typed job before plugin discovery, then keep the standard
+            // E2E entry point (including its thread cleanup checks).
+            Path template = ContainerUtil.getResourcesFile(settings.config).toPath();
+            String document = Files.readString(template);
+            String sourceMarker = "Encharge { parallelism = 1 }";
+            if (!document.contains(sourceMarker)) {
+                throw new IOException("Missing Encharge source in the fixture template");
+            }
+            document = document.replace(sourceMarker, "Encharge " + settings.source());
+            Path config = Files.createTempFile(template.getParent(), "encharge-job-", ".conf");
+            try {
+                Files.writeString(config, document);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore ? restoreJob(file, jobId, output) : executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
         }
 
         /**
