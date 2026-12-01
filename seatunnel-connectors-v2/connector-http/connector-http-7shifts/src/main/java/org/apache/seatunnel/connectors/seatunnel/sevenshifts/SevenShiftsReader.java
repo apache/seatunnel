@@ -157,6 +157,11 @@ final class SevenShiftsReader implements SourceReader<SeaTunnelRow, SevenShiftsS
      * reader remains distinct from an assigned terminal split and cannot restart a completed scan.
      */
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; the source has no external offsets to commit.
+    }
+
+    @Override
     public List<SevenShiftsSplit> snapshotState(long checkpointId) {
         synchronized (stateLock) {
             return split == null

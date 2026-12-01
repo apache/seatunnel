@@ -95,6 +95,11 @@ final class SevenShiftsEnumerator
      * row prefix, so an empty pending position must not recreate a fresh traversal on restore.
      */
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; the source has no external offsets to commit.
+    }
+
+    @Override
     public synchronized State snapshotState(long checkpointId) {
         return new State(checkpointKey, pending == null ? null : pending.copy());
     }
