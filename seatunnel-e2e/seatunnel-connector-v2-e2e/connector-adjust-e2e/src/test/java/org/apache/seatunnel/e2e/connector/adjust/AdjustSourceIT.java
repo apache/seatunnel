@@ -17,12 +17,14 @@
 
 package org.apache.seatunnel.e2e.connector.adjust;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.AbstractTestContainer;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
@@ -66,6 +68,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Exercises installed daily-report jobs against an owned HTTP/TLS fixture, with exact rows and
@@ -418,7 +422,7 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
                 .add("day");
         selection.putArray("metrics").add("installs").add("network_cost");
         selection.putArray("additional_metrics").add("purchase_renewals");
-        List<String[]> records = succeed(engine, selection);
+        List<String[]> records = exportedRecords(engine, selection);
         Assertions.assertEquals(4, records.size());
         for (int i = 0; i < 4; i += 2) {
             LocalDate expected = start.plusDays(i == 0 ? 0 : 3);
@@ -699,6 +703,60 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
         return JSON.createObjectNode().put("mode", mode);
     }
 
+    /**
+     * Read actual UTF-8 output: task-manager log visibility and console encodings vary by engine.
+     */
+    private static List<String[]> exportedRecords(TestContainer engine, ObjectNode options)
+            throws Exception {
+        String relative = "adjust-rows-" + newId();
+        String sink =
+                "LocalFile { plugin_input = [\"reports\"], path = \"/tmp/seatunnel_mnt/"
+                        + relative
+                        + "\", file_format_type = \"json\", encoding = \"UTF-8\", "
+                        + "custom_filename = true, file_name_expression = \"rows_${transactionId}\" }";
+        Path job = jobFile(options, false, false, sink);
+        try {
+            good(engine.executeJob(conf(job)));
+        } finally {
+            Files.deleteIfExists(job);
+        }
+        Path destination = Paths.get(AbstractTestContainer.HOST_VOLUME_MOUNT_PATH, relative);
+        List<Path> files;
+        try (Stream<Path> paths = Files.walk(destination)) {
+            files =
+                    paths.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().startsWith("rows_"))
+                            .sorted()
+                            .collect(Collectors.toList());
+        }
+        Assertions.assertFalse(files.isEmpty(), "No committed Adjust export file: " + destination);
+        ObjectMapper mapper =
+                new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        List<String> columns =
+                Arrays.asList(
+                        "day",
+                        "app",
+                        "country",
+                        "campaign_id_network",
+                        "installs",
+                        "network_cost",
+                        "purchase_renewals");
+        List<String[]> result = new ArrayList<>();
+        for (Path file : files) {
+            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                JsonNode row = mapper.readTree(line);
+                List<String> actualColumns = new ArrayList<>();
+                row.fieldNames().forEachRemaining(actualColumns::add);
+                Assertions.assertEquals(columns, actualColumns);
+                result.add(
+                        columns.stream()
+                                .map(key -> row.get(key).asText(""))
+                                .toArray(String[]::new));
+            }
+        }
+        return result;
+    }
+
     private static List<String[]> succeed(TestContainer engine, ObjectNode options)
             throws Exception {
         String before = engine.getServerLogs();
@@ -767,6 +825,12 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
 
     private static Path jobFile(ObjectNode options, boolean streaming, boolean keepAlive)
             throws IOException {
+        return jobFile(options, streaming, keepAlive, "Console { plugin_input = [\"reports\"] }");
+    }
+
+    private static Path jobFile(
+            ObjectNode options, boolean streaming, boolean keepAlive, String reportSink)
+            throws IOException {
         String env = streaming ? "STREAMING\n  checkpoint.interval = 1000" : "BATCH";
         String extra =
                 keepAlive
@@ -781,8 +845,7 @@ class AdjustSourceIT extends TestSuiteBase implements TestResource {
         ObjectNode source = options.deepCopy();
         source.put("plugin_output", "reports");
         String sinks =
-                "Console { plugin_input = [\"reports\"] }"
-                        + (keepAlive ? "\n Console { plugin_input = [\"keepalive\"] }" : "");
+                reportSink + (keepAlive ? "\n Console { plugin_input = [\"keepalive\"] }" : "");
         String config =
                 "env {\n  parallelism = 1\n  job.retry.times = 0\n  job.mode = "
                         + env
