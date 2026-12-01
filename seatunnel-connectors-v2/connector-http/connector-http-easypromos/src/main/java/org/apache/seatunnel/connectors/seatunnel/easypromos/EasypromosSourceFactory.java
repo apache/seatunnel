@@ -29,15 +29,15 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.easypromos.EasypromosSourceOptions.TOKEN;
 
 /**
  * Registers the bounded Easypromos V2 table source.

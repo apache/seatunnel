@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>A single bounded traversal selects the collection and its promotion scope.
  */
-final class EasypromosOptions {
+final class EasypromosSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -82,5 +82,5 @@ final class EasypromosOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private EasypromosOptions() {}
+    private EasypromosSourceOptions() {}
 }
