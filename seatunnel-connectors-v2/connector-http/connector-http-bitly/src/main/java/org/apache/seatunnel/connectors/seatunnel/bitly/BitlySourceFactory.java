@@ -44,7 +44,7 @@ public final class BitlySourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BitlyConfig.rules();
+        return BitlySourceOptions.rules();
     }
 
     /**

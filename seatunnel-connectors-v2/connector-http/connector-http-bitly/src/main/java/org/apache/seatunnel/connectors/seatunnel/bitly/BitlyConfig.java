@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.bitly;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import java.io.Serializable;
 import java.net.URI;
@@ -38,6 +36,20 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.QR_MODE;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.bitly.BitlySourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates the token scope, query window and transport limits for a Bitly scan.
  *
@@ -48,74 +60,6 @@ final class BitlyConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final DateTimeFormatter METRIC_TIME =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxx").withZone(ZoneOffset.UTC);
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Bitly API token, sent as an HTTPS Bearer credential.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Select the Bitly resources to emit: " + BitlyResource.names());
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive lower bound for resource dates, as RFC 3339.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Exclusive upper bound for resource dates, as RFC 3339.");
-    static final Option<String> QR_MODE =
-            Options.key("qr_mode")
-                    .stringType()
-                    .defaultValue("stored")
-                    .withDescription("QR extraction method: stored or legacy_bitlink.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(50)
-                    .withDescription("Requested page size for Bitlinks and stored QR codes.");
-    static final Option<Integer> MAX_PAGES =
-            Options.key("max_pages_per_parent")
-                    .intType()
-                    .defaultValue(1000)
-                    .withDescription("Maximum pages per paginated resource and parent.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(50000)
-                    .withDescription("Maximum logical requests before a scan must finish.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Total attempts per eligible HTTPS request.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription("Acquisition deadline including retries, in milliseconds.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded response bytes per successful GET.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Custom HTTPS origin used with an explicit worker-local trust anchor.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Path to the custom origin's PEM trust anchor on the worker.");
 
     final String token;
     final Set<BitlyResource> selected;
@@ -192,22 +136,6 @@ final class BitlyConfig implements Serializable {
                                 origin,
                                 Objects.toString(trustCertificate, ""),
                                 Integer.toString(pageSize)));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN, RESOURCES, START_DATE, END_DATE)
-                .optional(
-                        QR_MODE,
-                        PAGE_SIZE,
-                        MAX_PAGES,
-                        MAX_REQUESTS,
-                        MAX_ATTEMPTS,
-                        TIMEOUT,
-                        MAX_BYTES,
-                        ENDPOINT,
-                        TRUST_CERTIFICATE)
-                .build();
     }
 
     boolean includes(BitlyResource resource) {
