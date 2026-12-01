@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: explicit savepoint restore rejects a pipeline with neither savepoint state nor completion proof
+
+- **Affected jobs**: Zeta jobs restored with `--restore <job-id>` (explicit savepoint) where the source job has stored checkpoint data but no `SAVEPOINT` state for at least one pipeline, and that pipeline has no completion marker.
+- **Description**: The savepoint fan-out skips a pipeline that finished cleanly before the request and persists its final completed-point checkpoint as a durable completion marker. A restore skips such a pipeline instead of deploying it again. When a pipeline has neither `SAVEPOINT` state nor that marker, an explicit savepoint restore now fails with an explanatory error instead of creating a fresh source and replaying data the source job may already have delivered. Previously the pipeline was started from scratch.
+- **Impact**: `--restore <job-id>` fails for a savepoint that cannot explain a pipeline's missing state; `--restore-with-checkpoint <job-id>` keeps restoring from the job's latest checkpoint. Savepoints that contain state for every pipeline are unaffected.
+- **Migration Guide**: Use `--restore-with-checkpoint <job-id>` when the source has regular checkpoints but no complete savepoint state, or take a new savepoint with this version and restore from it.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
