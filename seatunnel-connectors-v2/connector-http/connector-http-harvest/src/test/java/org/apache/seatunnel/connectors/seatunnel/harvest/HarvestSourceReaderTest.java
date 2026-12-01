@@ -459,7 +459,7 @@ class HarvestSourceReaderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"close", "cancel", "cancel-interrupt"})
+    @ValueSource(strings = {"close", "cancel", "cancel-interrupt", "interrupt"})
     void terminationUnblocksAnOutstandingRequestWithoutCompletingTheSplit(String termination)
             throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -477,7 +477,13 @@ class HarvestSourceReaderTest {
                         executor.submit(
                                 () -> {
                                     pollingThread.set(Thread.currentThread());
-                                    reader.pollNext(output);
+                                    try {
+                                        reader.pollNext(output);
+                                    } catch (InterruptedException e) {
+                                        Assertions.assertTrue(
+                                                Thread.currentThread().isInterrupted());
+                                        throw e;
+                                    }
                                     return null;
                                 });
                 Assertions.assertNotNull(server.takeRequest(5, TimeUnit.SECONDS));
@@ -493,6 +499,8 @@ class HarvestSourceReaderTest {
                         new byte[] {1, 0}, checkpoint.get(5, TimeUnit.SECONDS));
                 if ("close".equals(termination)) {
                     reader.close();
+                } else if ("interrupt".equals(termination)) {
+                    pollingThread.get().interrupt();
                 } else {
                     reader.cancel();
                     if ("cancel-interrupt".equals(termination)) {
@@ -502,7 +510,15 @@ class HarvestSourceReaderTest {
                 ExecutionException failure =
                         Assertions.assertThrows(
                                 ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
-                Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                if ("interrupt".equals(termination)) {
+                    Assertions.assertInstanceOf(InterruptedException.class, failure.getCause());
+                } else if ("cancel-interrupt".equals(termination)) {
+                    Assertions.assertTrue(
+                            failure.getCause() instanceof IOException
+                                    || failure.getCause() instanceof InterruptedException);
+                } else {
+                    Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                }
                 Assertions.assertTrue(output.values.isEmpty());
                 Assertions.assertArrayEquals(
                         new byte[] {1, 0}, reader.snapshotState(2).get(0).getState());
@@ -515,8 +531,9 @@ class HarvestSourceReaderTest {
         }
     }
 
-    @Test
-    void cancelUnblocksAnIncompleteResponseBody() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void terminationUnblocksAnIncompleteResponseBody(boolean interruptOnly) throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         CountDownLatch bodyStarted = new CountDownLatch(1);
         CountDownLatch releaseBody = new CountDownLatch(1);
@@ -556,18 +573,34 @@ class HarvestSourceReaderTest {
                             new SingleSplitReaderContext(context))) {
                 reader.open();
                 Rows rows = new Rows();
+                AtomicReference<Thread> pollingThread = new AtomicReference<>();
                 Future<?> read =
                         executor.submit(
                                 () -> {
-                                    reader.pollNext(rows);
+                                    pollingThread.set(Thread.currentThread());
+                                    try {
+                                        reader.pollNext(rows);
+                                    } catch (InterruptedException e) {
+                                        Assertions.assertTrue(
+                                                Thread.currentThread().isInterrupted());
+                                        throw e;
+                                    }
                                     return null;
                                 });
                 Assertions.assertTrue(bodyStarted.await(5, TimeUnit.SECONDS));
-                reader.cancel();
+                if (interruptOnly) {
+                    pollingThread.get().interrupt();
+                } else {
+                    reader.cancel();
+                }
                 ExecutionException failure =
                         Assertions.assertThrows(
                                 ExecutionException.class, () -> read.get(5, TimeUnit.SECONDS));
-                Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                if (interruptOnly) {
+                    Assertions.assertInstanceOf(InterruptedException.class, failure.getCause());
+                } else {
+                    Assertions.assertInstanceOf(IOException.class, failure.getCause());
+                }
                 Assertions.assertTrue(rows.values.isEmpty());
                 Mockito.verify(context, Mockito.never()).signalNoMoreElement();
                 Assertions.assertArrayEquals(
@@ -682,30 +715,36 @@ class HarvestSourceReaderTest {
     }
 
     @Test
-    void cancelWakesProductionRetryWaitWithoutThreadInterrupt() throws Exception {
+    void cancelStopsRetryWithoutInterruptingPollingThread() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
+        CountDownLatch retryStarted = new CountDownLatch(1);
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(new MockResponse().setResponseCode(429).addHeader("Retry-After", "60"));
             server.start();
             SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
             try (HarvestSourceReader reader =
-                    reader(server, HarvestSourceFactoryTest.options(), context, null)) {
+                    reader(
+                            server,
+                            HarvestSourceFactoryTest.options(),
+                            context,
+                            delay -> {
+                                retryStarted.countDown();
+                                Thread.sleep(delay);
+                            })) {
                 reader.open();
-                AtomicReference<Thread> pollingThread = new AtomicReference<>();
                 Future<?> read =
                         executor.submit(
                                 () -> {
-                                    pollingThread.set(Thread.currentThread());
-                                    reader.pollNext(new Rows());
+                                    try {
+                                        reader.pollNext(new Rows());
+                                    } finally {
+                                        Assertions.assertFalse(
+                                                Thread.currentThread().isInterrupted());
+                                    }
                                     return null;
                                 });
                 Assertions.assertNotNull(server.takeRequest(5, TimeUnit.SECONDS));
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (pollingThread.get().getState() != Thread.State.TIMED_WAITING
-                        && System.nanoTime() < deadline) {
-                    Thread.sleep(10);
-                }
-                Assertions.assertEquals(Thread.State.TIMED_WAITING, pollingThread.get().getState());
+                Assertions.assertTrue(retryStarted.await(5, TimeUnit.SECONDS));
                 reader.cancel();
                 ExecutionException failure =
                         Assertions.assertThrows(

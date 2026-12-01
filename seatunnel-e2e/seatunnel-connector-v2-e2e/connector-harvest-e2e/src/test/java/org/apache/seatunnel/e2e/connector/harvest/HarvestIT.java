@@ -21,6 +21,7 @@ import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.container.flink.AbstractTestFlinkContainer;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.junit.jupiter.api.AfterAll;
@@ -155,12 +156,53 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
         Assertions.assertEquals(3, requests.get());
     }
-    /** Cancels through the real Zeta entry while the vendor endpoint has not replied. */
+    /** Cancels through the real engine entry while the vendor endpoint has not replied. */
     @TestTemplate
     public void cancelsAnOutstandingRequest(TestContainer container) throws Exception {
-        Assumptions.assumeTrue(container.identifier() == TestContainerId.SEATUNNEL);
+        Assumptions.assumeTrue(
+                container.identifier() == TestContainerId.SEATUNNEL
+                        || container instanceof AbstractTestFlinkContainer,
+                "The Spark test container does not expose job cancellation");
         blockedRequest = new CountDownLatch(1);
         releaseRequest = new CountDownLatch(1);
+        try {
+            if (container instanceof AbstractTestFlinkContainer) {
+                cancelFlinkRequest((AbstractTestFlinkContainer) container);
+            } else {
+                cancelZetaRequest(container);
+            }
+        } finally {
+            releaseRequest.countDown();
+            blockedRequest = null;
+        }
+    }
+
+    private void cancelFlinkRequest(AbstractTestFlinkContainer container) throws Exception {
+        String jobId =
+                container.submitDetachedJob(
+                        "/harvest_cancel.conf",
+                        Collections.singletonList("harvest.test.port=" + port));
+        try {
+            Assertions.assertTrue(
+                    blockedRequest.await(60, TimeUnit.SECONDS), "Reader did not request a page");
+            container.cancelFlinkJob(jobId);
+            // Keep the endpoint blocked: a cancellation acknowledgement is not task termination.
+            await().atMost(20, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "CANCELED", container.getFlinkJobStatus(jobId)));
+        } catch (Exception | AssertionError failure) {
+            try {
+                container.cancelFlinkJob(jobId);
+            } catch (Exception cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private void cancelZetaRequest(TestContainer container) throws Exception {
         String jobId = String.valueOf(JobIdGenerator.newJobId());
         CompletableFuture<Container.ExecResult> job =
                 CompletableFuture.supplyAsync(
@@ -168,7 +210,10 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                             try {
                                 return container.executeJob(
                                         "/harvest_cancel.conf", jobId, "harvest.test.port=" + port);
-                            } catch (IOException | InterruptedException e) {
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new java.util.concurrent.CompletionException(e);
+                            } catch (IOException e) {
                                 throw new java.util.concurrent.CompletionException(e);
                             }
                         });
@@ -185,12 +230,15 @@ public class HarvestIT extends TestSuiteBase implements TestResource {
                                     Assertions.assertEquals(
                                             "CANCELED", container.getJobStatus(jobId)));
             job.get(20, TimeUnit.SECONDS);
-        } finally {
-            releaseRequest.countDown();
-            if (!job.isDone()) {
-                container.cancelJob(jobId);
+        } catch (Exception | AssertionError failure) {
+            try {
+                if (!job.isDone()) {
+                    container.cancelJob(jobId);
+                }
+            } catch (Exception cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
             }
-            blockedRequest = null;
+            throw failure;
         }
     }
 }

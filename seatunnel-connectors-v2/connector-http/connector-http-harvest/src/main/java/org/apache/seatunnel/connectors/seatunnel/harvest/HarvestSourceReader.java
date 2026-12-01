@@ -44,6 +44,11 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /** Reads one page at a time; network waits never hold the checkpoint lock. */
 final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
@@ -57,6 +62,8 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
     private volatile boolean closed;
     private CloseableHttpClient client;
     private HttpGet activeRequest;
+    private ExecutorService requestExecutor;
+    private Future<JsonNode> activeRead;
     // Page offsets are deliberately not checkpointed: mutable API pages cannot be resumed safely.
     private long page = 1;
     private final CatalogTable table;
@@ -79,7 +86,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         this.context = context;
         this.deserializer = new JsonDeserializationSchema(table, false, false);
         this.clock = clock;
-        this.sleeper = sleeper == null ? this::awaitRetry : sleeper;
+        this.sleeper = sleeper == null ? Thread::sleep : sleeper;
     }
 
     /** Creates a bounded HTTP client; redirects and implicit transport retries remain disabled. */
@@ -103,6 +110,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
                                 .disableRedirectHandling()
                                 .disableAutomaticRetries()
                                 .build();
+                requestExecutor = Executors.newSingleThreadExecutor();
             }
         }
     }
@@ -123,7 +131,7 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
             }
             return;
         }
-        JsonNode response = requestPage();
+        JsonNode response = readPageInterruptibly();
         JsonNode entries = response.get("time_entries");
         JsonNode current = response.get("page");
         JsonNode next = response.get("next_page");
@@ -190,6 +198,54 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
             throw new IllegalArgumentException("Invalid Harvest reader checkpoint state");
         }
         restoredFinished = state[1] == 1;
+    }
+
+    /**
+     * Flink interrupts its task before closing the reader. Classic HTTP socket reads ignore that
+     * interrupt, so wait off the I/O thread and route interruption through the same abort lifecycle
+     * as an explicit cancel. Only the polling thread emits rows or advances the page.
+     */
+    private JsonNode readPageInterruptibly() throws Exception {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Harvest page read interrupted");
+        }
+        Future<JsonNode> read;
+        synchronized (lifecycle) {
+            ensureOpen();
+            read = requestExecutor.submit(this::requestPage);
+            activeRead = read;
+        }
+        try {
+            JsonNode response = read.get();
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Harvest page read interrupted");
+            }
+            return response;
+        } catch (InterruptedException e) {
+            try {
+                close();
+            } catch (IOException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            } finally {
+                Thread.currentThread().interrupt();
+            }
+            throw e;
+        } catch (CancellationException e) {
+            throw failure("reader is closed");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw (Error) cause;
+        } finally {
+            synchronized (lifecycle) {
+                activeRead = null;
+            }
+        }
     }
 
     /**
@@ -319,17 +375,6 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
         }
     }
 
-    /** Waits without holding the checkpoint lock; close/cancel wakes this monitor immediately. */
-    private void awaitRetry(long millis) throws InterruptedException {
-        synchronized (lifecycle) {
-            long deadline = System.nanoTime() + millis * 1_000_000L;
-            long remaining;
-            while (!closed && (remaining = deadline - System.nanoTime()) > 0) {
-                lifecycle.wait(Math.max(1L, remaining / 1_000_000L));
-            }
-        }
-    }
-
     /** Implements the engine's cancellation hook without marking the split as finished. */
     @Override
     public void cancel() {
@@ -344,14 +389,22 @@ final class HarvestSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
     @Override
     public void close() throws IOException {
         CloseableHttpClient current;
+        ExecutorService executor;
         synchronized (lifecycle) {
             closed = true;
             if (activeRequest != null) {
                 activeRequest.abort();
             }
-            lifecycle.notifyAll();
+            if (activeRead != null) {
+                activeRead.cancel(true);
+            }
             current = client;
             client = null;
+            executor = requestExecutor;
+            requestExecutor = null;
+        }
+        if (executor != null) {
+            executor.shutdownNow();
         }
         if (current != null) {
             current.close();
