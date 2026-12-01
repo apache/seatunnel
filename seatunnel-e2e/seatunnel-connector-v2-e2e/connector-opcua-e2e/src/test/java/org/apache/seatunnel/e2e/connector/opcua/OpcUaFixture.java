@@ -210,6 +210,9 @@ public final class OpcUaFixture {
         int status = 200;
         String result = "ok";
         switch (command[0]) {
+            case "clock":
+                result = Instant.now().toString();
+                break;
             case "sample":
                 namespace.sample.setValue(new DataValue(new Variant(Integer.valueOf(command[1]))));
                 break;

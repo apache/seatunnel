@@ -51,6 +51,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -199,7 +200,9 @@ class OpcUaSourceIT extends TestSuiteBase implements TestResource {
                 .put("bad", "nsu=" + NS + ";s=bad")
                 .put("main", SAMPLE)
                 .put("other", "nsu=" + AUX_NS + ";s=sample");
+        Instant before = Instant.parse(control("/clock"));
         List<String[]> values = run(engine, options);
+        Instant after = Instant.parse(control("/clock"));
         Assertions.assertEquals(6, values.size());
         String[] wide = alias(values, "unsigned");
         Assertions.assertEquals("UInt64", wide[7]);
@@ -208,7 +211,10 @@ class OpcUaSourceIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals("0", wide[10]);
         Assertions.assertEquals("1969-12-31T23:59:59.999999900Z", wide[11]);
         Assertions.assertEquals("73", wide[12]);
-        Assertions.assertEquals("2024-01-01T00:00:00.123456700Z", wide[13]);
+        Instant serverTime = Instant.parse(wide[13]);
+        // Milo updates the server timestamp during Read; it may round down to milliseconds.
+        Assertions.assertFalse(serverTime.isBefore(before.minusMillis(1)), wide[13]);
+        Assertions.assertFalse(serverTime.isAfter(after), wide[13]);
         Assertions.assertEquals("29", wide[14]);
         Assertions.assertEquals("String[]", alias(values, "words")[7]);
         Assertions.assertTrue(JSON.readTree(alias(values, "words")[8]).get(1).isNull());
