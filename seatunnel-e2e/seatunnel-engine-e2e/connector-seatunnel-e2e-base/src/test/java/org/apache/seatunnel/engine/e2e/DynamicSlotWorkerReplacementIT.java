@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -232,24 +233,39 @@ public class DynamicSlotWorkerReplacementIT {
                                             "a cancelled job must release its job master"));
             job = null;
         } finally {
+            // Every teardown step is bounded and isolated by its own try/catch: a stalled or
+            // failing master RPC, a client close or a member shutdown must neither skip the
+            // remaining resources nor outlive this test in the shared engine integration lane.
             if (job != null) {
-                try {
-                    job.cancelJob();
-                } catch (Throwable e) {
-                    log.warn("Teardown cancellation of the test job failed", e);
-                }
+                cancelJobBestEffort(job);
             }
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable e) {
+                    log.warn("Teardown failed to close the engine client", e);
+                }
             }
             if (replacementWorker != null) {
-                replacementWorker.shutdown();
+                try {
+                    replacementWorker.shutdown();
+                } catch (Throwable e) {
+                    log.warn("Teardown failed to shut down the replacement worker", e);
+                }
             }
             if (firstWorker != null) {
-                firstWorker.shutdown();
+                try {
+                    firstWorker.shutdown();
+                } catch (Throwable e) {
+                    log.warn("Teardown failed to shut down the first worker", e);
+                }
             }
             if (masterNode != null) {
-                masterNode.shutdown();
+                try {
+                    masterNode.shutdown();
+                } catch (Throwable e) {
+                    log.warn("Teardown failed to shut down the master node", e);
+                }
             }
         }
     }
@@ -434,14 +450,7 @@ public class DynamicSlotWorkerReplacementIT {
      * teardown.
      */
     private static void cancelJobWithinDeadline(ClientJobProxy job) throws Exception {
-        ExecutorService executor =
-                Executors.newSingleThreadExecutor(
-                        runnable -> {
-                            Thread thread =
-                                    new Thread(runnable, "DynamicSlotWorkerReplacementIT-cancel");
-                            thread.setDaemon(true);
-                            return thread;
-                        });
+        ExecutorService executor = newCancelExecutor("DynamicSlotWorkerReplacementIT-cancel");
         try {
             Future<Void> future =
                     executor.submit(
@@ -459,7 +468,7 @@ public class DynamicSlotWorkerReplacementIT {
                                 + "s cancelling job "
                                 + job.getJobId(),
                         e);
-            } catch (java.util.concurrent.ExecutionException e) {
+            } catch (ExecutionException e) {
                 Throwable cause = e.getCause() == null ? e : e.getCause();
                 if (cause instanceof Exception) {
                     throw (Exception) cause;
@@ -469,5 +478,62 @@ public class DynamicSlotWorkerReplacementIT {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    /**
+     * Best-effort cancellation used only by teardown. {@link ClientJobProxy#cancelJob()} joins the
+     * master RPC future without a timeout of this test's, so repeating it after a bounded cancel
+     * has already timed out could block teardown forever on the same stalled path and keep the
+     * client and the members alive. The call therefore runs on its own daemon thread under the same
+     * {@link #CANCEL_TIMEOUT_SECONDS} deadline, and both a timeout and a failure are logged and
+     * swallowed: teardown must always continue to the remaining resources.
+     */
+    private static void cancelJobBestEffort(ClientJobProxy job) {
+        ExecutorService executor =
+                newCancelExecutor("DynamicSlotWorkerReplacementIT-cancel-teardown");
+        try {
+            Future<Void> future =
+                    executor.submit(
+                            () -> {
+                                job.cancelJob();
+                                return null;
+                            });
+            try {
+                future.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                future.cancel(true);
+                log.warn(
+                        "Teardown cancellation of job {} did not return within {}s, continuing"
+                                + " shutdown",
+                        job.getJobId(),
+                        CANCEL_TIMEOUT_SECONDS);
+            } catch (InterruptedException e) {
+                future.cancel(true);
+                Thread.currentThread().interrupt();
+                log.warn(
+                        "Teardown cancellation of job {} was interrupted, continuing shutdown",
+                        job.getJobId());
+            } catch (ExecutionException e) {
+                log.warn(
+                        "Teardown cancellation of job {} failed, continuing shutdown",
+                        job.getJobId(),
+                        e.getCause() == null ? e : e.getCause());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Creates a single-thread executor whose worker is a daemon thread, so it can never hold the
+     * JVM (and therefore the test lane) open.
+     */
+    private static ExecutorService newCancelExecutor(String threadName) {
+        return Executors.newSingleThreadExecutor(
+                runnable -> {
+                    Thread thread = new Thread(runnable, threadName);
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 }
