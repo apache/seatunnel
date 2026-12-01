@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>Optional time bounds apply to native records or the parent records of child resources.
  */
-final class DolibarrOptions {
+final class DolibarrSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -101,5 +101,5 @@ final class DolibarrOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private DolibarrOptions() {}
+    private DolibarrSourceOptions() {}
 }

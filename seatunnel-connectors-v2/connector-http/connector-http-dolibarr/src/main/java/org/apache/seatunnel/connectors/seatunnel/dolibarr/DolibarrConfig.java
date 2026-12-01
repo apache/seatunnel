@@ -30,18 +30,18 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.API_URL;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.START_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.API_URL;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.dolibarr.DolibarrSourceOptions.TOKEN;
 
 /**
  * Validates an authenticated HTTPS installation and one REST resource.

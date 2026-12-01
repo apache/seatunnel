@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dolibarr.md';
+
 # Dolibarr
 
 The Dolibarr source reads one Dolibarr REST resource in a bounded job. Install
@@ -99,3 +101,7 @@ row positions. A resumed partial page or active parent page is checked before ap
 position. Keep the same installation, API key, resource, modification bound and page settings
 during restore. Lists are live and may change between pages. See the
 [Dolibarr REST API guide](https://wiki.dolibarr.org/index.php/Module_Web_Services_REST).
+
+## Changelog
+
+<ChangeLog />

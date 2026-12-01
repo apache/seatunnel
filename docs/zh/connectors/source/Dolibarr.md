@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dolibarr.md';
+
 # Dolibarr
 
 Dolibarr Source 批量读取一个 Dolibarr REST 资源。安装 `connector-http-dolibarr`，将 Source 并行度设为 1。
@@ -93,3 +95,7 @@ Dolibarr 列表按行标识分页。Source 按 API 返回的修改时间在本�
 Source 校验部署主机名并拒绝重定向。检查点保存页与行偏移，恢复时校验未完成的输出页和当前父页。
 恢复需要保持相同的部署、API 密钥、资源、修改时间下界和分页配置。API 返回实时列表，页间可能发生变化。
 参见 [Dolibarr REST API 指南](https://wiki.dolibarr.org/index.php/Module_Web_Services_REST)。
+
+## 变更日志
+
+<ChangeLog />
