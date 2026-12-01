@@ -406,6 +406,25 @@ class HbaseSinkWriterTest {
         assertEquals(new HashSet<>(Collections.singletonList("info")), familiesOf(put));
     }
 
+    @Test
+    void testOversizedRowIsRejectedBeforeSubmittingAMutation() throws Exception {
+        HbaseClient hbaseClient = Mockito.mock(HbaseClient.class);
+        HbaseSinkWriter writer = newWriter(hbaseClient, HbaseParameters.builder(), -1);
+
+        // The declared schema is [id, name, version]. A fourth field cannot be mapped to a column
+        // and used to fail inside getFieldName; it must still fail before any mutation is sent.
+        HbaseConnectorException error =
+                assertThrows(
+                        HbaseConnectorException.class,
+                        () ->
+                                writer.write(
+                                        new SeaTunnelRow(new Object[] {1, "a", 10L, "unmapped"})));
+
+        assertTrue(error.getMessage().contains("has [4] fields"));
+        assertTrue(error.getMessage().contains("has [3]"));
+        Mockito.verify(hbaseClient, Mockito.never()).mutate(Mockito.any());
+    }
+
     private static String valueOf(Put put, String family, String qualifier) {
         return Bytes.toString(valueOfBytes(put, family, qualifier));
     }

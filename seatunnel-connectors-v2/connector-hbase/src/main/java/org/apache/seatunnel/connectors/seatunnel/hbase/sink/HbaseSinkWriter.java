@@ -203,6 +203,25 @@ public class HbaseSinkWriter
         }
     }
 
+    /**
+     * Rejects rows that carry more fields than the declared schema. The cached payload positions
+     * only cover declared columns, so an oversized INSERT or UPDATE_AFTER would silently drop the
+     * extra fields instead of failing before the mutation reaches HBase. Rows narrower than the
+     * schema stay supported because they still carry the required key and version fields.
+     */
+    private void failIfWiderThanDeclaredSchema(SeaTunnelRow row) {
+        int declaredWidth = seaTunnelRowType.getTotalFields();
+        int arity = row.getArity();
+        if (arity > declaredWidth) {
+            throw new HbaseConnectorException(
+                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
+                    String.format(
+                            "Row for HBase table [%s] has [%d] fields but the declared schema"
+                                    + " has [%d]; extra fields cannot be mapped to a column",
+                            hbaseParameters.getTable(), arity, declaredWidth));
+        }
+    }
+
     @Override
     public void abortPrepare() {}
 
@@ -278,6 +297,7 @@ public class HbaseSinkWriter
     }
 
     private Put convertRowToPut(SeaTunnelRow row) {
+        failIfWiderThanDeclaredSchema(row);
         byte[] rowkey = getRowkeyFromRow(row);
         Put put = new Put(rowkey, mutationTimestamp(row));
         if (hbaseParameters.getTtl() != -1 && hbaseParameters.getTtl() > 0) {
