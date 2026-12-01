@@ -227,6 +227,10 @@ public class BigtableSinkWriter
     /**
      * Resolves the payload columns and their write metadata once per writer.
      *
+     * <p>The bindings are derived from the declared schema and read each field by its declared
+     * index, so a row written through this writer must be consistent with that schema. A malformed
+     * short row fails when its field is read instead of silently omitting trailing columns.
+     *
      * @param familyMap configured field-name to column-family mapping, may be null
      * @return the columns to write, in row order
      */

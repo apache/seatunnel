@@ -31,11 +31,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
-import com.google.cloud.bigtable.data.v2.models.Mutation;
+import com.google.cloud.bigtable.data.v2.models.RowMutationEntry;
 import com.google.protobuf.ByteString;
 
 import java.io.IOException;
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -45,7 +44,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -188,24 +186,29 @@ public class BigtableSinkWriterTest {
 
         RowKeyMutation first = mutations.get(0);
         assertEquals(ByteString.copyFromUtf8("k1"), first.getRowKey());
-        Map<String, com.google.bigtable.v2.Mutation.SetCell> firstCells =
-                cellsByQualifier(first.getMutation());
+        Map<String, com.google.bigtable.v2.Mutation.SetCell> firstCells = cellsByQualifier(first);
         assertEquals(2, firstCells.size(), "the row-key and version columns are not written");
         assertEquals("cf_name", firstCells.get("name").getFamilyName());
+        assertEquals("name", firstCells.get("name").getColumnQualifier().toStringUtf8());
         assertEquals("alice", firstCells.get("name").getValue().toStringUtf8());
         assertEquals(1_700_000_000_000_000L, firstCells.get("name").getTimestampMicros());
         assertEquals("cf", firstCells.get("age").getFamilyName());
+        assertEquals("age", firstCells.get("age").getColumnQualifier().toStringUtf8());
+        assertEquals(1_700_000_000_000_000L, firstCells.get("age").getTimestampMicros());
         assertArrayEquals(new byte[] {0, 0, 0, 30}, firstCells.get("age").getValue().toByteArray());
 
         RowKeyMutation second = mutations.get(1);
-        Map<String, com.google.bigtable.v2.Mutation.SetCell> secondCells =
-                cellsByQualifier(second.getMutation());
+        Map<String, com.google.bigtable.v2.Mutation.SetCell> secondCells = cellsByQualifier(second);
         assertEquals(1, secondCells.size(), "a null field is skipped");
         assertNull(secondCells.get("age"));
-        assertSame(
+        // Both records carry the same qualifier value; the family-lookup counter above proves the
+        // metadata is resolved once, so no object identity between two protocol messages is needed.
+        assertEquals(
                 firstCells.get("name").getColumnQualifier(),
                 secondCells.get("name").getColumnQualifier(),
-                "the encoded column qualifier is shared by every record");
+                "every record writes the payload column under the same qualifier");
+        assertEquals("bob", secondCells.get("name").getValue().toStringUtf8());
+        assertEquals(1_700_000_000_000_001L, secondCells.get("name").getTimestampMicros());
     }
 
     private static SeaTunnelRow row(
@@ -218,15 +221,19 @@ public class BigtableSinkWriterTest {
         return row;
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Decodes the mutation the writer handed to the client through the SDK's public conversion, so
+     * the assertions stay on the documented mutation representation instead of the SDK's private
+     * storage.
+     */
     private static Map<String, com.google.bigtable.v2.Mutation.SetCell> cellsByQualifier(
-            Mutation mutation) throws ReflectiveOperationException {
-        Method getMutations = Mutation.class.getDeclaredMethod("getMutations");
-        getMutations.setAccessible(true);
-        List<com.google.bigtable.v2.Mutation> entries =
-                (List<com.google.bigtable.v2.Mutation>) getMutations.invoke(mutation);
+            RowKeyMutation rowKeyMutation) {
         Map<String, com.google.bigtable.v2.Mutation.SetCell> cells = new HashMap<>();
-        for (com.google.bigtable.v2.Mutation entry : entries) {
+        for (com.google.bigtable.v2.Mutation entry :
+                RowMutationEntry.createFromMutationUnsafe(
+                                rowKeyMutation.getRowKey(), rowKeyMutation.getMutation())
+                        .toProto()
+                        .getMutationsList()) {
             com.google.bigtable.v2.Mutation.SetCell cell = entry.getSetCell();
             cells.put(cell.getColumnQualifier().toStringUtf8(), cell);
         }
