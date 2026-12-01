@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>The selected resource determines the timestamp filtered by the saved read window.
  */
-final class DropboxSignOptions {
+final class DropboxSignSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -102,5 +102,5 @@ final class DropboxSignOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private DropboxSignOptions() {}
+    private DropboxSignSourceOptions() {}
 }

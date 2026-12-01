@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dropboxsign.md';
+
 # DropboxSign
 
 The DropboxSign source reads signature request or template metadata in a bounded job. Install
@@ -83,3 +85,7 @@ must match the checkpoint's contents and continuation before publication resumes
 credential, resource, date and page options for recovery. List pages may change while the source
 runs. See [Dropbox Sign search](https://developers.hellosign.com/api/manual-reference-pages/search)
 and [authentication](https://developers.hellosign.com/api/api-reference-authentication).
+
+## Change Log
+
+<ChangeLog />

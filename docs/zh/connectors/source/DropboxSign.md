@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dropboxsign.md';
+
 # DropboxSign
 
 DropboxSign Source 批量读取签署请求或模板元数据。安装 `connector-http-dropboxsign`，并将 Source 并行度设为 1。
@@ -79,3 +81,7 @@ Dropbox Sign 搜索索引可能存在延迟。模板会读取当前凭据可访�
 恢复应维持相同的凭据、资源、日期与分页设置。列表可能在读取期间变化。参见
 [Dropbox Sign 搜索文档](https://developers.hellosign.com/api/manual-reference-pages/search)
 和 [认证文档](https://developers.hellosign.com/api/api-reference-authentication)。
+
+## 变更日志
+
+<ChangeLog />

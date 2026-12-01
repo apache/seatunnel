@@ -29,18 +29,18 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.END_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.START_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.dropboxsign.DropboxSignSourceOptions.TOKEN;
 
 /**
  * Registers the bounded DropboxSign V2 table source.
