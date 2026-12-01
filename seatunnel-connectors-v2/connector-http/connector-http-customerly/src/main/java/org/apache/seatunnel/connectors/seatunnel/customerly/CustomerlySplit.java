@@ -52,7 +52,7 @@ final class CustomerlySplit implements SourceSplit {
         this.requests = requests;
     }
 
-    static CustomerlySplit first(CustomerlyConfig options) {
+    static CustomerlySplit first(CustomerlySourceOptions options) {
         return new CustomerlySplit(options.scope, 0, 0L, null, null, 0, 0);
     }
 
@@ -61,11 +61,11 @@ final class CustomerlySplit implements SourceSplit {
         return "customerly-contacts";
     }
 
-    boolean terminal(CustomerlyConfig options) {
+    boolean terminal(CustomerlySourceOptions options) {
         return resourceIndex == options.resources.size();
     }
 
-    CustomerlyResource resource(CustomerlyConfig options) {
+    CustomerlyResource resource(CustomerlySourceOptions options) {
         return options.resources.get(resourceIndex);
     }
 
@@ -102,7 +102,7 @@ final class CustomerlySplit implements SourceSplit {
         return new CustomerlySplit(scope, resourceIndex, page.next, minimum, null, 0, requests);
     }
 
-    void validate(CustomerlyConfig options) {
+    void validate(CustomerlySourceOptions options) {
         if (!options.scope.equals(scope)
                 || resourceIndex < 0
                 || resourceIndex > options.resources.size()
@@ -116,7 +116,7 @@ final class CustomerlySplit implements SourceSplit {
                 || (cursor == 0L && previousPageLastId != null)
                 || (previousPageLastId != null && !previousPageLastId.matches("[1-9][0-9]{0,255}"))
                 || (terminal(options) && (cursor != 0L || pageFingerprint != null))) {
-            throw CustomerlyConfig.invalid(
+            throw CustomerlySourceOptions.invalid(
                     "checkpoint", "invalid or changed Customerly read scope");
         }
     }

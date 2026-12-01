@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-customerly.md';
+
 # Customerly
 
 The Customerly source reads leads and users in a bounded job with source parallelism 1. It uses Customerly REST API v2. Use a Customerly project access token that can list and read contacts. The source sends it in the HTTPS `Authorization: Bearer` header. [Customerly authentication](https://customerly.readme.io/reference/intro-to-the-customerly-api)
@@ -70,12 +72,16 @@ source {
     token = ${CUSTOMERLY_TOKEN}
     resources = ["leads", "users"]
     start_datetime = "2026-01-01 00:00:00"
-    result_table_name = "customerly_contacts"
+    plugin_output = "customerly_contacts"
   }
 }
 sink {
   Console {
-    source_table_name = "customerly_contacts"
+    plugin_input = "customerly_contacts"
   }
 }
 ```
+
+## Changelog
+
+<ChangeLog />

@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class CustomerlyReader implements SourceReader<SeaTunnelRow, CustomerlySplit> {
     private final Context context;
-    private final CustomerlyConfig options;
+    private final CustomerlySourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -61,7 +61,7 @@ final class CustomerlyReader implements SourceReader<SeaTunnelRow, CustomerlySpl
     private volatile boolean cancelled;
     private boolean ended;
 
-    CustomerlyReader(Context context, CustomerlyConfig options, String tableId) {
+    CustomerlyReader(Context context, CustomerlySourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -280,7 +280,8 @@ final class CustomerlyReader implements SourceReader<SeaTunnelRow, CustomerlySpl
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw CustomerlyConfig.invalid("checkpoint", "expected one Customerly split");
+                throw CustomerlySourceOptions.invalid(
+                        "checkpoint", "expected one Customerly split");
             }
             CustomerlySplit restored = splits.get(0);
             restored.validate(options);

@@ -59,7 +59,8 @@ public final class CustomerlyRecoveryProbe {
         supplied.put("max_attempts", 1);
         supplied.put("min_request_interval_ms", 0);
         supplied.put("request_timeout_ms", 20000);
-        CustomerlyConfig config = new CustomerlyConfig(ReadonlyConfig.fromMap(supplied));
+        CustomerlySourceOptions config =
+                new CustomerlySourceOptions(ReadonlyConfig.fromMap(supplied));
         if ("zero".equals(args[1])) {
             zero(config, supplied);
             return;
@@ -124,7 +125,7 @@ public final class CustomerlyRecoveryProbe {
         require(!changed, "changed list must fail");
     }
 
-    private static void zero(CustomerlyConfig config, Map<String, Object> supplied)
+    private static void zero(CustomerlySourceOptions config, Map<String, Object> supplied)
             throws Exception {
         Context idle = new Context();
         try (CustomerlyReader reader = opened(config, idle)) {
@@ -159,12 +160,13 @@ public final class CustomerlyRecoveryProbe {
             Map<String, Object> options = new HashMap<>(supplied);
             options.put(change.getKey(), change.getValue());
             rejected(
-                    new CustomerlyConfig(ReadonlyConfig.fromMap(options)),
+                    new CustomerlySourceOptions(ReadonlyConfig.fromMap(options)),
                     CustomerlySplit.first(config));
         }
     }
 
-    private static void rejected(CustomerlyConfig config, CustomerlySplit split) throws Exception {
+    private static void rejected(CustomerlySourceOptions config, CustomerlySplit split)
+            throws Exception {
         try (CustomerlyReader reader = opened(config, new Context())) {
             reader.addSplits(List.of(roundTrip(split)));
         } catch (IllegalArgumentException invalid) {
@@ -176,7 +178,8 @@ public final class CustomerlyRecoveryProbe {
         throw new AssertionError("incompatible checkpoint accepted");
     }
 
-    private static void terminal(CustomerlyConfig config, CustomerlySplit split) throws Exception {
+    private static void terminal(CustomerlySourceOptions config, CustomerlySplit split)
+            throws Exception {
         Context context = new Context();
         Rows rows = new Rows();
         try (CustomerlyReader reader = opened(config, context)) {
@@ -188,7 +191,7 @@ public final class CustomerlyRecoveryProbe {
         }
     }
 
-    private static CustomerlyReader opened(CustomerlyConfig config, Context context)
+    private static CustomerlyReader opened(CustomerlySourceOptions config, Context context)
             throws Exception {
         CustomerlyReader reader = new CustomerlyReader(context, config, "contacts");
         reader.open();

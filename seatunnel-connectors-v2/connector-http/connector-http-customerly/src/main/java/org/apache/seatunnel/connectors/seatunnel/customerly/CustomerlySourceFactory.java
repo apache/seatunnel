@@ -44,7 +44,7 @@ public final class CustomerlySourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CustomerlyConfig.rules();
+        return CustomerlySourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class CustomerlySourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        CustomerlyConfig config = new CustomerlyConfig(context.getOptions());
+        CustomerlySourceOptions config = new CustomerlySourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new CustomerlySource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new CustomerlySource(new CustomerlyConfig(context.getOptions()))
+        return new CustomerlySource(new CustomerlySourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 

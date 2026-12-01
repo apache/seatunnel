@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-customerly.md';
+
 # Customerly
 
 Customerly Source 通过 REST API v2 读取潜在客户和注册用户，以有界任务运行，Source 并行度为 1。请使用具备联系人列表和详情读取权限的项目令牌。连接器通过 HTTPS `Authorization: Bearer` 请求头发送令牌。 [Customerly 鉴权](https://customerly.readme.io/reference/intro-to-the-customerly-api)
@@ -70,12 +72,16 @@ source {
     token = ${CUSTOMERLY_TOKEN}
     resources = ["leads", "users"]
     start_datetime = "2026-01-01 00:00:00"
-    result_table_name = "customerly_contacts"
+    plugin_output = "customerly_contacts"
   }
 }
 sink {
   Console {
-    source_table_name = "customerly_contacts"
+    plugin_input = "customerly_contacts"
   }
 }
 ```
+
+## 变更日志
+
+<ChangeLog />

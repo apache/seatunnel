@@ -40,10 +40,10 @@ public final class CustomerlySource
     private static final long serialVersionUID = 1L;
     static final String NAME = "Customerly";
 
-    private final CustomerlyConfig options;
+    private final CustomerlySourceOptions options;
     private final CatalogTable table;
 
-    CustomerlySource(CustomerlyConfig options) {
+    CustomerlySource(CustomerlySourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()

@@ -60,7 +60,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class CustomerlyTransport implements AutoCloseable {
     private static final int MAX_PEM_BYTES = 65536;
-    private final CustomerlyConfig options;
+    private final CustomerlySourceOptions options;
     private final HttpUrl origin;
     private final OkHttpClient client;
 
@@ -70,7 +70,7 @@ final class CustomerlyTransport implements AutoCloseable {
     // Only the acquisition worker changes the next permitted HTTP start time.
     private long nextRequestAt = System.nanoTime();
 
-    CustomerlyTransport(CustomerlyConfig options) throws CustomerlyReadException {
+    CustomerlyTransport(CustomerlySourceOptions options) throws CustomerlyReadException {
         this.options = options;
         origin = HttpUrl.get(options.origin);
         OkHttpClient.Builder builder =

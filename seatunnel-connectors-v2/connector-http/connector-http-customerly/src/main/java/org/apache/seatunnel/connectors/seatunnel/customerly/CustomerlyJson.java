@@ -90,7 +90,7 @@ final class CustomerlyJson {
      */
     static String fingerprint(JsonNode root, CustomerlyResource resource)
             throws CustomerlyReadException {
-        return CustomerlyConfig.digest(record(canonical(root), resource));
+        return CustomerlySourceOptions.digest(record(canonical(root), resource));
     }
 
     private static JsonNode canonical(JsonNode node) {

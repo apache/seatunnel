@@ -39,7 +39,7 @@ enum CustomerlyResource {
                 return value;
             }
         }
-        throw CustomerlyConfig.invalid("resources", "expected leads or users");
+        throw CustomerlySourceOptions.invalid("resources", "expected leads or users");
     }
 
     CustomerlyReadException failure(String reason) {

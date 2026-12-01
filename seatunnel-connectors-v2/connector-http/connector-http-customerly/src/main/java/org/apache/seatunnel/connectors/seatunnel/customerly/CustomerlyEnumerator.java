@@ -37,15 +37,15 @@ final class CustomerlyEnumerator
     private boolean finalAssignmentSent;
 
     CustomerlyEnumerator(
-            Context<CustomerlySplit> context, CustomerlyConfig config, Snapshot saved) {
+            Context<CustomerlySplit> context, CustomerlySourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw CustomerlyConfig.invalid(
+            throw CustomerlySourceOptions.invalid(
                     "parallelism", "Customerly requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw CustomerlyConfig.invalid("checkpoint", "read scope changed");
+            throw CustomerlySourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? CustomerlySplit.first(config) : saved.pending;
     }
@@ -105,7 +105,8 @@ final class CustomerlyEnumerator
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw CustomerlyConfig.invalid("checkpoint", "could not return the Customerly split");
+            throw CustomerlySourceOptions.invalid(
+                    "checkpoint", "could not return the Customerly split");
         }
         pending = splits.get(0);
         offer();

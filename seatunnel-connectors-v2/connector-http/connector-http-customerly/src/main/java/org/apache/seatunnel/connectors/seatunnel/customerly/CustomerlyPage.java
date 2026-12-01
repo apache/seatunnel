@@ -43,7 +43,7 @@ final class CustomerlyPage {
 
     static CustomerlyPage read(
             CustomerlyTransport http,
-            CustomerlyConfig config,
+            CustomerlySourceOptions config,
             CustomerlySplit state,
             CustomerlyResource resource,
             long deadline)
@@ -91,7 +91,7 @@ final class CustomerlyPage {
 
     static SeaTunnelRow detail(
             CustomerlyTransport http,
-            CustomerlyConfig config,
+            CustomerlySourceOptions config,
             CustomerlyResource resource,
             String id,
             String tableId,
@@ -104,7 +104,7 @@ final class CustomerlyPage {
         JsonNode update = profile.path("last_update");
         String timestamp = null;
         if (!update.isMissingNode() && !update.isNull()) {
-            if (!update.isTextual() || !CustomerlyConfig.isDate(update.textValue())) {
+            if (!update.isTextual() || !CustomerlySourceOptions.isDate(update.textValue())) {
                 throw resource.failure("invalid last_update in contact detail");
             }
             timestamp = update.textValue();

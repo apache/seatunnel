@@ -43,7 +43,7 @@ import java.util.regex.Pattern;
  *
  * <p>The hashed scope lets restored splits confirm their original origin, identity and filters.
  */
-final class CustomerlyConfig implements Serializable {
+final class CustomerlySourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final String DEFAULT_ORIGIN = "https://api.customerly.io";
     private static final Pattern DATE_SHAPE =
@@ -130,7 +130,7 @@ final class CustomerlyConfig implements Serializable {
     final String trustCertificate;
     final String scope;
 
-    CustomerlyConfig(ReadonlyConfig input) {
+    CustomerlySourceOptions(ReadonlyConfig input) {
         token = input.get(TOKEN);
         if (token == null
                 || token.isEmpty()
