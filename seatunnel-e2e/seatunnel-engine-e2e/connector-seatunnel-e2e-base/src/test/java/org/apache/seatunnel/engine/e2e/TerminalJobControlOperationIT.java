@@ -52,9 +52,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -202,13 +204,29 @@ public class TerminalJobControlOperationIT {
             Throwable masterStopOutcome = attempt(runningMaster::stopJob);
             // JobMaster.savePoint() schedules the real work asynchronously: the returned future
             // must be awaited with a deadline, otherwise the absence-of-savepoint assertion below
-            // could observe the persisted state while the operation is still about to run.
+            // could observe the persisted state while the operation is still about to run. A
+            // timeout is a test failure, not an outcome, so it must not be folded into the logged
+            // result like the synchronous control calls above.
             CompletableFuture<Boolean> masterSavepoint = runningMaster.savePoint();
-            Throwable masterSavepointOutcome =
-                    attempt(
-                            () ->
-                                    masterSavepoint.get(
-                                            CONTROL_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            Boolean masterSavepointCompleted = null;
+            Throwable masterSavepointOutcome = null;
+            try {
+                masterSavepointCompleted =
+                        masterSavepoint.get(CONTROL_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                masterSavepoint.cancel(true);
+                throw new AssertionError(
+                        "The savepoint request against finished job "
+                                + jobId
+                                + " did not complete within "
+                                + CONTROL_OPERATION_TIMEOUT_SECONDS
+                                + " s",
+                        timeout);
+            } catch (ExecutionException failure) {
+                // A request that still holds the terminal master may refuse the savepoint; that is
+                // a completed outcome, and the persisted-state assertions below pin the contract.
+                masterSavepointOutcome = failure.getCause();
+            }
             log.info(
                     "Control operations on finished job {} returned: client(cancel={}, stop={},"
                             + " savepoint={}) master(cancel={}, stop={}, savepoint={})",
@@ -219,6 +237,12 @@ public class TerminalJobControlOperationIT {
                     describe(masterCancelOutcome),
                     describe(masterStopOutcome),
                     describe(masterSavepointOutcome));
+            if (masterSavepointCompleted != null) {
+                Assertions.assertFalse(
+                        masterSavepointCompleted,
+                        "A savepoint request against a finished job must not report a completed"
+                                + " savepoint");
+            }
 
             Assertions.assertNull(
                     cancelOutcome,
