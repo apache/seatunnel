@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-commcare.md';
+
 # CommCare
 
 CommCare Source 读取一个 CommCare HQ 项目中指定应用的表单提交及关联病例。使用有界批模式，Source 并行度为 1。请求通过 HTTPS GET 发送，认证头为 `Authorization: ApiKey <username>:<token>`。密钥需具备 API Access 权限，应用发现需 Edit Apps 权限，读取表单和病例需 Edit Data 权限。 [CommCare API 概览](https://dimagi.atlassian.net/wiki/spaces/commcarepublic/pages/2279637003)
@@ -90,3 +92,7 @@ sink {
   Console {}
 }
 ```
+
+## 变更日志
+
+<ChangeLog />

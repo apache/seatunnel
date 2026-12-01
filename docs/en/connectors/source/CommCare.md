@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-commcare.md';
+
 # CommCare
 
 The CommCare source reads form submissions and related cases for one application in a CommCare HQ project. Use bounded batch mode with source parallelism 1. The source uses HTTPS GET and sends `Authorization: ApiKey <username>:<token>`. Allow API Access, Edit Apps for application discovery, and Edit Data for forms and cases. [CommCare API overview](https://dimagi.atlassian.net/wiki/spaces/commcarepublic/pages/2279637003)
@@ -90,3 +92,7 @@ sink {
   Console {}
 }
 ```
+
+## Changelog
+
+<ChangeLog />
