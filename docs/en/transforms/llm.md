@@ -21,6 +21,7 @@ more.
 | model                      | string | yes                                   |               |
 | api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
 | api_path                   | string | no                                    |               |
+| process_batch_size         | int    | no                                    | 100           |
 | custom_config              | map    | no                                    |               |
 | custom_response_parse      | string | no                                    |               |
 | custom_request_headers     | map    | no                                    |               |
