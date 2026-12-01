@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-import ChangeLog from "../changelog/connector-http-coinmarketcap.md";
+import ChangeLog from '../changelog/connector-http-coinmarketcap.md';
 
 # CoinMarketCap
 
@@ -77,12 +77,12 @@ source {
     data_type = "latest"
     resources = ["categories", "listing", "quotes", "fiat", "exchange"]
     symbols = ["BTC", "ETH"]
-    result_table_name = "market_data"
+    plugin_output = "market_data"
   }
 }
 sink {
   Console {
-    source_table_name = "market_data"
+    plugin_input = "market_data"
   }
 }
 ```
