@@ -123,6 +123,7 @@ public class SavepointCheckpointTimeoutIT {
         HazelcastInstanceImpl node = null;
         SeaTunnelClient engineClient = null;
         ClientJobProxy job = null;
+        ClientJobProxy probe = null;
         try {
             SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
             seaTunnelConfig
@@ -249,22 +250,6 @@ public class SavepointCheckpointTimeoutIT {
                     "a timed-out savepoint must end the job as FAILED");
             log.info("Savepoint timeout resolved job {} as {}", jobId, terminalStatus);
 
-            // Let the interrupted task and any straggler state settle. A late acknowledgement
-            // must not publish a savepoint after the checkpoint was already aborted.
-            Thread.sleep(CHECKPOINT_TIMEOUT_MILLIS + 2000L);
-
-            // The job ends FAILED and failed-job checkpoints are retained; the fixture also enables
-            // checkpoint.retain-after-job-cancelled as belt-and-braces, so checkpoint storage is
-            // not wiped by terminal cleanup and this is a real look at what was published.
-            Assertions.assertTrue(
-                    jobClient.getCheckpointData(jobId, RestoreMode.SAVEPOINT).isEmpty(),
-                    "a savepoint whose checkpoint expired must not be published as stored"
-                            + " savepoint data");
-            Assertions.assertTrue(
-                    jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT).isEmpty(),
-                    "no completed checkpoint should exist: the periodic interval is one hour and"
-                            + " the only checkpoint was the expired savepoint");
-
             // The same terminal state must still be observable after the straggler window, and the
             // job master must be gone.
             Assertions.assertEquals(
@@ -296,23 +281,55 @@ public class SavepointCheckpointTimeoutIT {
                                                     .length,
                                             "a timed-out savepoint must not leak fixed slots"));
 
-            // Prove the released capacity is usable again, not merely reported as free.
-            ClientJobProxy probe =
+            // With the JobMaster released, no straggler acknowledgement can still publish a
+            // savepoint, so the storage assertions observe the final state without a fixed sleep.
+            // The job ends FAILED and failed-job checkpoints are retained; the fixture also enables
+            // checkpoint.retain-after-job-cancelled as belt-and-braces, so checkpoint storage is
+            // not wiped by terminal cleanup and this is a real look at what was published.
+            Assertions.assertTrue(
+                    jobClient.getCheckpointData(jobId, RestoreMode.SAVEPOINT).isEmpty(),
+                    "a savepoint whose checkpoint expired must not be published as stored"
+                            + " savepoint data");
+            Assertions.assertTrue(
+                    jobClient.getCheckpointData(jobId, RestoreMode.CHECKPOINT).isEmpty(),
+                    "no completed checkpoint should exist: the periodic interval is one hour and"
+                            + " the only checkpoint was the expired savepoint");
+
+            // Prove the released capacity is usable again, not merely reported as free. The probe
+            // runs with ScheduleStrategy.WAIT, so its admission is bounded by the same terminal
+            // deadline as the rest of the test instead of blocking the reader forever.
+            ClientJobProxy capacityProbe =
                     engineClient
                             .createExecutionContext(
                                     TestUtils.getResource(CAPACITY_PROBE_CONF_FILE),
                                     new JobConfig(),
                                     seaTunnelConfig)
                             .execute();
-            long probeJobId = probe.getJobId();
-            Assertions.assertEquals(
-                    JobStatus.FINISHED,
-                    probe.waitForJobComplete(),
-                    "a bounded job must be admitted and finish on the slots released by the"
-                            + " timed-out savepoint (probe job "
-                            + probeJobId
-                            + ")");
+            probe = capacityProbe;
+            long probeJobId = capacityProbe.getJobId();
+            Awaitility.await()
+                    .atMost(TERMINAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200L, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.FINISHED,
+                                            capacityProbe.getJobStatus(),
+                                            "a bounded job must be admitted and finish on the slots"
+                                                    + " released by the timed-out savepoint (probe"
+                                                    + " job "
+                                                    + probeJobId
+                                                    + ")"));
         } finally {
+            if (probe != null) {
+                try {
+                    if (!probe.getJobStatus().isEndState()) {
+                        probe.cancelJob();
+                    }
+                } catch (Throwable ignored) {
+                    // Best effort teardown only.
+                }
+            }
             if (job != null) {
                 try {
                     job.cancelJob();
