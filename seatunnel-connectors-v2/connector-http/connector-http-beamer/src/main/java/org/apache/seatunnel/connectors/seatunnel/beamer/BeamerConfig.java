@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.beamer;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import java.io.Serializable;
 import java.net.URI;
@@ -34,6 +32,17 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.beamer.BeamerSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validated settings for a bounded scan of Beamer NPS responses.
  *
@@ -42,60 +51,6 @@ import java.util.Objects;
 final class BeamerConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final String DEFAULT_ORIGIN = "https://api.getbeamer.com";
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Beamer API key sent in the Beamer-Api-Key header.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive RFC 3339 creation-time lower bound.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Exclusive RFC 3339 creation-time upper bound, defaulting to job start.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Beamer maxResults, from 1 to 100.");
-    static final Option<Integer> MAX_PAGES =
-            Options.key("max_pages")
-                    .intType()
-                    .defaultValue(1000)
-                    .withDescription(
-                            "Maximum successful page requests including the terminating empty page.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Total attempts for a page with retryable failures.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Page acquisition deadline in milliseconds, including retries.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes per successful response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Custom HTTPS origin with a worker-local trust certificate.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Worker-local PEM trust anchor for a custom HTTPS origin.");
 
     final String token;
     final String origin;
@@ -146,21 +101,6 @@ final class BeamerConfig implements Serializable {
                                 String.valueOf(pageSize),
                                 start.toString(),
                                 Objects.toString(end, "")));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN, START_DATE)
-                .optional(
-                        END_DATE,
-                        PAGE_SIZE,
-                        MAX_PAGES,
-                        MAX_ATTEMPTS,
-                        TIMEOUT,
-                        MAX_BYTES,
-                        ENDPOINT,
-                        TRUST_CERTIFICATE)
-                .build();
     }
 
     /**

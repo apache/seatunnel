@@ -44,7 +44,7 @@ public final class BeamerSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BeamerConfig.rules();
+        return BeamerSourceOptions.rules();
     }
 
     /**

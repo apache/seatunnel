@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-beamer.md';
 
+# Beamer
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-beamer.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Beamer
 
 Install `connector-http-beamer` and set the source name to `Beamer`. The Beamer source reads Net Promoter Score (NPS) responses. It makes HTTPS GET requests to `/v0/nps` using the `Beamer-Api-Key` header. Create an API key in Beamer under **Settings > API** and grant it access to NPS responses. [Beamer API documentation](https://getbeamer-api.pages.dev/)
 

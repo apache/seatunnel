@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-beamer.md';
 
+# Beamer
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-beamer.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Beamer
 
 安装 `connector-http-beamer` 后，使用 `Beamer` 作为 Source 标识。Beamer Source 读取净推荐值（NPS）反馈。连接器通过 HTTPS GET 请求访问 `/v0/nps`，并在 `Beamer-Api-Key` 请求头中发送密钥。请在 Beamer 的 **Settings > API** 中创建有权读取 NPS 反馈的 API 密钥。[Beamer API 文档](https://getbeamer-api.pages.dev/)
 
