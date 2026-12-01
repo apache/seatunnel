@@ -58,7 +58,7 @@ final class BoxData {
      * file extraction emits at most one row, so no derived model response is saved in state.
      */
     static BoxData read(
-            BoxHttp client, BoxConfig config, BoxSplit state, String tableId, long deadline)
+            BoxHttp client, BoxSourceOptions config, BoxSplit state, String tableId, long deadline)
             throws BoxReadException, InterruptedException {
         BoxWork work = state.work.get(0);
         BoxHttp.Acquisition acquisition = client.start(state, deadline);
@@ -75,7 +75,7 @@ final class BoxData {
         if (!entries.isArray() || entries.size() > maxEntries) {
             throw work.failure("expected a bounded Box entries array");
         }
-        String fingerprint = BoxConfig.digest(BoxJson.write(root, work.stage.operation));
+        String fingerprint = BoxSourceOptions.digest(BoxJson.write(root, work.stage.operation));
         if (state.partialFingerprint != null && !state.partialFingerprint.equals(fingerprint)) {
             throw work.failure("provider page changed after checkpoint");
         }
@@ -94,7 +94,8 @@ final class BoxData {
                 throw work.failure("Box entries array contains a non-object");
             }
             String id = identity(entry, work);
-            if (work.stage.paging != Paging.EVENT_POSITION && !pageIds.add(BoxConfig.digest(id))) {
+            if (work.stage.paging != Paging.EVENT_POSITION
+                    && !pageIds.add(BoxSourceOptions.digest(id))) {
                 throw work.failure("duplicate Box item in one parent page");
             }
             switch (work.stage) {
@@ -129,7 +130,9 @@ final class BoxData {
         }
 
         String identity =
-                pageIds.isEmpty() ? null : "page:" + BoxConfig.digest(String.join("\n", pageIds));
+                pageIds.isEmpty()
+                        ? null
+                        : "page:" + BoxSourceOptions.digest(String.join("\n", pageIds));
         if (identity != null && work.cursors.contains(identity)) {
             throw work.failure("provider repeated a page for the same parent");
         }
@@ -146,7 +149,7 @@ final class BoxData {
     }
 
     private static BoxWork continuation(
-            JsonNode root, int count, BoxWork work, BoxConfig config, String pageIdentity)
+            JsonNode root, int count, BoxWork work, BoxSourceOptions config, String pageIdentity)
             throws BoxReadException {
         switch (work.stage.paging) {
             case EVENT_POSITION:
@@ -214,7 +217,7 @@ final class BoxData {
     }
 
     private static void rootItem(
-            BoxConfig config,
+            BoxSourceOptions config,
             JsonNode entry,
             List<SeaTunnelRow> rows,
             List<BoxWork> children,
@@ -245,7 +248,7 @@ final class BoxData {
     }
 
     private static void extractItem(
-            BoxConfig config,
+            BoxSourceOptions config,
             BoxSplit state,
             JsonNode entry,
             List<BoxWork> children,
@@ -281,7 +284,7 @@ final class BoxData {
     private static SeaTunnelRow extract(
             BoxHttp client,
             BoxHttp.Acquisition acquisition,
-            BoxConfig config,
+            BoxSourceOptions config,
             BoxWork work,
             String tableId)
             throws BoxReadException, InterruptedException {
@@ -326,7 +329,7 @@ final class BoxData {
     }
 
     private static String ai(
-            BoxHttp client, BoxHttp.Acquisition acquisition, BoxConfig config, BoxWork work)
+            BoxHttp client, BoxHttp.Acquisition acquisition, BoxSourceOptions config, BoxWork work)
             throws BoxReadException, InterruptedException {
         ObjectNode request = BoxJson.MAPPER.createObjectNode();
         request.putArray("items").addObject().put("type", "file").put("id", work.file);

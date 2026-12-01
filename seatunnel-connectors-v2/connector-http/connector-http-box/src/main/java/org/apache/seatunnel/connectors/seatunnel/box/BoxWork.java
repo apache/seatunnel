@@ -130,7 +130,7 @@ final class BoxWork implements Serializable {
      *
      * <p>Only one root folder listing is needed for ordinary files and folders.
      */
-    static List<BoxWork> start(BoxConfig config) {
+    static List<BoxWork> start(BoxSourceOptions config) {
         List<BoxWork> plan = new ArrayList<>();
         if (config.includes(BoxResource.EVENTS)) {
             plan.add(
@@ -163,13 +163,13 @@ final class BoxWork implements Serializable {
         return List.of(Stage.TEXT, Stage.ASK, Stage.EXTRACT, Stage.STRUCTURED);
     }
 
-    private static void add(List<BoxWork> plan, BoxConfig config, Stage stage) {
+    private static void add(List<BoxWork> plan, BoxSourceOptions config, Stage stage) {
         if (config.includes(stage.output)) {
             plan.add(new BoxWork(stage, null, null, 0));
         }
     }
 
-    private static boolean needsRootItems(BoxConfig config) {
+    private static boolean needsRootItems(BoxSourceOptions config) {
         return config.includes(BoxResource.FILES)
                 || config.includes(BoxResource.FOLDERS)
                 || config.includes(BoxResource.FILE_COLLABORATIONS)
@@ -184,13 +184,13 @@ final class BoxWork implements Serializable {
     }
 
     BoxWork atPosition(String next, String pageIdentity) throws BoxReadException {
-        String hash = "position:" + BoxConfig.digest(next);
+        String hash = "position:" + BoxSourceOptions.digest(next);
         if (next.equals(position) || cursors.contains(hash)) {
             throw failure("provider repeated a continuation position");
         }
         Set<String> seen = history(pageIdentity);
         if (position != null) {
-            seen.add("position:" + BoxConfig.digest(position));
+            seen.add("position:" + BoxSourceOptions.digest(position));
         }
         seen.add(hash);
         return new BoxWork(stage, owner, file, depth, offset, next, pages + 1, Set.copyOf(seen));
@@ -209,7 +209,7 @@ final class BoxWork implements Serializable {
      *
      * <p>Marker mode is requested explicitly only on endpoints with an offset alternative.
      */
-    HttpUrl url(HttpUrl api, BoxConfig config) {
+    HttpUrl url(HttpUrl api, BoxSourceOptions config) {
         HttpUrl.Builder target = api.newBuilder().addPathSegment("2.0");
         switch (stage) {
             case EVENTS:

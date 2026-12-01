@@ -33,14 +33,14 @@ final class BoxEnumerator implements SourceSplitEnumerator<BoxSplit, BoxEnumerat
     private BoxSplit pending;
     private boolean running;
 
-    BoxEnumerator(Context<BoxSplit> context, BoxConfig config, Snapshot saved) {
+    BoxEnumerator(Context<BoxSplit> context, BoxSourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw BoxConfig.invalid("parallelism", "Box requires source parallelism 1");
+            throw BoxSourceOptions.invalid("parallelism", "Box requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw BoxConfig.invalid("checkpoint", "read scope changed");
+            throw BoxSourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? new BoxSplit(config) : saved.pending;
     }
@@ -90,7 +90,7 @@ final class BoxEnumerator implements SourceSplitEnumerator<BoxSplit, BoxEnumerat
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw BoxConfig.invalid("checkpoint", "could not return the Box split");
+            throw BoxSourceOptions.invalid("checkpoint", "could not return the Box split");
         }
         pending = splits.get(0);
         offer();

@@ -44,7 +44,7 @@ public final class BoxSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BoxConfig.rules();
+        return BoxSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class BoxSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        BoxConfig config = new BoxConfig(context.getOptions());
+        BoxSourceOptions config = new BoxSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new BoxSource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new BoxSource(new BoxConfig(context.getOptions())).getProducedCatalogTables();
+        return new BoxSource(new BoxSourceOptions(context.getOptions())).getProducedCatalogTables();
     }
 
     @Override

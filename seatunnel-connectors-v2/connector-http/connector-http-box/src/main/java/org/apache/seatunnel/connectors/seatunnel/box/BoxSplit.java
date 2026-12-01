@@ -41,7 +41,7 @@ final class BoxSplit implements SourceSplit {
     final String partialFingerprint;
     final int published;
 
-    BoxSplit(BoxConfig config) {
+    BoxSplit(BoxSourceOptions config) {
         this(
                 config.scope,
                 BoxWork.start(config),

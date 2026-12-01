@@ -58,7 +58,7 @@ enum BoxResource {
                 return value;
             }
         }
-        throw BoxConfig.invalid("resources", "unknown Box resource");
+        throw BoxSourceOptions.invalid("resources", "unknown Box resource");
     }
 
     static List<String> names() {

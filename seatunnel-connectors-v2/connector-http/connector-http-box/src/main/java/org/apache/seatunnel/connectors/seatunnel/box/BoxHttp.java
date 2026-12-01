@@ -67,7 +67,7 @@ final class BoxHttp implements AutoCloseable {
 
     final HttpUrl api;
     private final HttpUrl customContent;
-    private final BoxConfig config;
+    private final BoxSourceOptions config;
     private final OkHttpClient client;
     private final BoxAuth auth;
 
@@ -75,7 +75,7 @@ final class BoxHttp implements AutoCloseable {
     private Call active;
     private boolean closed;
 
-    BoxHttp(BoxConfig options) throws BoxReadException {
+    BoxHttp(BoxSourceOptions options) throws BoxReadException {
         config = options;
         api = HttpUrl.get(options.origin);
         customContent = options.downloadOrigin == null ? null : HttpUrl.get(options.downloadOrigin);

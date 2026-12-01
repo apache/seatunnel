@@ -39,10 +39,10 @@ public final class BoxSource
         implements SeaTunnelSource<SeaTunnelRow, BoxSplit, BoxEnumerator.Snapshot> {
     private static final long serialVersionUID = 1L;
     static final String NAME = "Box";
-    private final BoxConfig options;
+    private final BoxSourceOptions options;
     private final CatalogTable table;
 
-    BoxSource(BoxConfig options) {
+    BoxSource(BoxSourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()

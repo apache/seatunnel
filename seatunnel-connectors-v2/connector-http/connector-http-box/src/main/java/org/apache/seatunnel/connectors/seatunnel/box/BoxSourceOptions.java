@@ -48,7 +48,7 @@ import java.util.Set;
  * <p>Read positions retain a one-way scope digest. Authentication credentials, file content and
  * extraction prompts are not placed in source split state.
  */
-final class BoxConfig implements Serializable {
+final class BoxSourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Set<String> FIELD_TEXT =
             Set.of("key", "description", "displayName", "display_name", "prompt", "type");
@@ -180,7 +180,7 @@ final class BoxConfig implements Serializable {
     final String fileFields;
     final String scope;
 
-    BoxConfig(ReadonlyConfig options) {
+    BoxSourceOptions(ReadonlyConfig options) {
         EnumSet<BoxResource> resources = readResources(options.get(RESOURCES));
         selected = Set.copyOf(resources);
         String mode = options.get(AUTH_MODE);

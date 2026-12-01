@@ -48,7 +48,7 @@ final class BoxDownload {
     static String text(
             BoxHttp client,
             BoxHttp.Acquisition acquisition,
-            BoxConfig config,
+            BoxSourceOptions config,
             BoxWork work,
             HttpUrl fileUrl,
             String version)

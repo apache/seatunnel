@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class BoxReader implements SourceReader<SeaTunnelRow, BoxSplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final BoxConfig options;
+    private final BoxSourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -60,7 +60,7 @@ final class BoxReader implements SourceReader<SeaTunnelRow, BoxSplit> {
     private long deadline;
     private boolean ended;
 
-    BoxReader(Context context, BoxConfig options, String tableId) {
+    BoxReader(Context context, BoxSourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -227,11 +227,11 @@ final class BoxReader implements SourceReader<SeaTunnelRow, BoxSplit> {
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw BoxConfig.invalid("checkpoint", "expected one Box split");
+                throw BoxSourceOptions.invalid("checkpoint", "expected one Box split");
             }
             BoxSplit restored = splits.get(0);
             if (!options.scope.equals(restored.scope)) {
-                throw BoxConfig.invalid("checkpoint", "read scope changed");
+                throw BoxSourceOptions.invalid("checkpoint", "read scope changed");
             }
             position = restored;
         }

@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-box.md';
 
+# Box
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-box.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Box
 
 Install `connector-http-box` and use `Box` as the source name. It reads Box account resources and extracts text or Box AI results from existing files. The source uses one bounded split with parallelism 1. [Box API reference](https://developer.box.com/reference/)
 

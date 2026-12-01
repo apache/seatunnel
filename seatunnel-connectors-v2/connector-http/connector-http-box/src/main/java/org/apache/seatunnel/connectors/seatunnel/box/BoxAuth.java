@@ -30,11 +30,11 @@ import java.util.concurrent.TimeUnit;
  * cached token without requiring a persisted OAuth refresh token.
  */
 final class BoxAuth {
-    private final BoxConfig config;
+    private final BoxSourceOptions config;
     private String current;
     private long refreshAt;
 
-    BoxAuth(BoxConfig config) {
+    BoxAuth(BoxSourceOptions config) {
         this.config = config;
     }
 

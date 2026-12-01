@@ -57,7 +57,7 @@ public final class BoxRecoveryProbe {
      * <p>The owning integration test supplies the network script and verifies every request.
      */
     public static void main(String[] args) throws Exception {
-        BoxConfig config = config(args[0], "synthetic-box-access-token");
+        BoxSourceOptions config = config(args[0], "synthetic-box-access-token");
         if (args[1].equals("zero")) {
             zero(config, args[0]);
             return;
@@ -136,7 +136,7 @@ public final class BoxRecoveryProbe {
         }
     }
 
-    private static BoxConfig config(String certificate, String token) throws Exception {
+    private static BoxSourceOptions config(String certificate, String token) throws Exception {
         Map<String, Object> values = new HashMap<>();
         values.put("endpoint", "https://box-api.test");
         values.put("download_endpoint", "https://box-content.test");
@@ -145,10 +145,10 @@ public final class BoxRecoveryProbe {
         values.put("resources", List.of("sign_templates"));
         values.put("page_size", 33);
         values.put("max_attempts", 1);
-        return new BoxConfig(ReadonlyConfig.fromMap(values));
+        return new BoxSourceOptions(ReadonlyConfig.fromMap(values));
     }
 
-    private static void zero(BoxConfig config, String certificate) throws Exception {
+    private static void zero(BoxSourceOptions config, String certificate) throws Exception {
         Context empty = new Context();
         try (BoxReader unassigned = opened(config, empty)) {
             require(unassigned.snapshotState(0L).isEmpty(), "a fresh reader has no split");
@@ -183,7 +183,7 @@ public final class BoxRecoveryProbe {
         require(cancelled.snapshotState(0L).isEmpty(), "cancel before open must not create work");
     }
 
-    private static BoxReader opened(BoxConfig config, Context context) {
+    private static BoxReader opened(BoxSourceOptions config, Context context) {
         BoxReader reader = new BoxReader(context, config, TablePath.DEFAULT.getFullName());
         reader.open();
         return reader;

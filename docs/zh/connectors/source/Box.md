@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-box.md';
 
+# Box
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-box.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Box
 
 安装 `connector-http-box` 后，使用 `Box` 作为 Source 标识。它读取 Box 账户资源，也可以对已有文件提取文本或调用 Box AI 获取结果。数据源使用一个有界分片，源端并行度为 1。[Box API 文档](https://developer.box.com/reference/)
 
