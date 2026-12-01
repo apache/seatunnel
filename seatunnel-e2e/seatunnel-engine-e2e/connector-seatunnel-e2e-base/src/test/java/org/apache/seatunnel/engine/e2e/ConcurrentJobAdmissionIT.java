@@ -49,6 +49,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -90,6 +91,8 @@ public class ConcurrentJobAdmissionIT {
     private static final long CLUSTER_TIMEOUT_SECONDS = 60L;
     private static final long STATUS_TIMEOUT_SECONDS = 120L;
     private static final long CANCEL_TIMEOUT_SECONDS = 90L;
+    /** Deadline of one client control RPC, so a stuck coordinator cannot hang the fixture. */
+    private static final long CANCEL_CALL_TIMEOUT_SECONDS = 60L;
 
     @Test
     public void testExactlyOneOfTwoConcurrentSubmissionsIsAdmitted() throws Exception {
@@ -101,6 +104,7 @@ public class ConcurrentJobAdmissionIT {
         SeaTunnelClient firstClient = null;
         SeaTunnelClient secondClient = null;
         ExecutorService submitter = null;
+        ExecutorService control = null;
         SlotPoolSampler sampler = null;
         ClientJobProxy firstJob = null;
         ClientJobProxy secondJob = null;
@@ -125,6 +129,8 @@ public class ConcurrentJobAdmissionIT {
             final SeaTunnelClient secondSubmitter = secondClient;
             final SeaTunnelConfig clientEngineConfig = masterConfig;
             submitter = Executors.newFixedThreadPool(2);
+            control = newControlExecutor("concurrent-admission-control");
+            CountDownLatch submittersReady = new CountDownLatch(2);
             CountDownLatch startGate = new CountDownLatch(1);
             Future<ClientJobProxy> firstSubmission =
                     submitter.submit(
@@ -133,6 +139,7 @@ public class ConcurrentJobAdmissionIT {
                                             firstSubmitter,
                                             clientEngineConfig,
                                             testCaseName + "-first",
+                                            submittersReady,
                                             startGate));
             Future<ClientJobProxy> secondSubmission =
                     submitter.submit(
@@ -141,7 +148,17 @@ public class ConcurrentJobAdmissionIT {
                                             secondSubmitter,
                                             clientEngineConfig,
                                             testCaseName + "-second",
+                                            submittersReady,
                                             startGate));
+            // Both submissions must be parked on the gate before the observation starts: otherwise
+            // one of them could be admitted and settle before the other one even arrives, and the
+            // sampler would only ever see the already-settled state.
+            Assertions.assertTrue(
+                    submittersReady.await(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "Both submissions must reach the start gate before the race is released");
+            sampler = new SlotPoolSampler(workerNode);
+            sampler.start();
+            sampler.awaitFirstSample();
             startGate.countDown();
             firstJob = firstSubmission.get(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             secondJob = secondSubmission.get(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -154,9 +171,6 @@ public class ConcurrentJobAdmissionIT {
                     firstJob.getJobId(),
                     secondJob.getJobId(),
                     POOL_SIZE);
-
-            sampler = new SlotPoolSampler(workerNode);
-            sampler.start();
 
             awaitExactlyOneAdmitted(firstJob, secondJob);
             JobStatus firstStatus = firstJob.getJobStatus();
@@ -192,7 +206,7 @@ public class ConcurrentJobAdmissionIT {
                     "The queued job must keep its job master in the coordinator");
 
             // Freeing the pool must admit the queued job under its own job id.
-            admitted.cancelJob();
+            cancelWithinDeadline(control, admitted, "cancel the admitted job");
             awaitStatus(admitted, JobStatus.CANCELED, CANCEL_TIMEOUT_SECONDS);
             awaitStatus(queued, JobStatus.RUNNING, STATUS_TIMEOUT_SECONDS);
             Assertions.assertEquals(
@@ -206,7 +220,7 @@ public class ConcurrentJobAdmissionIT {
             sampler.assertNoAnomalies();
 
             // Cancel the survivor and prove the whole pool is handed back.
-            queued.cancelJob();
+            cancelWithinDeadline(control, queued, "cancel the surviving job");
             awaitStatus(queued, JobStatus.CANCELED, CANCEL_TIMEOUT_SECONDS);
             awaitEmptyPool(workerNode);
             sampler.assertNoAnomalies();
@@ -220,20 +234,23 @@ public class ConcurrentJobAdmissionIT {
             firstJob = null;
             secondJob = null;
         } finally {
+            final ExecutorService controlForCleanup = control;
             final ClientJobProxy firstJobToCancel = firstJob;
             cleanupQuietly(
                     "cancel first job",
                     () -> {
-                        if (firstJobToCancel != null) {
-                            firstJobToCancel.cancelJob();
+                        if (firstJobToCancel != null && controlForCleanup != null) {
+                            cancelWithinDeadline(
+                                    controlForCleanup, firstJobToCancel, "cancel first job");
                         }
                     });
             final ClientJobProxy secondJobToCancel = secondJob;
             cleanupQuietly(
                     "cancel second job",
                     () -> {
-                        if (secondJobToCancel != null) {
-                            secondJobToCancel.cancelJob();
+                        if (secondJobToCancel != null && controlForCleanup != null) {
+                            cancelWithinDeadline(
+                                    controlForCleanup, secondJobToCancel, "cancel second job");
                         }
                     });
             final SlotPoolSampler samplerToStop = sampler;
@@ -250,6 +267,14 @@ public class ConcurrentJobAdmissionIT {
                     () -> {
                         if (submitterToStop != null) {
                             submitterToStop.shutdownNow();
+                        }
+                    });
+            final ExecutorService controlToStop = control;
+            cleanupQuietly(
+                    "stop control executor",
+                    () -> {
+                        if (controlToStop != null) {
+                            controlToStop.shutdownNow();
                         }
                     });
             final SeaTunnelClient firstClientToClose = firstClient;
@@ -291,12 +316,18 @@ public class ConcurrentJobAdmissionIT {
             SeaTunnelClient client,
             SeaTunnelConfig seaTunnelConfig,
             String jobName,
+            CountDownLatch submittersReady,
             CountDownLatch startGate)
             throws Exception {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName(jobName);
         String confPath = TestUtils.getResource(TEMPLATE_CONF);
-        startGate.await(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        // Signal that this submission is ready and parked, so the test can start observing before
+        // it releases the gate.
+        submittersReady.countDown();
+        Assertions.assertTrue(
+                startGate.await(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                "The start gate must be released before the submission times out");
         return client.createExecutionContext(confPath, jobConfig, seaTunnelConfig).execute();
     }
 
@@ -461,6 +492,46 @@ public class ConcurrentJobAdmissionIT {
         return seaTunnelServer(master).getCoordinatorService().getJobMaster(jobId);
     }
 
+    private static ExecutorService newControlExecutor(String threadName) {
+        return Executors.newCachedThreadPool(
+                runnable -> {
+                    Thread thread = new Thread(runnable, threadName);
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
+
+    /**
+     * Runs {@link ClientJobProxy#cancelJob()} on the test-owned control executor and waits for it
+     * with a deadline.
+     *
+     * <p>The client cancel joins a coordinator RPC, so an unanswered request must fail the test
+     * instead of blocking the assertions that follow or the teardown of the clients and members.
+     */
+    private static void cancelWithinDeadline(
+            ExecutorService control, ClientJobProxy job, String action) throws Exception {
+        Future<?> cancellation =
+                control.submit(
+                        () -> {
+                            job.cancelJob();
+                            return null;
+                        });
+        try {
+            cancellation.get(CANCEL_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            cancellation.cancel(true);
+            throw new AssertionError(
+                    "Timed out after "
+                            + CANCEL_CALL_TIMEOUT_SECONDS
+                            + " s while trying to "
+                            + action
+                            + " (job "
+                            + job.getJobId()
+                            + ")",
+                    timeout);
+        }
+    }
+
     private static void cleanupQuietly(String action, ThrowingRunnable runnable) {
         try {
             runnable.run();
@@ -495,6 +566,7 @@ public class ConcurrentJobAdmissionIT {
         private final AtomicBoolean running = new AtomicBoolean(true);
         private final List<String> anomalies = new CopyOnWriteArrayList<>();
         private final AtomicLong samples = new AtomicLong();
+        private final CountDownLatch firstSample = new CountDownLatch(1);
         private Thread thread;
 
         SlotPoolSampler(HazelcastInstanceImpl worker) {
@@ -505,6 +577,23 @@ public class ConcurrentJobAdmissionIT {
             thread = new Thread(this::loop, "concurrent-admission-slot-sampler");
             thread.setDaemon(true);
             thread.start();
+        }
+
+        /**
+         * Waits until the sampler has observed the pool at least once, so the race is released only
+         * after the observation is actually running.
+         */
+        void awaitFirstSample() {
+            try {
+                Assertions.assertTrue(
+                        firstSample.await(
+                                TimeUnit.SECONDS.toMillis(CLUSTER_TIMEOUT_SECONDS),
+                                TimeUnit.MILLISECONDS),
+                        "The slot sampler did not produce a sample before the race was released");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                Assertions.fail("Interrupted while waiting for the first slot sample", e);
+            }
         }
 
         private void loop() {
@@ -530,6 +619,7 @@ public class ConcurrentJobAdmissionIT {
                                         + POOL_SIZE);
                     }
                     samples.incrementAndGet();
+                    firstSample.countDown();
                     Thread.sleep(SAMPLE_INTERVAL_MILLIS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
