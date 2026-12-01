@@ -45,6 +45,7 @@
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>connector-http-facebookpages</artifactId>
             <version>${project.version}</version>
+            <scope>provided</scope>
         </dependency>
     </dependencies>
 
