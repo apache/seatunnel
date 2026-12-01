@@ -17,7 +17,6 @@
 package org.apache.seatunnel.connectors.seatunnel.aviationstack;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 
@@ -36,6 +35,18 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.ACCESS_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.aviationstack.AviationstackSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validated options and the checkpoint identity for a catalog scan.
  *
@@ -45,64 +56,6 @@ import java.util.stream.Collectors;
 final class AviationstackConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final String DEFAULT_ORIGIN = "https://api.aviationstack.com";
-    static final Option<String> ACCESS_KEY =
-            Options.key("access_key")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Aviationstack API access key.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Which catalogs to read, in request order: "
-                                    + AviationstackResource.names());
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive RFC 3339 airplane delivery time lower bound.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive RFC 3339 airplane delivery time upper bound.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Request this many catalog records per page.");
-    static final Option<Integer> MAX_PAGES =
-            Options.key("max_pages_per_resource")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("Maximum successful pages for each selected catalog.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Total attempts for a page with retryable failures.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Page acquisition deadline in milliseconds including retries.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes per successful response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Custom HTTPS origin with a worker-local trust certificate.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Worker-local PEM trust anchor for a custom HTTPS origin.");
 
     final String accessKey;
     final List<AviationstackResource> resources;
