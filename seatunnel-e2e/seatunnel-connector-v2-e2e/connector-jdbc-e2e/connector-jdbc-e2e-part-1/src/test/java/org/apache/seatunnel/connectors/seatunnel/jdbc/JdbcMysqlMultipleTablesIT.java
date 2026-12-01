@@ -195,13 +195,9 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                                             return () ->
                                                     assertSameRows(
                                                             String.format(
-                                                                    select,
-                                                                    SOURCE_DATABASE,
-                                                                    table),
+                                                                    select, SOURCE_DATABASE, table),
                                                             String.format(
-                                                                    select,
-                                                                    SINK_DATABASE,
-                                                                    table));
+                                                                    select, SINK_DATABASE, table));
                                         })
                         .collect(Collectors.toList());
         Assertions.assertAll(asserts);
