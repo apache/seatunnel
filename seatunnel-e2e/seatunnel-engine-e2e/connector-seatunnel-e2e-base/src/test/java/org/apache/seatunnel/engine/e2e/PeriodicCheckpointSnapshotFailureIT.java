@@ -52,6 +52,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -121,6 +123,9 @@ public class PeriodicCheckpointSnapshotFailureIT {
     private static final long RESTORE_TIMEOUT_SECONDS = 180L;
 
     private static final long CLUSTER_TIMEOUT_SECONDS = 60L;
+
+    /** Upper bound for a client cancellation; it must never delay the test-owned teardown. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
 
     @Test
     public void testFailedPeriodicSnapshotIsNotPublishedAndPipelineRestores() throws Exception {
@@ -273,7 +278,7 @@ public class PeriodicCheckpointSnapshotFailureIT {
                     "The recovered pipeline must not restore a second time");
             awaitJobStatus(job, JobStatus.RUNNING);
 
-            job.cancelJob();
+            cancelJobBounded(job);
             awaitJobStatus(job, JobStatus.CANCELED);
             awaitJobMasterRemoved(node, jobId);
             awaitPoolReleased(node, jobId);
@@ -285,18 +290,23 @@ public class PeriodicCheckpointSnapshotFailureIT {
                     restoredRows);
             job = null;
         } finally {
-            if (job != null) {
-                try {
-                    job.cancelJob();
-                } catch (Exception ignored) {
-                    // The test already failed; the node shutdown below is what matters.
+            final ClientJobProxy jobToCancel = job;
+            cancelJobQuietly(jobToCancel);
+            // The client and the member are torn down independently: a failing client close must
+            // never skip the member shutdown.
+            try {
+                if (engineClient != null) {
+                    engineClient.close();
                 }
+            } catch (Throwable closeFailure) {
+                log.warn("Could not close the engine client during teardown", closeFailure);
             }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
+            try {
+                if (node != null) {
+                    node.shutdown();
+                }
+            } catch (Throwable shutdownFailure) {
+                log.warn("Could not shut down the engine member during teardown", shutdownFailure);
             }
             PeriodicSnapshotProbe.remove(PROBE_KEY);
         }
@@ -316,6 +326,43 @@ public class PeriodicCheckpointSnapshotFailureIT {
         // The restore must be admitted immediately; queueing it would be a different contract.
         seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
         return seaTunnelConfig;
+    }
+
+    /**
+     * Cancels the job on a test-owned daemon executor and waits at most {@link
+     * #CANCEL_TIMEOUT_SECONDS}.
+     *
+     * <p>{@link ClientJobProxy#cancelJob()} joins the coordinator response without any
+     * test-controlled timeout. Running it here keeps the test in control when the master does not
+     * answer, so the client and member shutdown still runs; the daemon thread is abandoned after
+     * the bounded wait.
+     */
+    private static void cancelJobBounded(ClientJobProxy job) throws Exception {
+        ExecutorService cancelExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(runnable, "periodic-snapshot-failure-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            cancelExecutor.submit(job::cancelJob).get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            cancelExecutor.shutdownNow();
+        }
+    }
+
+    /** Best-effort bounded cancel used on teardown; a stuck master must not block the cleanup. */
+    private static void cancelJobQuietly(ClientJobProxy job) {
+        if (job == null) {
+            return;
+        }
+        try {
+            cancelJobBounded(job);
+        } catch (Throwable cancelFailure) {
+            log.warn("Could not cancel job {} during teardown", job.getJobId(), cancelFailure);
+        }
     }
 
     private static void awaitJobStatus(ClientJobProxy job, JobStatus expectedStatus) {
