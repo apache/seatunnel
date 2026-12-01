@@ -34,7 +34,11 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -96,22 +100,23 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                         + getCheckPointName(state);
 
         File file = new File(fileName);
-        // A failed publication must not leave a candidate file behind: only durably stored
-        // checkpoints are tracked for retention, so such an orphan would never be deleted.
-        // The cleanup below is therefore limited to the candidate created by this call; a file
-        // that already existed is left alone because it can still be a valid checkpoint.
-        boolean createdByThisCall = !file.exists();
+        // The destination is reserved with an exclusive create. Two writers that resolve the same
+        // checkpoint name can no longer both observe it absent, and a file that already exists is
+        // never opened for writing, so a failed write cannot truncate a completed checkpoint.
         try {
             createCheckPointFile(file);
+        } catch (FileAlreadyExistsException e) {
+            throw new CheckpointStorageException("Checkpoint file already exists: " + fileName, e);
         } catch (IOException e) {
-            deleteFailedCheckPointCandidate(file, createdByThisCall);
             throw new CheckpointStorageException("Failed to create checkpoint file " + fileName, e);
         }
 
         try {
             writeCheckPointData(file, datas);
         } catch (IOException e) {
-            deleteFailedCheckPointCandidate(file, createdByThisCall);
+            // Only the file reserved by this call can be removed: it was created exclusively
+            // above, so no other writer's checkpoint can be deleted here.
+            deleteCheckPointFile(file);
             throw new CheckpointStorageException(
                     "Failed to write checkpoint data to file " + fileName, e);
         }
@@ -120,26 +125,44 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     }
 
     /**
-     * Creates the (still empty) file that receives the serialized checkpoint. Extracted so a test
-     * can inject a failure after the file exists, which is the case this class has to clean up.
+     * Reserves the destination exclusively and creates its parent directories. Extracted so a test
+     * can inject a failure after the file was reserved, which is the case this class has to clean
+     * up.
      */
     void createCheckPointFile(File file) throws IOException {
-        FileUtils.touch(file);
-    }
-
-    /** Writes the serialized checkpoint into the file created by {@link #createCheckPointFile}. */
-    void writeCheckPointData(File file, byte[] datas) throws IOException {
-        FileUtils.writeByteArrayToFile(file, datas);
+        Path path = file.toPath();
+        Path parent = path.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Files.createFile(path);
     }
 
     /**
-     * Removes the candidate file of a failed write. Only the file created by the failed call is
-     * removed, the original failure is preserved, and checkpoints written earlier are untouched.
+     * Publishes the serialized checkpoint into the destination reserved by {@link
+     * #createCheckPointFile}. The content is first written to a uniquely owned temporary file and
+     * then moved over the reserved destination, so a reader never observes a partially written
+     * checkpoint and a concurrent writer that lost the reservation race cannot be overwritten.
      */
-    private void deleteFailedCheckPointCandidate(File file, boolean createdByThisCall) {
-        if (!createdByThisCall) {
-            return;
+    void writeCheckPointData(File file, byte[] datas) throws IOException {
+        Path target = file.toPath();
+        Path tempFile =
+                Files.createTempFile(target.getParent(), target.getFileName().toString(), ".tmp");
+        try {
+            Files.write(tempFile, datas);
+            // The destination was created exclusively by this call, so replacing it publishes
+            // only this call's content; a writer that lost the race never reaches this point.
+            Files.move(tempFile, target, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tempFile);
         }
+    }
+
+    /**
+     * Removes the checkpoint file reserved by a failed write. The original failure is preserved,
+     * and checkpoints written earlier are untouched because the destination is owned exclusively.
+     */
+    private void deleteCheckPointFile(File file) {
         try {
             if (file.exists() && !FileUtils.deleteQuietly(file)) {
                 log.warn(

@@ -121,6 +121,50 @@ public class LocalFileStorageTest {
     }
 
     @Test
+    public void testFailedWriteDoesNotTruncateAnExistingCheckpoint() throws Exception {
+        String jobId = "same-destination";
+        String checkpointName = "fixed-name.ser";
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        // Force both writers onto the same destination so the reservation
+                        // boundary is exercised instead of a random-name collision.
+                        return checkpointName;
+                    }
+
+                    @Override
+                    void writeCheckPointData(File file, byte[] datas) throws IOException {
+                        FileUtils.writeByteArrayToFile(file, new byte[] {9});
+                        throw new IOException("injected write failure");
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        // A completed checkpoint of another writer already occupies the destination.
+        File existing = new File(jobDir, checkpointName);
+        byte[] completed = new byte[] {4, 2};
+        FileUtils.writeByteArrayToFile(existing, completed);
+        PipelineState state =
+                PipelineState.builder()
+                        .jobId(jobId)
+                        .pipelineId(1)
+                        .checkpointId(1)
+                        .states(new byte[0])
+                        .build();
+
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+
+        Assertions.assertTrue(failure.getMessage().startsWith("Checkpoint file already exists"));
+        // The occupied destination is neither truncated nor deleted.
+        Assertions.assertArrayEquals(completed, FileUtils.readFileToByteArray(existing));
+        Assertions.assertEquals(1, jobDir.listFiles().length);
+        FileUtils.deleteDirectory(jobDir);
+    }
+
+    @Test
     public void testFailedWriteKeepsEarlierCheckpoints() throws Exception {
         String jobId = "failed-write-keeps-earlier";
         AtomicBoolean failNextWrite = new AtomicBoolean(false);
