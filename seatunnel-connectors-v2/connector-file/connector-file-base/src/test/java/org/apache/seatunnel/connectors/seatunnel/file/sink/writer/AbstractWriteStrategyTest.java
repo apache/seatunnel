@@ -21,7 +21,11 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -294,6 +298,91 @@ class AbstractWriteStrategyTest {
         Assertions.assertEquals(0, closeFinished.getCount());
     }
 
+    // ── safeProjectedRow ──────────────────────────────────────────────────────────
+
+    private static final SeaTunnelRowType PROJECTION_ROW_TYPE =
+            new SeaTunnelRowType(
+                    new String[] {"id", "name"},
+                    new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+
+    @Test
+    void shouldSkipTheRowCopyWhenEverySinkColumnIsWrittenInRowOrder() {
+        TestWriteStrategy writeStrategy =
+                new TestWriteStrategy(newTextFileSinkConfig(PROJECTION_ROW_TYPE));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
+
+        // Nothing is projected away, so the row can be serialized as is.
+        Assertions.assertSame(row, writeStrategy.safeProjectedRow(row));
+    }
+
+    @Test
+    void shouldProjectTheConfiguredSinkColumnsAndKeepTheRowMetadata() {
+        TestWriteStrategy writeStrategy =
+                new TestWriteStrategy(
+                        newTextFileSinkConfig(
+                                PROJECTION_ROW_TYPE, Collections.singletonList("name")));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
+        row.setRowKind(RowKind.UPDATE_AFTER);
+        row.setTableId("db.t1");
+
+        SeaTunnelRow projected = writeStrategy.safeProjectedRow(row);
+
+        Assertions.assertNotSame(row, projected);
+        Assertions.assertEquals(1, projected.getArity());
+        Assertions.assertEquals("seatunnel", projected.getField(0));
+        Assertions.assertEquals(RowKind.UPDATE_AFTER, projected.getRowKind());
+        Assertions.assertEquals("db.t1", projected.getTableId());
+    }
+
+    @Test
+    void shouldSubstituteNullForColumnsBeyondTheRowArity() {
+        SeaTunnelRowType threeColumns =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name", "email"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        TestWriteStrategy writeStrategy =
+                new TestWriteStrategy(newTextFileSinkConfig(threeColumns));
+
+        // A row produced before the third column existed.
+        SeaTunnelRow projected =
+                writeStrategy.safeProjectedRow(new SeaTunnelRow(new Object[] {1, "seatunnel"}));
+
+        Assertions.assertEquals(3, projected.getArity());
+        Assertions.assertEquals(1, projected.getField(0));
+        Assertions.assertEquals("seatunnel", projected.getField(1));
+        Assertions.assertNull(projected.getField(2));
+    }
+
+    @Test
+    void shouldRebuildTheProjectionAfterASchemaChange() throws IOException {
+        TestWriteStrategy writeStrategy = new TestWriteStrategy(newSchemaEvolutionFileSinkConfig());
+        writeStrategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable(
+                        "catalog", "db", "public", "t1", PROJECTION_ROW_TYPE));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
+        // Derive and cache the projection for the two-column schema.
+        Assertions.assertSame(row, writeStrategy.safeProjectedRow(row));
+
+        writeStrategy.applySchemaChange(
+                AlterTableAddColumnEvent.add(
+                        TableIdentifier.of("catalog", "db", "public", "t1"),
+                        PhysicalColumn.builder()
+                                .name("email")
+                                .dataType(BasicType.STRING_TYPE)
+                                .nullable(true)
+                                .build()));
+
+        SeaTunnelRow projected = writeStrategy.safeProjectedRow(row);
+
+        Assertions.assertEquals(3, projected.getArity());
+        Assertions.assertEquals("seatunnel", projected.getField(1));
+        Assertions.assertNull(
+                projected.getField(2),
+                "a row written before the ADD COLUMN must still get null for the new column");
+    }
+
     private static TestWriteStrategy newTestWriteStrategy(HadoopFileSystemProxy fs) {
         TestWriteStrategy writeStrategy = new TestWriteStrategy(newFileSinkConfig());
         writeStrategy.setFileSystemProxy(fs);
@@ -338,6 +427,28 @@ class AbstractWriteStrategyTest {
         writeConfig.put("file_format_type", FileFormat.TEXT.name());
         return new FileSinkConfig(
                 ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
+    }
+
+    private static FileSinkConfig newTextFileSinkConfig(
+            SeaTunnelRowType rowType, List<String> sinkColumns) {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH);
+        writeConfig.put("path", "/tmp/seatunnel-target");
+        writeConfig.put("file_format_type", FileFormat.TEXT.name());
+        writeConfig.put("sink_columns", sinkColumns);
+        return new FileSinkConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
+    }
+
+    private static FileSinkConfig newSchemaEvolutionFileSinkConfig() {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH);
+        writeConfig.put("path", "/tmp/seatunnel-target");
+        writeConfig.put("file_format_type", FileFormat.TEXT.name());
+        writeConfig.put("schema_evolution_enabled", true);
+        return new FileSinkConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)),
+                PROJECTION_ROW_TYPE);
     }
 
     private static TransactionPath newTransactionPath() {
