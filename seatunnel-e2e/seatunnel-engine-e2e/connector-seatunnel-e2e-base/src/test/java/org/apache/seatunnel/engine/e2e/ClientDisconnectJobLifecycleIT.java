@@ -60,6 +60,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -132,6 +134,9 @@ public class ClientDisconnectJobLifecycleIT {
 
     private static final long CLUSTER_TIMEOUT_SECONDS = 60L;
     private static final long STATE_TIMEOUT_SECONDS = 180L;
+
+    /** Upper bound for a client cancellation; it must never block the test-owned teardown. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
 
     @Test
     public void testSubmittedJobOutlivesItsSubmittingClient() throws Exception {
@@ -300,7 +305,7 @@ public class ClientDisconnectJobLifecycleIT {
             assertAdoptedDag(observingJobClient.getJobInfo(jobId), jobId);
 
             // 5. The adopting client controls the job: cancelling releases every slot.
-            adoptedJob.cancelJob();
+            cancelJobBounded(adoptedJob);
             awaitJobStatus(adoptedJob, JobStatus.CANCELED);
             Awaitility.await()
                     .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -326,7 +331,7 @@ public class ClientDisconnectJobLifecycleIT {
                     awaitAssignedSlotIdentities(worker, secondJob.getJobId()).isEmpty(),
                     "The second job must be admitted on the capacity released by the detached job");
 
-            secondJob.cancelJob();
+            cancelJobBounded(secondJob);
             awaitJobStatus(secondJob, JobStatus.CANCELED);
             awaitEmptyPool(worker);
 
@@ -362,7 +367,7 @@ public class ClientDisconnectJobLifecycleIT {
                     "cancel adopted job",
                     () -> {
                         if (adoptedJobToCancel != null) {
-                            adoptedJobToCancel.cancelJob();
+                            cancelJobBounded(adoptedJobToCancel);
                         }
                     });
             final ClientJobProxy secondJobToCancel = secondJob;
@@ -370,7 +375,7 @@ public class ClientDisconnectJobLifecycleIT {
                     "cancel second job",
                     () -> {
                         if (secondJobToCancel != null) {
-                            secondJobToCancel.cancelJob();
+                            cancelJobBounded(secondJobToCancel);
                         }
                     });
             final SeaTunnelClient observingClientToClose = observingClient;
@@ -870,6 +875,30 @@ public class ClientDisconnectJobLifecycleIT {
 
     private static SeaTunnelServer seaTunnelServer(HazelcastInstanceImpl node) {
         return node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+    }
+
+    /**
+     * Cancels the job on a test-owned daemon executor and waits at most {@link
+     * #CANCEL_TIMEOUT_SECONDS}.
+     *
+     * <p>{@link ClientJobProxy#cancelJob()} joins the coordinator response without any
+     * test-controlled timeout. Running it here keeps the test in control when the master does not
+     * answer, so the subsequent client and member shutdown always runs; the daemon thread is
+     * abandoned after the bounded wait.
+     */
+    private static void cancelJobBounded(ClientJobProxy job) throws Exception {
+        ExecutorService cancelExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "client-disconnect-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            cancelExecutor.submit(job::cancelJob).get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            cancelExecutor.shutdownNow();
+        }
     }
 
     private static void cleanupQuietly(String action, ThrowingRunnable runnable) {
