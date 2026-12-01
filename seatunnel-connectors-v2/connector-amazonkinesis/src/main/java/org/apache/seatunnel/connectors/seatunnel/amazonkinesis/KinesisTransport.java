@@ -71,7 +71,8 @@ final class KinesisTransport implements SdkHttpClient {
         this.socketTimeout = socketTimeout;
         host =
                 Pattern.compile(
-                        "kinesis(?:-fips)?\\."
+                        // ARN-based requests use the SDK's account-scoped control/data hosts.
+                        "(?:[0-9]{12}\\.(?:control|data)-)?kinesis(?:-fips)?\\."
                                 + Pattern.quote(region)
                                 + "\\.(?:amazonaws\\.com(?:\\.cn)?|api\\.aws|api\\.amazonwebservices\\.com\\.cn"
                                 + "|c2s\\.ic\\.gov|sc2s\\.sgov\\.gov|cloud\\.adc-e\\.uk|csp\\.hci\\.ic\\.gov)");

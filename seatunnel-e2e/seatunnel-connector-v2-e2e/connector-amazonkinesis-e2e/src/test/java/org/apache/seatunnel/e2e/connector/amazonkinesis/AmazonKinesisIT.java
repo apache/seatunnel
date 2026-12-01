@@ -75,7 +75,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AmazonKinesisIT extends TestSuiteBase {
     private static final String HOST = "kinesis.us-east-1.amazonaws.com";
-    private static final String ARN = "arn:aws:kinesis:us-east-1:111122223333:stream/in";
+    private static final String ACCOUNT = "111122223333";
+    private static final String CONTROL_HOST = ACCOUNT + ".control-" + HOST;
+    private static final String DATA_HOST = ACCOUNT + ".data-" + HOST;
+    private static final String ARN = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/in";
     private static final String FIRST = "90071992547409931234567890";
     private static final String SECOND = "90071992547409931234567891";
     private static final String A = "shardId-000000000000";
@@ -115,7 +118,7 @@ class AmazonKinesisIT extends TestSuiteBase {
         provider =
                 new GenericContainer<>(DockerImageName.parse("python:3.11-alpine"))
                         .withNetwork(NETWORK)
-                        .withNetworkAliases(HOST)
+                        .withNetworkAliases(HOST, CONTROL_HOST, DATA_HOST)
                         .withExposedPorts(8080)
                         .withEnv("FIXTURE_ACCESS", access)
                         .withEnv("FIXTURE_SECRET", secret)
@@ -658,7 +661,7 @@ class AmazonKinesisIT extends TestSuiteBase {
                                 "-dname",
                                 "CN=" + HOST,
                                 "-ext",
-                                "SAN=dns:" + HOST,
+                                "SAN=dns:" + HOST + ",dns:" + CONTROL_HOST + ",dns:" + DATA_HOST,
                                 "-storetype",
                                 "PKCS12",
                                 "-keystore",
