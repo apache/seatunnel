@@ -57,7 +57,7 @@ The Web UI does not submit jobs or provide lifecycle control actions such as can
 | Job Detail | View DAG, job metrics, exception text, job configuration, logs, and realtime observability data |
 | Workers | View worker-node system monitoring information |
 | Master | View master-node system monitoring information |
-| Branding and theme | Optional logo, name, colours and font from `config/branding/`, and a light/dark mode toggle |
+| Branding | Optional logo, name, colours and font from `config/branding/` (off by default) |
 
 ## Jobs
 
@@ -160,15 +160,11 @@ The "Master" section displays system monitoring information for master nodes. Us
 
 ![master.png](../../../images/ui/master.png)
 
-## Branding and Theme
+## Branding
 
-### Light and dark mode
+Optionally, the Web UI can show your own application name, logo, tab icon, colours and font instead of the Apache SeaTunnel defaults, without rebuilding it. This is off by default: without the files described below the Web UI keeps the official Apache SeaTunnel name and logo. A deployment customized this way is a downstream product and is not endorsed by the Apache Software Foundation.
 
-The sun/moon button in the header switches between light and dark mode. The choice is remembered in the browser. The default is light mode.
-
-### Branding
-
-You can show your own application name, logo, tab icon, colours and font instead of the Apache SeaTunnel defaults, without rebuilding the Web UI. The engine serves the folder `<seatunnel.home>/config/branding/` at `/branding/`; the Web UI reads `branding.json` from it. Put the file and the images it refers to in that folder:
+The engine serves the folder `<seatunnel.home>/config/branding/` at `/branding/`; the Web UI reads `branding.json` from it. Put the file and the images it refers to in that folder:
 
 ```text
 config/
@@ -186,7 +182,7 @@ config/
     "brandLogoAlt": "Acme",
     "brandLogoHeight": "36px",
     "brandLogoMargin": "14px 0",
-    "brandLogoHref": "/",
+    "brandLogoHref": "./",
     "brandFaviconUrl": "acme-logo.svg",
     "colorPrimary": "#2f6fed",
     "fontFamily": "Helvetica, Arial, sans-serif"
@@ -194,28 +190,29 @@ config/
 }
 ```
 
-The keys follow the theme tokens used by Apache Superset (`THEME_DEFAULT`). Unknown keys are ignored.
+The keys follow the theme tokens used by Apache Superset (`THEME_DEFAULT`). Keys that are not listed here are ignored.
 
 | Key | Description |
 |-----|-------------|
 | `brandAppName` | Name shown in the header and as the browser tab title. |
-| `brandLogoUrl` | Header logo. A file name inside `config/branding/`, an `https://` URL, a `data:` URI, or an absolute path. |
+| `brandLogoUrl` | Header logo: a file name or relative path inside `config/branding/`, an absolute path, an `http(s)://` URL, or an image `data:` URI (PNG, JPEG, GIF, WebP, SVG or ICO). |
 | `brandLogoAlt` | Alternative text of the logo. |
-| `brandLogoHeight`, `brandLogoMargin` | CSS height and margin of the logo. The header keeps its own left gap. |
-| `brandLogoHref` | Link opened when the logo is clicked. |
+| `brandLogoHeight`, `brandLogoMargin` | CSS height and margin of the logo, for example `36px` and `14px 0`. The header keeps its own left gap. |
+| `brandLogoHref` | Link opened when the logo is clicked. Use `./` to go to the Web UI home: a relative link stays inside the UI even when the engine is served below a context path such as `/console`, whereas `/` would leave it. Use an `https://` URL for an external site. |
 | `brandFaviconUrl` | Browser tab icon. Same forms as `brandLogoUrl`. |
-| `colorPrimary` | Primary colour, also used for the header. |
-| `colorInfo`, `colorSuccess`, `colorWarning`, `colorError` | Status colours. |
-| `fontUrls` | List of font stylesheet URLs to load. |
-| `fontFamily` | CSS font family. |
+| `colorPrimary` | Primary colour, also used for the header. Hex (`#rgb`, `#rrggbb`, `#rrggbbaa`) or `rgb()` / `rgba()`. |
+| `colorInfo`, `colorSuccess`, `colorWarning`, `colorError` | Status colours, same formats. |
+| `fontUrls` | List of `http(s)` font stylesheet URLs to load. |
+| `fontFamily` | CSS font family: letters, digits, spaces, commas, quotes and hyphens. |
 
 Notes:
 
+- The whole file is checked before anything is applied. If one supported key is invalid, for example `fontUrls` is not a list of URLs, nothing from `branding.json` is used, the default look stays, and the reason is written to the browser console.
 - Without a `config/branding/` folder or a `branding.json`, the Web UI keeps its default look.
-- The branding files are served without caching. Edit them and reload the page; no engine restart is needed.
-- Only the `branding/` folder is served. Other files in `config/` are not reachable, and directory listings are off.
+- The branding files are served without caching. Edit them and reload the page; no engine restart is needed. Creating the `config/branding/` folder for the first time also works without a restart.
+- Only `branding.json` and image files (PNG, JPEG, GIF, WebP, ICO, SVG, also in sub folders) are served from `config/branding/`. Anything else, such as HTML or scripts, hidden files, other JSON files and directory listings, answers 404, and other files in `config/` cannot be reached. Responses carry `X-Content-Type-Options: nosniff` and a restrictive `Content-Security-Policy`, so an image opened directly cannot run scripts.
+- The route honours the configured `context-path`, and when [basic authentication](./security.md) is enabled the branding files are protected by it like the rest of the Web UI.
 - A logo, icon or font given as an external URL is loaded by each user's browser, so it needs internet access from the browser. Files in `config/branding/` do not.
-- If you use [basic authentication](./security.md), the branding files are protected by it as well.
 
 ## Next Steps
 

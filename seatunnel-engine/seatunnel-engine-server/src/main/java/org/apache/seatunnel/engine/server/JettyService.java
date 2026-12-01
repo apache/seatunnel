@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelProperties;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
+import org.apache.seatunnel.engine.server.rest.filter.BrandingAssetFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.WebUiFragmentRedirectFilter;
 import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
@@ -182,21 +183,25 @@ public class JettyService {
     }
 
     /**
-     * Static file servlet for {@code <configDir>/branding/}. It is mapped on {@code /branding/*},
-     * so only that sub folder of the config directory is reachable, and files are never cached.
+     * Static file servlet for {@code <configDir>/branding/}. It is mapped on {@code /branding/*}
+     * with {@code pathInfoOnly}, so its base is the branding folder itself and nothing else in the
+     * config directory can be reached. Files are never cached and directories are not listed.
      */
     static ServletHolder createBrandingServlet(File configDir) {
         ServletHolder holder = new ServletHolder("branding", DefaultServlet.class);
+        File brandingDir = new File(configDir, "branding");
         // Resolve symlinks (for example /opt/seatunnel -> /opt/seatunnel-<version>): Jetty answers
         // 404 for files whose path goes through a symlink.
         File base;
         try {
-            base = configDir.getCanonicalFile();
+            base = brandingDir.getCanonicalFile();
         } catch (IOException e) {
-            base = configDir.getAbsoluteFile();
+            base = brandingDir.getAbsoluteFile();
         }
         holder.setInitParameter("resourceBase", base.toURI().toString());
+        holder.setInitParameter("pathInfoOnly", "true");
         holder.setInitParameter("dirAllowed", "false");
+        holder.setInitParameter("welcomeServlets", "false");
         holder.setInitParameter("cacheControl", "no-cache");
         holder.setInitParameter("useFileMappedBuffer", "false");
         return holder;
@@ -243,6 +248,10 @@ public class JettyService {
                 new File(
                         System.getProperty(SeaTunnelProperties.SEATUNNEL_HOME.getName(), ""),
                         "config");
+        context.addFilter(
+                new FilterHolder(new BrandingAssetFilter()),
+                "/branding/*",
+                EnumSet.of(DispatcherType.REQUEST));
         context.addServlet(createBrandingServlet(configDir), "/branding/*");
 
         ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeEngine));

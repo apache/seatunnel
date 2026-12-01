@@ -100,4 +100,73 @@ describe('branding', () => {
     expect(sheets).toEqual(['https://fonts.example.com/a.css', 'https://fonts.example.com/b.css'])
     expect(document.body.style.fontFamily).toContain('Manrope')
   })
+  describe('validation', () => {
+    const rejected = async (token: unknown) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      respond({ token: { brandAppName: 'Should not apply', ...(token as object) } })
+      await loadBranding()
+      expect(branding.token).toEqual({}) // all or nothing
+      expect(document.title).toBe('Seatunnel Engine UI')
+      expect(warn).toHaveBeenCalledOnce()
+      warn.mockRestore()
+    }
+
+    it('applies nothing when fontUrls is malformed', async () => {
+      await rejected({ fontUrls: 'https://fonts.example.com/a.css' })
+      await rejected({ fontUrls: [42] })
+      await rejected({ fontUrls: ['javascript:alert(1)'] })
+      await rejected({ fontUrls: ['/local/font.css'] })
+      expect(document.querySelectorAll('link[rel="stylesheet"]').length).toBe(0)
+    })
+
+    it('applies nothing when a field has the wrong type', async () => {
+      await rejected({ brandLogoAlt: 5 })
+      await rejected({ colorPrimary: ['#fff'] })
+      await rejected({ brandLogoUrl: { src: 'x' } })
+      await rejected({ brandLogoHeight: '' })
+    })
+
+    it('applies nothing for unsafe or unsupported values', async () => {
+      await rejected({ colorPrimary: 'blue; background:red' })
+      await rejected({ colorPrimary: 'not-a-colour' })
+      await rejected({ brandLogoHref: 'javascript:alert(1)' })
+      await rejected({ brandLogoUrl: 'data:text/html;base64,AAAA' })
+      await rejected({ brandLogoUrl: '../secret.png' })
+      await rejected({ brandFaviconUrl: 'file:///etc/passwd' })
+      await rejected({ fontFamily: 'Manrope; } body { display:none' })
+    })
+
+    it('applies nothing when the file or the token has the wrong shape', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      for (const body of [[], 'text', null, { token: 'x' }, { token: [] }]) {
+        respond(body)
+        await loadBranding()
+        expect(branding.token).toEqual({})
+      }
+      expect(warn).toHaveBeenCalledTimes(5)
+      warn.mockRestore()
+    })
+
+    it('accepts colours, paths, links and ignores unknown keys', async () => {
+      respond({
+        token: {
+          colorPrimary: '#2f6fed',
+          colorError: 'rgb(224, 67, 85)',
+          colorWarning: 'rgba(252, 199, 0, 0.9)',
+          brandLogoUrl: 'sub/logo.png',
+          brandLogoHref: './',
+          brandLogoHeight: '36px',
+          brandLogoMargin: '14px 0',
+          colorLink: '#7737ab',
+          somethingElse: { nested: true }
+        }
+      })
+      await loadBranding()
+      expect(branding.token.colorPrimary).toBe('#2f6fed')
+      expect(branding.token.brandLogoUrl).toBe('branding/sub/logo.png')
+      expect(branding.token.brandLogoHref).toBe('./')
+      expect(branding.token).not.toHaveProperty('colorLink')
+      expect(branding.token).not.toHaveProperty('somethingElse')
+    })
+  })
 })

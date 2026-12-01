@@ -19,13 +19,19 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.ServerConnector;
+import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.FilterHolder;
 import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletContextHandler;
+
+import org.apache.seatunnel.engine.server.rest.filter.BrandingAssetFilter;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import javax.servlet.DispatcherType;
 
 import java.io.File;
 import java.io.IOException;
@@ -33,48 +39,68 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
 
-/** The branding folder is served read-only at /branding/ and nothing else in config/ is exposed. */
+/**
+ * The branding folder is served read-only at /branding/. Only branding.json and images are served,
+ * and nothing else in config/ is reachable. (The same route inside the full Zeta HTTP service, with
+ * Basic Auth and a context path, is covered by BrandingRouteTest.)
+ */
 class JettyServiceBrandingTest {
 
     @TempDir File configDir;
 
-    private Server server;
+    private final List<Server> servers = new ArrayList<>();
     private int port;
 
     @BeforeEach
-    void startServer() throws Exception {
+    void prepareConfigDirectory() throws Exception {
         File branding = new File(configDir, "branding");
-        Assertions.assertTrue(branding.mkdirs());
-        Files.write(
-                new File(branding, "branding.json").toPath(),
-                "{\"token\":{\"brandAppName\":\"Acme\"}}".getBytes(StandardCharsets.UTF_8));
-        Files.write(
-                new File(branding, "logo.svg").toPath(),
-                "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".getBytes(StandardCharsets.UTF_8));
-        Files.write(
-                new File(configDir, "seatunnel.yaml").toPath(),
-                "secret: value".getBytes(StandardCharsets.UTF_8));
+        Assertions.assertTrue(new File(branding, "sub").mkdirs());
+        write(new File(branding, "branding.json"), "{\"token\":{\"brandAppName\":\"Acme\"}}");
+        write(new File(branding, "logo.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        write(new File(branding, "sub/nested.png"), "png");
+        write(new File(branding, "page.html"), "<script>alert(1)</script>");
+        write(new File(branding, "app.js"), "alert(1)");
+        write(new File(branding, "other.json"), "{}");
+        write(new File(branding, ".hidden.png"), "secret");
+        write(new File(configDir, "seatunnel.yaml"), "secret: value");
+        port = start(configDir);
+    }
 
-        server = new Server();
+    @AfterEach
+    void stopServers() throws Exception {
+        for (Server server : servers) {
+            server.stop();
+        }
+    }
+
+    private static void write(File file, String content) throws IOException {
+        Files.write(file.toPath(), content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private int start(File config) throws Exception {
+        Server server = new Server();
         ServerConnector connector = new ServerConnector(server);
         connector.setHost("127.0.0.1");
         connector.setPort(0);
         server.addConnector(connector);
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
         context.setContextPath("/");
-        context.addServlet(JettyService.createBrandingServlet(configDir), "/branding/*");
+        context.addFilter(
+                new FilterHolder(new BrandingAssetFilter()),
+                "/branding/*",
+                EnumSet.of(DispatcherType.REQUEST));
+        context.addServlet(JettyService.createBrandingServlet(config), "/branding/*");
         server.setHandler(context);
         server.start();
-        port = connector.getLocalPort();
+        servers.add(server);
+        return connector.getLocalPort();
     }
 
-    @AfterEach
-    void stopServer() throws Exception {
-        server.stop();
-    }
-
-    private HttpURLConnection get(String path) throws IOException {
+    private static HttpURLConnection get(int port, String path) throws IOException {
         HttpURLConnection connection =
                 (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection();
         connection.setInstanceFollowRedirects(false);
@@ -82,56 +108,60 @@ class JettyServiceBrandingTest {
     }
 
     @Test
-    void shouldServeBrandingJsonWithoutCaching() throws IOException {
-        HttpURLConnection connection = get("/branding/branding.json");
+    void shouldServeBrandingJsonWithoutCachingAndWithSafetyHeaders() throws IOException {
+        HttpURLConnection connection = get(port, "/branding/branding.json");
 
         Assertions.assertEquals(200, connection.getResponseCode());
         Assertions.assertEquals("no-cache", connection.getHeaderField("Cache-Control"));
+        Assertions.assertEquals("nosniff", connection.getHeaderField("X-Content-Type-Options"));
+        Assertions.assertTrue(
+                connection.getHeaderField("Content-Security-Policy").contains("sandbox"));
         String body =
                 new String(connection.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         Assertions.assertTrue(body.contains("\"brandAppName\":\"Acme\""));
     }
 
     @Test
-    void shouldServeLogoFiles() throws IOException {
-        HttpURLConnection connection = get("/branding/logo.svg");
+    void shouldServeImagesIncludingNestedOnes() throws IOException {
+        HttpURLConnection logo = get(port, "/branding/logo.svg");
+        Assertions.assertEquals(200, logo.getResponseCode());
+        Assertions.assertTrue(logo.getContentType().contains("svg"));
 
-        Assertions.assertEquals(200, connection.getResponseCode());
-        Assertions.assertTrue(connection.getContentType().contains("svg"));
+        Assertions.assertEquals(200, get(port, "/branding/sub/nested.png").getResponseCode());
+    }
+
+    @Test
+    void shouldNotServeActiveDocumentsOtherJsonOrHiddenFiles() throws IOException {
+        Assertions.assertEquals(404, get(port, "/branding/page.html").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/branding/app.js").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/branding/other.json").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/branding/.hidden.png").getResponseCode());
     }
 
     @Test
     void shouldNotExposeOtherConfigFilesOrDirectoryListings() throws IOException {
-        Assertions.assertEquals(404, get("/seatunnel.yaml").getResponseCode());
-        Assertions.assertEquals(404, get("/branding/../seatunnel.yaml").getResponseCode());
-        Assertions.assertEquals(404, get("/branding/%2e%2e/seatunnel.yaml").getResponseCode());
-        Assertions.assertNotEquals(200, get("/branding/").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/seatunnel.yaml").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/branding/../seatunnel.yaml").getResponseCode());
+        Assertions.assertEquals(
+                404, get(port, "/branding/%2e%2e/seatunnel.yaml").getResponseCode());
+        Assertions.assertEquals(
+                404, get(port, "/branding/sub/../../seatunnel.yaml").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/branding/").getResponseCode());
+        Assertions.assertEquals(404, get(port, "/branding/sub/").getResponseCode());
     }
 
     @Test
     void shouldServeThroughASymlinkedHomeDirectory() throws Exception {
         File link = new File(Files.createTempDirectory("st-home-link").toFile(), "config");
-        Files.createSymbolicLink(link.toPath(), configDir.toPath());
-        Server other = new Server();
-        ServerConnector connector = new ServerConnector(other);
-        connector.setHost("127.0.0.1");
-        connector.setPort(0);
-        other.addConnector(connector);
-        ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
-        context.addServlet(JettyService.createBrandingServlet(link), "/branding/*");
-        other.setHandler(context);
-        other.start();
         try {
-            HttpURLConnection connection =
-                    (HttpURLConnection)
-                            new URL(
-                                            "http://127.0.0.1:"
-                                                    + connector.getLocalPort()
-                                                    + "/branding/branding.json")
-                                    .openConnection();
-            Assertions.assertEquals(200, connection.getResponseCode());
+            Files.createSymbolicLink(link.toPath(), configDir.toPath());
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            Assumptions.assumeTrue(false, "this system cannot create symbolic links: " + e);
+        }
+        try {
+            Assertions.assertEquals(
+                    200, get(start(link), "/branding/branding.json").getResponseCode());
         } finally {
-            other.stop();
             Files.delete(link.toPath());
             Files.delete(link.getParentFile().toPath());
         }
@@ -140,26 +170,53 @@ class JettyServiceBrandingTest {
     @Test
     void shouldAnswerNotFoundWhenThereIsNoBrandingFolder() throws Exception {
         File emptyConfig = Files.createTempDirectory(configDir.toPath(), "empty").toFile();
-        Server other = new Server();
-        ServerConnector connector = new ServerConnector(other);
-        connector.setHost("127.0.0.1");
-        connector.setPort(0);
-        other.addConnector(connector);
-        ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
-        context.addServlet(JettyService.createBrandingServlet(emptyConfig), "/branding/*");
-        other.setHandler(context);
-        other.start();
-        try {
-            HttpURLConnection connection =
-                    (HttpURLConnection)
-                            new URL(
-                                            "http://127.0.0.1:"
-                                                    + connector.getLocalPort()
-                                                    + "/branding/branding.json")
-                                    .openConnection();
-            Assertions.assertEquals(404, connection.getResponseCode());
-        } finally {
-            other.stop();
+
+        Assertions.assertEquals(
+                404, get(start(emptyConfig), "/branding/branding.json").getResponseCode());
+    }
+
+    @Test
+    void shouldPickUpABrandingFolderCreatedAfterStartup() throws Exception {
+        File lateConfig = Files.createTempDirectory(configDir.toPath(), "late").toFile();
+        int latePort = start(lateConfig);
+        Assertions.assertEquals(404, get(latePort, "/branding/branding.json").getResponseCode());
+
+        File branding = new File(lateConfig, "branding");
+        Assertions.assertTrue(branding.mkdirs());
+        write(new File(branding, "branding.json"), "{}");
+
+        Assertions.assertEquals(200, get(latePort, "/branding/branding.json").getResponseCode());
+    }
+
+    @Test
+    void shouldOnlyAllowTheConfigFileAndImages() {
+        Assertions.assertTrue(BrandingAssetFilter.isAllowed("/branding.json"));
+        Assertions.assertTrue(BrandingAssetFilter.isAllowed("/BRANDING.JSON"));
+        for (String ok :
+                new String[] {
+                    "/a.png", "/a.JPG", "/a.jpeg", "/a.gif", "/a.webp", "/a.ico", "/s/a.svg"
+                }) {
+            Assertions.assertTrue(BrandingAssetFilter.isAllowed(ok), ok);
+        }
+        for (String bad :
+                new String[] {
+                    null,
+                    "",
+                    "/",
+                    "/a",
+                    "/a.html",
+                    "/a.htm",
+                    "/a.js",
+                    "/a.xml",
+                    "/a.json",
+                    "/a.svg.html",
+                    "/.png",
+                    "/.hidden/a.png",
+                    "/../a.png",
+                    "/a/./b.png",
+                    "/dir.png/"
+                }) {
+            Assertions.assertFalse(BrandingAssetFilter.isAllowed(bad), String.valueOf(bad));
         }
     }
 }
