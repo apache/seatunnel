@@ -1399,6 +1399,79 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
+     * A cooperative task that already closed inside {@code call()} and then returned DONE must not
+     * be closed again when the group exception is set. That exception is the same flag a sibling
+     * failure sets. The generation's classloaders are still released.
+     */
+    @Test
+    public void testCooperativeDoneAfterOwnCloseIsNotClosedAgain() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        ThreadShareMode previousMode =
+                service.getSeaTunnelConfig().getEngineConfig().getTaskExecutionThreadShareMode();
+        TaskGroupLocation location = new TaskGroupLocation(System.currentTimeMillis(), 1, 1);
+        SelfClosingCooperativeTask cooperative = new SelfClosingCooperativeTask();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "self-close-then-done", Lists.newArrayList(cooperative)) {
+                    @Override
+                    public void setTasksContext(Map<Long, TaskExecutionContext> contexts) {
+                        await().atMost(10, TimeUnit.SECONDS)
+                                .untilAsserted(() -> Assertions.assertTrue(cooperative.inCall()));
+                        throw new IllegalStateException(
+                                "group failed while cooperative task was in call()");
+                    }
+                };
+        File testJar = File.createTempFile("self-close-then-done", ".jar");
+        testJar.deleteOnExit();
+        Set<URL> testJars = Collections.singleton(testJar.toURI().toURL());
+        DefaultClassLoaderService classLoaderService =
+                (DefaultClassLoaderService) server.getClassLoaderService();
+        ClassLoader classLoader = classLoaderService.getClassLoader(location.getJobId(), testJars);
+        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+        classLoaders.put(cooperative.getTaskID(), classLoader);
+        ConcurrentHashMap<Long, Collection<URL>> jars = new ConcurrentHashMap<>();
+        jars.put(cooperative.getTaskID(), testJars);
+        Assertions.assertEquals(
+                1,
+                classLoaderService.queryClassLoaderReferenceCount(location.getJobId(), testJars));
+        try {
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(ThreadShareMode.PART);
+            service.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(), group, classLoaders, jars, () -> {}, unused -> {});
+            cooperative.releaseCall();
+            assertFailedGenerationAccounting(service, location, 1);
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            cooperative.closeAttempts(),
+                                            "a DONE call that already closed must not be closed again"));
+            Assertions.assertEquals(
+                    0,
+                    classLoaderService.queryClassLoaderReferenceCount(
+                            location.getJobId(), testJars),
+                    "generation classloader references must be released");
+            Assertions.assertTrue(
+                    service.lastLocalDeployExecutionTrackerForTests.classLoadersReleasedForTests(),
+                    "generation loader maps must be cleared");
+            Assertions.assertEquals(1, cooperative.closeAttempts());
+        } finally {
+            cooperative.releaseCall();
+            try {
+                service.cancelTaskGroup(location);
+            } catch (Exception ignored) {
+            }
+            service.getSeaTunnelConfig()
+                    .getEngineConfig()
+                    .setTaskExecutionThreadShareMode(previousMode);
+            testJar.delete();
+        }
+    }
+
+    /**
      * One blocking worker fails in {@code init()} while a later worker is still being submitted.
      * Cleanup must not iterate a half-published future list, and deployment must still finish as
      * FAILED instead of hanging on the startup latch.
@@ -2385,6 +2458,59 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             }
             CLOSE_ATTEMPTS.incrementAndGet();
             super.close();
+        }
+    }
+
+    /**
+     * Closes itself before DONE. {@link #close()} counts every entry so a second worker close fails
+     * the test. {@link #resourcesClosed()} reports the close the worker is required to honor.
+     */
+    private static class SelfClosingCooperativeTask extends TestTask {
+
+        private final AtomicInteger closeAttempts = new AtomicInteger();
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private final AtomicBoolean inCall = new AtomicBoolean();
+        private final CountDownLatch holdInCall = new CountDownLatch(1);
+
+        SelfClosingCooperativeTask() {
+            super(new AtomicBoolean(false), 50, true);
+        }
+
+        boolean inCall() {
+            return inCall.get();
+        }
+
+        int closeAttempts() {
+            return closeAttempts.get();
+        }
+
+        void releaseCall() {
+            holdInCall.countDown();
+        }
+
+        @Override
+        public boolean resourcesClosed() {
+            return closed.get();
+        }
+
+        @Override
+        public ProgressState call() {
+            inCall.set(true);
+            try {
+                holdInCall.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                inCall.set(false);
+            }
+            close();
+            return ProgressState.DONE;
+        }
+
+        @Override
+        public void close() {
+            closeAttempts.incrementAndGet();
+            closed.set(true);
         }
     }
 

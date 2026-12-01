@@ -1716,6 +1716,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 // task call finished
                 if (null != call) {
                     if (call.isDone()) {
+                        // A sibling failure or this group's rollback sets the tracker exception.
+                        // CLOSED / CANCELLING already closed before DONE; close once, not again.
                         if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
                             taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
                                     taskTracker.task,
@@ -2009,6 +2011,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         void closeTaskAfterRollbackIfNeeded(
                 Task task, Map<Long, ClassLoader> classLoaders, Throwable deploymentFailure) {
+            // The task lifecycle and this helper share one close. SeaTunnelTask, the enumerator,
+            // and the aggregated committer already close before they return DONE.
+            if (task.resourcesClosed()) {
+                return;
+            }
             Map<Long, ClassLoader> resolved = classLoadersForTaskTeardown(classLoaders);
             if (resolved.isEmpty()) {
                 return;
@@ -2035,6 +2042,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         int completionLatchRemainingForTests() {
             return completionLatch.get();
+        }
+
+        boolean classLoadersReleasedForTests() {
+            return context.getClassLoaders() == null && context.getJars() == null;
         }
 
         int tasksReportedDoneCountForTests() {

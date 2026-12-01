@@ -48,6 +48,19 @@ public interface Task
     /** Request cancellation of external blocking resources owned by this task. */
     default void cancel() {}
 
+    /**
+     * Whether this task already took its one terminal {@link #close()}.
+     *
+     * <p>The task lifecycle and worker rollback share this decision. Source, transform, enumerator,
+     * and aggregated-committer tasks close themselves before they return {@link
+     * ProgressState#DONE}. A later rollback close must observe that and skip a second {@link
+     * #close()}. Tasks that close from {@link #call()} have to report it here; the default means
+     * the worker still owns close.
+     */
+    default boolean resourcesClosed() {
+        return false;
+    }
+
     default void close() throws IOException {}
 
     default void setTaskExecutionContext(TaskExecutionContext taskExecutionContext) {}
