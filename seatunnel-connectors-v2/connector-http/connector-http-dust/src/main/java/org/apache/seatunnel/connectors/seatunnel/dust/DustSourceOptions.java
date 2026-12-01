@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>The resource selects a daily series or a whole-range aggregate.
  */
-final class DustOptions {
+final class DustSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -112,5 +112,5 @@ final class DustOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private DustOptions() {}
+    private DustSourceOptions() {}
 }

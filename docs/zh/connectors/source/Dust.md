@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dust.md';
+
 # Dust
 
 ## 描述
@@ -87,3 +89,7 @@ sink {
   Console {}
 }
 ~~~
+
+## 变更日志
+
+<ChangeLog />
