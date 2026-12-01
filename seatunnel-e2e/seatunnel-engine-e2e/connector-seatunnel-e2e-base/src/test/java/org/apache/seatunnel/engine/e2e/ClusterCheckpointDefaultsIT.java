@@ -46,7 +46,6 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -90,13 +89,13 @@ import java.util.stream.Collectors;
  * worker) whose checkpoint interval is {@code 1200ms} and submits the same streaming pipeline three
  * times: without any checkpoint option, with a job-level {@code checkpoint.interval = 200}, and
  * once more without any option after the override job has ended. It reads the completed checkpoints
- * from the engine's own checkpoint overview and asserts the observed cadence: the two default jobs
- * must complete at least three checkpoints with gaps close to the cluster interval, the override
- * job must complete six with gaps far below it. It then shuts down the active master and requires
- * the job to keep producing checkpoints at the cluster cadence from the new master, and finally
- * replaces the only worker and requires the job to restore from its latest checkpoint and continue
- * checkpointing at the same cadence. A final cancel plus a same-footprint BATCH probe proves the
- * jobs released their slots.
+ * from the engine's own checkpoint overview and asserts the cadence of their trigger timestamps:
+ * the two default jobs must complete at least three checkpoints with gaps close to the cluster
+ * interval, the override job must complete six with gaps far below it. It then shuts down the
+ * active master and requires the job to keep producing checkpoints at the cluster cadence from the
+ * new master, and finally replaces the only worker and requires the job to restore from its latest
+ * checkpoint and continue checkpointing at the same cadence. A final cancel plus a same-footprint
+ * BATCH probe proves the jobs released their slots.
  */
 @Slf4j
 public class ClusterCheckpointDefaultsIT {
@@ -192,14 +191,14 @@ public class ClusterCheckpointDefaultsIT {
                             STREAM_CLUSTER_DEFAULTS_CONF,
                             testCaseName + "-cluster-defaults");
             awaitJobStatus(streamingJob, JobStatus.RUNNING);
-            Map<Long, Long> clusterDefaults =
-                    awaitCheckpoints(
+            List<Long> clusterDefaults =
+                    awaitCompletedCheckpointTriggers(
                             masterNode2,
                             streamingJob.getJobId(),
                             CHECKPOINTS_PER_PHASE,
                             "cluster-default interval");
             assertCadence(
-                    new ArrayList<>(clusterDefaults.values()),
+                    clusterDefaults,
                     CLUSTER_CHECKPOINT_INTERVAL_MILLIS,
                     CLUSTER_DEFAULT_MAX_GAP_MILLIS,
                     "cluster-default interval",
@@ -213,14 +212,14 @@ public class ClusterCheckpointDefaultsIT {
                             STREAM_JOB_INTERVAL_CONF,
                             testCaseName + "-job-interval");
             awaitJobStatus(overrideJob, JobStatus.RUNNING);
-            Map<Long, Long> jobInterval =
-                    awaitCheckpoints(
+            List<Long> jobInterval =
+                    awaitCompletedCheckpointTriggers(
                             masterNode2,
                             overrideJob.getJobId(),
                             OVERRIDE_CHECKPOINTS,
                             "job-level interval");
             assertCadence(
-                    new ArrayList<>(jobInterval.values()),
+                    jobInterval,
                     JOB_CHECKPOINT_INTERVAL_MILLIS,
                     JOB_INTERVAL_MAX_GAP_MILLIS,
                     "job-level interval",
@@ -234,14 +233,14 @@ public class ClusterCheckpointDefaultsIT {
                             STREAM_CLUSTER_DEFAULTS_CONF,
                             testCaseName + "-post-override");
             awaitJobStatus(postOverrideJob, JobStatus.RUNNING);
-            Map<Long, Long> postOverride =
-                    awaitCheckpoints(
+            List<Long> postOverride =
+                    awaitCompletedCheckpointTriggers(
                             masterNode2,
                             postOverrideJob.getJobId(),
                             CHECKPOINTS_PER_PHASE,
                             "post-override interval");
             assertCadence(
-                    new ArrayList<>(postOverride.values()),
+                    postOverride,
                     CLUSTER_CHECKPOINT_INTERVAL_MILLIS,
                     CLUSTER_DEFAULT_MAX_GAP_MILLIS,
                     "post-override interval",
@@ -644,15 +643,27 @@ public class ClusterCheckpointDefaultsIT {
         return server.getSlotService().getWorkerProfile();
     }
 
-    private static Map<Long, Long> awaitCheckpoints(
+    /**
+     * Waits for at least {@code expectedCheckpoints} completed checkpoints and returns their
+     * trigger timestamps, sorted.
+     *
+     * <p>A checkpoint only enters the sample once it has completed, so an abandoned attempt cannot
+     * satisfy the count, but the timestamp that is measured is the trigger time. Trigger timestamps
+     * measure the scheduling cadence itself, unlike completion timestamps, which are stretched by
+     * variable checkpoint work and would make the cadence assertion depend on the machine load.
+     */
+    private static List<Long> awaitCompletedCheckpointTriggers(
             HazelcastInstanceImpl monitorNode, long jobId, int expectedCheckpoints, String phase)
             throws InterruptedException {
         long deadline = System.currentTimeMillis() + CHECKPOINT_ARRIVAL_TIMEOUT_MILLIS;
-        Map<Long, Long> completed = new TreeMap<>();
+        List<Long> triggerTimestamps = Collections.emptyList();
         while (System.currentTimeMillis() < deadline) {
-            completed.putAll(completedCheckpoints(monitorNode, jobId));
-            if (completed.size() >= expectedCheckpoints) {
-                return completed;
+            triggerTimestamps =
+                    completedCheckpointTriggers(monitorNode, jobId).values().stream()
+                            .sorted()
+                            .collect(Collectors.toList());
+            if (triggerTimestamps.size() >= expectedCheckpoints) {
+                return triggerTimestamps;
             }
             Thread.sleep(200L);
         }
@@ -661,12 +672,12 @@ public class ClusterCheckpointDefaultsIT {
                         "Job %d completed %d checkpoint(s) during the %s phase, expected at least %d"
                                 + " within %d ms (cluster interval is %d ms)",
                         jobId,
-                        completed.size(),
+                        triggerTimestamps.size(),
                         phase,
                         expectedCheckpoints,
                         CHECKPOINT_ARRIVAL_TIMEOUT_MILLIS,
                         CLUSTER_CHECKPOINT_INTERVAL_MILLIS));
-        return completed;
+        return triggerTimestamps;
     }
 
     /** The newest completed checkpoint id of the job, i.e. the boundary of a topology change. */
@@ -808,32 +819,32 @@ public class ClusterCheckpointDefaultsIT {
      * delays the first checkpoint after the recovery.
      */
     private static void assertCadence(
-            List<Long> completedTimestamps,
+            List<Long> triggerTimestamps,
             long expectedIntervalMillis,
             long maximumGapMillis,
             String phase,
             boolean skipFirstGap) {
         Assertions.assertTrue(
-                completedTimestamps.size() >= CHECKPOINTS_PER_PHASE,
+                triggerTimestamps.size() >= CHECKPOINTS_PER_PHASE,
                 String.format(
                         "The %s phase needs at least %d completed checkpoints to verify pacing, but"
                                 + " only %d were observed",
-                        phase, CHECKPOINTS_PER_PHASE, completedTimestamps.size()));
+                        phase, CHECKPOINTS_PER_PHASE, triggerTimestamps.size()));
         long minimumGap = expectedIntervalMillis / 2;
         int firstGap = skipFirstGap ? 2 : 1;
-        for (int i = firstGap; i < completedTimestamps.size(); i++) {
-            long gap = completedTimestamps.get(i) - completedTimestamps.get(i - 1);
+        for (int i = firstGap; i < triggerTimestamps.size(); i++) {
+            long gap = triggerTimestamps.get(i) - triggerTimestamps.get(i - 1);
             Assertions.assertTrue(
                     gap >= minimumGap,
                     String.format(
-                            "The %s phase checkpoint %d completed %d ms after checkpoint %d, which"
-                                    + " is faster than the configured interval of %d ms",
+                            "The %s phase checkpoint %d was triggered %d ms after checkpoint %d,"
+                                    + " which is faster than the configured interval of %d ms",
                             phase, i, gap, i - 1, expectedIntervalMillis));
             Assertions.assertTrue(
                     gap <= maximumGapMillis,
                     String.format(
-                            "The %s phase checkpoint %d completed %d ms after checkpoint %d, which"
-                                    + " does not match the configured interval of %d ms",
+                            "The %s phase checkpoint %d was triggered %d ms after checkpoint %d,"
+                                    + " which does not match the configured interval of %d ms",
                             phase, i, gap, i - 1, expectedIntervalMillis));
         }
     }
