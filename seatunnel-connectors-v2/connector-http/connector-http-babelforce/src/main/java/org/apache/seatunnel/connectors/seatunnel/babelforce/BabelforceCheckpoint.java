@@ -42,7 +42,7 @@ final class BabelforceCheckpoint implements SourceSplit {
     final int emitted;
     final boolean done;
 
-    BabelforceCheckpoint(BabelforceOptions options) {
+    BabelforceCheckpoint(BabelforceSourceOptions options) {
         this(options.fingerprint, options.initialEnd(), 1, -1, -1L, 0L, Set.of(), null, 0, false);
     }
 

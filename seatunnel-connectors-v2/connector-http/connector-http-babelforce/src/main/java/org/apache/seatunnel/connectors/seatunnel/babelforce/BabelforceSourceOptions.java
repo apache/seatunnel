@@ -37,7 +37,7 @@ import java.util.Set;
  *
  * <p>Only a fingerprint of the configured authentication and scope enters snapshot state.
  */
-final class BabelforceOptions implements Serializable {
+final class BabelforceSourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final long LATEST_SECOND = 253402300799L;
     private static final Set<String> REGIONS = Set.of("services", "us-east", "ap-southeast");
@@ -133,7 +133,7 @@ final class BabelforceOptions implements Serializable {
     // Only this digest identifies the configured credentials and source scope in the checkpoint.
     final String fingerprint;
 
-    BabelforceOptions(ReadonlyConfig values) {
+    BabelforceSourceOptions(ReadonlyConfig values) {
         region = values.get(REGION);
         if (region == null || !REGIONS.contains(region)) {
             throw invalid("region", "expected services, us-east or ap-southeast");

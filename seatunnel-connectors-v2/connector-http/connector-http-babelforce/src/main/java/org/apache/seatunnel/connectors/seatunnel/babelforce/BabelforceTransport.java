@@ -58,14 +58,14 @@ import java.util.concurrent.TimeUnit;
 final class BabelforceTransport implements AutoCloseable {
     static final String CALL_ROUTE = "/api/v2/calls/reporting/simple";
     private static final int MAX_CERT_BYTES = 65536;
-    private final BabelforceOptions options;
+    private final BabelforceSourceOptions options;
     private final OkHttpClient http;
     private final HttpUrl origin;
     // The transport monitor protects the current transfer from concurrent stop calls.
     private Call call;
     private boolean closed;
 
-    BabelforceTransport(BabelforceOptions options, BabelforceCheckpoint current)
+    BabelforceTransport(BabelforceSourceOptions options, BabelforceCheckpoint current)
             throws BabelforceException {
         this.options = options;
         origin = HttpUrl.get(options.origin);

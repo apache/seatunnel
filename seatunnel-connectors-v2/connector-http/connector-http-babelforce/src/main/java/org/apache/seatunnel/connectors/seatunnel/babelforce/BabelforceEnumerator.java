@@ -35,14 +35,15 @@ final class BabelforceEnumerator
     private boolean running;
 
     BabelforceEnumerator(
-            Context<BabelforceCheckpoint> context, BabelforceOptions options, State state) {
+            Context<BabelforceCheckpoint> context, BabelforceSourceOptions options, State state) {
         this.context = context;
         fingerprint = options.fingerprint;
         if (context.currentParallelism() != 1) {
-            throw BabelforceOptions.invalid("parallelism", "requires one ordered calls split");
+            throw BabelforceSourceOptions.invalid(
+                    "parallelism", "requires one ordered calls split");
         }
         if (state != null && !fingerprint.equals(state.fingerprint)) {
-            throw BabelforceOptions.invalid("checkpoint", "read scope changed");
+            throw BabelforceSourceOptions.invalid("checkpoint", "read scope changed");
         }
         outstanding = state == null ? new BabelforceCheckpoint(options) : state.outstanding;
     }
@@ -89,7 +90,7 @@ final class BabelforceEnumerator
         if (outstanding != null
                 || splits.size() != 1
                 || !fingerprint.equals(splits.get(0).fingerprint)) {
-            throw BabelforceOptions.invalid("checkpoint", "unexpected calls split");
+            throw BabelforceSourceOptions.invalid("checkpoint", "unexpected calls split");
         }
         outstanding = splits.get(0);
         dispatch();

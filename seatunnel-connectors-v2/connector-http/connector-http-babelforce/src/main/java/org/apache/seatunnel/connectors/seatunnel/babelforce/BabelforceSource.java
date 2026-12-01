@@ -40,10 +40,10 @@ public final class BabelforceSource
     private static final long serialVersionUID = 1L;
     static final String IDENTIFIER = "Babelforce";
 
-    private final BabelforceOptions options;
+    private final BabelforceSourceOptions options;
     private final CatalogTable table;
 
-    BabelforceSource(BabelforceOptions options) {
+    BabelforceSource(BabelforceSourceOptions options) {
         this.options = options;
         TableSchema columns =
                 TableSchema.builder()

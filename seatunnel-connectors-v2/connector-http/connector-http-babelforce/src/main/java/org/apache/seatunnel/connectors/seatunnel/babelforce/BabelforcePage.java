@@ -78,7 +78,7 @@ final class BabelforcePage {
      */
     static BabelforcePage read(
             byte[] bytes,
-            BabelforceOptions options,
+            BabelforceSourceOptions options,
             BabelforceCheckpoint current,
             String tableId,
             long deadline)
@@ -94,7 +94,7 @@ final class BabelforcePage {
         if (count > options.pageSize) {
             throw failure(current, "provider returned more rows than requested per page");
         }
-        String digest = BabelforceOptions.hash(encode(root, current));
+        String digest = BabelforceSourceOptions.hash(encode(root, current));
         if (current.partialDigest != null && !current.partialDigest.equals(digest)) {
             throw failure(current, "provider response changed after checkpoint");
         }
@@ -112,7 +112,7 @@ final class BabelforcePage {
         for (JsonNode item : items) {
             BabelforceTransport.deadline(current, deadline);
             String id = identifier(item.path("id"), current, "id");
-            if (!item.isObject() || !identifiers.add(BabelforceOptions.hash(id))) {
+            if (!item.isObject() || !identifiers.add(BabelforceSourceOptions.hash(id))) {
                 throw failure(current, "call items must be objects with unique IDs");
             }
             JsonNode lineage = item.path("parentId");
@@ -132,7 +132,7 @@ final class BabelforcePage {
             rows.add(row);
         }
         String identity =
-                count == 0 ? null : BabelforceOptions.hash(String.join("\n", identifiers));
+                count == 0 ? null : BabelforceSourceOptions.hash(String.join("\n", identifiers));
         if (identity != null && current.pageKeys.contains(identity)) {
             throw failure(current, "provider repeated a previously read page");
         }
@@ -189,7 +189,7 @@ final class BabelforcePage {
 
     private static void validatePagination(
             JsonNode pagination,
-            BabelforceOptions options,
+            BabelforceSourceOptions options,
             BabelforceCheckpoint current,
             int count,
             int pages,

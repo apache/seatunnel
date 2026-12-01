@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-babelforce.md';
 
+# Babelforce
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-babelforce.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Babelforce
 
 Install `connector-http-babelforce` and use the `Babelforce` source with parallelism 1. It reads the `calls` resource from `GET /api/v2/calls/reporting/simple` in a bounded job. Select the region holding your account. The provider accepts dual access headers and OAuth bearer authentication on this route. [Babelforce Manager API](https://apps.babelforce.com/developer-hub/manager/)
 

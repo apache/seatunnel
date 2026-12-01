@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-babelforce.md';
 
+# Babelforce
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-babelforce.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# Babelforce
 
 安装 `connector-http-babelforce` 后，在并行度为 1 的有界作业中使用 `Babelforce`。`calls` 资源通过 `GET /api/v2/calls/reporting/simple` 读取。请选择账户所在区域。该接口支持双访问密钥请求头和 OAuth Bearer 认证。 [Babelforce Manager API](https://apps.babelforce.com/developer-hub/manager/)
 

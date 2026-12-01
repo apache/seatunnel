@@ -44,7 +44,7 @@ public final class BabelforceSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BabelforceOptions.rules();
+        return BabelforceSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class BabelforceSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, SplitT extends SourceSplit, StateT extends Serializable>
             TableSource<T, SplitT, StateT> createSource(TableSourceFactoryContext context) {
-        BabelforceOptions options = new BabelforceOptions(context.getOptions());
+        BabelforceSourceOptions options = new BabelforceSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, SplitT, StateT>) new BabelforceSource(options);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new BabelforceSource(new BabelforceOptions(context.getOptions()))
+        return new BabelforceSource(new BabelforceSourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 

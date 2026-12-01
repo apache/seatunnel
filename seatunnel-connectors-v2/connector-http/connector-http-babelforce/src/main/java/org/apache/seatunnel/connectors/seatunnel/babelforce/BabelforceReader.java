@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class BabelforceReader implements SourceReader<SeaTunnelRow, BabelforceCheckpoint> {
     private static final int ROWS_PER_POLL = 32;
     private final Context context;
-    private final BabelforceOptions options;
+    private final BabelforceSourceOptions options;
     private final String table;
     private final Object stateLock = new Object();
     private final Object transportLock = new Object();
@@ -58,7 +58,7 @@ final class BabelforceReader implements SourceReader<SeaTunnelRow, BabelforceChe
     private boolean ended;
     private long expires;
 
-    BabelforceReader(Context context, BabelforceOptions options, String table) {
+    BabelforceReader(Context context, BabelforceSourceOptions options, String table) {
         this.context = context;
         this.options = options;
         this.table = table;
@@ -226,10 +226,10 @@ final class BabelforceReader implements SourceReader<SeaTunnelRow, BabelforceChe
         }
         synchronized (stateLock) {
             if (splits.size() != 1 || position != null) {
-                throw BabelforceOptions.invalid("checkpoint", "expected one calls split");
+                throw BabelforceSourceOptions.invalid("checkpoint", "expected one calls split");
             }
             if (!options.fingerprint.equals(splits.get(0).fingerprint)) {
-                throw BabelforceOptions.invalid("checkpoint", "read scope changed");
+                throw BabelforceSourceOptions.invalid("checkpoint", "read scope changed");
             }
             position = splits.get(0);
         }

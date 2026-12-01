@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * <p>The probe uses the same external TLS peer as engine tests and records only delivered call IDs.
  */
 public final class BabelforceRecoveryProbe {
-    private final BabelforceOptions options;
+    private final BabelforceSourceOptions options;
 
     public BabelforceRecoveryProbe(
             String endpoint, String pem, String id, String token, long lower, Long upper) {
@@ -56,7 +56,7 @@ public final class BabelforceRecoveryProbe {
         if (upper != null) {
             config.put("date_created_to", upper);
         }
-        options = new BabelforceOptions(ReadonlyConfig.fromMap(config));
+        options = new BabelforceSourceOptions(ReadonlyConfig.fromMap(config));
     }
 
     /**
@@ -131,7 +131,7 @@ public final class BabelforceRecoveryProbe {
      * <p>Separating this check keeps every call in CI on the fixture network.
      */
     public static String origin(String region, String id, String token) {
-        return new BabelforceOptions(
+        return new BabelforceSourceOptions(
                         ReadonlyConfig.fromMap(
                                 Map.of("region", region, "access_key", id, "token", token)))
                 .origin;
