@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-buzzsprout.md';
+
 # Buzzsprout Source
 
 `Buzzsprout` 以源端并行度 1 有界读取播客和单集元数据。发行包缺少此连接器时，请安装 `connector-http-buzzsprout`。
@@ -86,3 +88,7 @@ sink {
 检查点保存冻结的时间上界、资源位置、原始数组指纹和已发送的行数。列表内恢复会重新读取同一数组，并在发送剩余行前校验内容，包括已被时间范围过滤的记录。更换令牌、资源顺序、播客 ID、时间范围、无日期行设置、源地址或证书路径后需要重新扫描。稳定的响应支持恢复。供应商这两个接口没有跨资源的隔离快照或删除流。
 
 HTTPS 客户端校验证书和主机名，禁止重定向，并在请求期限内重试符合条件的 GET。HTTP 429 使用有界指数退避，并遵守合法 `Retry-After` 给出的最短等待时间，支持小数秒。两个列表合计最多尝试 20 次。Buzzsprout 每分钟 60 次的配额适用于共享同一授权值的所有调用方。 [限流与重试](https://github.com/buzzsprout/buzzsprout-api#rate-limits-and-retries)
+
+## 变更日志
+
+<ChangeLog />

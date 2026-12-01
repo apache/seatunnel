@@ -44,7 +44,7 @@ public final class BuzzsproutSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BuzzsproutConfig.rules();
+        return BuzzsproutSourceOptions.rules();
     }
 
     /**

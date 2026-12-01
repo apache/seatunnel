@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-buzzsprout.md';
+
 # Buzzsprout Source
 
 `Buzzsprout` reads podcast and episode metadata in a bounded scan at source parallelism 1. Install `connector-http-buzzsprout` if the artifact is absent from your distribution.
@@ -86,3 +88,7 @@ Both list endpoints provide a root JSON array. The source validates the complete
 A checkpoint records the frozen upper time bound, resource position, raw array fingerprint and published row count. Partial recovery re-reads the same array and checks its content before publishing the remaining rows. It also checks records filtered by publication time. Changed token, resource order, podcast ID, time window, undated-row selection, origin or trust path requires a fresh scan. The source can resume a stable response. The provider supplies no isolated multi-resource snapshot or delete stream through these operations.
 
 The HTTPS client validates TLS and hostname, forbids redirects and retries transient GET failures within the configured deadline. HTTP 429 uses bounded exponential backoff and respects a valid `Retry-After` lower bound, including fractional seconds. The two-list scan makes at most 20 attempts. Buzzsprout applies its 60-requests-per-minute quota to all callers sharing the authorization value. [Rate limits and retries](https://github.com/buzzsprout/buzzsprout-api#rate-limits-and-retries)
+
+## Change Log
+
+<ChangeLog />

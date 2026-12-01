@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.buzzsprout;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import java.io.Serializable;
 import java.net.URI;
@@ -35,6 +33,18 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.INCLUDE_UNDATED;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.PODCAST_ID;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.buzzsprout.BuzzsproutSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates Buzzsprout resources, publication window and transport settings.
  *
@@ -42,68 +52,6 @@ import java.util.Objects;
  */
 final class BuzzsproutConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("API token from the Buzzsprout profile.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription("Ordered unique resources: podcasts and episodes.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive RFC 3339 lower bound required for episodes.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Exclusive RFC 3339 episode upper bound, defaulting to scan start.");
-    static final Option<String> PODCAST_ID =
-            Options.key("podcast_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Positive numeric podcast ID required for episodes.");
-    static final Option<Boolean> INCLUDE_UNDATED =
-            Options.key("include_undated")
-                    .booleanType()
-                    .defaultValue(false)
-                    .withDescription("Include episodes with no published_at timestamp.");
-
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per page including the initial HTTPS request.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Total list acquisition budget in milliseconds, including retries.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes in one successful list response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Custom HTTPS origin that requires a worker-local trust certificate.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Worker-local PEM certificate for the configured custom origin.");
 
     final String token;
     final Instant start;
@@ -201,22 +149,6 @@ final class BuzzsproutConfig implements Serializable {
             // Do not include the untrusted value in a configuration diagnostic.
         }
         throw invalid(option.key(), "expected an RFC 3339 timestamp with a time zone");
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN, RESOURCES)
-                .optional(
-                        PODCAST_ID,
-                        START_DATE,
-                        END_DATE,
-                        INCLUDE_UNDATED,
-                        MAX_ATTEMPTS,
-                        TIMEOUT,
-                        MAX_BYTES,
-                        ENDPOINT,
-                        TRUST_CERTIFICATE)
-                .build();
     }
 
     private static String httpsOrigin(String value) {
