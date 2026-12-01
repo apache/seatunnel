@@ -781,7 +781,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
             program(s.name, steps);
             String id = jobId();
             Future<Container.ExecResult> running =
-                    tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                    tasks.submit(() -> engine.executeSettings(s, id, false));
             try {
                 Awaitility.await()
                         .atMost(30, TimeUnit.SECONDS)
@@ -821,7 +821,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
                 List.of(
                         grant(EbayFulfillmentPeer.TOKEN, 7200).put("secret", s.secret),
                         page(200, null, 200, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("offset-restored", 2);
         assertRows(s.name, List.of(expected(a), expected(b)));
     }
@@ -835,7 +835,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
         program(s.name, List.of(grant(EbayFulfillmentPeer.TOKEN, 3600), page(0, null, 200, row)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -851,7 +851,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
         consumed(s.name, 2);
         program("terminal-restored", List.of());
         Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -872,7 +872,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -945,7 +945,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1030,7 +1030,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
     /**
      * Passes one native order-scan configuration with synthetic seller consent credentials.
      *
-     * <p>Source arguments are JSON values carried as argv, without shell interpolation.
+     * <p>Source arguments are rendered as a JSON object in the runtime HOCON fixture.
      */
     private static final class Settings {
         final String name;
@@ -1055,14 +1055,9 @@ class EbayFulfillmentIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "EbayFulfillment")
                             .put("parallelism", 1)
                             .put("plugin_output", "ebayfulfillment_rows")
                             .put("client_id", EbayFulfillmentPeer.ACCESS_KEY)
@@ -1084,7 +1079,7 @@ class EbayFulfillmentIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1100,6 +1095,49 @@ class EbayFulfillmentIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Discovery reads the template before CLI variables are applied. Its source must
+            // always be a concrete plugin object, not an unresolved substitution.
+            ContainerUtil.copyConnectorJarToContainer(
+                    server,
+                    settings.config,
+                    getConnectorModulePath(),
+                    getConnectorNamePrefix(),
+                    getConnectorType(),
+                    SEATUNNEL_HOME);
+            String template =
+                    Files.readString(ContainerUtil.getResourcesFile(settings.config).toPath());
+            String document =
+                    template.replace(
+                            "EbayFulfillment { parallelism = 1 }",
+                            "EbayFulfillment " + settings.source());
+            if (document.equals(template)) {
+                throw new IOException("Missing EbayFulfillment source in the fixture template");
+            }
+            Path config = Files.createTempFile(fixtures, "ebay-job-", ".conf");
+            String file = config.getFileName().toString();
+            try {
+                Files.writeString(config, document);
+                install(config, file);
+            } finally {
+                Files.deleteIfExists(config);
+            }
+            List<String> command =
+                    new ArrayList<>(
+                            List.of(
+                                    Path.of(SEATUNNEL_HOME, "bin", getStartShellName()).toString(),
+                                    "--config",
+                                    PEER + "/" + file,
+                                    restore ? getRestoreCommand() : "--set-job-id",
+                                    jobId,
+                                    "-i",
+                                    "api.output=" + settings.name));
+            command.addAll(getExtraStartShellCommands());
+            return executeCommand(server, command);
         }
 
         /**
