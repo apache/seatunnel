@@ -42,7 +42,13 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * End-to-end regression coverage for a job that is submitted before the cluster has any worker and
@@ -111,6 +117,20 @@ public class PendingJobWorkerJoinAdmissionIT {
     /** How long the job must remain queued while the cluster still has no worker. */
     private static final long NO_WORKER_OBSERVATION_MILLIS = 5000L;
 
+    /**
+     * Deadline for a single cancellation request. {@code ClientJobProxy#cancelJob} joins a future
+     * bound to the master and has no timeout of its own, so a stalled master would otherwise stop
+     * the test before the cancel is followed by its bounded status wait.
+     */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
+
+    /**
+     * Deadline for a single job-status read. {@code ClientJobProxy#getJobStatus} invokes the master
+     * synchronously, so an unbounded read can stall the queued-window loop past its own deadline
+     * and keep the sequence from ever starting the worker.
+     */
+    private static final long CLIENT_CALL_TIMEOUT_SECONDS = 30L;
+
     @Test
     public void testQueuedJobIsAdmittedWhenTheFirstWorkerJoins() throws Exception {
         String testClusterName = "PendingJobWorkerJoinAdmissionIT_" + System.currentTimeMillis();
@@ -118,6 +138,10 @@ public class PendingJobWorkerJoinAdmissionIT {
         HazelcastInstanceImpl masterNode = null;
         HazelcastInstanceImpl workerNode = null;
         SeaTunnelClient engineClient = null;
+        // The cancel and status calls join master-bound futures. Run them on a test-owned daemon
+        // executor and await each with a deadline, so a stalled RPC reports its own stage instead
+        // of stranding the sequence before the worker starts or before teardown runs.
+        ExecutorService clientCalls = boundedClientCallExecutor();
         try {
             masterNode =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
@@ -146,14 +170,14 @@ public class PendingJobWorkerJoinAdmissionIT {
             long jobId = queuedProxy.getJobId();
 
             // Submission must succeed and queue the job even though no worker can provide a slot.
-            awaitJobStatus(queuedProxy, JobStatus.PENDING);
+            awaitJobStatus(clientCalls, queuedProxy, JobStatus.PENDING);
             JobMaster queuedJobMaster = awaitJobMaster(masterNode, jobId);
             awaitPendingQueueContains(masterNode, jobId);
             log.warn("Job {} is queued while the cluster has no worker", jobId);
 
             // The job must keep waiting, unchanged, while the cluster cannot place it: no state
             // transition, no replacement of the job master, no failure.
-            assertStaysQueued(masterNode, queuedProxy, jobId, queuedJobMaster);
+            assertStaysQueued(clientCalls, masterNode, queuedProxy, jobId, queuedJobMaster);
 
             // The first worker registering is the only event that makes capacity available.
             workerNode =
@@ -162,7 +186,7 @@ public class PendingJobWorkerJoinAdmissionIT {
             awaitClusterSize(masterNode, 2);
             awaitWorkerCount(masterNode, 1);
 
-            awaitJobStatus(queuedProxy, JobStatus.RUNNING);
+            awaitJobStatus(clientCalls, queuedProxy, JobStatus.RUNNING);
             Assertions.assertSame(
                     queuedJobMaster,
                     getJobMaster(masterNode, jobId),
@@ -175,8 +199,8 @@ public class PendingJobWorkerJoinAdmissionIT {
 
             // The admitted job must be a fully operable job: cancel it and wait for the terminal
             // cleanup that removes its job master.
-            queuedProxy.cancelJob();
-            awaitJobStatus(queuedProxy, JobStatus.CANCELED);
+            cancelJobWithinDeadline(clientCalls, queuedProxy);
+            awaitJobStatus(clientCalls, queuedProxy, JobStatus.CANCELED);
             awaitJobMasterRemoved(masterNode, jobId);
 
             // The worker's whole slot budget must be usable again: a second identical job has to
@@ -188,9 +212,9 @@ public class PendingJobWorkerJoinAdmissionIT {
                             .createExecutionContext(
                                     confPath, nextJobConfig, getSeaTunnelConfig(testClusterName))
                             .execute();
-            awaitJobStatus(nextProxy, JobStatus.RUNNING);
-            nextProxy.cancelJob();
-            awaitJobStatus(nextProxy, JobStatus.CANCELED);
+            awaitJobStatus(clientCalls, nextProxy, JobStatus.RUNNING);
+            cancelJobWithinDeadline(clientCalls, nextProxy);
+            awaitJobStatus(clientCalls, nextProxy, JobStatus.CANCELED);
         } finally {
             // Nested finally blocks keep a throwing close from skipping the remaining owned
             // members, so a failed admission assertion still tears the whole fixture down.
@@ -204,8 +228,12 @@ public class PendingJobWorkerJoinAdmissionIT {
                         workerNode.shutdown();
                     }
                 } finally {
-                    if (masterNode != null) {
-                        masterNode.shutdown();
+                    try {
+                        if (masterNode != null) {
+                            masterNode.shutdown();
+                        }
+                    } finally {
+                        clientCalls.shutdownNow();
                     }
                 }
             }
@@ -219,23 +247,28 @@ public class PendingJobWorkerJoinAdmissionIT {
      * would mean the engine either failed the job for the missing capacity or claimed to run it
      * without a slot.
      *
+     * <p>Every status read is bounded, so a stalled master fails this stage instead of consuming
+     * the observation window and preventing the worker from ever being started.
+     *
+     * @param clientCalls executor used to bound the master-bound client calls
      * @param masterNode master node of the cluster
      * @param queuedProxy client handle of the queued job
      * @param jobId id of the queued job
      * @param queuedJobMaster job master allocated at submission
-     * @throws InterruptedException when the observation window is interrupted
+     * @throws Exception when a bounded client call fails or the observation window is interrupted
      */
     private static void assertStaysQueued(
+            ExecutorService clientCalls,
             HazelcastInstanceImpl masterNode,
             ClientJobProxy queuedProxy,
             long jobId,
             JobMaster queuedJobMaster)
-            throws InterruptedException {
+            throws Exception {
         long deadline = System.currentTimeMillis() + NO_WORKER_OBSERVATION_MILLIS;
         while (System.currentTimeMillis() < deadline) {
             Assertions.assertEquals(
                     JobStatus.PENDING,
-                    queuedProxy.getJobStatus(),
+                    jobStatusWithinDeadline(clientCalls, queuedProxy),
                     "A job submitted without any worker must stay queued instead of running or"
                             + " failing");
             Assertions.assertSame(
@@ -249,7 +282,8 @@ public class PendingJobWorkerJoinAdmissionIT {
         }
     }
 
-    private static void awaitJobStatus(ClientJobProxy jobProxy, JobStatus expected) {
+    private static void awaitJobStatus(
+            ExecutorService clientCalls, ClientJobProxy jobProxy, JobStatus expected) {
         Awaitility.await()
                 .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
@@ -257,8 +291,36 @@ public class PendingJobWorkerJoinAdmissionIT {
                         () ->
                                 Assertions.assertEquals(
                                         expected,
-                                        jobProxy.getJobStatus(),
+                                        jobStatusWithinDeadline(clientCalls, jobProxy),
                                         "Waiting for job status " + expected));
+    }
+
+    /** Reads the job status with a deadline, so a lost master cannot block the polling thread. */
+    private static JobStatus jobStatusWithinDeadline(
+            ExecutorService clientCalls, ClientJobProxy jobProxy) throws Exception {
+        return callWithinDeadline(
+                clientCalls,
+                "status of job " + jobProxy.getJobId(),
+                CLIENT_CALL_TIMEOUT_SECONDS,
+                jobProxy::getJobStatus);
+    }
+
+    /**
+     * Cancels the job and requires the request itself to be served within {@link
+     * #CANCEL_TIMEOUT_SECONDS}. {@code ClientJobProxy#cancelJob} joins the cancellation response
+     * future inside the call, so waiting on it directly would skip the bounded status wait that
+     * follows and keep the terminal cleanup unreachable.
+     */
+    private static void cancelJobWithinDeadline(
+            ExecutorService clientCalls, ClientJobProxy jobProxy) throws Exception {
+        callWithinDeadline(
+                clientCalls,
+                "cancellation request of job " + jobProxy.getJobId(),
+                CANCEL_TIMEOUT_SECONDS,
+                () -> {
+                    jobProxy.cancelJob();
+                    return null;
+                });
     }
 
     private static void awaitCompletedCheckpointAbove(
@@ -405,6 +467,54 @@ public class PendingJobWorkerJoinAdmissionIT {
 
     private static SeaTunnelServer seaTunnelServer(HazelcastInstanceImpl node) {
         return node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+    }
+
+    /**
+     * Creates the daemon executor used to bound master-bound client calls. Daemon threads cannot
+     * keep the JVM alive if an invocation ignores interruption, and the test's finally block calls
+     * {@link ExecutorService#shutdownNow()} so the pool is always released.
+     */
+    private static ExecutorService boundedClientCallExecutor() {
+        return Executors.newCachedThreadPool(
+                runnable -> {
+                    Thread thread =
+                            new Thread(runnable, "PendingJobWorkerJoinAdmissionIT-client-call");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
+
+    /**
+     * Runs one client RPC on the bounded executor and fails once {@code timeoutSeconds} elapse.
+     * {@code ClientJobProxy#cancelJob} joins a master-bound future and {@code getJobStatus} invokes
+     * the master synchronously, so neither returns on its own when the master is gone. Turning that
+     * into a bounded, self-describing failure keeps the test from hanging, and the abandoned call
+     * is interrupted so the test-owned thread cannot leak.
+     */
+    private static <T> T callWithinDeadline(
+            ExecutorService executor, String description, long timeoutSeconds, Callable<T> call)
+            throws Exception {
+        Future<T> future = executor.submit(call);
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new AssertionError(
+                    "Timed out after " + timeoutSeconds + "s waiting for " + description, e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+            throw new IllegalStateException(description + " failed", cause);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while waiting for " + description, e);
+        }
     }
 
     private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
