@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
  * test to stop precisely inside a decoded response or before registration.
  */
 public final class BlueTallyRecoveryProbe {
-    private final BlueTallyConfig config;
+    private final BlueTallySourceOptions config;
 
     public BlueTallyRecoveryProbe(
             String endpoint, String cert, String key, List<String> resources, String end) {
@@ -58,7 +58,7 @@ public final class BlueTallyRecoveryProbe {
             options.put("end_date", end);
         }
         options.put("resources", resources);
-        config = new BlueTallyConfig(ReadonlyConfig.fromMap(options));
+        config = new BlueTallySourceOptions(ReadonlyConfig.fromMap(options));
     }
 
     /**

@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-bluetally.md';
 
+# BlueTally
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-bluetally.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# BlueTally
 
 Install `connector-http-bluetally` and use `BlueTally` as the source name. It reads the `assets` and `employees` arrays from the BlueTally v1 API over HTTPS. Create an API key under BlueTally **Settings > API Keys**. Multi-tenant accounts must specify `tenant_id`. The source runs a bounded scan with source parallelism 1. [Authentication and API limits](https://developer.bluetally.com/reference/getting-started-with-your-api)
 

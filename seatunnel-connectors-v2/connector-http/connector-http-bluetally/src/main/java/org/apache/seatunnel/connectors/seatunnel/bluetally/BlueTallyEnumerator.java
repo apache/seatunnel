@@ -34,14 +34,16 @@ final class BlueTallyEnumerator
     private BlueTallySplit pending;
     private boolean running;
 
-    BlueTallyEnumerator(Context<BlueTallySplit> context, BlueTallyConfig config, Snapshot saved) {
+    BlueTallyEnumerator(
+            Context<BlueTallySplit> context, BlueTallySourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw BlueTallyConfig.invalid("parallelism", "BlueTally requires source parallelism 1");
+            throw BlueTallySourceOptions.invalid(
+                    "parallelism", "BlueTally requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw BlueTallyConfig.invalid("checkpoint", "read scope changed");
+            throw BlueTallySourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? new BlueTallySplit(config) : saved.pending;
     }
@@ -91,7 +93,8 @@ final class BlueTallyEnumerator
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw BlueTallyConfig.invalid("checkpoint", "could not return the BlueTally split");
+            throw BlueTallySourceOptions.invalid(
+                    "checkpoint", "could not return the BlueTally split");
         }
         pending = splits.get(0);
         offer();

@@ -1,5 +1,7 @@
 import ChangeLog from '../changelog/connector-http-bluetally.md';
 
+# BlueTally
+
 {/*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,8 +18,6 @@ import ChangeLog from '../changelog/connector-http-bluetally.md';
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */}
-
-# BlueTally
 
 安装 `connector-http-bluetally` 后，使用 `BlueTally` 作为 Source 标识。连接器通过 HTTPS 从 BlueTally v1 API 读取资产和员工数组。请在 BlueTally 的 **Settings > API Keys** 中创建 API 密钥。多租户账户必须配置 `tenant_id`。连接器执行有界扫描，源端并行度为 1。[认证与 API 限制](https://developer.bluetally.com/reference/getting-started-with-your-api)
 

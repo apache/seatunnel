@@ -59,7 +59,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class BlueTallyTransport implements AutoCloseable {
     private static final int MAX_PEM_BYTES = 65536;
-    private final BlueTallyConfig options;
+    private final BlueTallySourceOptions options;
     private final HttpUrl origin;
     private final OkHttpClient client;
 
@@ -67,7 +67,7 @@ final class BlueTallyTransport implements AutoCloseable {
     private Call running;
     private boolean closed;
 
-    BlueTallyTransport(BlueTallyConfig options, BlueTallyResource resource, int offset)
+    BlueTallyTransport(BlueTallySourceOptions options, BlueTallyResource resource, int offset)
             throws BlueTallyReadException {
         this.options = options;
         origin = HttpUrl.get(options.origin);

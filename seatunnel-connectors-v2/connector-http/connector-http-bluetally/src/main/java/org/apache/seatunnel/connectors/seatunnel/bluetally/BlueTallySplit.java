@@ -43,7 +43,7 @@ final class BlueTallySplit implements SourceSplit {
     final String partialFingerprint;
     final int published;
 
-    BlueTallySplit(BlueTallyConfig config) {
+    BlueTallySplit(BlueTallySourceOptions config) {
         this(config.scope, config.initialEnd(), 0, 0, 0, null, Set.of(), Set.of(), null, 0);
     }
 

@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class BlueTallyReader implements SourceReader<SeaTunnelRow, BlueTallySplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final BlueTallyConfig options;
+    private final BlueTallySourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -58,7 +58,7 @@ final class BlueTallyReader implements SourceReader<SeaTunnelRow, BlueTallySplit
     private long deadline;
     private boolean ended;
 
-    BlueTallyReader(Context context, BlueTallyConfig options, String tableId) {
+    BlueTallyReader(Context context, BlueTallySourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -243,11 +243,11 @@ final class BlueTallyReader implements SourceReader<SeaTunnelRow, BlueTallySplit
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw BlueTallyConfig.invalid("checkpoint", "expected one BlueTally split");
+                throw BlueTallySourceOptions.invalid("checkpoint", "expected one BlueTally split");
             }
             BlueTallySplit restored = splits.get(0);
             if (!options.scope.equals(restored.scope)) {
-                throw BlueTallyConfig.invalid("checkpoint", "read scope changed");
+                throw BlueTallySourceOptions.invalid("checkpoint", "read scope changed");
             }
             position = restored;
         }

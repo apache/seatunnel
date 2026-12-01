@@ -39,10 +39,10 @@ public final class BlueTallySource
         implements SeaTunnelSource<SeaTunnelRow, BlueTallySplit, BlueTallyEnumerator.Snapshot> {
     private static final long serialVersionUID = 1L;
     static final String NAME = "BlueTally";
-    private final BlueTallyConfig options;
+    private final BlueTallySourceOptions options;
     private final CatalogTable table;
 
-    BlueTallySource(BlueTallyConfig options) {
+    BlueTallySource(BlueTallySourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()

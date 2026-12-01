@@ -44,7 +44,7 @@ public final class BlueTallySourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BlueTallyConfig.rules();
+        return BlueTallySourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class BlueTallySourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        BlueTallyConfig config = new BlueTallyConfig(context.getOptions());
+        BlueTallySourceOptions config = new BlueTallySourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new BlueTallySource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new BlueTallySource(new BlueTallyConfig(context.getOptions()))
+        return new BlueTallySource(new BlueTallySourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 

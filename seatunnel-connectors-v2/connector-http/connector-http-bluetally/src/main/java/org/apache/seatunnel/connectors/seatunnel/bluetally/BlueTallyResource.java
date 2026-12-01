@@ -37,6 +37,6 @@ enum BlueTallyResource {
                 return known;
             }
         }
-        throw BlueTallyConfig.invalid("resources", "expected assets or employees");
+        throw BlueTallySourceOptions.invalid("resources", "expected assets or employees");
     }
 }

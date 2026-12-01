@@ -41,7 +41,7 @@ import java.util.Objects;
  *
  * <p>The split stores a scope hash rather than a copy of the authentication token.
  */
-final class BlueTallyConfig implements Serializable {
+final class BlueTallySourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
 
     static final Option<String> TOKEN =
@@ -124,7 +124,7 @@ final class BlueTallyConfig implements Serializable {
     final String trustCertificate;
     final String scope;
 
-    BlueTallyConfig(ReadonlyConfig options) {
+    BlueTallySourceOptions(ReadonlyConfig options) {
         token = options.get(TOKEN);
         if (token == null
                 || token.isEmpty()

@@ -82,7 +82,7 @@ final class BlueTallyPage {
      */
     static BlueTallyPage verify(
             JsonNode data,
-            BlueTallyConfig options,
+            BlueTallySourceOptions options,
             BlueTallySplit state,
             BlueTallyResource resource,
             String tableId,
@@ -92,7 +92,7 @@ final class BlueTallyPage {
         if (data == null || !data.isArray() || data.size() > options.pageSize) {
             throw fail(resource, offset, "expected a BlueTally array within the requested limit");
         }
-        String fingerprint = BlueTallyConfig.digest(encode(data, resource, offset));
+        String fingerprint = BlueTallySourceOptions.digest(encode(data, resource, offset));
         if (state.partialFingerprint != null && !state.partialFingerprint.equals(fingerprint)) {
             throw fail(resource, offset, "provider page changed after checkpoint");
         }
@@ -109,7 +109,7 @@ final class BlueTallyPage {
                 throw fail(resource, offset, "list contains a non-object record");
             }
             String id = recordId(item.path("id"), resource, offset);
-            String key = BlueTallyConfig.digest(id);
+            String key = BlueTallySourceOptions.digest(id);
             if (!ids.add(key) || state.previousIds.contains(key)) {
                 throw fail(resource, offset, "duplicate record ID in the same or adjacent page");
             }
@@ -134,7 +134,7 @@ final class BlueTallyPage {
             }
         }
 
-        String pageIdentity = BlueTallyConfig.digest(String.join("\n", ids));
+        String pageIdentity = BlueTallySourceOptions.digest(String.join("\n", ids));
         if (state.seenPages.contains(pageIdentity)) {
             throw fail(resource, offset, "provider repeated a resource page");
         }
