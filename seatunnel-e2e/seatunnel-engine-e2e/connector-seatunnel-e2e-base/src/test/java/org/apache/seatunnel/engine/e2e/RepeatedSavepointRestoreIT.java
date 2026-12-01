@@ -378,15 +378,11 @@ public class RepeatedSavepointRestoreIT {
             if (jobProxy != null) {
                 cancelQuietly(jobProxy);
             }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (workerNode != null) {
-                workerNode.shutdown();
-            }
-            if (masterNode != null) {
-                masterNode.shutdown();
-            }
+            // Each teardown step is independent: one failing close must not leave the live member
+            // or the fixture files behind.
+            closeClientQuietly(engineClient);
+            shutdownNodeQuietly(workerNode);
+            shutdownNodeQuietly(masterNode);
             deleteQuietly(confFile);
             deleteQuietly(sinkDir);
         }
@@ -712,6 +708,30 @@ public class RepeatedSavepointRestoreIT {
             throw new IllegalStateException("Failed to read the sink output under " + sinkDir, e);
         }
         return offsets;
+    }
+
+    /** Closes the client without letting a failure skip the member shutdown. */
+    private static void closeClientQuietly(SeaTunnelClient client) {
+        if (client == null) {
+            return;
+        }
+        try {
+            client.close();
+        } catch (Throwable closeFailure) {
+            log.warn("Could not close the engine client during teardown", closeFailure);
+        }
+    }
+
+    /** Shuts a member down independently of every other teardown step. */
+    private static void shutdownNodeQuietly(HazelcastInstanceImpl node) {
+        if (node == null) {
+            return;
+        }
+        try {
+            node.shutdown();
+        } catch (Throwable shutdownFailure) {
+            log.warn("Could not shut down a cluster member during teardown", shutdownFailure);
+        }
     }
 
     private static void deleteQuietly(Path path) {
