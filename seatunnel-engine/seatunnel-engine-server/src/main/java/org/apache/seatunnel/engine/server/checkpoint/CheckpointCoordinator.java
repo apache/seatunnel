@@ -72,10 +72,10 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -196,23 +196,19 @@ public class CheckpointCoordinator {
 
     private final ExecutorService executorService;
 
-    /**
-     * Last-resort pool for checkpoint error reports that {@link #executorService} rejected.
-     *
-     * <p>Deliberately independent of {@code executorService}: that pool is shut down by the
-     * master-switch teardown, and a report rejected in that window must still reach cancellation
-     * instead of being dropped. Shared and single-threaded because rejection is an exceptional
-     * path, and daemon so a leftover thread can never hold the JVM open after the JobMaster is
-     * gone.
-     */
-    private static final ExecutorService ERROR_REPORT_FALLBACK_EXECUTOR =
-            Executors.newSingleThreadExecutor(
-                    new ThreadFactoryBuilder()
-                            .setNameFormat("checkpoint-error-report-fallback-%d")
-                            .setDaemon(true)
-                            .build());
+    private static final ThreadFactory ERROR_REPORT_THREAD_FACTORY =
+            new ThreadFactoryBuilder()
+                    .setNameFormat("checkpoint-error-report-fallback-%d")
+                    .setDaemon(true)
+                    .build();
 
-    private CompletableFuture<CheckpointCoordinatorState> checkpointCoordinatorFuture;
+    // Separate from the cleanup/status locks: admitting a report must not wait for IMap I/O.
+    private final Object taskErrorReportLock = new Object();
+
+    /** Guarded by taskErrorReportLock; one admitted report per coordinator lifecycle. */
+    private CompletableFuture<CheckpointCoordinatorState> reportedTaskErrorFuture;
+
+    private volatile CompletableFuture<CheckpointCoordinatorState> checkpointCoordinatorFuture;
 
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
@@ -256,18 +252,7 @@ public class CheckpointCoordinator {
         this.pendingCheckpoints = new ConcurrentHashMap<>();
         this.completedCheckpointIds =
                 new ArrayDeque<>(coordinatorConfig.getStorage().getMaxRetainedCheckpoints() + 1);
-        this.scheduler =
-                Executors.newScheduledThreadPool(
-                        2,
-                        runnable -> {
-                            Thread thread = new Thread(runnable);
-                            thread.setName(
-                                    String.format(
-                                            "checkpoint-coordinator-%s/%s", pipelineId, jobId));
-                            return thread;
-                        });
-        ((ScheduledThreadPoolExecutor) this.scheduler).setRemoveOnCancelPolicy(true);
-        this.scheduler = MDCTracer.tracing(scheduler);
+        this.scheduler = createScheduler();
         this.serializer = new ProtoStuffSerializer();
         this.pipelineTasks = getPipelineTasks(plan.getPipelineSubtasks());
         this.actionParallelism = getActionParallelism(plan.getSubtaskActions());
@@ -315,6 +300,28 @@ public class CheckpointCoordinator {
                 updateStatus(CheckpointCoordinatorStatus.RUNNING);
             }
         }
+    }
+
+    /**
+     * Builds a scheduler with capacity for two workers, started lazily when tasks are scheduled.
+     *
+     * <p>Only called from the constructor and from a {@code CHECKPOINT_COORDINATOR_RESET} cleanup.
+     * Non-reset cleanup leaves the scheduler shut down until {@link #restoreCoordinator(boolean)}
+     * revives it for pipeline restore or master failover.
+     */
+    private ScheduledExecutorService createScheduler() {
+        ScheduledThreadPoolExecutor executor =
+                new ScheduledThreadPoolExecutor(
+                        2,
+                        runnable -> {
+                            Thread thread = new Thread(runnable);
+                            thread.setName(
+                                    String.format(
+                                            "checkpoint-coordinator-%s/%s", pipelineId, jobId));
+                            return thread;
+                        });
+        executor.setRemoveOnCancelPolicy(true);
+        return MDCTracer.tracing(executor);
     }
 
     public int getPipelineId() {
@@ -554,56 +561,40 @@ public class CheckpointCoordinator {
     }
 
     public void reportCheckpointErrorFromTask(String errorMsg) {
-        // Error reports arrive through Hazelcast operation threads. Keep the remote operation
-        // short: cancellation and restore handling may synchronously traverse the JobMaster state
-        // machine and must run on the coordinator executor instead of blocking the operation pool.
-        //
-        // The report must not be dropped, though. If it is, nothing completes the coordinator
-        // future and a caller parked in waitCheckpointCoordinatorComplete().join() stays parked,
-        // which is the hang this path exists to prevent.
-        Runnable reportError =
-                () ->
+        synchronized (taskErrorReportLock) {
+            CompletableFuture<CheckpointCoordinatorState> reportedFuture =
+                    checkpointCoordinatorFuture;
+            if (reportedFuture.isDone() || reportedTaskErrorFuture == reportedFuture) {
+                return;
+            }
+            reportedTaskErrorFuture = reportedFuture;
+            Runnable reportError =
+                    () -> {
+                        // A queued report from before restore must not fail the new lifecycle.
+                        if (checkpointCoordinatorFuture != reportedFuture
+                                || reportedFuture.isDone()) {
+                            return;
+                        }
                         handleCoordinatorError(
                                 "report error from task",
                                 new SeaTunnelException(errorMsg),
                                 CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
-        try {
-            executorService.execute(reportError);
-        } catch (RejectedExecutionException e) {
-            // The coordinator executor is shut down (a master switch calls
-            // clearCoordinatorService(), which shuts it down) or saturated. Retrying on the
-            // coordinator executor cannot help, and handling it inline would put the state
-            // machine traversal back on the Hazelcast operation thread, so dispatch on a pool
-            // that clearCoordinatorService cannot shut down.
-            LOG.warn(
-                    "Checkpoint error report for job {} pipeline {} was rejected by the "
-                            + "coordinator executor; dispatching on the fallback executor "
-                            + "instead.",
-                    jobId,
-                    pipelineId,
-                    e);
+                    };
             try {
-                ERROR_REPORT_FALLBACK_EXECUTOR.execute(reportError);
-            } catch (RejectedExecutionException fallbackFailure) {
-                // Nothing could run the handler, so complete the future as a last resort: it
-                // cannot drive cancellation itself, but it does release waiters instead of
-                // leaving them parked forever. Cancellation is then owned by whatever tears the
-                // JobMaster down for the failed coordinator state.
-                LOG.error(
-                        "Fallback dispatch of the checkpoint error report for job {} pipeline {} "
-                                + "also failed; completing the coordinator future without "
-                                + "cancellation.",
-                        jobId,
-                        pipelineId,
-                        fallbackFailure);
-                errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(e));
-                if (!checkpointCoordinatorFuture.isDone()) {
-                    updateStatus(CheckpointCoordinatorStatus.FAILED);
-                    checkpointCoordinatorFuture.complete(
-                            new CheckpointCoordinatorState(
-                                    CheckpointCoordinatorStatus.FAILED,
-                                    errorByPhysicalVertex.get()));
+                try {
+                    executorService.execute(reportError);
+                } catch (RejectedExecutionException rejected) {
+                    // No shared queue or idle pool: at most one one-shot worker per lifecycle.
+                    // Duplicate reports share this admission, and another job never waits behind
+                    // this coordinator's state writes or cancellation. The worker ends after the
+                    // full handler (including cleanup), independently of the primary pool's life.
+                    ERROR_REPORT_THREAD_FACTORY.newThread(reportError).start();
                 }
+            } catch (RuntimeException | Error dispatchFailure) {
+                // If the JVM cannot start a worker, expose the dispatch failure to the caller and
+                // permit a retry. Completing the future here would falsely imply cancellation.
+                reportedTaskErrorFuture = null;
+                throw dispatchFailure;
             }
         }
     }
@@ -615,23 +606,32 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     protected void scheduleTriggerPendingCheckpoint(
             CheckpointType checkpointType, long delayMills) {
-        scheduler.schedule(
-                () -> {
-                    try {
-                        tryTriggerPendingCheckpoint(checkpointType);
-                    } catch (Throwable e) {
-                        // A thrown trigger would otherwise drop the scheduled checkpoint chain
-                        // silently; fail the coordinator so the job can handle the error.
-                        handleCoordinatorError(
-                                String.format(
-                                        "Failed to trigger %s for job id: %s, pipeline id: %s",
-                                        checkpointType, jobId, pipelineId),
-                                e,
-                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
-                    }
-                },
-                delayMills,
-                TimeUnit.MILLISECONDS);
+        try {
+            scheduler.schedule(
+                    () -> {
+                        try {
+                            tryTriggerPendingCheckpoint(checkpointType);
+                        } catch (Throwable e) {
+                            // A thrown trigger would otherwise drop the scheduled checkpoint chain
+                            // silently; fail the coordinator so the job can handle the error.
+                            handleCoordinatorError(
+                                    String.format(
+                                            "Failed to trigger %s for job id: %s, pipeline id: %s",
+                                            checkpointType, jobId, pipelineId),
+                                    e,
+                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                        }
+                    },
+                    delayMills,
+                    TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            // Terminal cleanup keeps the scheduler shut down; a concurrent trigger may arrive late.
+            LOG.info(
+                    "Job {} pipeline {} scheduler is already shut down, skip scheduling a {} checkpoint.",
+                    jobId,
+                    pipelineId,
+                    checkpointType);
+        }
     }
 
     /**
@@ -1127,26 +1127,38 @@ public class CheckpointCoordinator {
                             checkpointTimeout =
                                     coordinatorConfig.getSchemaChangeCheckpointTimeout();
                         }
-                        pendingCheckpoint.setCheckpointTimeOutFuture(
-                                scheduler.schedule(
-                                        () -> {
-                                            // If any task is not acked within the checkpoint
-                                            // timeout
-                                            if (pendingCheckpoints.get(
-                                                                    pendingCheckpoint
-                                                                            .getCheckpointId())
-                                                            != null
-                                                    && !pendingCheckpoint.isFullyAcknowledged()) {
-                                                LOG.info(
-                                                        "timeout checkpoint: {}",
-                                                        pendingCheckpoint.getInfo());
-                                                handleCoordinatorError(
-                                                        CheckpointCloseReason.CHECKPOINT_EXPIRED,
-                                                        null);
-                                            }
-                                        },
-                                        checkpointTimeout,
-                                        TimeUnit.MILLISECONDS));
+                        try {
+                            pendingCheckpoint.setCheckpointTimeOutFuture(
+                                    scheduler.schedule(
+                                            () -> {
+                                                // If any task is not acked within the checkpoint
+                                                // timeout
+                                                if (pendingCheckpoints.get(
+                                                                        pendingCheckpoint
+                                                                                .getCheckpointId())
+                                                                != null
+                                                        && !pendingCheckpoint
+                                                                .isFullyAcknowledged()) {
+                                                    LOG.info(
+                                                            "timeout checkpoint: {}",
+                                                            pendingCheckpoint.getInfo());
+                                                    handleCoordinatorError(
+                                                            CheckpointCloseReason
+                                                                    .CHECKPOINT_EXPIRED,
+                                                            null);
+                                                }
+                                            },
+                                            checkpointTimeout,
+                                            TimeUnit.MILLISECONDS));
+                        } catch (RejectedExecutionException e) {
+                            // Terminal cleanup may finish while the asynchronous barrier RPC is in
+                            // flight.
+                            LOG.info(
+                                    "Job {} pipeline {} scheduler is already shut down, skip arming timeout for checkpoint {}.",
+                                    jobId,
+                                    pipelineId,
+                                    pendingCheckpoint.getCheckpointId());
+                        }
                     }
                 });
         pendingCounter.incrementAndGet();
@@ -1297,14 +1309,15 @@ public class CheckpointCoordinator {
      *       caused by a coordinator reset)
      *   <li>Clearing all internal tracking structures
      *   <li>Resetting counters and schema change flags
-     *   <li>Stopping and recreating the scheduler thread pool
+     *   <li>Stopping the scheduler thread pool; recreating it only for {@code
+     *       CHECKPOINT_COORDINATOR_RESET}
      * </ul>
      *
      * <p>If the close reason is {@code CHECKPOINT_COORDINATOR_RESET}, the monitor service will
      * clear all in-progress checkpoint metadata without reporting them as failures.
      *
-     * <p>This method ensures that no residual checkpoint state remains in memory and that the
-     * coordinator is ready for a clean restart if necessary.
+     * <p>This method clears residual checkpoint state. Only reset cleanup prepares the scheduler
+     * for a restart; other close reasons leave it shut down until {@code restoreCoordinator} runs.
      *
      * @param closedReason the reason why pending checkpoints are being closed; determines how
      *     monitoring and cleanup are handled
@@ -1344,22 +1357,18 @@ public class CheckpointCoordinator {
             pendingCounter.set(0);
             schemaChanging.set(false);
             // Only remove the persisted ready-to-close state when the coordinator truly ends
-            // (completed/failed/cancelled). During a reset (master failover), the IMap entry
-            // must be preserved so restoreCoordinator() can recover from it.
+            // (completed/failed/cancelled). During pipeline restore or master failover, RESET
+            // preserves the IMap entry so restoreCoordinator() can recover from it.
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
                 runningJobStateIMap.remove(readyToCloseImapKey);
             }
             scheduler.shutdownNow();
-            scheduler =
-                    Executors.newScheduledThreadPool(
-                            2,
-                            runnable -> {
-                                Thread thread = new Thread(runnable);
-                                thread.setName(
-                                        String.format(
-                                                "checkpoint-coordinator-%s/%s", pipelineId, jobId));
-                                return thread;
-                            });
+            // Non-reset cleanup leaves the scheduler shut down, so late callbacks cannot start
+            // workers on a replacement after the pipeline ends. restoreCoordinator() revives it
+            // through RESET for either pipeline restore or master failover.
+            if (closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
+                scheduler = createScheduler();
+            }
         }
         if (checkpointMonitorService != null
                 && closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {

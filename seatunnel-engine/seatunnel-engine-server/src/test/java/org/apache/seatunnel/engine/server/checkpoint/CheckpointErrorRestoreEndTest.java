@@ -17,8 +17,12 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.junit.jupiter.api.Assertions;
@@ -26,8 +30,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static org.apache.seatunnel.engine.common.Constant.IMAP_OWNED_SLOT_PROFILES;
 import static org.awaitility.Awaitility.await;
 
 @DisabledOnOs(OS.WINDOWS)
@@ -64,5 +71,65 @@ public class CheckpointErrorRestoreEndTest
                                 Assertions.assertEquals(
                                         JobStatus.FAILED,
                                         server.getCoordinatorService().getJobStatus(jobId)));
+    }
+
+    /** A rejected task-error report must cancel real tasks, not only complete a local future. */
+    @Test
+    public void testRejectedTaskReportFailsJobAndCleansAssignments() throws Exception {
+        long jobId = System.currentTimeMillis();
+        startJob(jobId, "stream_fake_to_console_checkpoint_barrier_trigger_error.conf", false);
+        await().atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING,
+                                        server.getCoordinatorService().getJobStatus(jobId)));
+        JobMaster master = server.getCoordinatorService().getJobMaster(jobId);
+        SubPlan pipeline = master.getPhysicalPlan().getPipelineList().get(0);
+        CheckpointCoordinator coordinator =
+                master.getCheckpointManager()
+                        .getCheckpointCoordinator(pipeline.getPipelineLocation().getPipelineId());
+        CheckpointPlan plan = (CheckpointPlan) ReflectionUtils.getField(coordinator, "plan").get();
+        ExecutorService original =
+                (ExecutorService) ReflectionUtils.getField(coordinator, "executorService").get();
+        ExecutorService rejected = Executors.newSingleThreadExecutor();
+        rejected.shutdownNow();
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        nodeEngine
+                                                .getHazelcastInstance()
+                                                .getMap(IMAP_OWNED_SLOT_PROFILES)
+                                                .containsKey(pipeline.getPipelineLocation())));
+        try {
+            ReflectionUtils.setField(coordinator, "executorService", rejected);
+            // Go through the actual Hazelcast operation thread and JobMaster cancellation path.
+            nodeEngine
+                    .getOperationService()
+                    .invokeOnTarget(
+                            SeaTunnelServer.SERVICE_NAME,
+                            new CheckpointErrorReportOperation(
+                                    plan.getPipelineSubtasks().iterator().next(),
+                                    new IllegalStateException("rejected restore error regression")),
+                            nodeEngine.getThisAddress())
+                    .get(10, TimeUnit.SECONDS);
+            await().atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.FAILED,
+                                        server.getCoordinatorService().getJobStatus(jobId));
+                                Assertions.assertNull(
+                                        server.getCoordinatorService().getJobMaster(jobId));
+                                Assertions.assertFalse(
+                                        nodeEngine
+                                                .getHazelcastInstance()
+                                                .getMap(IMAP_OWNED_SLOT_PROFILES)
+                                                .containsKey(pipeline.getPipelineLocation()));
+                            });
+        } finally {
+            ReflectionUtils.setField(coordinator, "executorService", original);
+        }
     }
 }
