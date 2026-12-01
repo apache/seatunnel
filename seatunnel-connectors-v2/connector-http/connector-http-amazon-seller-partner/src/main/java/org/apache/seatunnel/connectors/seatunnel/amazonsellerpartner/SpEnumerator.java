@@ -92,6 +92,11 @@ final class SpEnumerator implements SourceSplitEnumerator<SpPosition, SpEnumerat
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; the source has no external offsets to commit.
+    }
+
+    @Override
     public synchronized State snapshotState(long checkpointId) {
         return new State(fingerprint, pending);
     }

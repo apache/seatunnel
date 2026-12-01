@@ -209,6 +209,11 @@ final class SpReader implements SourceReader<SeaTunnelRow, SpPosition> {
      * <p>Before assignment the enumerator remains responsible for the split.
      */
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // Progress is captured in snapshotState; the source has no external offsets to commit.
+    }
+
+    @Override
     public List<SpPosition> snapshotState(long checkpointId) {
         synchronized (stateLock) {
             return state == null ? List.of() : List.of(state);
