@@ -44,7 +44,7 @@ public final class DbtCloudSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return DbtCloudConfig.rules();
+        return DbtCloudSourceOptions.rules();
     }
 
     /**

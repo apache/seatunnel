@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-dbt-cloud.md';
+
 # DbtCloud
 
 `DbtCloud` 以有界任务读取 dbt 管理 API 中的账户级记录，Source 并行度为 1。请使用具备所选资源读取权限的个人访问令牌或服务账户令牌。连接器只通过 HTTPS `Authorization: Bearer` 请求头发送令牌。 [管理 API](https://docs.getdbt.com/docs/dbt-apis/admin-api)
@@ -78,12 +81,14 @@ source {
     token = ${DBT_CLOUD_TOKEN}
     account_id = "123456"
     resources = ["runs", "projects", "repositories", "users", "environments"]
-    result_table_name = "dbt_records"
+    plugin_output = "dbt_records"
   }
 }
 sink {
   Console {
-    source_table_name = "dbt_records"
+    plugin_input = "dbt_records"
   }
 }
 ```
+
+<ChangeLog />

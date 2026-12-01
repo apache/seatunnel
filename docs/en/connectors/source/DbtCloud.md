@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-dbt-cloud.md';
+
 # DbtCloud
 
 `DbtCloud` reads account-level records from the dbt Administrative API in a bounded job with source parallelism 1. Use an access token with permission to read each selected resource. It can be a personal access token or a service account token. The connector sends it only in the HTTPS `Authorization: Bearer` header. [Administrative API](https://docs.getdbt.com/docs/dbt-apis/admin-api)
@@ -78,12 +81,14 @@ source {
     token = ${DBT_CLOUD_TOKEN}
     account_id = "123456"
     resources = ["runs", "projects", "repositories", "users", "environments"]
-    result_table_name = "dbt_records"
+    plugin_output = "dbt_records"
   }
 }
 sink {
   Console {
-    source_table_name = "dbt_records"
+    plugin_input = "dbt_records"
   }
 }
 ```
+
+<ChangeLog />

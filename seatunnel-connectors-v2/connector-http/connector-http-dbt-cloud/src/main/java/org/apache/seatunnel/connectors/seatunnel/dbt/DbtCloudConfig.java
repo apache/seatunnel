@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.dbt;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import okhttp3.HttpUrl;
 
@@ -32,6 +30,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.ACCOUNT;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.INTERVAL;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.dbt.DbtCloudSourceOptions.TRUST;
+
 /**
  * Binds account, credential and scan limits to an explicit dbt Cloud Admin API origin.
  *
@@ -39,69 +49,6 @@ import java.util.Objects;
  */
 final class DbtCloudConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("dbt Cloud personal access token or service account token.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Account-specific Admin API HTTPS origin, without an API path.");
-    static final Option<String> ACCOUNT =
-            Options.key("account_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Positive decimal dbt Cloud account ID.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .defaultValue(
-                            List.of("runs", "projects", "repositories", "users", "environments"))
-                    .withDescription(
-                            "Ordered subset of dbt Cloud Administrative API resources to read.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Maximum requested records per page, from 1 to 100.");
-    static final Option<Integer> REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription(
-                            "Maximum logical list responses across the selected resources.");
-    static final Option<Integer> ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per HTTP read, including the first request.");
-    static final Option<Integer> INTERVAL =
-            Options.key("min_request_interval_ms")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Worker-local minimum spacing after each HTTP attempt.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Deadline for one response including pacing, retries and decoding.");
-    static final Option<Integer> BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes per response.");
-    static final Option<String> TRUST =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Worker-local X.509 PEM path for a custom origin outside the supported dbt hosts.");
 
     final String token;
     final String accountId;
@@ -162,13 +109,6 @@ final class DbtCloudConfig implements Serializable {
                                 Integer.toString(maxRequests),
                                 Integer.toString(maxBytes),
                                 Objects.toString(trustCertificate, "")));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN, ENDPOINT, ACCOUNT)
-                .optional(RESOURCES, PAGE_SIZE, REQUESTS, ATTEMPTS, INTERVAL, TIMEOUT, BYTES, TRUST)
-                .build();
     }
 
     static String digest(String value) {
