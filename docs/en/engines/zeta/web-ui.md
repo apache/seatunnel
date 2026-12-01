@@ -57,6 +57,7 @@ The Web UI does not submit jobs or provide lifecycle control actions such as can
 | Job Detail | View DAG, job metrics, exception text, job configuration, logs, and realtime observability data |
 | Workers | View worker-node system monitoring information |
 | Master | View master-node system monitoring information |
+| Theme | Switch between light and dark mode |
 
 ## Jobs
 
@@ -158,6 +159,12 @@ inspect the slot summary or reach Details.
 The "Master" section displays system monitoring information for master nodes. Use it to inspect the current master-side runtime state and resource signals exposed by the engine.
 
 ![master.png](../../../images/ui/master.png)
+
+## Light and Dark Mode
+
+The Web UI has a light and a dark mode. The sun/moon button in the header, next to the language selector, switches between them. It is a toggle button: its accessible name is "Dark mode" (localized with the interface language) and its pressed state tells screen readers whether dark mode is on.
+
+The choice is remembered in the browser (`localStorage`) and applies after a reload. The default is light mode. The theme applies to the overview, jobs, job detail, workers and master pages, including the job graph and the metrics panels.
 
 ## Next Steps
 
