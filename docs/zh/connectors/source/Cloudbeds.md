@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-cloudbeds.md';
+
 # Cloudbeds
 
 Cloudbeds Source 以有界批模式读取酒店数据，Source 并行度设为 1。此 Source 通过 `https://api.cloudbeds.com` 访问所选 API。常规酒店数据使用 Cloudbeds API v1.2 Bearer 凭据，已入账交易使用单独的 OAuth Bearer 令牌，需有 `read:payment` 权限。
@@ -96,3 +98,7 @@ sink {
 ```
 
 [Cloudbeds API 规范](https://developers.cloudbeds.com/v1.2/reference/tech-specs)、[已入账交易搜索](https://developers.cloudbeds.com/reference/listtransactions-1)、[旧交易接口停用公告](https://developers.cloudbeds.com/v1.2/changelog/october-2026-important-action-required-gettransactions-endpoint-will-become-inactive-on-december-1st-2026)。
+
+## 变更日志
+
+<ChangeLog />

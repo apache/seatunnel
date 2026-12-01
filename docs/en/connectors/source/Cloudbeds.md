@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-cloudbeds.md';
+
 # Cloudbeds
 
 The Cloudbeds source reads hotel data in bounded batch mode with source parallelism 1. It connects to `https://api.cloudbeds.com` with the credentials for each selected API. Use a Cloudbeds API v1.2 bearer credential for hospitality data and a separate OAuth bearer token with `read:payment` for posted accounting transactions.
@@ -96,3 +98,7 @@ sink {
 ```
 
 [Cloudbeds API specifications](https://developers.cloudbeds.com/v1.2/reference/tech-specs), [posted transaction search](https://developers.cloudbeds.com/reference/listtransactions-1), [legacy transaction retirement](https://developers.cloudbeds.com/v1.2/changelog/october-2026-important-action-required-gettransactions-endpoint-will-become-inactive-on-december-1st-2026).
+
+## Change Log
+
+<ChangeLog />

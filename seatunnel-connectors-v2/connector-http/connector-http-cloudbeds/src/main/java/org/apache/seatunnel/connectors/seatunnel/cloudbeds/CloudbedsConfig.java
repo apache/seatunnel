@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.cloudbeds;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
@@ -38,6 +36,24 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.ACCESS_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.BLOCK_END;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.BLOCK_START;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.GUEST_CURSOR;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.INTERVAL;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.PROPERTIES;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.TRANSACTION_END;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.TRANSACTION_LIMIT;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.TRANSACTION_START;
+import static org.apache.seatunnel.connectors.seatunnel.cloudbeds.CloudbedsSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates distinct Cloudbeds API credentials, per-property routing, and fixed read windows.
  *
@@ -47,96 +63,6 @@ final class CloudbedsConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Pattern PROPERTY_ID = Pattern.compile("[1-9][0-9]{0,18}");
     private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
-
-    static final Option<String> ACCESS_KEY =
-            Options.key("access_key")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Bearer API credential for Cloudbeds API v1.2 reads.");
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Accounting OAuth access token with read:payment permission.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription("Cloudbeds resources to read.");
-    static final Option<List<String>> PROPERTIES =
-            Options.key("property_ids")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription("Optional ordered property IDs. Required for transactions.");
-    static final Option<Boolean> GUEST_CURSOR =
-            Options.key("guest_use_cursor")
-                    .booleanType()
-                    .defaultValue(false)
-                    .withDescription(
-                            "Use native guest ID pagination where the property supports it.");
-    static final Option<String> BLOCK_START =
-            Options.key("room_block_start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive first local calendar date for room blocks.");
-    static final Option<String> BLOCK_END =
-            Options.key("room_block_end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive last local calendar date for room blocks.");
-    static final Option<String> TRANSACTION_START =
-            Options.key("transaction_start")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive RFC 3339 timestamp for posted transactions.");
-    static final Option<String> TRANSACTION_END =
-            Options.key("transaction_end")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Exclusive RFC 3339 timestamp for posted transactions.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(20)
-                    .withDescription("Requested page size for legacy paginated resources.");
-    static final Option<Integer> TRANSACTION_LIMIT =
-            Options.key("transaction_limit")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Requested posted transactions per accounting page.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("Maximum committed provider responses per scan.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum HTTP attempts per read page including the initial one.");
-    static final Option<Integer> INTERVAL =
-            Options.key("min_request_interval_ms")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Worker-local delay after each completed HTTP attempt.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Page deadline including request spacing, retries, and decoding.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded response bytes per page.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Optional worker-local X.509 PEM file for the fixed API hostname.");
 
     final String accessKey;
     final String token;
@@ -218,29 +144,6 @@ final class CloudbedsConfig implements Serializable {
                                 Integer.toString(maxRequests),
                                 Integer.toString(maxBytes),
                                 Objects.toString(trustCertificate, "")));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(RESOURCES)
-                .optional(
-                        ACCESS_KEY,
-                        TOKEN,
-                        PROPERTIES,
-                        GUEST_CURSOR,
-                        BLOCK_START,
-                        BLOCK_END,
-                        TRANSACTION_START,
-                        TRANSACTION_END,
-                        PAGE_SIZE,
-                        TRANSACTION_LIMIT,
-                        MAX_REQUESTS,
-                        MAX_ATTEMPTS,
-                        INTERVAL,
-                        TIMEOUT,
-                        MAX_BYTES,
-                        TRUST_CERTIFICATE)
-                .build();
     }
 
     private static List<CloudbedsResource> selection(List<String> names) {

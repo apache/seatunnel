@@ -44,7 +44,7 @@ public final class CloudbedsSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CloudbedsConfig.rules();
+        return CloudbedsSourceOptions.rules();
     }
 
     /**
