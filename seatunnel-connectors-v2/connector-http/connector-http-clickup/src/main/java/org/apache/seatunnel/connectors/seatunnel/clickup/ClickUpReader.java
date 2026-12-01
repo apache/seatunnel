@@ -313,6 +313,11 @@ final class ClickUpReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // HTTP reads have no external acknowledgment; snapshotState carries progress.
+    }
+
     /**
      * Resumes the single traversal using the saved route and read policy.
      *
