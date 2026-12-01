@@ -41,6 +41,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * is the central assertion of the test: a savepoint restore that lost its intent across a master
  * failover still produces a running job, but the sink is created fresh and the rows count starts
  * from zero again, which would silently replay the source.
+ *
+ * <p>The recorder also tracks the offset carried by every row the writer consumes. The row counter
+ * alone cannot tell a restored writer that resumed its input from a writer that replays the input
+ * from the beginning of the split: both just keep incrementing. The offsets of the deterministic
+ * sequence fixture can, because a reader that lost its saved position re-emits offsets below the
+ * savepoint boundary while a resumed reader continues above it.
  */
 public final class PendingRestoreProbe {
 
@@ -89,6 +95,18 @@ public final class PendingRestoreProbe {
         private final List<Snapshot> snapshots = new CopyOnWriteArrayList<>();
         private final AtomicLong liveRows = new AtomicLong();
 
+        /** Offsets consumed by the writer that was created from scratch. */
+        private final AtomicInteger createdOffsetCount = new AtomicInteger();
+
+        private final AtomicLong lastCreatedOffset = new AtomicLong(Long.MIN_VALUE);
+
+        /** Offsets consumed by the writer that was re-created from the savepoint state. */
+        private final AtomicInteger restoredOffsetCount = new AtomicInteger();
+
+        private final AtomicLong firstRestoredOffset = new AtomicLong(Long.MIN_VALUE);
+        private final AtomicLong minRestoredOffset = new AtomicLong(Long.MAX_VALUE);
+        private final AtomicLong lastRestoredOffset = new AtomicLong(Long.MIN_VALUE);
+
         /** Records a writer that the engine created from scratch. */
         void recordCreate() {
             liveRows.set(0L);
@@ -110,6 +128,24 @@ public final class PendingRestoreProbe {
         /** Records one checkpoint snapshot of the given writer. */
         void recordSnapshot(long checkpointId, long rows) {
             snapshots.add(new Snapshot(checkpointId, rows));
+        }
+
+        /** Records the source offset carried by a row consumed by the created writer. */
+        void observeCreatedOffset(long offset) {
+            createdOffsetCount.incrementAndGet();
+            lastCreatedOffset.set(offset);
+        }
+
+        /**
+         * Records the source offset carried by a row consumed by the restored writer, keeping the
+         * first and the lowest offset so the test can tell a resumed reader from one that replays
+         * rows from before the savepoint.
+         */
+        void observeRestoredOffset(long offset) {
+            restoredOffsetCount.incrementAndGet();
+            firstRestoredOffset.compareAndSet(Long.MIN_VALUE, offset);
+            minRestoredOffset.accumulateAndGet(offset, Math::min);
+            lastRestoredOffset.set(offset);
         }
 
         public int openCount() {
@@ -134,6 +170,36 @@ public final class PendingRestoreProbe {
 
         public List<Snapshot> snapshots() {
             return Collections.unmodifiableList(new ArrayList<>(snapshots));
+        }
+
+        /** Number of rows the created writer consumed, i.e. how far the fixture source advanced. */
+        public int createdOffsetCount() {
+            return createdOffsetCount.get();
+        }
+
+        /** Offset of the last row the created writer consumed, or {@code -1} when it saw none. */
+        public long lastCreatedOffset() {
+            return lastCreatedOffset.get() == Long.MIN_VALUE ? -1L : lastCreatedOffset.get();
+        }
+
+        /** Number of rows the restored writer consumed so far. */
+        public int restoredOffsetCount() {
+            return restoredOffsetCount.get();
+        }
+
+        /** Offset of the first row the restored writer consumed, or {@code -1} when it saw none. */
+        public long firstRestoredOffset() {
+            return firstRestoredOffset.get() == Long.MIN_VALUE ? -1L : firstRestoredOffset.get();
+        }
+
+        /** Lowest offset the restored writer consumed, or {@code -1} when it saw none. */
+        public long minRestoredOffset() {
+            return minRestoredOffset.get() == Long.MAX_VALUE ? -1L : minRestoredOffset.get();
+        }
+
+        /** Offset of the last row the restored writer consumed, or {@code -1} when it saw none. */
+        public long lastRestoredOffset() {
+            return lastRestoredOffset.get() == Long.MIN_VALUE ? -1L : lastRestoredOffset.get();
         }
 
         /**

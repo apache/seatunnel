@@ -31,31 +31,40 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.e2e.pendingrestore.PendingRestoreProbe;
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * End-to-end regression coverage for the durability of a <b>savepoint restore request that is still
@@ -81,9 +90,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * example dropping the restore flag, or treating a never-started restore as a plain job) produces a
  * job that still reports {@code RUNNING} and still writes rows, so nothing fails loudly: the sink
  * is created with zero restored rows, the source re-reads data that was already committed before
- * the savepoint, and only the output stream shows the duplicate replay. The symmetric regression
- * also matters: a recovering master that re-applies the pending request without its capacity
- * constraint would admit the restore on top of the job that is still holding the slots.
+ * the savepoint, and only the output stream shows the duplicate replay. Both halves of that replay
+ * are observable here: the writer creation/restore counts cover the sink, and the deterministic
+ * offset sequence of the fixture covers the source. The symmetric regression also matters: a
+ * recovering master that re-applies the pending request without its capacity constraint would admit
+ * the restore on top of the job that is still holding the slots.
  *
  * <p><b>Why the existing coverage does not reach it.</b>
  *
@@ -108,28 +119,63 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p><b>How the contract is pinned.</b> Two masters and one worker with a fixed two-slot pool
  * ({@code dynamic-slot=false}, {@code slot-num=2}) run an in-JVM Zeta cluster. A streaming {@code
- * FakeSource -> PendingRestoreProbeTest} job first completes checkpoints and is stopped with a
+ * CheckpointableSequenceSource -> PendingRestoreProbeTest} job first drives its single reader to a
+ * deterministic offset boundary, parks it there, completes checkpoints and is stopped with a
  * savepoint. A second, unbounded job then occupies both slots, so the restore of the first job is
- * queued; the test kills the active master while it is queued and requires that the surviving
+ * queued; the test kills the active master while it is queued and requires that the recovered
  * master still reports it as {@code PENDING} in the pending queue for a full observation window. A
- * new worker then provides capacity. The test-only sink reports every writer creation, every writer
- * restore (with the rows count carried by the state) and every checkpoint snapshot, so the test can
- * require that exactly one writer is created, exactly one writer is restored from the savepoint's
- * row count, the rows continue past that count, the periodic checkpoint id after the restore is
- * greater than the savepoint id, and the savepoint record itself is still selectable.
+ * new worker then provides capacity.
+ *
+ * <p>Every check of the queued request is a single observation that does not retry: the actual FIFO
+ * length of the pending queue, its job-id index, the indexed request for this job id, the rejected
+ * admission attempt recorded on that request, the surviving worker's holder-owned slot allocations
+ * and the probe's writer count must all agree at the same instant, and the same observation is
+ * repeated for the whole window so an admission that only happens later is still caught. The FIFO
+ * length is compared with the index instead of being read on its own, because a second enqueue of
+ * the same job id appends to the FIFO but overwrites the index entry and would otherwise be
+ * invisible; the recovering master legitimately re-enqueues the surviving holder job as well, so
+ * that distinct job is the only other entry the queue may hold.
+ *
+ * <p>The fixture source emits a deterministic, monotonically increasing offset sequence and parks
+ * its reader after a known number of offsets until the test releases it, so the savepoint boundary
+ * is a fixed offset instead of a wall-clock guess. The test-only sink reports every writer
+ * creation, every writer restore (with the rows count carried by the state), every checkpoint
+ * snapshot and the offset of every row it consumes. The test therefore requires that exactly one
+ * writer is created and consumes the offsets below the boundary, exactly one writer is restored
+ * with the savepoint's row count, the restored consumption starts at the savepoint boundary and
+ * never shows an offset below it (a reader that restarted from the beginning of its split replays
+ * the input the savepoint already covered), the rows continue past that boundary, the periodic
+ * checkpoint id after the restore is greater than the savepoint id, and the savepoint record itself
+ * is still selectable.
  */
 @Slf4j
 public class SavepointRestorePendingFailoverIT {
 
-    /** Savepoint source and restore fixture: one STREAMING FakeSource -> probe sink pipeline. */
-    private static final String RESTORE_CONF = "pending-restore/stream_fake_to_probe_sink.conf";
+    /** Savepoint source and restore fixture: one STREAMING sequence -> probe sink pipeline. */
+    private static final String RESTORE_CONF = "pending-restore/stream_sequence_to_probe_sink.conf";
 
-    /** Capacity holder: the same pipeline shape, unbounded, with periodic checkpoints disabled. */
+    /**
+     * Capacity holder: the same pipeline shape, parked before its first record so it owns the slots
+     * for the whole test without consuming any input.
+     */
     private static final String HOLDER_CONF =
-            "pending-restore/stream_fake_to_probe_sink_holder.conf";
+            "pending-restore/stream_sequence_to_probe_sink_holder.conf";
 
     /** The fixture has exactly one pipeline, so its id is always 1. */
     private static final int PIPELINE_ID = 1;
+
+    /**
+     * Offsets the fixture reader emits into its single split before the gate parks it. This is the
+     * deterministic savepoint boundary: once the sink has consumed this prefix the source cannot
+     * advance, so the savepoint always snapshots exactly this source position and writer state.
+     */
+    private static final long PAUSE_OFFSETS_PER_SPLIT = 1000L;
+
+    /**
+     * Offsets the restored reader must consume beyond the savepoint boundary, so "resumed at its
+     * saved position" also means "kept reading from there".
+     */
+    private static final long RESTORED_PROGRESS_OFFSETS = 20L;
 
     /**
      * Fixed slots of one worker. One parallel-1 pipeline needs exactly two: the split-enumerator
@@ -150,16 +196,17 @@ public class SavepointRestorePendingFailoverIT {
     private static final long PENDING_OBSERVATION_SECONDS = 10L;
 
     @Test
-    public void testQueuedSavepointRestoreSurvivesMasterFailover() throws Exception {
+    public void testQueuedSavepointRestoreSurvivesMasterFailover(@TempDir Path tempDir)
+            throws Exception {
         String testCaseName = "testQueuedSavepointRestoreSurvivesMasterFailover";
         String testClusterName = "SavepointRestorePendingFailoverIT_" + System.nanoTime();
         String probeKey = "pending-restore-probe-" + System.nanoTime();
         String holderProbeKey = "pending-restore-holder-" + System.nanoTime();
-        Path confDir = Paths.get("/tmp/test_conf", testCaseName + "-" + System.nanoTime());
-        Files.createDirectories(confDir);
-        Path restoreConfFile = confDir.resolve("restore.conf");
-        Path holderConfFile = confDir.resolve("holder.conf");
+        Path restoreConfFile = tempDir.resolve("restore.conf");
+        Path holderConfFile = tempDir.resolve("holder.conf");
+        Path resumeFile = tempDir.resolve("resume-source-gate");
 
+        DeployMode originalDeployMode = Common.getDeployMode();
         HazelcastInstanceImpl masterNode1 = null;
         HazelcastInstanceImpl masterNode2 = null;
         HazelcastInstanceImpl workerNode1 = null;
@@ -167,10 +214,18 @@ public class SavepointRestorePendingFailoverIT {
         SeaTunnelClient engineClient = null;
         ClientJobProxy restoredJob = null;
         ClientJobProxy holderJob = null;
+        SavepointRequest savepointRequest = null;
 
         try {
+            Assertions.assertFalse(
+                    Files.exists(resumeFile),
+                    "The fixture gate must be closed before the savepoint, but "
+                            + resumeFile
+                            + " already exists");
+
             Map<String, String> restoreValues = new HashMap<>();
             restoreValues.put("probe_key", probeKey);
+            restoreValues.put("resume_file", resumeFile.toString());
             TestUtils.createTestConfigFileFromTemplate(
                     RESTORE_CONF, restoreValues, restoreConfFile.toString());
             Map<String, String> holderValues = new HashMap<>();
@@ -214,6 +269,25 @@ public class SavepointRestorePendingFailoverIT {
                     1,
                     recorder.createCount(),
                     "The source job must start with exactly one writer created from scratch");
+
+            // Controlled partial-progress precondition. The fixture parks its only reader after
+            // PAUSE_OFFSETS_PER_SPLIT offsets and cannot advance past that point until the resume
+            // file exists, so the savepoint below snapshots a known source position and writer
+            // state instead of racing the emission.
+            awaitCreatedOffsets(recorder, PAUSE_OFFSETS_PER_SPLIT);
+            Assertions.assertEquals(
+                    PAUSE_OFFSETS_PER_SPLIT,
+                    recorder.createdOffsetCount(),
+                    "The source job must consume exactly the parked prefix before the savepoint,"
+                            + " but the probe writer observed "
+                            + recorder.createdOffsetCount()
+                            + " offsets");
+            Assertions.assertEquals(
+                    PAUSE_OFFSETS_PER_SPLIT - 1,
+                    recorder.lastCreatedOffset(),
+                    "The source job must consume the parked prefix in order, but its last row"
+                            + " carried offset "
+                            + recorder.lastCreatedOffset());
             awaitSnapshotCount(recorder, 2);
 
             JobPipelineCheckpointData periodicBeforeSavepoint =
@@ -223,7 +297,8 @@ public class SavepointRestorePendingFailoverIT {
                             RestoreMode.CHECKPOINT,
                             0L,
                             "periodic checkpoint before the savepoint");
-            awaitSavepoint(engineClient, jobId);
+            savepointRequest = SavepointRequest.submit(engineClient, jobId);
+            savepointRequest.awaitCompletion();
             awaitJobStatus(sourceJob, JobStatus.SAVEPOINT_DONE);
 
             JobPipelineCheckpointData savepoint =
@@ -234,16 +309,19 @@ public class SavepointRestorePendingFailoverIT {
                             periodicBeforeSavepoint.getCheckpointId(),
                             "savepoint");
             long savepointId = savepoint.getCheckpointId();
-            PendingRestoreProbe.Snapshot savepointSnapshot =
-                    recorder.snapshots().get(recorder.snapshots().size() - 1);
+            List<PendingRestoreProbe.Snapshot> snapshots = recorder.snapshots();
+            PendingRestoreProbe.Snapshot savepointSnapshot = snapshots.get(snapshots.size() - 1);
             Assertions.assertEquals(
                     savepointId,
                     savepointSnapshot.getCheckpointId(),
                     "The last writer snapshot must be the savepoint checkpoint that stops the job");
             long savepointRows = savepointSnapshot.getRows();
-            Assertions.assertTrue(
-                    savepointRows > 0,
-                    "The savepoint must carry a non-empty sink state, but the writer snapshotted "
+            Assertions.assertEquals(
+                    PAUSE_OFFSETS_PER_SPLIT,
+                    savepointRows,
+                    "The savepoint must snapshot the deterministic parked prefix of "
+                            + PAUSE_OFFSETS_PER_SPLIT
+                            + " rows, but the writer snapshotted "
                             + savepointRows
                             + " rows");
 
@@ -260,6 +338,12 @@ public class SavepointRestorePendingFailoverIT {
                                     holderConfFile.toString(), holderConfig, clientEngineConfig)
                             .execute();
             awaitJobStatus(holderJob, JobStatus.RUNNING);
+            long holderJobId = holderJob.getJobId();
+
+            // The parked readers are gone with the source job, so releasing the gate cannot change
+            // the savepoint above. The restored reader is already past the same offset, so it needs
+            // the open gate to continue instead of parking again.
+            Files.write(resumeFile, "resume".getBytes(StandardCharsets.UTF_8));
 
             // ---- Phase 3: the savepoint restore has to wait in the pending queue -----------
             JobConfig restoreJobConfig = new JobConfig();
@@ -277,7 +361,7 @@ public class SavepointRestorePendingFailoverIT {
                     restoredJob.getJobId(),
                     "A savepoint restore must keep the source job id");
             awaitJobStatus(restoredJob, JobStatus.PENDING);
-            assertPendingQueueContainsJob(activeMaster, jobId, 1);
+            awaitPendingRestoreQueued(activeMaster, jobId);
             Assertions.assertEquals(
                     1,
                     recorder.openCount(),
@@ -293,25 +377,36 @@ public class SavepointRestorePendingFailoverIT {
             Assertions.assertSame(
                     standbyMaster, recoveredActive, "The standby master must take over");
 
-            ClientJobProxy restoredAfterFailover =
-                    engineClient.createJobClient().getJobProxy(jobId);
-            assertPendingQueueContainsJob(recoveredActive, jobId, 1);
+            // Keep the live handle reachable for the teardown instead of dropping it while the job
+            // still runs.
+            restoredJob = engineClient.createJobClient().getJobProxy(jobId);
+            ClientJobProxy restoredAfterFailover = restoredJob;
+
+            // The recovered master must have rebuilt the request and re-evaluated its capacity: a
+            // rejected admission is the only path that records a pending diagnostic on the entry,
+            // and an admitted restore would have left the queue instead.
+            awaitFailedAdmissionAttempt(recoveredActive, jobId);
+            // The surviving worker must still report the holder's own allocations, otherwise the
+            // pending window would not prove that the restore was denied *existing* capacity.
+            Address holderWorkerAddress = workerNode1.getCluster().getLocalMember().getAddress();
+            awaitHolderAllocations(recoveredActive, holderJobId, holderWorkerAddress);
+
+            // One observation per evaluation, without any retry inside: the actual queue length,
+            // the indexed request, the rejected admission attempt, the holder's allocations and the
+            // probe must all agree at the same instant. A nested retry could wait through an
+            // intermediate absence and let the window only see a later, unrelated success.
             Awaitility.await()
                     .during(PENDING_OBSERVATION_SECONDS, TimeUnit.SECONDS)
                     .atMost(PENDING_OBSERVATION_SECONDS + 15, TimeUnit.SECONDS)
                     .untilAsserted(
-                            () -> {
-                                assertPendingQueueContainsJob(recoveredActive, jobId, 1);
-                                Assertions.assertEquals(
-                                        JobStatus.PENDING,
-                                        restoredAfterFailover.getJobStatus(),
-                                        "The recovered master must not dispatch a resource-less"
-                                                + " restore");
-                            });
-            Assertions.assertEquals(
-                    1,
-                    recorder.openCount(),
-                    "The restore attempt must still be undeployed after the master failover");
+                            () ->
+                                    assertPendingRestoreHeld(
+                                            recoveredActive,
+                                            jobId,
+                                            holderJobId,
+                                            holderWorkerAddress,
+                                            recorder,
+                                            restoredAfterFailover));
 
             // ---- Phase 5: new capacity admits the restore --------------------------------
             workerNode2 =
@@ -320,13 +415,13 @@ public class SavepointRestorePendingFailoverIT {
             awaitClusterSize(recoveredActive, 3);
             awaitWorkersRegistered(recoveredActive, 2);
             awaitJobStatus(restoredAfterFailover, JobStatus.RUNNING);
-            assertPendingQueueNotContainsJob(recoveredActive, jobId);
+            awaitPendingRestoreReleased(recoveredActive, jobId);
 
             // The holder must still own the pool it had before the failover; otherwise this run
             // would not prove that the restore waited for *new* capacity.
             Assertions.assertEquals(
                     JobStatus.RUNNING,
-                    jobClient.getJobProxy(holderJob.getJobId()).getJobStatus(),
+                    jobClient.getJobProxy(holderJobId).getJobStatus(),
                     "The holder job must survive the master failover in RUNNING state");
 
             // ---- Phase 6: the restored job resumed from the savepoint, not from scratch ----
@@ -352,12 +447,41 @@ public class SavepointRestorePendingFailoverIT {
                     savepointRows,
                     restoredRows,
                     "The restored writer must resume from the savepoint's writer state");
+
+            // The source side of the resume, which a row counter cannot show: the restored reader
+            // must start at the offset the savepoint snapshotted and must never consume an offset
+            // below it. A reader restarted at the beginning of its split keeps the counter growing
+            // while it replays the input the savepoint already covered.
+            awaitRestoredOffsets(recorder, RESTORED_PROGRESS_OFFSETS);
+            Assertions.assertEquals(
+                    PAUSE_OFFSETS_PER_SPLIT,
+                    recorder.firstRestoredOffset(),
+                    "The restored reader must resume at the savepoint's split position "
+                            + PAUSE_OFFSETS_PER_SPLIT
+                            + ", but its first row carried offset "
+                            + recorder.firstRestoredOffset()
+                            + ": the source restarted before its saved position");
+            Assertions.assertEquals(
+                    PAUSE_OFFSETS_PER_SPLIT,
+                    recorder.minRestoredOffset(),
+                    "The restored reader must not consume any offset below the savepoint boundary "
+                            + PAUSE_OFFSETS_PER_SPLIT
+                            + ", but the lowest row it consumed carried offset "
+                            + recorder.minRestoredOffset()
+                            + ": the source replayed input the savepoint had already covered");
+            Assertions.assertTrue(
+                    recorder.lastRestoredOffset() >= PAUSE_OFFSETS_PER_SPLIT + 19L,
+                    "The restored reader must keep advancing from the savepoint boundary, but its"
+                            + " last row carried offset "
+                            + recorder.lastRestoredOffset());
+
             log.warn(
-                    "Job {} restored from savepoint {} with {} rows after the pending restore"
-                            + " crossed a master failover",
+                    "Job {} restored from savepoint {} with {} rows and resumed the source at"
+                            + " offset {} after the pending restore crossed a master failover",
                     jobId,
                     savepointId,
-                    restoredRows);
+                    restoredRows,
+                    recorder.firstRestoredOffset());
 
             awaitRowsBeyond(recorder, restoredRows + 20);
 
@@ -385,32 +509,23 @@ public class SavepointRestorePendingFailoverIT {
                             + restorePoints);
             Assertions.assertEquals(savepointId, restorePoints.get(0).getCheckpointId());
             awaitJobStatus(restoredAfterFailover, JobStatus.RUNNING);
-
-            restoredJob = null;
         } finally {
-            if (restoredJob != null) {
-                cancelQuietly(restoredJob);
+            // Release every owned resource independently: one failed cleanup step must not skip the
+            // rest, and the restored job stays referenced until it is cancelled instead of being
+            // dropped while it is still running.
+            if (savepointRequest != null) {
+                savepointRequest.cancelQuietly();
             }
-            if (holderJob != null) {
-                cancelQuietly(holderJob);
-            }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-            if (workerNode1 != null) {
-                workerNode1.shutdown();
-            }
-            if (workerNode2 != null) {
-                workerNode2.shutdown();
-            }
+            cancelQuietly(restoredJob);
+            cancelQuietly(holderJob);
+            closeQuietly(engineClient);
+            shutdownQuietly(masterNode1);
+            shutdownQuietly(masterNode2);
+            shutdownQuietly(workerNode1);
+            shutdownQuietly(workerNode2);
             PendingRestoreProbe.remove(probeKey);
             PendingRestoreProbe.remove(holderProbeKey);
+            Common.setDeployMode(originalDeployMode);
         }
     }
 
@@ -429,22 +544,68 @@ public class SavepointRestorePendingFailoverIT {
         return config;
     }
 
-    private static void awaitSavepoint(SeaTunnelClient engineClient, long jobId)
-            throws InterruptedException, ExecutionException {
-        // SeaTunnelClient#savePointJob blocks until the savepoint resolves. Run it on a worker so a
-        // stuck DOING_SAVEPOINT state surfaces as a bounded test failure.
-        CompletableFuture<Void> savepoint =
-                CompletableFuture.runAsync(() -> engineClient.savePointJob(jobId));
-        try {
-            savepoint.get(CHECKPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            throw new AssertionError(
-                    "Stop-with-savepoint for job "
-                            + jobId
-                            + " did not complete within "
-                            + CHECKPOINT_TIMEOUT_SECONDS
-                            + "s",
-                    e);
+    /**
+     * Owns one stop-with-savepoint request.
+     *
+     * <p>{@link SeaTunnelClient#savePointJob} blocks until the savepoint resolves, so it runs on a
+     * dedicated daemon thread that this fixture owns. Leaving it on a common pool would let a
+     * request that never resolves outlive the fixture, after its cluster and client are gone.
+     */
+    private static final class SavepointRequest {
+
+        private final ExecutorService executor;
+        private final Future<?> future;
+        private final long jobId;
+
+        private SavepointRequest(ExecutorService executor, Future<?> future, long jobId) {
+            this.executor = executor;
+            this.future = future;
+            this.jobId = jobId;
+        }
+
+        static SavepointRequest submit(SeaTunnelClient engineClient, long jobId) {
+            ExecutorService executor =
+                    Executors.newSingleThreadExecutor(
+                            runnable -> {
+                                Thread thread =
+                                        new Thread(runnable, "pending-restore-savepoint-" + jobId);
+                                thread.setDaemon(true);
+                                return thread;
+                            });
+            Future<?> future =
+                    executor.submit(
+                            () -> {
+                                engineClient.savePointJob(jobId);
+                            });
+            return new SavepointRequest(executor, future, jobId);
+        }
+
+        /** Waits for the savepoint to resolve so a stuck request surfaces as a bounded failure. */
+        void awaitCompletion() {
+            try {
+                future.get(CHECKPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                throw new AssertionError(
+                        "Stop-with-savepoint for job "
+                                + jobId
+                                + " did not complete within "
+                                + CHECKPOINT_TIMEOUT_SECONDS
+                                + "s",
+                        e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(
+                        "Interrupted while waiting for the savepoint of job " + jobId, e);
+            } catch (ExecutionException e) {
+                throw new AssertionError(
+                        "Stop-with-savepoint failed for job " + jobId, e.getCause());
+            }
+        }
+
+        /** Cancels the request and its thread so it cannot outlive the fixture. */
+        void cancelQuietly() {
+            future.cancel(true);
+            executor.shutdownNow();
         }
     }
 
@@ -540,6 +701,48 @@ public class SavepointRestorePendingFailoverIT {
                                                 + expectedSnapshots
                                                 + " times, but snapshotted "
                                                 + recorder.snapshots()));
+    }
+
+    /**
+     * Waits until the created writer has consumed the deterministic prefix the fixture reader emits
+     * before it parks. Only then can the savepoint below snapshot a known writer state.
+     */
+    private static void awaitCreatedOffsets(
+            PendingRestoreProbe.Recorder recorder, long expectedOffsets) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        recorder.createdOffsetCount() >= expectedOffsets,
+                                        "The fixture reader must emit "
+                                                + expectedOffsets
+                                                + " offsets before it parks, but the probe writer"
+                                                + " consumed "
+                                                + recorder.createdOffsetCount()
+                                                + " offsets, the last one carrying "
+                                                + recorder.lastCreatedOffset()));
+    }
+
+    /**
+     * Waits until the restored writer has consumed at least {@code minimumOffsets} rows, so the
+     * offsets it reports are past the savepoint boundary instead of the earliest samples only.
+     */
+    private static void awaitRestoredOffsets(
+            PendingRestoreProbe.Recorder recorder, long minimumOffsets) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        recorder.restoredOffsetCount() >= minimumOffsets,
+                                        "The restored reader must consume at least "
+                                                + minimumOffsets
+                                                + " offsets from the savepoint boundary, but the"
+                                                + " probe writer observed "
+                                                + recorder.restoredOffsetCount()));
     }
 
     private static void awaitRestoreOpen(PendingRestoreProbe.Recorder recorder) {
@@ -656,47 +859,276 @@ public class SavepointRestorePendingFailoverIT {
         }
     }
 
-    private static void assertPendingQueueContainsJob(
-            HazelcastInstanceImpl masterNode,
-            long expectedJobIdInQueue,
-            int minExpectedPendingCount) {
-        SeaTunnelServer server = seaTunnelServer(masterNode);
+    /**
+     * Waits until the restore is established as the only queued request. This is a precondition
+     * wait, so it retries; the observation of the queued request itself is {@link
+     * #assertPendingRestoreHeld} and never retries.
+     */
+    private static void awaitPendingRestoreQueued(HazelcastInstanceImpl masterNode, long jobId) {
         Awaitility.await()
-                .atMost(20, TimeUnit.SECONDS)
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Assertions.assertTrue(
-                                    server.getCoordinatorService().isCoordinatorActive(),
+                                    coordinatorService(masterNode).isCoordinatorActive(),
                                     "Coordinator should be active when asserting pending queue");
-                            Assertions.assertTrue(
-                                    server.getCoordinatorService().getPendingJobCount()
-                                            >= minExpectedPendingCount,
-                                    "Pending queue count should be at least "
-                                            + minExpectedPendingCount);
-                            Assertions.assertTrue(
-                                    server.getCoordinatorService()
-                                            .getPendingJobQueue()
-                                            .contains(expectedJobIdInQueue),
-                                    "Expected pending job should remain in pending queue");
+                            Assertions.assertEquals(
+                                    1,
+                                    pendingQueueLength(masterNode),
+                                    "The pending queue must hold exactly the restore request");
+                            PendingJobInfo pendingJobInfo =
+                                    indexedPendingRequest(masterNode, jobId);
+                            Assertions.assertNotNull(
+                                    pendingJobInfo,
+                                    "The pending queue index must contain job " + jobId);
+                            Assertions.assertEquals(
+                                    jobId,
+                                    pendingJobInfo.getJobId(),
+                                    "The pending queue index must point at the restored job");
                         });
     }
 
-    private static void assertPendingQueueNotContainsJob(
-            HazelcastInstanceImpl masterNode, long removedJobId) {
-        SeaTunnelServer server = seaTunnelServer(masterNode);
+    /** Waits until the admitted restore has left the pending queue index for good. */
+    private static void awaitPendingRestoreReleased(HazelcastInstanceImpl masterNode, long jobId) {
         Awaitility.await()
                 .atMost(20, TimeUnit.SECONDS)
                 .untilAsserted(
                         () ->
-                                Assertions.assertFalse(
-                                        server.getCoordinatorService()
-                                                .getPendingJobQueue()
-                                                .contains(removedJobId),
-                                        "Pending queue should not contain job " + removedJobId));
+                                Assertions.assertNull(
+                                        indexedPendingRequest(masterNode, jobId),
+                                        "The pending queue index must no longer contain job "
+                                                + jobId));
+        // Admitting the request removes one FIFO element together with its index entry, so a FIFO
+        // that is still longer than the index would be a stale duplicate of an admitted request.
+        Assertions.assertEquals(
+                pendingQueueLength(masterNode),
+                indexedPendingRequests(masterNode).size(),
+                "The admitted restore must not leave a stale entry in the pending queue ("
+                        + describePendingQueue(masterNode)
+                        + ")");
+    }
+
+    /**
+     * Waits until the recovered master has evaluated the rebuilt request and rejected it for lack
+     * of capacity.
+     *
+     * <p>Only a rejected admission records a pending diagnostic on the {@link PendingJobInfo}, so a
+     * check count of at least one is the acknowledgement that the capacity check ran. The entry is
+     * a fresh object built by the recovered master, so the count cannot come from the old master;
+     * an admission that succeeded would have removed the entry from the queue instead.
+     */
+    private static void awaitFailedAdmissionAttempt(HazelcastInstanceImpl masterNode, long jobId) {
+        Awaitility.await()
+                .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            PendingJobInfo pendingJobInfo =
+                                    indexedPendingRequest(masterNode, jobId);
+                            Assertions.assertNotNull(
+                                    pendingJobInfo,
+                                    "The recovered master must rebuild the queued restore request"
+                                            + " for job "
+                                            + jobId);
+                            Assertions.assertTrue(
+                                    pendingJobInfo.getCheckTimes() >= 1,
+                                    "The recovered master must evaluate the capacity of job "
+                                            + jobId
+                                            + " before the observation window; no rejected"
+                                            + " admission attempt has been recorded yet");
+                            Assertions.assertNotNull(
+                                    pendingJobInfo.getLastSnapshot(),
+                                    "A rejected admission attempt must record a pending diagnostic"
+                                            + " for job "
+                                            + jobId);
+                        });
+    }
+
+    /** Waits until the surviving worker reports the holder's own slot allocations again. */
+    private static void awaitHolderAllocations(
+            HazelcastInstanceImpl masterNode, long holderJobId, Address holderWorkerAddress) {
+        Awaitility.await()
+                .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        WORKER_SLOT_NUM,
+                                        holderAllocations(
+                                                        masterNode,
+                                                        holderJobId,
+                                                        holderWorkerAddress)
+                                                .size(),
+                                        "The surviving worker must still own both slots for the"
+                                                + " holder job "
+                                                + holderJobId));
+    }
+
+    /**
+     * One observation of the queued restore, without any retry: the actual queue length, the
+     * indexed request and its recorded admission attempt, the holder's live allocations and the
+     * probe's writer count are all read once, so an intermediate state cannot satisfy the check.
+     */
+    private static void assertPendingRestoreHeld(
+            HazelcastInstanceImpl masterNode,
+            long jobId,
+            long holderJobId,
+            Address holderWorkerAddress,
+            PendingRestoreProbe.Recorder recorder,
+            ClientJobProxy restoredAfterFailover) {
+        CoordinatorService coordinator = coordinatorService(masterNode);
+        Assertions.assertTrue(
+                coordinator.isCoordinatorActive(),
+                "Coordinator should be active when observing the pending queue");
+        // One non-retrying read of everything the observation depends on, including the actual
+        // FIFO length; CoordinatorService#getPendingJobCount() reports the index size instead.
+        int actualQueueLength = pendingQueueLength(masterNode);
+        Map<Long, PendingJobInfo> indexedRequests = indexedPendingRequests(masterNode);
+        PendingJobInfo pendingJobInfo = indexedPendingRequest(masterNode, jobId);
+        List<SlotProfile> holderSlots =
+                holderAllocations(masterNode, holderJobId, holderWorkerAddress);
+        int restoredOwnedSlots =
+                (int)
+                        coordinator.getResourceManager().getAssignedSlots(Collections.emptyMap())
+                                .stream()
+                                .filter(slot -> slot.getOwnerJobID() == jobId)
+                                .count();
+        int openWriters = recorder.openCount();
+        JobStatus status = restoredAfterFailover.getJobStatus();
+
+        // A second enqueue of the same job id appends to the FIFO but overwrites the index entry,
+        // so the FIFO length is what proves the recovered restore request was neither dropped nor
+        // duplicated. The recovering master also re-enqueues the surviving holder job, so the FIFO
+        // may hold that second, distinct job; nobody else may be pending, and no id may appear
+        // twice.
+        Assertions.assertEquals(
+                actualQueueLength,
+                indexedRequests.size(),
+                "The pending queue must not hold a job id more than once, but the FIFO holds "
+                        + actualQueueLength
+                        + " entries for "
+                        + indexedRequests.size()
+                        + " distinct job ids ("
+                        + describePendingQueue(masterNode)
+                        + ")");
+        Assertions.assertTrue(
+                indexedRequests.keySet().stream().allMatch(id -> id == jobId || id == holderJobId),
+                "Only the queued restore job "
+                        + jobId
+                        + " and the surviving holder job "
+                        + holderJobId
+                        + " may be pending after the takeover, but the queue holds "
+                        + indexedRequests.keySet());
+        Assertions.assertNotNull(
+                pendingJobInfo, "The pending queue index must hold the restored job " + jobId);
+        Assertions.assertEquals(
+                jobId, pendingJobInfo.getJobId(), "The indexed request must be the restored job");
+        Assertions.assertTrue(
+                pendingJobInfo.getCheckTimes() >= 1,
+                "The recovered master must have evaluated the request's capacity and recorded the"
+                        + " rejection");
+        Assertions.assertNotNull(
+                pendingJobInfo.getLastSnapshot(),
+                "The rejected admission attempt must be observable on the queued request");
+        Assertions.assertEquals(
+                jobId,
+                pendingJobInfo.getLastSnapshot().getJobId(),
+                "The recorded pending diagnostic must belong to the restored job");
+        Assertions.assertEquals(
+                WORKER_SLOT_NUM,
+                holderSlots.size(),
+                "The original worker must still own both slots for the holder job "
+                        + holderJobId
+                        + ", so the restore is denied existing capacity");
+        Assertions.assertEquals(
+                0,
+                restoredOwnedSlots,
+                "The queued restore must not own any slot, but the recovered master reports "
+                        + restoredOwnedSlots
+                        + " allocations owned by it");
+        Assertions.assertEquals(
+                1,
+                openWriters,
+                "The restore attempt must still be undeployed after the master failover");
+        Assertions.assertEquals(
+                JobStatus.PENDING,
+                status,
+                "The recovered master must not dispatch a resource-less restore");
+    }
+
+    /** Slot allocations currently reported for {@code holderJobId} on the original worker. */
+    private static List<SlotProfile> holderAllocations(
+            HazelcastInstanceImpl masterNode, long holderJobId, Address holderWorkerAddress) {
+        return coordinatorService(masterNode).getResourceManager()
+                .getAssignedSlots(Collections.emptyMap()).stream()
+                .filter(slot -> slot.getOwnerJobID() == holderJobId)
+                .filter(slot -> holderWorkerAddress.equals(slot.getWorker()))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Renders the pending queue for failure messages: the FIFO length, the indexed entries and
+     * their scheduling state. The two lengths differ only when the same job id was enqueued more
+     * than once, because a second {@code put} of an id overwrites its index entry.
+     */
+    private static String describePendingQueue(HazelcastInstanceImpl masterNode) {
+        PeekBlockingQueue<PendingJobInfo> pendingQueue = pendingQueue(masterNode);
+        Map<Long, PendingJobInfo> indexed = pendingQueue.getJobIdMap();
+        StringBuilder description =
+                new StringBuilder("fifo=")
+                        .append(pendingQueue.size())
+                        .append(", indexed=")
+                        .append(indexed.size())
+                        .append(", entries=")
+                        .append(indexed.keySet());
+        indexed.forEach(
+                (jobId, pendingJobInfo) ->
+                        description
+                                .append(" [job ")
+                                .append(jobId)
+                                .append(", sourceState=")
+                                .append(pendingJobInfo.getPendingSourceState())
+                                .append(", checks=")
+                                .append(pendingJobInfo.getCheckTimes())
+                                .append(", status=")
+                                .append(pendingJobInfo.getJobMaster().getJobStatus())
+                                .append(", enqueuedAt=")
+                                .append(pendingJobInfo.getEnqueueTimestamp())
+                                .append(", lastCheckAt=")
+                                .append(pendingJobInfo.getLastCheckTime())
+                                .append(']'));
+        return description.toString();
+    }
+
+    /** Actual FIFO length of the pending queue, as opposed to the size of its job-id index. */
+    private static int pendingQueueLength(HazelcastInstanceImpl masterNode) {
+        return pendingQueue(masterNode).size();
+    }
+
+    /** The queued request indexed by job id, as the coordinator's scheduler looks it up. */
+    private static PendingJobInfo indexedPendingRequest(
+            HazelcastInstanceImpl masterNode, long jobId) {
+        return pendingQueue(masterNode).getById(jobId);
+    }
+
+    /** Every queued request indexed by job id, i.e. one entry per distinct job id. */
+    private static Map<Long, PendingJobInfo> indexedPendingRequests(
+            HazelcastInstanceImpl masterNode) {
+        return pendingQueue(masterNode).getJobIdMap();
+    }
+
+    private static PeekBlockingQueue<PendingJobInfo> pendingQueue(
+            HazelcastInstanceImpl masterNode) {
+        return coordinatorService(masterNode).getPendingJobQueue();
+    }
+
+    private static CoordinatorService coordinatorService(HazelcastInstanceImpl masterNode) {
+        return seaTunnelServer(masterNode).getCoordinatorService();
     }
 
     private static JobMaster getJobMaster(HazelcastInstanceImpl activeMaster, long jobId) {
-        return seaTunnelServer(activeMaster).getCoordinatorService().getJobMaster(jobId);
+        return coordinatorService(activeMaster).getJobMaster(jobId);
     }
 
     private static SeaTunnelServer seaTunnelServer(HazelcastInstanceImpl node) {
@@ -704,10 +1136,37 @@ public class SavepointRestorePendingFailoverIT {
     }
 
     private static void cancelQuietly(ClientJobProxy job) {
+        if (job == null) {
+            return;
+        }
         try {
-            job.cancelJob();
+            if (!job.getJobStatus().isEndState()) {
+                job.cancelJob();
+            }
         } catch (Exception e) {
             log.warn("Failed to cancel job {} during cleanup", job.getJobId(), e);
+        }
+    }
+
+    private static void closeQuietly(SeaTunnelClient engineClient) {
+        if (engineClient == null) {
+            return;
+        }
+        try {
+            engineClient.close();
+        } catch (Exception e) {
+            log.warn("Failed to close the engine client during cleanup", e);
+        }
+    }
+
+    private static void shutdownQuietly(HazelcastInstanceImpl node) {
+        if (node == null) {
+            return;
+        }
+        try {
+            node.shutdown();
+        } catch (Exception e) {
+            log.warn("Failed to shut down a cluster member during cleanup", e);
         }
     }
 }

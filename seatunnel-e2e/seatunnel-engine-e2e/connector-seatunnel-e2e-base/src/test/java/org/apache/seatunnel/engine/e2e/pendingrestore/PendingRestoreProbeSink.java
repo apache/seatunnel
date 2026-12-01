@@ -33,10 +33,11 @@ import java.util.Optional;
  *
  * <p>It has no committer and no aggregated committer, so a parallel-1 pipeline is exactly one split
  * enumerator task group plus one chained source/sink task group: two fixed slots, which is what
- * lets one holder job fill the pool of the only worker. The writer reports every writer creation
- * and every checkpoint snapshot into {@link PendingRestoreProbe}, and carries the number of rows it
- * already consumed in its checkpoint state, so the test can tell a savepoint restore from a fresh
- * deployment.
+ * lets one holder job fill the pool of the only worker. The writer reports every writer creation,
+ * every checkpoint snapshot and the source offset of every row it consumes into {@link
+ * PendingRestoreProbe}, and carries the number of rows it already consumed in its checkpoint state,
+ * so the test can tell a savepoint restore from a fresh deployment and a resumed source reader from
+ * one that replays input from before the savepoint.
  */
 public class PendingRestoreProbeSink extends AbstractSimpleSink<SeaTunnelRow, Long> {
 
@@ -49,7 +50,7 @@ public class PendingRestoreProbeSink extends AbstractSimpleSink<SeaTunnelRow, Lo
     @Override
     public AbstractSinkWriter<SeaTunnelRow, Long> createWriter(SinkWriter.Context context) {
         PendingRestoreProbe.recorder(probeKey).recordCreate();
-        return new PendingRestoreProbeSinkWriter(context, probeKey, 0L);
+        return new PendingRestoreProbeSinkWriter(context, probeKey, 0L, false);
     }
 
     /**
@@ -62,7 +63,7 @@ public class PendingRestoreProbeSink extends AbstractSimpleSink<SeaTunnelRow, Lo
             SinkWriter.Context context, List<Long> states) {
         long restoredRows = states == null || states.isEmpty() ? 0L : states.get(0);
         PendingRestoreProbe.recorder(probeKey).recordRestore(restoredRows);
-        return new PendingRestoreProbeSinkWriter(context, probeKey, restoredRows);
+        return new PendingRestoreProbeSinkWriter(context, probeKey, restoredRows, true);
     }
 
     /**

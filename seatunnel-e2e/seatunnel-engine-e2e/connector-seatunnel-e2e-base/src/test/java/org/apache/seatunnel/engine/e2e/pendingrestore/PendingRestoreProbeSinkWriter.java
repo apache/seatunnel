@@ -30,11 +30,16 @@ import java.util.List;
 /**
  * Writer of {@link PendingRestoreProbeSink}.
  *
- * <p>It applies a small amount of backpressure (1 ms per row) so an unbounded {@code FakeSource}
- * cannot drain the job during the test, keeps the consumed-row counter as its checkpoint state and
- * reports every snapshot to {@link PendingRestoreProbe}. The counter is what makes the savepoint
- * state observable: a writer re-created from the savepoint starts at the rows it already consumed,
- * while a writer created by a from-scratch redeployment starts at zero.
+ * <p>It applies a small amount of backpressure (1 ms per row) so the fixture source cannot drain
+ * the job during the test, keeps the consumed-row counter as its checkpoint state and reports every
+ * snapshot to {@link PendingRestoreProbe}. The counter is what makes the savepoint state
+ * observable: a writer re-created from the savepoint starts at the rows it already consumed, while
+ * a writer created by a from-scratch redeployment starts at zero.
+ *
+ * <p>The writer also reports the source offset carried by every row it consumes. A row counter
+ * alone cannot tell whether the <em>source</em> resumed at its saved position: it keeps increasing
+ * even when the restored reader replays the beginning of its split. The offset can, because the
+ * fixture source emits a deterministic, monotonically increasing sequence.
  */
 @Slf4j
 public class PendingRestoreProbeSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Long> {
@@ -44,13 +49,15 @@ public class PendingRestoreProbeSinkWriter extends AbstractSinkWriter<SeaTunnelR
 
     private final PendingRestoreProbe.Recorder recorder;
     private final int subtaskIndex;
+    private final boolean restored;
     private long rows;
 
     public PendingRestoreProbeSinkWriter(
-            SinkWriter.Context context, String probeKey, long restoredRows) {
+            SinkWriter.Context context, String probeKey, long restoredRows, boolean restored) {
         this.recorder = PendingRestoreProbe.recorder(probeKey);
         this.subtaskIndex = context.getIndexOfSubtask();
         this.rows = restoredRows;
+        this.restored = restored;
         log.warn(
                 "Probe writer of subtask {} opened with {} restored rows",
                 subtaskIndex,
@@ -61,12 +68,30 @@ public class PendingRestoreProbeSinkWriter extends AbstractSinkWriter<SeaTunnelR
     public void write(SeaTunnelRow element) throws IOException {
         rows++;
         recorder.updateRows(rows);
+        recordSourceOffset(element);
         try {
             Thread.sleep(ROW_INTERVAL_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException(
                     "Probe writer of subtask " + subtaskIndex + " was interrupted", e);
+        }
+    }
+
+    /**
+     * Reports the offset of the single fixture column so the test can compare the restored
+     * consumption with the savepoint boundary instead of only counting rows.
+     */
+    private void recordSourceOffset(SeaTunnelRow element) {
+        Object field = element == null ? null : element.getField(0);
+        if (!(field instanceof Number)) {
+            return;
+        }
+        long offset = ((Number) field).longValue();
+        if (restored) {
+            recorder.observeRestoredOffset(offset);
+        } else {
+            recorder.observeCreatedOffset(offset);
         }
     }
 
