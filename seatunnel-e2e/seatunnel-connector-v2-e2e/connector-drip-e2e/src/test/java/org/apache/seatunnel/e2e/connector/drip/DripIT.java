@@ -1019,7 +1019,7 @@ class DripIT extends TestSuiteBase {
                             .put("parallelism", 1)
                             .put("token", DripPeer.SECRET)
                             .put("endpoint", "https://" + DripPeer.HOST)
-                            .put("result_table_name", "drip_rows")
+                            .put("plugin_output", "drip_rows")
                             .put("max_attempts", attempts)
                             .put("request_timeout_ms", timeout)
                             .put("max_response_bytes", bytes)

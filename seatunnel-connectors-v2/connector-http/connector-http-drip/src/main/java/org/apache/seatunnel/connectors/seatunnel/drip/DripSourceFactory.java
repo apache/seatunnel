@@ -44,7 +44,7 @@ public final class DripSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return DripConfig.rules();
+        return DripSourceOptions.rules();
     }
 
     /**

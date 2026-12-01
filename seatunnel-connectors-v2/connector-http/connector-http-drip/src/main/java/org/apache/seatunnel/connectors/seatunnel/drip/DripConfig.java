@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.drip;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import okhttp3.Credentials;
 import okhttp3.HttpUrl;
@@ -33,6 +31,17 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.SPACING;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.drip.DripSourceOptions.TRUST;
+
 /**
  * Validates the Drip API origin, scan scope and transport budgets.
  *
@@ -40,73 +49,6 @@ import java.util.Objects;
  */
 final class DripConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-    private static final String PROVIDER = "https://api.getdrip.com";
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Personal Drip API token, used as the Basic username with an empty password.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .defaultValue(
-                            List.of(
-                                    "accounts",
-                                    "broadcasts",
-                                    "campaigns",
-                                    "users",
-                                    "workflows",
-                                    "subscribers",
-                                    "custom_fields",
-                                    "conversions",
-                                    "events",
-                                    "tags",
-                                    "webhooks"))
-                    .withDescription("Ordered nonempty subset of Drip read resources.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .defaultValue(PROVIDER)
-                    .withDescription("Drip HTTPS origin without a path.");
-    static final Option<String> TRUST =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inline X.509 PEM chain for a custom HTTPS origin.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription(
-                            "Requested page size where supported. Broadcasts are capped at 100.");
-    static final Option<Integer> REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription(
-                            "Maximum completed logical list requests across discovery and accounts.");
-    static final Option<Integer> ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Maximum attempts for one read, including the first.");
-    static final Option<Integer> SPACING =
-            Options.key("min_request_interval_ms")
-                    .intType()
-                    .defaultValue(1000)
-                    .withDescription("Minimum spacing between worker-local HTTP attempts.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription("Request deadline including pacing, retries and decode.");
-    static final Option<Integer> BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(16 * 1024 * 1024)
-                    .withDescription("Maximum decoded response size in bytes.");
 
     final String token;
     final String origin;
@@ -133,7 +75,7 @@ final class DripConfig implements Serializable {
         HttpUrl authority = parseOrigin(config.get(ENDPOINT));
         origin = authority.toString();
         trustCertificate = config.get(TRUST);
-        boolean official = authority.equals(HttpUrl.get(PROVIDER));
+        boolean official = authority.equals(HttpUrl.get(DripSourceOptions.DEFAULT_ENDPOINT));
         if (official && trustCertificate != null) {
             throw invalid(TRUST.key(), "the standard endpoint uses system trust");
         }
@@ -171,15 +113,6 @@ final class DripConfig implements Serializable {
                                 Integer.toString(maxRequests),
                                 Integer.toString(maxBytes),
                                 digest(Objects.toString(trustCertificate, ""))));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN)
-                .optional(
-                        RESOURCES, ENDPOINT, TRUST, PAGE_SIZE, REQUESTS, ATTEMPTS, SPACING, TIMEOUT,
-                        BYTES)
-                .build();
     }
 
     String authorization() {

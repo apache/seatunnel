@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-drip.md';
+
 # Drip
 
 `Drip` Source 在 SeaTunnel 有界作业中使用 Drip v2 API 读取可访问的账户和账户资源。源并行度设为 1。通过 `token` 提供个人 API 令牌，连接器经 HTTPS 使用 Basic 鉴权，用户名是令牌，密码为空。 [Drip 鉴权](https://developer.drip.com/#authentication)
@@ -77,12 +80,14 @@ source {
   Drip {
     token = ${DRIP_TOKEN}
     resources = ["accounts", "subscribers", "tags", "events"]
-    result_table_name = "drip_records"
+    plugin_output = "drip_records"
   }
 }
 sink {
   Console {
-    source_table_name = "drip_records"
+    plugin_input = "drip_records"
   }
 }
 ```
+
+<ChangeLog />

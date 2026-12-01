@@ -14,6 +14,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+
+import ChangeLog from '../changelog/connector-http-drip.md';
+
 # Drip
 
 `Drip` reads accessible accounts and account-level resources from the Drip v2 API in a bounded SeaTunnel job. Configure source parallelism 1. Supply a personal API token as `token`. The client sends the token as the Basic authentication username with an empty password, over HTTPS. [Drip authentication](https://developer.drip.com/#authentication)
@@ -77,12 +80,14 @@ source {
   Drip {
     token = ${DRIP_TOKEN}
     resources = ["accounts", "subscribers", "tags", "events"]
-    result_table_name = "drip_records"
+    plugin_output = "drip_records"
   }
 }
 sink {
   Console {
-    source_table_name = "drip_records"
+    plugin_input = "drip_records"
   }
 }
 ```
+
+<ChangeLog />
