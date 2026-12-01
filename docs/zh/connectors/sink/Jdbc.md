@@ -8,6 +8,32 @@ JDBC Sink 通过数据库厂商提供的 JDBC 驱动写入数据。它支持批�
 
 第一次配置 JDBC Sink 时，请先阅读[选择写入模式](#选择写入模式)和[快速入门](#快速入门postgresql)，再按需查阅后面的完整参数说明。
 
+### DB2 upsert 的 NULL 处理
+
+生成的 DB2 upsert 会在传入字段发生变化时更新匹配行，包括 NULL 变为非 NULL 和非 NULL 变为 NULL。相等值（包括两端均为 NULL）不会触发多余的匹配更新。
+
+### SAP HANA 版本兼容
+
+生成的 upsert 通过不带目标表别名的 SQL 兼容 SAP HANA 2.00.033 等较早版本，无需额外配置。全字段均为键的表仍会插入未匹配行，并保持匹配行不变。
+
+## MySQL 时间值
+
+MySQL `DATETIME` 映射为 SeaTunnel `TIMESTAMP`（`LocalDateTime`）。MySQL JDBC Sink 直接绑定本地日期和时间字段，即使 Worker JVM 与 JDBC 连接使用不同的时区，也会保留目标列支持的小数秒精度。MySQL `TIMESTAMP` 映射为 `TIMESTAMP_TZ`，仍按时间点处理。
+
+从受 [#13024](https://github.com/apache/seatunnel/issues/13024) 影响的版本升级时，请移除为补偿 `DATETIME` 写入偏移而手动添加的小时偏移。已经写入的数据不会自动修复；修正或重新加载之前，请先与原始数据进行比较。
+
+## GoldenDB
+
+使用 GoldenDB 驱动以及兼容 MySQL 的 JDBC 方言和 catalog 时，请显式设置 `dialect = "GoldenDB"`，并配置与驱动匹配的驱动类和 URL，例如：
+
+```hocon
+url = "jdbc:goldendb://goldendb-host:3306/example"
+driver = "com.goldendb.jdbc.Driver"
+dialect = "GoldenDB"
+```
+
+请自行安装与数据库版本兼容的 GoldenDB JDBC 驱动；驱动类名和支持的 URL 格式以实际版本为准。提供 MySQL 协议的 GoldenDB 部署也可以使用兼容的 MySQL JDBC 驱动和 `jdbc:mysql://` URL，此时会选择现有的 MySQL 方言。未显式指定方言的既有 `jdbc:goldendb:` 配置仍使用通用方言。MySQL catalog 要求配置 `username` 和 `password`，且不会将 JDBC `properties` 映射传给 catalog 连接。生产使用前请针对实际 GoldenDB 版本验证 SQL、数据类型和事务行为；MySQL 测试不能代替 GoldenDB 数据库及驱动的验证。
+
 ## 使用依赖
 
 先安装 `connector-jdbc` 插件：
@@ -34,6 +60,30 @@ sh bin/install-plugin.sh
 把 JDBC 驱动放到每个 SeaTunnel 节点的 `${SEATUNNEL_HOME}/lib/`，然后重启受影响的 SeaTunnel 进程，让驱动进入类路径。
 
 常用驱动类名和下载地址见[驱动参考](#驱动参考)。
+
+## CockroachDB
+
+使用 `driver = "org.postgresql.Driver"`、PostgreSQL JDBC URL，并显式配置 `dialect = "CockroachDB"`。作业启动前必须创建目标表；本方言不提供用于自动建表或 schema save mode 的 Catalog。
+
+```hocon
+Jdbc {
+  url = "jdbc:postgresql://cockroachdb:26257/app?sslmode=verify-full"
+  driver = "org.postgresql.Driver"
+  dialect = "CockroachDB"
+  username = "seatunnel"
+  password = ${DB_PASSWORD}
+  database = "app"
+  table = "public.orders"
+  generate_sink_sql = true
+  primary_keys = ["id"]
+}
+```
+
+请为驱动配置集群的受信任根证书。生产环境不要禁用 TLS。
+
+生成的 upsert 使用 CockroachDB 原生 `INSERT ... ON CONFLICT (keys) DO UPDATE`，保留 `primary_keys` 指定的冲突目标，也支持匹配的非主键唯一约束。不使用简写 `UPSERT`，因为它始终选择数据库实际主键，可能改变非主键唯一键配置的语义。更新仅修改输入中的非键列，未输入的列保留已有值；仅包含键的记录使用 `DO NOTHING`。重复写入相同的非空键值不会新增记录；可为空的唯一键包含 `NULL` 时不会产生冲突，可能新增记录。配置的键必须匹配目标表的主键或唯一约束。
+
+首期支持对现有表进行插入、upsert、更新和删除，不包含 CockroachDB Catalog、自动 DDL/模式演变、XA exactly-once 或新的事务重试策略。模式变更事件会在刷新缓冲数据或执行 DDL 前被拒绝。仅支持 `data_save_mode = APPEND_DATA`；`schema_save_mode` 可以保持默认值或设为 `IGNORE`，但这两种配置都不会创建或检查目标表。其他 save mode 会被拒绝，而不会被静默忽略。`table_options` 会被拒绝，避免误接受 PostgreSQL 专有设置。现有 PostgreSQL 作业和 URL 匹配规则不变。
 
 ## 选择写入模式
 
@@ -151,6 +201,7 @@ driver = "org.mariadb.jdbc.Driver"
 Exactly-once 依赖 XA 事务，因此数据库和 JDBC 驱动都必须支持 XA。具体要求见 [Exactly-once 前置条件](#exactly-once-前置条件)。
 
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)
+- [x] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
 - [x] [定时刷新](../../introduction/concepts/connector-v2-features.md)（仅 Zeta 引擎）
 
 ## Options
@@ -169,12 +220,14 @@ Exactly-once 依赖 XA 事务，因此数据库和 JDBC 驱动都必须支持 XA
 | password                                  | String  | 否    | -                            |
 | query                                     | String  | 否    | -                            |
 | compatible_mode                           | String  | 否    | -                            |
-| dialect                                   | String  | 否    | -                            | 
+| dialect                                   | String  | 否    | -                            |
 | database                                  | String  | 否    | -                            |
 | table                                     | String  | 否    | -                            |
+| schema                                    | String  | 否    | -                            |
 | tablePrefix                               | String  | 否    | -                            |
 | tableSuffix                               | String  | 否    | -                            |
 | primary_keys                              | Array   | 否    | -                            |
+| multi_table_sink_replica                  | Int     | 否    | 1                            |
 | connection_check_timeout_sec              | Int     | 否    | 30                           |
 | connect_timeout_ms                        | Int     | 否    | 86400000                     |
 | socket_timeout_ms                         | Int     | 否    | 86400000                     |
@@ -187,8 +240,11 @@ Exactly-once 依赖 XA 事务，因此数据库和 JDBC 驱动都必须支持 XA
 | max_commit_attempts                       | Int     | 否    | 3                            |
 | transaction_timeout_sec                   | Int     | 否    | -1                           |
 | auto_commit                               | Boolean | 否    | true                         |
-| field_ide                                 | String  | 否    | -                            |
+| field_ide                                 | Enum    | 否    | -                            |
 | properties                                | Map     | 否    | -                            |
+| decimal_type_narrowing                    | Boolean | 否    | true                         |
+| int_type_narrowing                        | Boolean | 否    | true                         |
+| handle_blob_as_string                     | Boolean | 否    | false                        |
 | common-options                            |         | 否    | -                            |
 | schema_save_mode                          | Enum    | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST |
 | data_save_mode                            | Enum    | 否    | APPEND_DATA                  |
@@ -196,6 +252,7 @@ Exactly-once 依赖 XA 事务，因此数据库和 JDBC 驱动都必须支持 XA
 | enable_upsert                             | Boolean | 否    | true                         |
 | is_primary_key_updated                    | Boolean | 否    | true                         |
 | support_upsert_by_insert_only             | Boolean | 否    | false                        |
+| upsert_batch_key_ordered                  | Boolean | 否    | false                        |
 | table_options                             | Map     | 否    | -                            |
 | use_copy_statement                        | Boolean | 否    | false                        |
 | oracle_insert_mode                        | Enum    | 否    | CONVENTIONAL                 |
@@ -239,28 +296,33 @@ Postgres 9.5及以下版本，请设置为 `postgresLow` 来支持 CDC
 
 ### dialect [string]
 
-指定的方言，如果不存在，仍然按照url获取，优先级高于url。例如，当使用 starrocks 时，你需要将其值设置为 starrocks，同理，当使用mysql时，你需要将其值设置为mysql。
+指定的方言。设置后，取值必须是下方方言列表中的名称（不区分大小写），并优先于根据 url 推断的方言；未设置时根据 url 推断方言。例如，当使用 mysql 时，你需要将其值设置为 `mysql`。注意：StarRocks 不是方言名称，使用 StarRocks 时请保持 `dialect` 不设置，并将 `compatible_mode` 设置为 `starrocks`。Inceptor 也不是方言名称，使用 Inceptor 时请保持 `dialect` 不设置或将 `dialect` 设置为 `HIVE`，并将 `compatible_mode` 设置为 `inceptor`。
 
-如果 SeaTunnel 不支持某种方言，它将使用默认方言 `GenericDialect`。请确保您提供的驱动程序支持您想要连接的数据库。
+如果未设置 `dialect` 且 url 无法被任何方言识别，SeaTunnel 会使用默认方言 `GenericDialect`；如果 `dialect` 设置了无法匹配任何受支持方言名称的值，任务初始化会直接失败而不是回退。请确保您提供的驱动程序支持您想要连接的数据库。
 
-#### 示例可选
+#### 方言列表
 
 |           | 方言名称       |          |
 |-----------|------------|----------|
 | Greenplum | DB2        | Dameng   |
 | Gbase8a   | HIVE       | KingBase |
-| MySQL     | StarRocks  | Oracle   |
+| MySQL     | OpenGauss  | Oracle   |
 | Phoenix   | Postgres   | Redshift |
 | SapHana   | Snowflake  | Sqlite   |
 | SqlServer | Tablestore | Teradata |
 | Vertica   | OceanBase  | XUGU     |
-| IRIS      | Inceptor   | Highgo   |
+| IRIS      | Presto   | Highgo   |
 | DSQL      |            |          |
-| YashanDB  |            |          |
+| YashanDB  | CockroachDB |          |
+| DuckDB    |              |          |
 
 ### database [string]
 
 自动生成 SQL 模式下的目标 database 或 catalog。`generate_sink_sql = true` 时必填，不能与 `query` 同时使用。
+
+### multi_table_sink_replica [int]
+
+多表 sink writer 的副本数，仅在多表作业中生效。
 
 ### table [string]
 
@@ -283,6 +345,10 @@ pgsql (Oracle Sqlserver ...) 接收器示例:
 
 Tip: 如果目标数据库有 SCHEMA 的概念，则表参数必须写成 `xxx.xxx`
 
+### schema [string]
+
+目标 schema，适用于支持 schema 的数据库（PostgreSQL、Oracle、SQL Server、Redshift、Kingbase、OpenGauss、达梦、虚谷等）。配置后优先级高于 `table` 中携带的 schema 部分（`schema.table`），同时用于生成的 SQL 以及由 `schema_save_mode` / `data_save_mode` 驱动的 catalog 操作。
+
 ### tablePrefix [string]
 
 已过时。请改用带表占位符的 `table` 参数。例如，使用 `table = "prefix_${table_name}_suffix"` 替代 `tablePrefix` 和 `tableSuffix`。
@@ -295,21 +361,25 @@ Tip: 如果目标数据库有 SCHEMA 的概念，则表参数必须写成 `xxx.x
 
 生成数据库原生 UPSERT、UPDATE 和 DELETE 语句时使用的目标键列。未配置时，SeaTunnel 会尝试从上游 catalog 元数据继承主键或第一组唯一键；仍无可用键时，自动生成的 SQL 退回普通 INSERT。
 
+当 `multi_table_sink_replica` 大于 1 且 `is_exactly_once = false` 时，Sink 按表主键的第一列把每一行发往该表的某个写入器；表没有主键时，按 `primary_keys`（配置的，或从唯一键继承的）的第一列发送。这样同一个键的变更会按顺序到达同一个写入器。当该键列是二进制类型（SeaTunnel 类型 `BYTES`，例如 `BINARY`、`VARBINARY` 或 `BYTEA`）时，写入器按每一行键值对象的标识而不是内容选择，因此同一个键的变更仍可能到达不同的写入器；对于这类表，请将 `multi_table_sink_replica` 保持为 1。没有这类键的表的行，以及 `is_exactly_once = true` 时的所有行，会不考虑键地分散到各写入器。修改键值的更新可能把该记录移到另一个写入器，不同写入器中的行之间没有顺序。
+
 ### connection_check_timeout_sec [int]
 
 用于验证数据库连接的有效性时等待数据库操作完成所需的时间，单位是秒
 
 ### connect_timeout_ms [int]
 
-建立 JDBC 连接时的连接超时时间，单位毫秒。默认值为 24 小时。设置为 `0` 表示不超时。
+建立 JDBC 连接时的连接超时时间，单位毫秒。默认值为 24 小时。设置为 `0` 表示使用驱动默认值（不显式设置超时）。当前该参数仅 Hive 方言生效，其他方言会忽略。
 
 ### socket_timeout_ms [int]
 
-JDBC 连接建立后的 socket 读取超时时间，单位毫秒。默认值为 24 小时。设置为 `0` 表示不超时。
+JDBC 连接建立后的 socket 读取超时时间，单位毫秒。默认值为 24 小时。设置为 `0` 表示使用驱动默认值（不显式设置超时）。当前该参数仅 Hive 方言生效，其他方言会忽略。
 
 ### max_retries [int]
 
-JDBC `executeBatch` 失败后的重试次数。Exactly-once 模式要求设置为 `0`，重试失败的 XA batch 可能破坏事务保证。
+JDBC `executeBatch` 失败后的重试次数。在自动提交模式下，PostgreSQL `40P01` 等事务冲突保持原有的通用重试行为。在手动提交连接上，只有 sink 能够回滚并完整重放本次 flush 事务时才会重试，否则会直接抛出。当一个 checkpoint 事务跨越多个 flush 时，由 checkpoint 恢复机制安全重放完整事务。Exactly-once 模式要求设置为 `0`，重试失败的 XA batch 可能破坏事务保证。
+
+非 XA 手动提交连接在 `Connection.commit()` 阶段失败时，一律按系统错误处理，即使 SQLState 属于 `22` 或 `23` 类也不能作为行级错误丢弃。失败的 writer 不能通过再次提交来假定事务已恢复。开启 checkpoint 时，该共享事务中已 flush 的数据会被标记为不安全，同队列的其他 writer 也会拒绝提交，直到作业恢复。
 
 ### batch_size [int]
 
@@ -355,7 +425,7 @@ JDBC `executeBatch` 失败后的重试次数。Exactly-once 模式要求设置�
 这样可以保证失败批次的原子性，避免原始数据错误被后续的主键重复错误掩盖。
 关闭 checkpoint 时，每次由 `batch_size` / `batch_interval_ms` 触发并成功的批量写入会立即提交事务，避免已刷出的数据一直停留在同一个未结束的事务中直到 writer 关闭；开启 checkpoint 时，提交边界仍然是 checkpoint。
 
-### field_ide [String]
+### field_ide [Enum]
 
 字段 `field_ide` 用于在从 source 同步到 sink 时，确定字段是否需要转换为大写或小写。'ORIGINAL' 表示不需要转换，'UPPERCASE'
 表示转换为大写，'LOWERCASE' 表示转换为小写
@@ -363,6 +433,18 @@ JDBC `executeBatch` 失败后的重试次数。Exactly-once 模式要求设置�
 ### properties
 
 附加连接配置参数，当属性和URL具有相同参数时，优先级由驱动程序的具体实现确定。例如，在 MySQL 中，属性配置优先于 URL。
+
+### decimal_type_narrowing [boolean]
+
+仅在 Oracle catalog 执行建表或读取目标表结构（`schema_save_mode`）时生效。为 `true` 时，精度和小数位可以放入整型的 Oracle `NUMBER` 列会被映射为 `INT` 或 `BIGINT` 而不是 `DECIMAL`。建议与 source 端保持一致，以保证自动建表的字段类型匹配。
+
+### int_type_narrowing [boolean]
+
+仅在 MySQL catalog 执行建表或读取目标表结构（`schema_save_mode`）时生效。为 `true` 时，MySQL 的 `TINYINT(1)` 列会被映射为 `BOOLEAN`；为 `false` 时保持为 `TINYINT`。
+
+### handle_blob_as_string [boolean]
+
+仅在 Oracle catalog 执行建表或读取目标表结构（`schema_save_mode`）时生效。为 `true` 时，Oracle 的 `BLOB` 列会按 `STRING` 类型处理，与 JDBC source 的 `handle_blob_as_string` 选项保持一致。
 
 ### common options
 
@@ -385,6 +467,8 @@ Sink插件常用参数，请参考 [Sink常用选项](../common-options/sink-com
 `APPEND_DATA`：保留数据库结构，保留数据<br/>
 `CUSTOM_PROCESSING`：允许用户自定义数据处理方式<br/>
 `ERROR_WHEN_DATA_EXISTS`：当有数据时抛出错误<br/>
+
+目标表的完整路径指定数据库（`database.schema.table`）时，`DROP_DATA` 会连接到该数据库执行 `TRUNCATE TABLE`。
 
 ### table_options [Map]
 
@@ -553,6 +637,10 @@ sink {
 
 是否通过仅 insert 的语句支持 upsert 行为。该参数属于高级兼容选项，默认关闭。
 
+### upsert_batch_key_ordered [boolean]
+
+在每次 flush 前，按确定性的主键顺序执行标准主键 upsert 和 delete 条目，降低并发 JDBC writer 之间因加锁顺序不同导致死锁的概率。当 batch 同时包含 upsert 和 delete 且变更类型交替时，可能执行更多子 batch。为保持兼容，默认值为 `false`，仅作用于自动生成的主键 upsert 路径；自定义 `query` 仍按其配置顺序执行。排序只覆盖一次 flush，不能替代事务冲突处理。
+
 ### use_copy_statement [boolean]
 
 使用 `COPY ${table} FROM STDIN` 语句导入数据。仅支持具有 `getCopyAPI()` 方法连接的驱动程序。例如：Postgresql
@@ -589,6 +677,25 @@ AWS IAM 认证中所需要的secret_access_key。 该参考仅适用于 dialect=
 ### region [String]
 Amazon Aurora DSQL 所在的区域。 该参考仅适用于 dialect="dsql"
 
+## PostgreSQL 批量 INSERT 调优
+
+对于使用普通 INSERT 向已有表写入的非 XA PostgreSQL 批任务，可使用已安装的驱动版本实测 pgJDBC URL 属性 `reWriteBatchedInserts=true`。驱动会将兼容的批量 INSERT 合并为多行语句；该属性不是 SeaTunnel 配置项，也不是事务设置。pgJDBC 42.5.1 中的默认值为 `false`。
+
+将以下片段合并到 JDBC Sink 已有的连接和表配置中，保留其他 URL 属性、凭据及保存模式：
+
+```hocon
+url = "jdbc:postgresql://localhost:5432/example?reWriteBatchedInserts=true"
+generate_sink_sql = true
+enable_upsert = false
+batch_size = 1000
+```
+
+该行数仅作为实测起点。使用具有代表性的行宽、NULL、Unicode、小数、时间值和二进制数据对照开关，并核对最终落库值及不足一个完整批次的尾批。增大批次会增加客户端内存及一个失败批次涉及的工作量；驱动会根据版本和参数数量限制拆分批次。
+
+此处仅比较普通 INSERT。重写会改变 SQL 语句的分组，启用前应验证语句级触发器、生成列或默认表达式、约束及失败行为。不要将普通 INSERT 的结果推广到自定义 SQL、冲突更新、DELETE、COPY 或 XA 任务。该属性不改变 SeaTunnel 的提交、重试或检查点策略，也不保证对所有负载都加速。
+
+参考 [pgJDBC 连接属性](https://jdbc.postgresql.org/documentation/use/#connection-parameters)，以已安装的驱动核对属性和限制，不要假设所有 42.x 版本的行为相同。
+
 ## Exactly-once 前置条件
 
 `is_exactly_once = true` 时，JDBC Sink 使用 XA 事务。启用前请确认：
@@ -598,7 +705,26 @@ Amazon Aurora DSQL 所在的区域。 该参考仅适用于 dialect="dsql"
 - MySQL Server 和 Connector/J 的组合必须支持 Sink 使用的 XA 操作。执行 XA recovery 的账号还可能需要 `XA_RECOVER_ADMIN` 权限，请按所用 MySQL 版本的要求配置。
 - 不要配置 `sink.flush.interval`，XA 事务边界由 checkpoint 控制。
 
+## MySQL 批量写入调优
+
 对于非 XA 的 MySQL 批量任务，可以尝试在 JDBC URL 中加入 `rewriteBatchedStatements=true` 提升吞吐；实际效果应结合驱动版本和业务负载验证。
+
+使用 MySQL Connector/J 时，还应对比客户端预编译与服务端预编译、语句缓存的组合。将参数合并到现有 URL，保留其他必要的连接参数。以下片段放入已有的 JDBC Sink 配置中：
+
+```hocon
+url = "jdbc:mysql://mysql-host:3306/example?rewriteBatchedStatements=true&useServerPrepStmts=true&cachePrepStmts=true&prepStmtCacheSize=4&prepStmtCacheSqlLimit=65536"
+batch_size = 1000
+```
+
+这些值用于开始测量，不是 SeaTunnel 默认值，也不保证服务端预编译一定更快。仍需保留 Sink 必填的驱动、账号、密码、数据库和表配置。
+
+- `useServerPrepStmts` 在受支持时请求服务端预编译；`cachePrepStmts` 开启语句缓存。
+- `prepStmtCacheSize` 限制每个物理连接的缓存条目数。示例的小缓存适合固定 SQL 负载；实际应按表数量和 SQL 形态设置，并考虑连接数和写入并发。
+- `prepStmtCacheSqlLimit` 限制可缓存的 SQL 长度。Connector/J 8.0.33 的默认值为 256。改写后的多行 INSERT 可能超过该限制，因此仅开启缓存未必能复用语句。应按生成 SQL 的长度选择上限，而不是按行数据大小选择。
+
+使用有代表性的行宽和批大小，测量吞吐、内存及服务端预编译语句占用。增大批大小或缓存前，检查包大小限制和服务端的 `max_prepared_stmt_count`。源端也是 MySQL 时，应分别测量 Source 与 Sink 的 URL 调整效果；端到端结果不能单独归因于某一端。该示例不选择事务策略，也不用于 XA 调优。
+
+参阅 Connector/J 的[性能参数](https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-performance-extensions.html)和[预编译语句参数](https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-prepared-statements.html)。
 
 ## 驱动参考
 
@@ -611,7 +737,7 @@ Amazon Aurora DSQL 所在的区域。 该参考仅适用于 dialect="dsql"
 | DM         | dm.jdbc.driver.DmDriver                      | jdbc:dm://localhost:5236                                           | dm.jdbc.driver.DmdbXADataSource                    | https://mvnrepository.com/artifact/com.dameng/DmJdbcDriver18                                       |
 | Phoenix    | org.apache.phoenix.queryserver.client.Driver | jdbc:phoenix:thin:url=http://localhost:8765;serialization=PROTOBUF | /                                                  | https://mvnrepository.com/artifact/com.aliyun.phoenix/ali-phoenix-shaded-thin-client               |
 | SQL Server | com.microsoft.sqlserver.jdbc.SQLServerDriver | jdbc:sqlserver://localhost:1433                                    | com.microsoft.sqlserver.jdbc.SQLServerXADataSource | https://mvnrepository.com/artifact/com.microsoft.sqlserver/mssql-jdbc                              |
-| Oracle     | oracle.jdbc.OracleDriver                     | jdbc:oracle:thin:@localhost:1521/xepdb1                            | oracle.jdbc.xa.OracleXADataSource                  | https://mvnrepository.com/artifact/com.oracle.database.jdbc/ojdbc8                                 |
+| Oracle     | oracle.jdbc.OracleDriver                     | jdbc:oracle:thin:@localhost:1521/xepdb1                            | oracle.jdbc.xa.client.OracleXADataSource           | https://mvnrepository.com/artifact/com.oracle.database.jdbc/ojdbc8                                 |
 | sqlite     | org.sqlite.JDBC                              | jdbc:sqlite:test.db                                                | /                                                  | https://mvnrepository.com/artifact/org.xerial/sqlite-jdbc                                          |
 | GBase8a    | com.gbase.jdbc.Driver                        | jdbc:gbase://localhost:5258/test                                   | /                                                  | https://cdn.gbase.cn/products/30/p5CiVwXBKQYIUGN8ecHvk/gbase-connector-java-9.5.0.7-build1-bin.jar |
 | StarRocks  | com.mysql.cj.jdbc.Driver                     | jdbc:mysql://localhost:3306/test                                   | /                                                  | https://mvnrepository.com/artifact/mysql/mysql-connector-java                                      |
@@ -628,6 +754,8 @@ Amazon Aurora DSQL 所在的区域。 该参考仅适用于 dialect="dsql"
 | Highgo     | com.highgo.jdbc.Driver                       | jdbc:highgo://localhost:5866/highgo                                | /                                                  | https://repo1.maven.org/maven2/com/highgo/HgdbJdbc/6.2.3/HgdbJdbc-6.2.3.jar                        |
 | Dsql       | org.postgresql.Driver                        | jdbc:postgresql://Amazon Aurora DSQL Cluster Endpoint:5432/postgres | org.postgresql.xa.PGXADataSource                   | https://mvnrepository.com/artifact/org.postgresql/postgresql                                       |
 | YashanDB   | com.yashandb.jdbc.Driver                     | jdbc:yasdb://localhost:1688/SYS                                    | /                                                  | https://repo1.maven.org/maven2/com/yashandb/yashandb-jdbc/1.10.7/yashandb-jdbc-1.10.7.jar          |
+| xugu       | com.xugu.cloudjdbc.Driver                    | jdbc:xugu://localhost:5138                                         | /                                                  | https://repo1.maven.org/maven2/com/xugudb/xugu-jdbc/12.2.0/xugu-jdbc-12.2.0.jar |
+| InterSystems IRIS | com.intersystems.jdbc.IRISDriver      | jdbc:IRIS://localhost:1972/%SYS                                    | /                                                  | https://repo1.maven.org/maven2/com/intersystems/intersystems-jdbc/3.10.3/intersystems-jdbc-3.10.3.jar |
 
 ## 常用模式
 
@@ -797,6 +925,48 @@ sink {
 }
 ```
 
+#### SqlServer CDC Source
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+  checkpoint.interval = 5000
+}
+
+source {
+  SqlServer-CDC {
+    plugin_output = "customers"
+    username = "sa"
+    password = "Password!"
+    database-names = ["column_type_test"]
+    table-names = [
+      "column_type_test.dbo.full_types",
+      "column_type_test.dbo.full_types_2"
+    ]
+    url = "jdbc:sqlserver://sqlserver-host:1433;databaseName=column_type_test"
+  }
+}
+
+sink {
+  Jdbc {
+    plugin_input = "customers"
+    driver = "com.microsoft.sqlserver.jdbc.SQLServerDriver"
+    url = "jdbc:sqlserver://sqlserver-host:1433;databaseName=column_type_test;encrypt=false"
+    user = "sa"
+    password = "Password!"
+    generate_sink_sql = true
+    database = "column_type_test"
+    schema = "dbo"
+    table = "sink_${table_name}"
+    batch_size = 1
+    primary_keys = ["id"]
+  }
+}
+```
+
+`table` 中的 `${table_name}` 占位符会使用上游记录中的表元数据填充，因此每个源表（`full_types`、`full_types_2`）会分别写入各自的目标表（`sink_full_types`、`sink_full_types_2`）。配合 `generate_sink_sql = true` 和预先配置的 `primary_keys`，SeaTunnel 可以为每张上游表生成正确的 INSERT/UPSERT 语句。
+
 #### JDBC Source
 
 ```hocon
@@ -840,6 +1010,48 @@ sink {
   }
 }
 ```
+
+#### SqlServer CDC source
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+  checkpoint.interval = 5000
+}
+
+source {
+  SqlServer-CDC {
+    plugin_output = "customers"
+    username = "sa"
+    password = "Password!"
+    database-names = ["column_type_test"]
+    table-names = [
+      "column_type_test.dbo.full_types",
+      "column_type_test.dbo.full_types_2"
+    ]
+    url = "jdbc:sqlserver://sqlserver-host:1433;databaseName=column_type_test"
+  }
+}
+
+sink {
+  Jdbc {
+    plugin_input = "customers"
+    driver = "com.microsoft.sqlserver.jdbc.SQLServerDriver"
+    url = "jdbc:sqlserver://sqlserver-host:1433;databaseName=column_type_test;encrypt=false"
+    user = "sa"
+    password = "Password!"
+    generate_sink_sql = true
+    database = "column_type_test"
+    schema = "dbo"
+    table = "sink_${table_name}"
+    batch_size = 1
+    primary_keys = ["id"]
+  }
+}
+```
+
+`table` 中的 `${table_name}` 占位符会使用上游记录的表元数据填充，因此每张源表（`full_types`、`full_types_2`）都会写入各自的 sink 表（`sink_full_types`、`sink_full_types_2`）。请配合 `generate_sink_sql = true` 并预先配置 `primary_keys`，这样 SeaTunnel 才能为每张上游表生成正确的 INSERT/UPSERT 语句。
 
 #### Amazon Aurora DSQL
 
@@ -888,6 +1100,14 @@ sink {
     }
 }
 ```
+
+`dialect = "Dsql"` 表示选择 Amazon Aurora DSQL。`username` 填写数据库角色名。连接器使用
+`access_key_id`、`secret_access_key` 和 `region` 生成 IAM token，作为 JDBC 密码。
+Aurora DSQL 不支持 XA，因此请将 `is_exactly_once` 保持为默认值 `false`。
+
+### multi_table_sink_replica [int]
+
+多表 Sink 写入器的副本数，必须至少为 1。默认值为 `1`。
 
 ## 故障排查
 
