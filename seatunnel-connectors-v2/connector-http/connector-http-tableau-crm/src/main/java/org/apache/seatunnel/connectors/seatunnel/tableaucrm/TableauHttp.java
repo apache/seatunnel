@@ -275,7 +275,7 @@ final class TableauHttp implements AutoCloseable {
         try {
             returned =
                     TableauConfig.origin(
-                            response.path("instance_url").textValue(), TableauConfig.INSTANCE);
+                            response.path("instance_url").textValue(), TableauSinkOptions.INSTANCE);
         } catch (IllegalArgumentException invalid) {
             throw failure(step, "OAuth response did not name the configured tenant");
         }

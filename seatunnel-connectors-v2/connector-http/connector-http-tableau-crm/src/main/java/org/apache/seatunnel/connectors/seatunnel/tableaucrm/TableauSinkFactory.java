@@ -42,7 +42,7 @@ public final class TableauSinkFactory
 
     @Override
     public OptionRule optionRule() {
-        return TableauConfig.rules();
+        return TableauSinkOptions.rules();
     }
 
     @Override

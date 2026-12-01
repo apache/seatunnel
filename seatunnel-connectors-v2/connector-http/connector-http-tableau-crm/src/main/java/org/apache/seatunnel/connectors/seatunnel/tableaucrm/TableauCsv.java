@@ -65,7 +65,8 @@ final class TableauCsv {
     TableauCsv(SeaTunnelRowType schema, TableauConfig config) {
         operation = config.operation;
         if (schema.getTotalFields() == 0 || schema.getTotalFields() > MAX_COLUMNS) {
-            throw TableauConfig.invalid(TableauConfig.METADATA, "unsupported input column count");
+            throw TableauConfig.invalid(
+                    TableauSinkOptions.METADATA, "unsupported input column count");
         }
 
         List<Column> declared = new ArrayList<>(schema.getTotalFields());
@@ -89,7 +90,7 @@ final class TableauCsv {
                 || !fields.isArray()
                 || fields.size() != schema.getTotalFields()) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA,
+                    TableauSinkOptions.METADATA,
                     "expected one object with exactly the ordered input fields");
         }
         int key = -1;
@@ -101,7 +102,7 @@ final class TableauCsv {
                 || !text(object, "label", 40)
                 || !text(object, "name", 255)) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA, "required object metadata is missing");
+                    TableauSinkOptions.METADATA, "required object metadata is missing");
         }
         for (int i = 0; i < fields.size(); i++) {
             JsonNode field = fields.get(i);
@@ -109,13 +110,14 @@ final class TableauCsv {
                     || !text(field, "fullyQualifiedName", 999)
                     || !text(field, "label", 255)) {
                 throw TableauConfig.invalid(
-                        TableauConfig.METADATA,
+                        TableauSinkOptions.METADATA,
                         "metadata field names or order do not match the input schema");
             }
             Column column = Column.parse(field, schema.getFieldType(i).getSqlType());
             declared.add(column);
             if (column.date != null && ++dateColumns > 1000) {
-                throw TableauConfig.invalid(TableauConfig.METADATA, "more than 1000 date fields");
+                throw TableauConfig.invalid(
+                        TableauSinkOptions.METADATA, "more than 1000 date fields");
             }
             boolean skipped = flag(field, "isSkipped");
             boolean unique = flag(field, "isUniqueId");
@@ -126,7 +128,7 @@ final class TableauCsv {
                         || flag(field, "isMultiValue")
                         || column.type != SqlType.STRING) {
                     throw TableauConfig.invalid(
-                            TableauConfig.METADATA,
+                            TableauSinkOptions.METADATA,
                             "one unskipped single-valued text column may be the unique ID");
                 }
                 key = i;
@@ -135,13 +137,13 @@ final class TableauCsv {
         }
         if (operation == Operation.APPEND && key >= 0) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA, "APPEND metadata must omit the unique ID");
+                    TableauSinkOptions.METADATA, "APPEND metadata must omit the unique ID");
         }
         if (!dimension
                 || operation == Operation.UPSERT && key < 0
                 || operation == Operation.DELETE && (key < 0 || fields.size() != 1)) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA,
+                    TableauSinkOptions.METADATA,
                     "a text dimension is required; upsert and delete require the native unique text key");
         }
         columns = List.copyOf(declared);
@@ -154,7 +156,7 @@ final class TableauCsv {
             metadata = TableauHttp.serialize(root, "encode metadata");
         } catch (IOException invalid) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA, "could not serialize upload metadata");
+                    TableauSinkOptions.METADATA, "could not serialize upload metadata");
         }
     }
 
@@ -166,7 +168,8 @@ final class TableauCsv {
         Set<String> fields = new HashSet<>();
         for (String name : schema.getFieldNames()) {
             if (name == null || !NAME.matcher(name).matches()) {
-                throw TableauConfig.invalid(TableauConfig.METADATA, "invalid input column name");
+                throw TableauConfig.invalid(
+                        TableauSinkOptions.METADATA, "invalid input column name");
             }
             String plain = name.endsWith("__c") ? name.substring(0, name.length() - 3) : name;
             if (name.endsWith("_")
@@ -174,7 +177,7 @@ final class TableauCsv {
                     || plain.contains("__")
                     || !fields.add(name)) {
                 throw TableauConfig.invalid(
-                        TableauConfig.METADATA, "invalid or duplicate input column name");
+                        TableauSinkOptions.METADATA, "invalid or duplicate input column name");
             }
         }
     }
@@ -189,7 +192,8 @@ final class TableauCsv {
         } catch (IOException invalid) {
             // The raw metadata may contain an access policy, so the error is fixed.
         }
-        throw TableauConfig.invalid(TableauConfig.METADATA, "expected a UTF-8 metadata object");
+        throw TableauConfig.invalid(
+                TableauSinkOptions.METADATA, "expected a UTF-8 metadata object");
     }
 
     private static ObjectNode format(ObjectNode root) {
@@ -211,7 +215,7 @@ final class TableauCsv {
                                 || file.path("numberOfLinesToIgnore").intValue() < 0
                                 || file.path("numberOfLinesToIgnore").intValue() > 1)) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA,
+                    TableauSinkOptions.METADATA,
                     "metadata must use standard UTF-8 comma CSV with zero or one header line");
         }
         return (ObjectNode) file;
@@ -229,7 +233,7 @@ final class TableauCsv {
     private static boolean flag(JsonNode field, String name) {
         if (field.has(name) && !field.path(name).isBoolean()) {
             throw TableauConfig.invalid(
-                    TableauConfig.METADATA, "invalid boolean metadata property");
+                    TableauSinkOptions.METADATA, "invalid boolean metadata property");
         }
         return field.path(name).booleanValue();
     }
@@ -344,7 +348,7 @@ final class TableauCsv {
                     return new Column(type, true, precision, -1, null);
                 default:
                     throw TableauConfig.invalid(
-                            TableauConfig.METADATA,
+                            TableauSinkOptions.METADATA,
                             "input must be a supported scalar; flatten complex fields upstream");
             }
         }
@@ -363,14 +367,15 @@ final class TableauCsv {
                         || !compatible(field, "decimalSeparator", ".")
                         || !text(field, "defaultValue", 128)) {
                     throw TableauConfig.invalid(
-                            TableauConfig.METADATA,
+                            TableauSinkOptions.METADATA,
                             "numeric input requires precision, scale and a numeric default");
                 }
                 Column column = new Column(input, false, precision, scale, null);
                 try {
                     column.number(field.path("defaultValue").textValue());
                 } catch (IOException | IllegalArgumentException | ArithmeticException invalid) {
-                    throw TableauConfig.invalid(TableauConfig.METADATA, "invalid numeric default");
+                    throw TableauConfig.invalid(
+                            TableauSinkOptions.METADATA, "invalid numeric default");
                 }
                 return column;
             }
@@ -386,10 +391,11 @@ final class TableauCsv {
                     return new Column(input, false, 128, -1, format);
                 } catch (IllegalArgumentException invalid) {
                     throw TableauConfig.invalid(
-                            TableauConfig.METADATA, "invalid date field format");
+                            TableauSinkOptions.METADATA, "invalid date field format");
                 }
             }
-            throw TableauConfig.invalid(TableauConfig.METADATA, "incompatible metadata field type");
+            throw TableauConfig.invalid(
+                    TableauSinkOptions.METADATA, "incompatible metadata field type");
         }
 
         private static boolean numeric(SqlType input) {
@@ -417,7 +423,7 @@ final class TableauCsv {
                     || value.intValue() < min
                     || value.intValue() > max) {
                 throw TableauConfig.invalid(
-                        TableauConfig.METADATA, "number or precision exceeds metadata limits");
+                        TableauSinkOptions.METADATA, "number or precision exceeds metadata limits");
             }
             return value.intValue();
         }

@@ -91,7 +91,7 @@ final class TableauUpload implements Serializable {
                 || parts.stream().anyMatch(part -> !TableauConfig.objectId(part))
                 || new HashSet<>(parts).size() != parts.size()) {
             throw TableauConfig.invalid(
-                    TableauConfig.DATASET, "upload checkpoint scope changed or is invalid");
+                    TableauSinkOptions.DATASET, "upload checkpoint scope changed or is invalid");
         }
     }
 }

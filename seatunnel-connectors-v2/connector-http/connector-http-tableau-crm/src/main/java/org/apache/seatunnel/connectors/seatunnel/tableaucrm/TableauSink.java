@@ -64,7 +64,7 @@ final class TableauSink implements SeaTunnelSink<SeaTunnelRow, TableauState, Tab
         if (config.operation == TableauConfig.Operation.OVERWRITE
                 && (context.getJobMode() != JobMode.BATCH || context.isEnableCheckpoint())) {
             throw TableauConfig.invalid(
-                    TableauConfig.ROWS,
+                    TableauSinkOptions.ROWS,
                     "OVERWRITE requires BATCH without a periodic checkpoint interval");
         }
         scope = config.scope(schema.toString(), context.getJobId());

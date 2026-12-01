@@ -116,7 +116,7 @@ env {
 }
 sink {
   TableauCRM {
-    source_table_name = "complete_snapshot"
+    plugin_input = "complete_snapshot"
     instance_url = "https://example.my.salesforce.com"
     token = "${salesforce_access_token}"
     dataset_alias = "Quarterly_Inventory"

@@ -906,7 +906,7 @@ class TableauIT extends TestSuiteBase {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "FakeSource")
-                            .put("result_table_name", "source_rows")
+                            .put("plugin_output", "source_rows")
                             .put("row.num", random ? count : rows.size())
                             .put("split.num", splits)
                             .put("split.read-interval", interval);
@@ -918,7 +918,7 @@ class TableauIT extends TestSuiteBase {
             ObjectNode sink =
                     JSON.createObjectNode()
                             .put("plugin_name", "TableauCRM")
-                            .put("source_table_name", "source_rows")
+                            .put("plugin_input", "source_rows")
                             .put("instance_url", "https://" + TableauPeer.HOST)
                             .put("dataset_alias", "fixtureDataset")
                             .put("dataset_container", "fixtureApp")
