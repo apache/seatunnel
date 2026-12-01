@@ -27,7 +27,7 @@ import java.util.List;
  *
  * <p>Credential keys use the engine's existing sensitive option names.
  */
-final class CustomerIOOptions {
+final class CustomerIOSourceOptions {
     static final String NAME = "CustomerIO";
     static final Option<String> TOKEN = text("token", "Customer.io App API bearer key.");
     static final Option<String> USERNAME = text("username", "Customer.io Track API Site ID.");
@@ -95,7 +95,7 @@ final class CustomerIOOptions {
                     "tls_trust_certificate",
                     "Worker-local absolute path to a PEM or DER trust anchor.");
 
-    private CustomerIOOptions() {}
+    private CustomerIOSourceOptions() {}
 
     private static Option<String> text(String key, String description) {
         return Options.key(key).stringType().noDefaultValue().withDescription(description);

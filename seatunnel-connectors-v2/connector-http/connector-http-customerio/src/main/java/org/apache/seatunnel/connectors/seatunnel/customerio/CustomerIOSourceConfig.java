@@ -46,18 +46,19 @@ final class CustomerIOSourceConfig implements Serializable {
 
     CustomerIOSourceConfig(ReadonlyConfig options) {
         transport = CustomerIOTransport.app(options);
-        resource = CustomerIOResource.resolve(options.get(CustomerIOOptions.RESOURCE));
-        maxPages = CustomerIOTransport.integer(options, CustomerIOOptions.MAX_PAGES, 1, 1000000);
+        resource = CustomerIOResource.resolve(options.get(CustomerIOSourceOptions.RESOURCE));
+        maxPages =
+                CustomerIOTransport.integer(options, CustomerIOSourceOptions.MAX_PAGES, 1, 1000000);
         int nativePageSize = resource == CustomerIOResource.PEOPLE ? 1000 : resource.limit;
         int supportedSize = Math.max(0, nativePageSize);
-        pageSize = options.getOptional(CustomerIOOptions.PAGE_SIZE).orElse(supportedSize);
+        pageSize = options.getOptional(CustomerIOSourceOptions.PAGE_SIZE).orElse(supportedSize);
         if ((supportedSize > 0 && (pageSize < 1 || pageSize > supportedSize))
                 || (supportedSize == 0
-                        && options.getOptional(CustomerIOOptions.PAGE_SIZE).isPresent())) {
+                        && options.getOptional(CustomerIOSourceOptions.PAGE_SIZE).isPresent())) {
             throw CustomerIOTransport.invalid(
                     "page_size is unsupported or outside the resource limit");
         }
-        List<String> selectedDomains = options.get(CustomerIOOptions.DOMAINS);
+        List<String> selectedDomains = options.get(CustomerIOSourceOptions.DOMAINS);
         if (resource == CustomerIOResource.ESP_SUPPRESSIONS
                 && selectedDomains != null
                 && !selectedDomains.isEmpty()) {
@@ -84,15 +85,16 @@ final class CustomerIOSourceConfig implements Serializable {
         } else {
             long start =
                     date(
-                            options.getOptional(CustomerIOOptions.START_DATE).orElse(null),
+                            options.getOptional(CustomerIOSourceOptions.START_DATE).orElse(null),
                             "start_date",
                             0);
-            String end = options.getOptional(CustomerIOOptions.END_DATE).orElse(null);
+            String end = options.getOptional(CustomerIOSourceOptions.END_DATE).orElse(null);
             configuredEnd = end == null ? null : date(end, "end_date", 0);
             if (configuredEnd != null && configuredEnd < start) {
                 throw CustomerIOTransport.invalid("end_date precedes start_date");
             }
-            long watermark = options.getOptional(CustomerIOOptions.PREVIOUS_WATERMARK).orElse(0L);
+            long watermark =
+                    options.getOptional(CustomerIOSourceOptions.PREVIOUS_WATERMARK).orElse(0L);
             if (watermark < 0 || watermark > MAX_EPOCH) {
                 throw CustomerIOTransport.invalid(
                         "previous_watermark is outside the Unix second range");
@@ -102,12 +104,12 @@ final class CustomerIOSourceConfig implements Serializable {
                 lookback =
                         86400L
                                 * CustomerIOTransport.integer(
-                                        options, CustomerIOOptions.MESSAGE_LOOKBACK, 1, 180);
+                                        options, CustomerIOSourceOptions.MESSAGE_LOOKBACK, 1, 180);
             } else if (resource == CustomerIOResource.ACTIVITIES) {
                 lookback =
                         86400L
                                 * CustomerIOTransport.integer(
-                                        options, CustomerIOOptions.ACTIVITY_LOOKBACK, 1, 30);
+                                        options, CustomerIOSourceOptions.ACTIVITY_LOOKBACK, 1, 30);
             }
             first = Math.max(start, watermark - lookback);
         }

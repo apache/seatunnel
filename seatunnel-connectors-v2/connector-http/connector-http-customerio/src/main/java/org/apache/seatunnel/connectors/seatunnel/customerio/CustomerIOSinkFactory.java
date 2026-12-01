@@ -26,16 +26,16 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import com.google.auto.service.AutoService;
 
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.BATCH_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.CONNECT_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.DEADLINE;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.MAX_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.OPERATION;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.PASSWORD;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.READ_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.REGION;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.TRUST;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.USERNAME;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.BATCH_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.CONNECT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.DEADLINE;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.OPERATION;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.PASSWORD;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.READ_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.REGION;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.TRUST;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.USERNAME;
 
 /**
  * Registers the Track v2 sink under the Customer.io plug-in identifier.
@@ -47,7 +47,7 @@ public final class CustomerIOSinkFactory
         implements TableSinkFactory<SeaTunnelRow, Void, Void, Void> {
     @Override
     public String factoryIdentifier() {
-        return CustomerIOOptions.NAME;
+        return CustomerIOSourceOptions.NAME;
     }
 
     @Override

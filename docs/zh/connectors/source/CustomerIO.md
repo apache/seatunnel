@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-customerio.md';
+
 # CustomerIO Source
 
 使用有界 SeaTunnel 作业读取 Customer.io 工作区资源。每个源选择一个 `resource`，并提供具备该资源读取权限的 App API Bearer 密钥。
@@ -87,3 +89,7 @@ source {
 ```
 
 [Customer.io App API](https://docs.customer.io/integrations/api/app/)
+
+## 变更日志
+
+<ChangeLog />

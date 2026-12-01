@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-customerio.md';
+
 # CustomerIO Source
 
 Read Customer.io workspace resources with a bounded SeaTunnel job. Set one `resource` per source. Customer.io's App API requires a workspace-scoped bearer key with read permissions for the chosen resource.
@@ -87,3 +89,7 @@ source {
 ```
 
 [Customer.io App API](https://docs.customer.io/integrations/api/app/)
+
+## Changelog
+
+<ChangeLog />
