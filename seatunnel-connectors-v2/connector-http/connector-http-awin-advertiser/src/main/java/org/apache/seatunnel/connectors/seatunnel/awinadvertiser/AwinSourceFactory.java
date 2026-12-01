@@ -44,7 +44,7 @@ public final class AwinSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return AwinSettings.rules();
+        return AwinSourceOptions.rules();
     }
 
     /**
