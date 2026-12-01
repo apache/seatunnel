@@ -70,6 +70,7 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.ServerSocket;
 import java.net.URL;
+import java.nio.file.Path;
 import java.util.EnumSet;
 
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_HISTORY;
@@ -189,22 +190,33 @@ public class JettyService {
      */
     static ServletHolder createBrandingServlet(File configDir) {
         ServletHolder holder = new ServletHolder("branding", DefaultServlet.class);
-        File brandingDir = new File(configDir, "branding");
-        // Resolve symlinks (for example /opt/seatunnel -> /opt/seatunnel-<version>): Jetty answers
-        // 404 for files whose path goes through a symlink.
-        File base;
-        try {
-            base = brandingDir.getCanonicalFile();
-        } catch (IOException e) {
-            base = brandingDir.getAbsoluteFile();
-        }
-        holder.setInitParameter("resourceBase", base.toURI().toString());
+        holder.setInitParameter("resourceBase", realBrandingDir(configDir).toUri().toString());
         holder.setInitParameter("pathInfoOnly", "true");
         holder.setInitParameter("dirAllowed", "false");
         holder.setInitParameter("welcomeServlets", "false");
         holder.setInitParameter("cacheControl", "no-cache");
         holder.setInitParameter("useFileMappedBuffer", "false");
         return holder;
+    }
+
+    /**
+     * The branding folder with every symlink resolved (for example {@code /opt/seatunnel ->
+     * /opt/seatunnel-<version>}): Jetty answers 404 for files whose path goes through a symlink.
+     * {@code Path#toRealPath} is used because {@code File#getCanonicalFile} does not follow
+     * symlinks on Windows. A folder that does not exist yet is resolved through its parent, so it
+     * can be created later without a restart.
+     */
+    private static Path realBrandingDir(File configDir) {
+        Path brandingDir = configDir.toPath().resolve("branding");
+        try {
+            return brandingDir.toRealPath();
+        } catch (IOException e) {
+            try {
+                return configDir.toPath().toRealPath().resolve("branding");
+            } catch (IOException ignored) {
+                return brandingDir.toAbsolutePath();
+            }
+        }
     }
 
     public void createJettyServer() {
