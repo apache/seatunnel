@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-devinai.md';
+
 # DevinAI
 
 The DevinAI source reads one resource from the Devin v3 organization API in a bounded job. Install
@@ -97,3 +99,7 @@ expired cursor fails the resume. A fresh job can replay rows, so use provider id
 sink needs deduplication. The API returns live data and a bounded read can observe changes between
 pages. Keep the same organization, resource, creation bound, page size and page budget when
 restoring. Credential rotation requires equivalent read access.
+
+## Changelog
+
+<ChangeLog />

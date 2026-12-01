@@ -29,18 +29,18 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.ORG_ID;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.START_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAIOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.ORG_ID;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.devinai.DevinAISourceOptions.TOKEN;
 
 /**
  * Registers the bounded DevinAI V2 table source.

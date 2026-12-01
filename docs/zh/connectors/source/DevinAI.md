@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-devinai.md';
+
 # DevinAI
 
 DevinAI Source 从 Devin v3 组织 API 批量读取一个资源。安装 `connector-http-devinai`，并将 Source 并行度设为 1。
@@ -90,3 +92,7 @@ sink {
 页面内容发生变化或游标过期时，恢复会失败。新建作业可能重读旧记录，可使用原生标识在下游去重。
 API 返回实时数据，不同页之间可能发生变化。恢复时保持组织、资源、创建起点、页大小和页数上限一致。
 如需轮换凭据，请维持等价的读取权限。
+
+## 变更日志
+
+<ChangeLog />

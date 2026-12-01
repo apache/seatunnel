@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>Session resources can scope the read by creation time.
  */
-final class DevinAIOptions {
+final class DevinAISourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -101,5 +101,5 @@ final class DevinAIOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private DevinAIOptions() {}
+    private DevinAISourceOptions() {}
 }
