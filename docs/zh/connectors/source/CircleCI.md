@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-circleci.md';
+
 # CircleCI
 
 CircleCI Source 通过 CircleCI HTTPS API 读取项目、工作流和账户记录。请使用有权访问所选资源的用户创建个人 API 令牌。两个 API 版本均通过 `Circle-Token` 请求头认证。
@@ -108,3 +110,7 @@ sink {
 ```
 
 [CircleCI API v2 文档](https://circleci.com/docs/api/v2/)、[CircleCI API v1.1 文档](https://circleci.com/docs/api/v1/)、[作业详情指南](https://circleci.com/docs/guides/toolkit/api-developers-guide/#get-job-details)、[项目分支字段移除公告](https://circleci.com/changelog/deprecation-of-branches-data-in-the-v1-and-v1-1-project-and-settings-apis/)。
+
+## 变更日志
+
+<ChangeLog />

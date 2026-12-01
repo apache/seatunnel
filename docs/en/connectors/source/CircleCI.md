@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-circleci.md';
+
 # CircleCI
 
 The CircleCI source reads project, workflow, and account records using the CircleCI HTTPS API. Generate a personal API token for a user with access to the requested resources. Requests use the `Circle-Token` header in both API versions.
@@ -108,3 +110,7 @@ sink {
 ```
 
 [CircleCI API v2 reference](https://circleci.com/docs/api/v2/), [CircleCI API v1.1 reference](https://circleci.com/docs/api/v1/), [CircleCI job details guide](https://circleci.com/docs/guides/toolkit/api-developers-guide/#get-job-details), [project branches deprecation](https://circleci.com/changelog/deprecation-of-branches-data-in-the-v1-and-v1-1-project-and-settings-apis/).
+
+## Changelog
+
+<ChangeLog />
