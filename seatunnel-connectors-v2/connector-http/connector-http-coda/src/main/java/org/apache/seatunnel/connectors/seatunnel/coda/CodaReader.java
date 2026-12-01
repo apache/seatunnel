@@ -268,6 +268,11 @@ final class CodaReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // HTTP reads have no external acknowledgment; snapshotState carries progress.
+    }
+
     /**
      * Validates the assigned checkpoint scope before any provider requests can begin.
      *

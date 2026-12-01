@@ -276,6 +276,11 @@ public final class CodaSource
             return new State(config.scope, pending);
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // Assigned traversal progress is owned by the reader, not committed here.
+        }
+
         private void assign() {
             if (!started || !context.registeredReaders().contains(0)) {
                 return;
