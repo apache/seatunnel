@@ -283,11 +283,22 @@ public class FailedRestoreWriterIT {
                             .noneMatch(location -> location.getJobId() == jobId),
                     "The failed restore must own no pipeline slots after its cleanup");
         } finally {
-            if (engineClient != null) {
-                engineClient.close();
+            // The client and the embedded member are torn down independently: an exception from
+            // the client close must not skip the member shutdown.
+            try {
+                if (engineClient != null) {
+                    engineClient.close();
+                }
+            } catch (Throwable closeFailure) {
+                log.warn("Could not close the engine client during teardown", closeFailure);
             }
-            if (node != null) {
-                node.shutdown();
+            try {
+                if (node != null) {
+                    node.shutdown();
+                }
+            } catch (Throwable shutdownFailure) {
+                log.warn(
+                        "Could not shut down the embedded member during teardown", shutdownFailure);
             }
         }
     }
