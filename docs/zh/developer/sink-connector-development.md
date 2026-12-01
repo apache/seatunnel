@@ -94,6 +94,13 @@ Spark 在每个分区 writer 结束时调用，包括每个微批；Spark 不在
 `close()` 在所有终止路径上释放资源，不能据此判断输入正常结束。
 包装 writer 应先排空输入队列，再转发 `finish()`。
 
+Flink 的 writer 状态能力不依赖 sink 是否提供本地提交器或聚合提交器。
+Flink 1.15 适配层也为仅提供聚合提交器的 sink 保留 writer 状态序列化器，
+并从 checkpoint 恢复状态。恢复 writer 不代表输入结束：后续 checkpoint
+及清理仍不能调用 `finish()`。旧版仅聚合提交器适配路径生成的 checkpoint
+可能没有 writer 状态，升级无法重建从未保存的状态。对于依赖 writer 缓冲状态
+的 sink，迁移此类任务前应安排源与目标一致的重启位置。
+
 ## Schema Evolution 契约
 
 `SupportSchemaEvolutionSinkWriter.applySchemaChange` 必须在返回前完成结构切换，并将失败传播给任务。

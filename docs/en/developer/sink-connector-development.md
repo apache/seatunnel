@@ -99,6 +99,15 @@ including each micro-batch; Spark does not carry writer state between epochs.
 `close()` releases resources on every termination path and must not infer successful
 input completion. Wrappers must forward `finish()` after draining their input queues.
 
+Flink writer-state support is independent of whether the sink provides a local or
+aggregated committer. The Flink 1.15 adapter preserves the writer state serializer
+and restores checkpointed state for aggregate-only sinks as well. Restoring a writer
+does not complete its input: subsequent checkpoints and cleanup still must not call
+`finish()`. Checkpoints created by an older aggregate-only adapter may contain no
+writer state; upgrading cannot reconstruct state that was never saved. For a sink
+that depends on buffered writer state, arrange a consistent source/destination
+restart point before migrating such a job.
+
 ## Schema Evolution Contract
 
 `SupportSchemaEvolutionSinkWriter.applySchemaChange` must finish the schema transition before
