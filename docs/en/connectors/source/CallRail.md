@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-callrail.md';
+
 # CallRail Source
 
 `CallRail` reads the CallRail v3 API in a bounded scan of one account at source parallelism 1. Install `connector-http-callrail` if it is absent from your distribution.
@@ -91,3 +93,7 @@ Numbered mode uses `page`, `per_page`, `total_pages` and `total_records` from ea
 A checkpoint retains the frozen end time, resource position, current slice, pagination state, page fingerprint and published row count. Recovery verifies the raw page and its continuation before emitting any saved partial suffix. Changing the token, account, resource order, time window, paging options, endpoint or trust path requires a fresh scan. The provider lists do not offer a read-isolated snapshot or deletion log.
 
 The HTTPS client verifies the certificate and hostname, forbids redirects and bounds retries and decoded responses. It honors a valid `Retry-After` delay and applies exponential backoff to 429 when the provider supplies no delay. CallRail can limit reads across the entire account. [Rate limiting](https://apidocs.callrail.com/#rate-limiting)
+
+## Changelog
+
+<ChangeLog />

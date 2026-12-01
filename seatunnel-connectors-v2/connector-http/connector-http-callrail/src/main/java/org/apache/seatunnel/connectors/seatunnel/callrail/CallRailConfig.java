@@ -17,7 +17,6 @@
 package org.apache.seatunnel.connectors.seatunnel.callrail;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 
@@ -37,6 +36,21 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.ACCOUNT;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.CALLS_PAGINATION;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.callrail.CallRailSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates the CallRail resource selection, read window and transport settings.
  *
@@ -44,86 +58,6 @@ import java.util.Objects;
  */
 final class CallRailConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("CallRail API v3 key from the authorized user profile.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Ordered selection of calls, conversations, users and companies.");
-    static final Option<String> ACCOUNT =
-            Options.key("account_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Numeric CallRail account ID or masked account identifier.");
-    static final Option<String> CALLS_PAGINATION =
-            Options.key("calls_pagination")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Calls pagination mode: relative or offset. Other resources always use numbered pages.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Inclusive UTC date or RFC 3339 lower bound for dated output.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Exclusive UTC date or RFC 3339 upper bound, defaulting to scan start.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Maximum requested records per page, from 1 to 250.");
-    static final Option<Integer> MAX_PAGES =
-            Options.key("max_pages_per_scope")
-                    .intType()
-                    .defaultValue(1000)
-                    .withDescription(
-                            "Maximum number of successful pages per resource and parent scope.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(100000)
-                    .withDescription("Maximum successfully processed API responses in this scan.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per page including the initial HTTPS request.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Total page acquisition budget in milliseconds, including retries.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes in one successful response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Bare HTTPS origin. Custom origins require a worker-local trust certificate.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Worker-local PEM certificate for the configured custom origin.");
 
     final String token;
     final String accountId;

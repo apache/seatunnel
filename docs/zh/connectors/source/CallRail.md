@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-callrail.md';
+
 # CallRail Source
 
 `CallRail` Source 通过 CallRail v3 API 有界读取一个账户，源端并行度为 1。发行包中缺少此连接器时，请安装 `connector-http-callrail`。
@@ -91,3 +93,7 @@ sink {
 检查点保存冻结的时间上界、资源位置、日期切片、分页状态、页指纹和已发送的行数。页内恢复会校验原始页面和后续位置，再发送剩余的行。变更令牌、账户、资源顺序、时间范围、分页配置、源地址或证书路径后需要重新扫描。供应商列表不提供隔离快照或删除日志。
 
 HTTPS 客户端校验证书和主机名，禁止重定向，并限制重试和解码响应大小。若有合法 `Retry-After`，连接器遵守该等待时间。HTTP 429 未给出等待时间时使用指数退避。CallRail 可对同一账户的所有读取请求实施限流。 [限流](https://apidocs.callrail.com/#rate-limiting)
+
+## 变更日志
+
+<ChangeLog />
