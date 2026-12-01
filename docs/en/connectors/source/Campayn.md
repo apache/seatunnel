@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-campayn.md';
+
 # Campayn Source
 
 `Campayn` reads the Campayn v1 API in a bounded scan of one tenant at source parallelism 1. Install `connector-http-campayn` if it is absent from your distribution.
@@ -86,3 +88,5 @@ The documented endpoints return complete root arrays and declare no continuation
 Checkpoint state stores the selected collection, its parent traversal and validated partial-array progress. A partly emitted collection is fetched again and checked for identical content and order before its remaining rows are emitted. Source scope changes require a new scan. The API does not supply an isolated snapshot or delete feed for these reads.
 
 The HTTPS client verifies the certificate and hostname, forbids redirects and bounds retries and cancellation. GET retries respect a valid `Retry-After` delay. Negotiated gzip counts against the decoded response limit.
+
+<ChangeLog />

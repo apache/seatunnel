@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-campayn.md';
+
 # Campayn Source
 
 `Campayn` 通过 Campayn v1 API 有界读取一个租户，源端并行度为 1。发行包中缺少此连接器时，请安装 `connector-http-campayn`。
@@ -86,3 +88,5 @@ sink {
 检查点保存当前资源、名单遍历位置和经校验的数组内进度。恢复未发完的列表时，连接器重新读取该数组并校验内容和顺序，再输出剩余记录。变更读取范围后需要重新扫描。这些读取接口不提供隔离快照或删除流。
 
 HTTPS 客户端校验证书和主机名，禁止重定向，并支持有界重试和取消。GET 重试遵守合法 `Retry-After` 指示的等待时间。协商使用 gzip 时按解码后的响应字节数检查。
+
+<ChangeLog />

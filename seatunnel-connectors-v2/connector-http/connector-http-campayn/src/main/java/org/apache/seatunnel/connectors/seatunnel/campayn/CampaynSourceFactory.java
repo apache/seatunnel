@@ -44,7 +44,7 @@ public final class CampaynSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CampaynConfig.rules();
+        return CampaynSourceOptions.rules();
     }
 
     /**
