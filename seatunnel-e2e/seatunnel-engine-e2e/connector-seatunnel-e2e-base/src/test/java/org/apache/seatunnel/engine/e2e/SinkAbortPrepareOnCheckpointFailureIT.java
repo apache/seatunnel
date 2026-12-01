@@ -364,7 +364,7 @@ public class SinkAbortPrepareOnCheckpointFailureIT {
                     "The history must still contain the restore point below the failed id: "
                             + describe(completed));
 
-            job.cancelJob();
+            cancelJobBounded(job);
             awaitJobStatus(job, JobStatus.CANCELED, STATE_TIMEOUT_SECONDS);
         } finally {
             // Each cleanup step is independently owned and best effort: a hanging cancel request
@@ -374,12 +374,17 @@ public class SinkAbortPrepareOnCheckpointFailureIT {
                 if (engineClient != null) {
                     engineClient.close();
                 }
+            } catch (Throwable closeFailure) {
+                log.warn("Could not close the engine client during teardown", closeFailure);
             } finally {
-                if (node != null) {
-                    node.shutdown();
+                try {
+                    if (node != null) {
+                        node.shutdown();
+                    }
+                } finally {
+                    Files.deleteIfExists(confFile);
+                    AbortPrepareProbe.remove(probeKey);
                 }
-                Files.deleteIfExists(confFile);
-                AbortPrepareProbe.remove(probeKey);
             }
         }
     }
@@ -432,6 +437,35 @@ public class SinkAbortPrepareOnCheckpointFailureIT {
                                     actual,
                                     "job status must reach " + expected + " but was " + actual);
                         });
+    }
+
+    /**
+     * Cancels the job on a test-owned daemon executor and waits at most {@link
+     * #CANCEL_TIMEOUT_SECONDS}.
+     *
+     * <p>{@link ClientJobProxy#cancelJob()} joins the cluster response without a client-side
+     * deadline. Running it here keeps a stuck request from blocking the assertion path that
+     * follows; the daemon thread is abandoned after the bounded wait.
+     */
+    private static void cancelJobBounded(ClientJobProxy job) throws Exception {
+        ExecutorService canceller =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "abort-prepare-main-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            canceller
+                    .submit(
+                            () -> {
+                                job.cancelJob();
+                                return null;
+                            })
+                    .get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            canceller.shutdownNow();
+        }
     }
 
     private static void cancelQuietly(ClientJobProxy job) {
