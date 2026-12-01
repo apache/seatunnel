@@ -39,15 +39,21 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -116,6 +122,14 @@ public class SavepointCheckpointTimeoutIT {
     /** Slot budget for the single in-JVM member; the job needs only a handful of slots. */
     private static final int SLOT_NUM = 10;
 
+    /**
+     * Deadline for a single teardown RPC. {@code ClientJobProxy#cancelJob} joins a master-bound
+     * future and {@code ClientJobProxy#getJobStatus} invokes the master synchronously, so neither
+     * returns on its own when the master stops answering -- exactly the situation the capacity
+     * probe is meant to detect. Teardown must not inherit that unbounded wait.
+     */
+    private static final long TEARDOWN_CALL_TIMEOUT_SECONDS = 30L;
+
     @Test
     public void testSavepointCheckpointTimeoutFailsDeterministicallyWithoutPublishingState()
             throws Exception {
@@ -124,6 +138,11 @@ public class SavepointCheckpointTimeoutIT {
         SeaTunnelClient engineClient = null;
         ClientJobProxy job = null;
         ClientJobProxy probe = null;
+        // Teardown joins master-bound futures (status read and cancellation), and the probe exists
+        // precisely to detect a master that stopped answering. Run those RPCs on a test-owned
+        // daemon executor and await each with a deadline, so a stuck master fails teardown instead
+        // of stranding the test before the embedded member is shut down.
+        ExecutorService teardownCalls = boundedClientCallExecutor();
         try {
             SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
             seaTunnelConfig
@@ -250,13 +269,14 @@ public class SavepointCheckpointTimeoutIT {
                     "a timed-out savepoint must end the job as FAILED");
             log.info("Savepoint timeout resolved job {} as {}", jobId, terminalStatus);
 
-            // The same terminal state must still be observable after the straggler window, and the
+            // The terminal state must be stable: re-reading it after the parked sink task was
+            // interrupted and reported its own failure must not flip the job out of FAILED, and the
             // job master must be gone.
             Assertions.assertEquals(
                     terminalStatus,
                     runningJob.getJobStatus(),
-                    "the terminal state must not change when straggler task state reports"
-                            + " arrive");
+                    "the terminal state must not change when the interrupted sink task reports its"
+                            + " own failure");
             Awaitility.await()
                     .atMost(TERMINAL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(200L, TimeUnit.MILLISECONDS)
@@ -281,8 +301,12 @@ public class SavepointCheckpointTimeoutIT {
                                                     .length,
                                             "a timed-out savepoint must not leak fixed slots"));
 
-            // With the JobMaster released, no straggler acknowledgement can still publish a
-            // savepoint, so the storage assertions observe the final state without a fixed sleep.
+            // The JobMaster is already released, so this is a point-in-time read of what the
+            // timeout published, taken after terminal cleanup has run. The fixture never
+            // acknowledges the final barrier -- the sink parks inside write() until its task is
+            // interrupted -- so a late acknowledgement arriving after the timeout is not part of
+            // this stimulus, and these assertions do not claim to cover one: they only check that
+            // the expired checkpoint was never stored as a savepoint or as a completed checkpoint.
             // The job ends FAILED and failed-job checkpoints are retained; the fixture also enables
             // checkpoint.retain-after-job-cancelled as belt-and-braces, so checkpoint storage is
             // not wiped by terminal cleanup and this is a real look at what was published.
@@ -321,28 +345,132 @@ public class SavepointCheckpointTimeoutIT {
                                                     + probeJobId
                                                     + ")"));
         } finally {
-            if (probe != null) {
-                try {
-                    if (!probe.getJobStatus().isEndState()) {
-                        probe.cancelJob();
-                    }
-                } catch (Throwable ignored) {
-                    // Best effort teardown only.
-                }
+            // Every teardown step is independently guarded and bounded: a wedged master, a failing
+            // client or a failing step must not skip the remaining steps, and no teardown exception
+            // may mask an assertion that is already propagating out of the test body.
+            final ClientJobProxy probeToCancel = probe;
+            cleanupQuietly(
+                    "cancel capacity probe job",
+                    () -> cancelBestEffort(teardownCalls, probeToCancel));
+            final ClientJobProxy jobToCancel = job;
+            cleanupQuietly(
+                    "cancel fixture job", () -> cancelBestEffort(teardownCalls, jobToCancel));
+            final SeaTunnelClient clientToClose = engineClient;
+            cleanupQuietly(
+                    "close engine client",
+                    () -> {
+                        if (clientToClose != null) {
+                            // Bounded as well: the member shutdown below must not depend on the
+                            // client close returning.
+                            callWithinDeadline(
+                                    teardownCalls,
+                                    "close of the engine client",
+                                    TEARDOWN_CALL_TIMEOUT_SECONDS,
+                                    () -> {
+                                        clientToClose.close();
+                                        return null;
+                                    });
+                        }
+                    });
+            final HazelcastInstanceImpl nodeToStop = node;
+            cleanupQuietly(
+                    "shut down embedded member",
+                    () -> {
+                        if (nodeToStop != null) {
+                            nodeToStop.shutdown();
+                        }
+                    });
+            cleanupQuietly("shut down bounded teardown executor", teardownCalls::shutdownNow);
+        }
+    }
+
+    /**
+     * Cancels a job with a deadline when it is not already terminal. Both the status read and the
+     * cancellation are bounded, so a master that stopped answering cannot block teardown. A {@code
+     * null} handle (a job that was never created) is a no-op.
+     */
+    private static void cancelBestEffort(ExecutorService teardownCalls, ClientJobProxy handle)
+            throws Exception {
+        if (handle == null) {
+            return;
+        }
+        long jobId = handle.getJobId();
+        JobStatus status =
+                callWithinDeadline(
+                        teardownCalls,
+                        "status of job " + jobId,
+                        TEARDOWN_CALL_TIMEOUT_SECONDS,
+                        handle::getJobStatus);
+        if (status.isEndState()) {
+            return;
+        }
+        callWithinDeadline(
+                teardownCalls,
+                "cancellation of job " + jobId,
+                TEARDOWN_CALL_TIMEOUT_SECONDS,
+                () -> {
+                    handle.cancelJob();
+                    return null;
+                });
+    }
+
+    /**
+     * Creates the daemon executor used to bound master-bound client calls. Daemon threads cannot
+     * prevent JVM exit if an invocation ignores interruption, and the test's finally block calls
+     * {@link ExecutorService#shutdownNow()} so the pool is always released.
+     */
+    private static ExecutorService boundedClientCallExecutor() {
+        return Executors.newCachedThreadPool(
+                runnable -> {
+                    Thread thread =
+                            new Thread(runnable, "SavepointCheckpointTimeoutIT-client-call");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
+
+    /**
+     * Runs one client RPC on the bounded executor and fails once {@code timeoutSeconds} elapse.
+     * {@code ClientJobProxy#cancelJob} joins a master-bound future and {@code
+     * ClientJobProxy#getJobStatus} invokes the master synchronously, so neither returns on its own
+     * when the master is stuck. Turning that into a bounded failure keeps teardown from hanging on
+     * the same RPC the timeout path is supposed to detect.
+     */
+    private static <T> T callWithinDeadline(
+            ExecutorService executor, String description, long timeoutSeconds, Callable<T> call)
+            throws Exception {
+        Future<T> future = executor.submit(call);
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new AssertionError(
+                    "Timed out after " + timeoutSeconds + "s waiting for " + description, e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
             }
-            if (job != null) {
-                try {
-                    job.cancelJob();
-                } catch (Throwable ignored) {
-                    // Best effort teardown only.
-                }
+            if (cause instanceof Error) {
+                throw (Error) cause;
             }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
-            }
+            throw new IllegalStateException(description + " failed", cause);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while waiting for " + description, e);
+        }
+    }
+
+    /**
+     * Runs one teardown step. Failures are logged instead of thrown, so the remaining steps still
+     * run and an assertion failure that is already propagating is preserved.
+     */
+    private static void cleanupQuietly(String description, Executable cleanup) {
+        try {
+            cleanup.execute();
+        } catch (Throwable e) {
+            log.warn("Teardown step '{}' failed; continuing with teardown", description, e);
         }
     }
 
