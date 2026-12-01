@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.Measurement;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.client.job.JobClient;
@@ -29,13 +30,17 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.Edge;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.StateStoreCheckpointIDCounter;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 
@@ -43,14 +48,20 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.client.Client;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Guards the engine contract that a submitted job is owned by the cluster, not by the client that
@@ -80,16 +91,20 @@ import java.util.concurrent.TimeUnit;
  * <p><b>What this test proves.</b> One STREAMING {@code FakeSource -> InMemory} pipeline runs on a
  * master plus one worker with a fixed-slot pool. After the submitting client has observed the job
  * {@code RUNNING}, at least one completed checkpoint, and a non-zero source read count, the client
- * is closed. The contract is:
+ * is closed. The test then waits until the server's client service reports zero connected clients
+ * and only afterwards samples its baselines, so every detached-window assertion describes work the
+ * master did with no client attached — never work that happened before the disconnect finished or
+ * after an observing client attached. The contract is:
  *
  * <ol>
  *   <li>with no client attached, the job keeps {@code RUNNING} and never reaches a terminal state;
- *   <li>the server-side checkpoint scheduling keeps allocating checkpoint ids, so periodic
- *       checkpoints are still being triggered by the master;
+ *   <li>the server-side checkpoint scheduling keeps allocating checkpoint ids and completes a new
+ *       restore-eligible checkpoint with an id allocated after the disconnect was confirmed;
  *   <li>the detached job keeps consuming rows, so it is genuinely running and not merely parked in
  *       its last known status;
- *   <li>a brand new client can adopt the job by id: it sees {@code RUNNING}, a completed checkpoint
- *       newer than the one observed before the disconnect, live metrics, and the real DAG;
+ *   <li>the detached job keeps exactly the fixed-slot allocations it owned before the client left;
+ *   <li>a brand new client can adopt the job by id: it sees {@code RUNNING}, that same detached
+ *       checkpoint, live metrics, and the real DAG of the job with its source-to-sink edge;
  *   <li>the adopting client controls the job: cancelling it reaches {@code CANCELED} and releases
  *       every fixed slot, so a second job can be admitted on the same pool;
  *   <li>the terminal state of the adopted job stays stable and readable after the second job ran,
@@ -129,6 +144,7 @@ public class ClientDisconnectJobLifecycleIT {
         SeaTunnelClient observingClient = null;
         ClientJobProxy adoptedJob = null;
         ClientJobProxy secondJob = null;
+        final DeployMode deployModeBeforeTest = Common.getDeployMode();
         try {
             SeaTunnelConfig masterConfig = getSeaTunnelConfig(testClusterName);
             masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
@@ -146,6 +162,15 @@ public class ClientDisconnectJobLifecycleIT {
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
 
+            // The detached window is bounded by the server, not by the client's own close() call: a
+            // closed client is only really gone once the members stop reporting it as connected.
+            final Set<UUID> clientIdsBeforeSubmit = connectedClientIds(master, worker);
+            Assertions.assertTrue(
+                    clientIdsBeforeSubmit.isEmpty(),
+                    "The test cluster must start without connected clients, but the client service"
+                            + " reports "
+                            + clientIdsBeforeSubmit);
+
             // 1. Submit the job from a client that is only used to start it.
             submittingClient = new SeaTunnelClient(clientConfig);
             JobConfig jobConfig = new JobConfig();
@@ -157,69 +182,80 @@ public class ClientDisconnectJobLifecycleIT {
                             .execute();
             final long jobId = submittedJob.getJobId();
 
+            // Proving later that the submitter is gone is only meaningful if the server saw it.
+            awaitConnectedClientIdsAdded(clientIdsBeforeSubmit, 1, master, worker);
+
             awaitJobStatus(submittedJob, JobStatus.RUNNING);
             final long firstCompletedCheckpoint =
                     awaitCompletedCheckpointId(submittingClient, jobId, -1L);
-            final long assignedSlotsBeforeDetach = awaitAssignedSlots(worker);
+            final long checkpointCounterBeforeDetach = checkpointCounter(master, jobId);
             Assertions.assertTrue(
-                    assignedSlotsBeforeDetach > 0,
-                    "The job must own at least one fixed slot before the client is detached");
-            final long readCountBeforeDetach = awaitSourceReceivedCountAbove(master, jobId, 0L);
-
-            final long checkpointCounterAtDetach = checkpointCounter(master, jobId);
-            Assertions.assertTrue(
-                    checkpointCounterAtDetach > firstCompletedCheckpoint,
+                    checkpointCounterBeforeDetach > firstCompletedCheckpoint,
                     "The checkpoint id counter must have moved past the last completed checkpoint"
                             + " before the client is detached: counter="
-                            + checkpointCounterAtDetach
+                            + checkpointCounterBeforeDetach
                             + ", completed="
                             + firstCompletedCheckpoint);
+            final Set<String> assignedSlotsBeforeDetach =
+                    awaitAssignedSlotIdentities(worker, jobId);
+            final long readCountBeforeDetach = awaitSourceReceivedCountAbove(master, jobId, 0L);
 
             log.warn(
                     "Detaching the submitting client: jobId={}, completedCheckpoint={},"
                             + " checkpointCounter={}, assignedSlots={}, sourceReceived={}",
                     jobId,
                     firstCompletedCheckpoint,
-                    checkpointCounterAtDetach,
+                    checkpointCounterBeforeDetach,
                     assignedSlotsBeforeDetach,
                     readCountBeforeDetach);
             submittingClient.close();
             submittingClient = null;
+            awaitConnectedClientIds(clientIdsBeforeSubmit, master, worker);
+            log.warn(
+                    "The server's client service reports zero connected clients, the job is"
+                            + " really detached now: jobId={}",
+                    jobId);
 
-            // 2. Checkpoint scheduling is server-owned: the master keeps allocating checkpoint ids
-            //    with no client attached.
-            Awaitility.await()
-                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(200, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            checkpointCounter(master, jobId)
-                                                    >= checkpointCounterAtDetach + 2,
-                                            "Periodic checkpoints must keep being scheduled after"
-                                                    + " the submitting client is gone, but the"
-                                                    + " checkpoint id counter stayed at "
-                                                    + checkpointCounter(master, jobId)
-                                                    + " (detach value "
-                                                    + checkpointCounterAtDetach
-                                                    + ")"));
+            // Every baseline below is read from the master only after the server confirmed that no
+            // client is connected any more. Work done while the submitting client was still
+            // attached can therefore never satisfy the detached-window assertions.
+            final long detachedCheckpointCounter = checkpointCounter(master, jobId);
+            final Long detachedCompletedCheckpoint = latestCheckpointIdFromMaster(master, jobId);
+            Assertions.assertNotNull(
+                    detachedCompletedCheckpoint,
+                    "The detached job must already have a restore-eligible completed checkpoint");
+            // The counter holds the next id the master will allocate, so any completed checkpoint
+            // with this id or a higher one was allocated after the disconnect was confirmed.
+            final long nextCheckpointId = detachedCheckpointCounter;
+            Assertions.assertTrue(
+                    detachedCompletedCheckpoint < nextCheckpointId,
+                    "The checkpoint id counter must be ahead of the last completed checkpoint:"
+                            + " nextId="
+                            + nextCheckpointId
+                            + ", completed="
+                            + detachedCompletedCheckpoint);
+            final long detachedReadCount = sourceReceivedCount(master, jobId);
+            Assertions.assertEquals(
+                    assignedSlotsBeforeDetach,
+                    assignedSlotIdentities(worker, jobId),
+                    "The detached job must still own exactly the fixed slots it was assigned"
+                            + " before the client left");
 
-            // 3. The detached job stays RUNNING and keeps consuming rows.
-            Awaitility.await()
-                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(200, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () -> {
-                                Assertions.assertEquals(
-                                        JobStatus.RUNNING,
-                                        coordinatorService(master).getJobStatus(jobId),
-                                        "The job must stay RUNNING without its client");
-                                Assertions.assertTrue(
-                                        sourceReceivedCount(master, jobId) > readCountBeforeDetach,
-                                        "The detached job must keep consuming rows, but"
-                                                + " SourceReceivedCount stayed at "
-                                                + sourceReceivedCount(master, jobId));
-                            });
+            // 2. Checkpoint scheduling is server-owned: with no client attached the master keeps
+            //    allocating checkpoint ids and publishes a new restore-eligible checkpoint.
+            final long checkpointCounterWhileDetached =
+                    awaitCheckpointCounterAbove(master, jobId, detachedCheckpointCounter);
+            final long checkpointCompletedWhileDetached =
+                    awaitCheckpointIdFromMaster(master, jobId, nextCheckpointId);
+
+            // 3. The detached job keeps consuming rows, so it is genuinely running and not merely
+            //    parked in its last known status.
+            final long readsWhileDetached =
+                    awaitSourceReceivedCountAbove(master, jobId, detachedReadCount);
+            Assertions.assertEquals(
+                    JobStatus.RUNNING,
+                    coordinatorService(master).getJobStatus(jobId),
+                    "The job must stay RUNNING without its client");
 
             // A detached job must not drift into a terminal state while nobody watches it.
             List<JobStatus> detachedStatuses = sampleJobStatuses(master, jobId, 20, 100L);
@@ -238,12 +274,19 @@ public class ClientDisconnectJobLifecycleIT {
                     adoptedJob.getJobStatus(),
                     "An adopting client must see the job as RUNNING");
 
+            // The completion the adopting client reads must be the one the master had already
+            // published while zero clients were attached: not a checkpoint from before the
+            // disconnect and not one that only appeared after this client attached.
             final long adoptedCheckpoint =
-                    awaitCompletedCheckpointId(observingClient, jobId, firstCompletedCheckpoint);
+                    awaitCompletedCheckpointId(
+                            observingClient, jobId, checkpointCompletedWhileDetached - 1L);
             Assertions.assertTrue(
-                    adoptedCheckpoint > firstCompletedCheckpoint,
-                    "The adopting client must see a completed checkpoint newer than the one"
-                            + " observed before the disconnect");
+                    adoptedCheckpoint >= checkpointCompletedWhileDetached,
+                    "The adopting client must see the restore-eligible checkpoint the job completed"
+                            + " while it was detached (id "
+                            + checkpointCompletedWhileDetached
+                            + "), but the newest one is "
+                            + adoptedCheckpoint);
 
             String metrics = observingJobClient.getJobMetrics(jobId);
             Assertions.assertNotNull(metrics, "The adopting client must be able to read metrics");
@@ -251,9 +294,10 @@ public class ClientDisconnectJobLifecycleIT {
                     metrics.contains(SOURCE_RECEIVED_COUNT),
                     "The job metrics of the adopted job must expose the source counters: "
                             + metrics);
-            Assertions.assertNotNull(
-                    observingJobClient.getJobInfo(jobId),
-                    "The adopting client must be able to read the job DAG");
+
+            // The adopted DAG must be the real DAG of the detached job, not any object served for
+            // an id the cluster no longer owns.
+            assertAdoptedDag(observingJobClient.getJobInfo(jobId), jobId);
 
             // 5. The adopting client controls the job: cancelling releases every slot.
             adoptedJob.cancelJob();
@@ -278,8 +322,8 @@ public class ClientDisconnectJobLifecycleIT {
                                     TestUtils.getResource(CONF_FILE), secondJobConfig, masterConfig)
                             .execute();
             awaitJobStatus(secondJob, JobStatus.RUNNING);
-            Assertions.assertTrue(
-                    awaitAssignedSlots(worker) > 0,
+            Assertions.assertFalse(
+                    awaitAssignedSlotIdentities(worker, secondJob.getJobId()).isEmpty(),
                     "The second job must be admitted on the capacity released by the detached job");
 
             secondJob.cancelJob();
@@ -299,9 +343,16 @@ public class ClientDisconnectJobLifecycleIT {
             log.warn(
                     "The job submitted by a closed client kept running and checkpointing, was"
                             + " adopted and cancelled by another client: jobId={},"
-                            + " checkpointAtDetach={}, adoptedCheckpoint={}",
+                            + " completedCheckpointBeforeDetach={}, nextCheckpointIdWhileDetached={},"
+                            + " checkpointCompletedWhileDetached={},"
+                            + " checkpointCounterWhileDetached={}, readsWhileDetached={},"
+                            + " adoptedCheckpoint={}",
                     jobId,
                     firstCompletedCheckpoint,
+                    nextCheckpointId,
+                    checkpointCompletedWhileDetached,
+                    checkpointCounterWhileDetached,
+                    readsWhileDetached,
                     adoptedCheckpoint);
             adoptedJob = null;
             secondJob = null;
@@ -354,6 +405,10 @@ public class ClientDisconnectJobLifecycleIT {
                             masterToStop.shutdown();
                         }
                     });
+            // Common holds process-wide state, so restore the previous deploy mode even when one
+            // of the cleanups above reported an error.
+            final DeployMode deployModeToRestore = deployModeBeforeTest;
+            cleanupQuietly("restore deploy mode", () -> Common.setDeployMode(deployModeToRestore));
         }
     }
 
@@ -403,6 +458,66 @@ public class ClientDisconnectJobLifecycleIT {
                         });
     }
 
+    /**
+     * Collects the UUIDs of every client the server-side client service currently reports as
+     * connected, across all members of the test cluster. Taking the union over the members makes
+     * the check independent of which member a client happened to connect to.
+     */
+    private static Set<UUID> connectedClientIds(HazelcastInstanceImpl... members) {
+        Set<UUID> clientIds = new HashSet<>();
+        for (HazelcastInstanceImpl member : members) {
+            for (Client client : member.getClientService().getConnectedClients()) {
+                clientIds.add(client.getUuid());
+            }
+        }
+        return clientIds;
+    }
+
+    /** Waits until the server's client service reports exactly {@code expectedClientIds}. */
+    private static void awaitConnectedClientIds(
+            Set<UUID> expectedClientIds, HazelcastInstanceImpl... members) {
+        Awaitility.await()
+                .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Set<UUID> connected = connectedClientIds(members);
+                            Assertions.assertEquals(
+                                    expectedClientIds,
+                                    connected,
+                                    "The server's client service must report exactly the expected"
+                                            + " connected clients, but reported "
+                                            + connected);
+                        });
+    }
+
+    /**
+     * Waits until the server's client service reports {@code expectedAdded} clients more than
+     * {@code baselineClientIds} and returns the observed set of connected client ids.
+     */
+    private static Set<UUID> awaitConnectedClientIdsAdded(
+            Set<UUID> baselineClientIds, int expectedAdded, HazelcastInstanceImpl... members) {
+        AtomicReference<Set<UUID>> holder = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Set<UUID> connected = connectedClientIds(members);
+                            Set<UUID> added = new HashSet<>(connected);
+                            added.removeAll(baselineClientIds);
+                            Assertions.assertEquals(
+                                    expectedAdded,
+                                    added.size(),
+                                    "The server's client service must observe "
+                                            + expectedAdded
+                                            + " new connected client(s), but reported "
+                                            + connected);
+                            holder.set(connected);
+                        });
+        return holder.get();
+    }
+
     private static void awaitJobStatus(ClientJobProxy job, JobStatus expectedStatus) {
         Awaitility.await()
                 .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -442,26 +557,101 @@ public class ClientDisconnectJobLifecycleIT {
     }
 
     /**
-     * Returns the newest completed checkpoint id of the job's single pipeline, or {@code null}
-     * while it is unavailable. Returning {@code null} instead of throwing keeps the helper usable
-     * inside an Awaitility block, which only retries assertion errors.
+     * Returns the newest completed checkpoint id of the job's single pipeline as published by the
+     * given client, or {@code null} while it is unavailable. Returning {@code null} instead of
+     * throwing keeps the helper usable inside an Awaitility block, which only retries assertion
+     * errors.
      */
     private static Long latestCompletedCheckpointId(SeaTunnelClient client, long jobId) {
         try {
-            List<JobPipelineCheckpointData> checkpoints =
-                    client.getJobClient().getCheckpointData(jobId, RestoreMode.CHECKPOINT);
-            if (checkpoints == null || checkpoints.isEmpty()) {
-                return null;
-            }
-            long latest = Long.MIN_VALUE;
-            for (JobPipelineCheckpointData checkpoint : checkpoints) {
-                latest = Math.max(latest, checkpoint.getCheckpointId());
-            }
-            return latest == Long.MIN_VALUE ? null : latest;
+            return newestCheckpointId(
+                    client.getJobClient().getCheckpointData(jobId, RestoreMode.CHECKPOINT));
         } catch (Exception e) {
             log.debug("Checkpoint data is not available yet: {}", e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Returns the newest restore-eligible completed checkpoint id the master knows about, or {@code
+     * null} while it is unavailable. This is the same view a client would get through {@code
+     * JobClient#getCheckpointData}, but it can be observed without any client attached.
+     */
+    private static Long latestCheckpointIdFromMaster(HazelcastInstanceImpl master, long jobId) {
+        try {
+            return newestCheckpointId(
+                    seaTunnelServer(master)
+                            .getCheckpointService()
+                            .getLatestCheckpointData(
+                                    String.valueOf(jobId), RestoreMode.CHECKPOINT));
+        } catch (Exception e) {
+            log.debug("Checkpoint data is not available yet: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static Long newestCheckpointId(List<JobPipelineCheckpointData> checkpoints) {
+        if (checkpoints == null || checkpoints.isEmpty()) {
+            return null;
+        }
+        long latest = Long.MIN_VALUE;
+        for (JobPipelineCheckpointData checkpoint : checkpoints) {
+            latest = Math.max(latest, checkpoint.getCheckpointId());
+        }
+        return latest == Long.MIN_VALUE ? null : latest;
+    }
+
+    /**
+     * Waits until the master has published a restore-eligible completed checkpoint with an id of at
+     * least {@code minInclusive} and returns that id.
+     */
+    private static long awaitCheckpointIdFromMaster(
+            HazelcastInstanceImpl master, long jobId, long minInclusive) {
+        AtomicLongHolder holder = new AtomicLongHolder();
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Long latest = latestCheckpointIdFromMaster(master, jobId);
+                            Assertions.assertNotNull(
+                                    latest, "The job must publish a completed checkpoint");
+                            Assertions.assertTrue(
+                                    latest >= minInclusive,
+                                    "Waiting for a restore-eligible checkpoint completed by the"
+                                            + " master with id at least "
+                                            + minInclusive
+                                            + ", but the newest one is "
+                                            + latest);
+                            holder.value = latest;
+                        });
+        return holder.value;
+    }
+
+    /**
+     * Waits until the master allocated a checkpoint id greater than {@code minExclusive} and
+     * returns the counter value, which is the next id the master will allocate.
+     */
+    private static long awaitCheckpointCounterAbove(
+            HazelcastInstanceImpl master, long jobId, long minExclusive) {
+        AtomicLongHolder holder = new AtomicLongHolder();
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            long counter = checkpointCounter(master, jobId);
+                            Assertions.assertTrue(
+                                    counter > minExclusive,
+                                    "The master must keep allocating checkpoint ids, but the"
+                                            + " counter is still "
+                                            + counter
+                                            + " (baseline "
+                                            + minExclusive
+                                            + ")");
+                            holder.value = counter;
+                        });
+        return holder.value;
     }
 
     /** Waits until the source has read at least one row and returns the observed count. */
@@ -538,21 +728,42 @@ public class ClientDisconnectJobLifecycleIT {
         return seaTunnelServer(master).getEngineContext().getStateStores().checkpointCounterStore();
     }
 
-    private static int awaitAssignedSlots(HazelcastInstanceImpl worker) {
-        AtomicIntHolder holder = new AtomicIntHolder();
+    /**
+     * Waits until the job owns at least one fixed slot on the worker and returns the identities of
+     * every slot it owns there. An identity is the allocation token of the slot, so a released and
+     * re-allocated slot is distinguishable instead of collapsing into the same slot id.
+     */
+    private static Set<String> awaitAssignedSlotIdentities(
+            HazelcastInstanceImpl worker, long jobId) {
+        AtomicReference<Set<String>> holder = new AtomicReference<>();
         Awaitility.await()
                 .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
-                            int assigned = assignedSlotCount(worker);
-                            Assertions.assertTrue(
-                                    assigned > 0,
+                            Set<String> identities = assignedSlotIdentities(worker, jobId);
+                            Assertions.assertFalse(
+                                    identities.isEmpty(),
                                     "The job must own at least one fixed slot, but the worker"
                                             + " reports none");
-                            holder.value = assigned;
+                            holder.set(identities);
                         });
-        return holder.value;
+        return holder.get();
+    }
+
+    /**
+     * Returns the identities of the fixed slots the worker currently assigns to {@code jobId},
+     * including the owner recorded on each allocation.
+     */
+    private static Set<String> assignedSlotIdentities(HazelcastInstanceImpl worker, long jobId) {
+        Set<String> identities = new TreeSet<>();
+        for (SlotProfile slot : liveWorkerProfile(worker).getAssignedSlots()) {
+            if (slot.getOwnerJobID() == jobId) {
+                identities.add(
+                        slot.getSlotID() + ":" + slot.getOwnerJobID() + ":" + slot.getSequence());
+            }
+        }
+        return identities;
     }
 
     private static void awaitEmptyPool(HazelcastInstanceImpl worker) {
@@ -575,8 +786,73 @@ public class ClientDisconnectJobLifecycleIT {
                         });
     }
 
-    private static int assignedSlotCount(HazelcastInstanceImpl worker) {
-        return liveWorkerProfile(worker).getAssignedSlots().length;
+    /**
+     * Asserts that the DAG served for the adopted job really is the DAG of the detached job: the
+     * expected job id, the single source, the single sink and the edge connecting them.
+     */
+    private static void assertAdoptedDag(JobDAGInfo dagInfo, long jobId) {
+        Assertions.assertNotNull(dagInfo, "The adopting client must be able to read the job DAG");
+        Assertions.assertNotNull(dagInfo.getJobId(), "The adopted DAG must carry a job id");
+        Assertions.assertEquals(
+                jobId,
+                dagInfo.getJobId().longValue(),
+                "The adopted DAG must describe the job of the detached client");
+        Assertions.assertNotNull(
+                dagInfo.getVertexInfoMap(), "The adopted DAG must carry its vertices");
+        Assertions.assertNotNull(
+                dagInfo.getPipelineEdges(), "The adopted DAG must carry its pipeline edges");
+
+        Long sourceVertexId = null;
+        Long sinkVertexId = null;
+        for (VertexInfo vertexInfo : dagInfo.getVertexInfoMap().values()) {
+            String connectorType = vertexInfo.getConnectorType();
+            if (connectorType == null) {
+                continue;
+            }
+            if (vertexInfo.getType() == PluginType.SOURCE && connectorType.contains("FakeSource")) {
+                sourceVertexId = vertexInfo.getVertexId();
+            } else if (vertexInfo.getType() == PluginType.SINK
+                    && connectorType.contains("InMemory")) {
+                sinkVertexId = vertexInfo.getVertexId();
+            }
+        }
+        Assertions.assertNotNull(
+                sourceVertexId,
+                "The adopted DAG must contain the FakeSource source: "
+                        + dagInfo.getVertexInfoMap());
+        Assertions.assertNotNull(
+                sinkVertexId,
+                "The adopted DAG must contain the InMemory sink: " + dagInfo.getVertexInfoMap());
+
+        List<Edge> edges = dagInfo.getPipelineEdges().get(PIPELINE_ID);
+        Assertions.assertNotNull(
+                edges,
+                "The adopted DAG must contain pipeline "
+                        + PIPELINE_ID
+                        + ": "
+                        + dagInfo.getPipelineEdges());
+
+        final long expectedSourceVertexId = sourceVertexId;
+        final long expectedSinkVertexId = sinkVertexId;
+        boolean sourceToSinkEdgePresent = false;
+        for (Edge edge : edges) {
+            if (edge.getInputVertexId() != null
+                    && edge.getTargetVertexId() != null
+                    && edge.getInputVertexId() == expectedSourceVertexId
+                    && edge.getTargetVertexId() == expectedSinkVertexId) {
+                sourceToSinkEdgePresent = true;
+            }
+        }
+        Assertions.assertTrue(
+                sourceToSinkEdgePresent,
+                "The adopted DAG must keep the source-to-sink edge "
+                        + expectedSourceVertexId
+                        + " -> "
+                        + expectedSinkVertexId
+                        + ", but the edges of pipeline "
+                        + PIPELINE_ID
+                        + " are "
+                        + edges);
     }
 
     private static WorkerProfile liveWorkerProfile(HazelcastInstanceImpl worker) {
@@ -612,10 +888,5 @@ public class ClientDisconnectJobLifecycleIT {
     /** Mutable holder so the awaited value can be read outside the Awaitility block. */
     private static final class AtomicLongHolder {
         private volatile long value;
-    }
-
-    /** Mutable holder so the awaited value can be read outside the Awaitility block. */
-    private static final class AtomicIntHolder {
-        private volatile int value;
     }
 }
