@@ -48,6 +48,7 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -180,8 +181,13 @@ public class RejectedSavepointRestoreIT {
             awaitJobStatus(rejectedProxy, JobStatus.FAILED);
             // The restore must have been rejected by the scheduler for the missing slot, not by an
             // unrelated early restore failure that happens to end in FAILED as well. The terminal
-            // result carries the coordinator's own failure reason.
-            JobResult rejectedResult = rejectedProxy.waitForJobCompleteV2();
+            // result carries the coordinator's own failure reason and joins a separate completion
+            // RPC, so it is read under the same control-call deadline as the other client calls.
+            JobResult rejectedResult =
+                    callWithinBudget(
+                            "terminal result read",
+                            savepointSourceJobId,
+                            rejectedProxy::waitForJobCompleteV2);
             Assertions.assertEquals(
                     JobStatus.FAILED,
                     rejectedResult.getStatus(),
@@ -259,6 +265,25 @@ public class RejectedSavepointRestoreIT {
 
     private static void runControlCallWithinBudget(
             String callName, long jobId, ControlCall controlCall) throws Exception {
+        callWithinBudget(
+                callName,
+                jobId,
+                () -> {
+                    controlCall.run();
+                    return null;
+                });
+    }
+
+    /**
+     * Runs a control call on a test-owned daemon executor and returns its value, failing the test
+     * when the call does not return within {@link #CONTROL_CALL_TIMEOUT_SECONDS}.
+     *
+     * <p>The client terminal-result read joins a coordinator RPC, so an unanswered request must not
+     * leave the fixture waiting forever: a timeout has to fail the test so the regression is
+     * diagnosable instead of looking like a hung build.
+     */
+    private static <T> T callWithinBudget(String callName, long jobId, Callable<T> call)
+            throws Exception {
         ExecutorService controlExecutor =
                 Executors.newSingleThreadExecutor(
                         runnable -> {
@@ -270,14 +295,9 @@ public class RejectedSavepointRestoreIT {
                             return thread;
                         });
         try {
-            Future<?> control =
-                    controlExecutor.submit(
-                            () -> {
-                                controlCall.run();
-                                return null;
-                            });
+            Future<T> control = controlExecutor.submit(call);
             try {
-                control.get(CONTROL_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return control.get(CONTROL_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             } catch (TimeoutException timeout) {
                 control.cancel(true);
                 throw new AssertionError(
