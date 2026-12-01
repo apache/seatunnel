@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-import ChangeLog from "../changelog/connector-http-clockodo.md";
+import ChangeLog from '../changelog/connector-http-clockodo.md';
 
 # Clockodo
 
@@ -95,12 +95,12 @@ source {
     resources = ["projects", "entries", "work_times"]
     start_date = "2026-01-01"
     end_date = "2026-01-31"
-    result_table_name = "clockodo"
+    plugin_output = "clockodo"
   }
 }
 sink {
   Console {
-    source_table_name = "clockodo"
+    plugin_input = "clockodo"
   }
 }
 ```
