@@ -1422,8 +1422,6 @@ class AlphaVantageIT extends TestSuiteBase {
         private String[] variables() {
             return new String[] {
                 "vantage.url=" + url,
-                "vantage.token=" + AlphaVantageFixture.TOKEN,
-                "vantage.symbol=" + AlphaVantageFixture.SYMBOL,
                 "vantage.resource=" + resource,
                 "vantage.interval=" + interval,
                 "vantage.adjusted=" + adjusted,
