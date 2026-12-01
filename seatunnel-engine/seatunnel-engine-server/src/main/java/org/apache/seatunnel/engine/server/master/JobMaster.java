@@ -608,11 +608,45 @@ public class JobMaster {
     }
 
     /**
+     * Why a pre-apply round did not hand its slots to the plan.
+     *
+     * <p>The three rejections need different reactions: a capacity shortfall is a temporary
+     * property of the cluster and must keep consuming the configured retry budget of the caller, an
+     * unconfirmed ownership write belongs to this master and only needs a short in-place retry with
+     * the retained slots, and a terminal job must not allocate anything at all.
+     */
+    public enum PreApplyResult {
+        /** The round allocated its slots and the plan owns them. */
+        ADMITTED,
+        /** At least one slot could not be allocated, so the round got no capacity. */
+        CAPACITY_REJECTED,
+        /** The slots were allocated but their ownership could not be written and read back. */
+        OWNERSHIP_UNCONFIRMED,
+        /** The job reached a terminal state while the round was running. */
+        JOB_TERMINATED
+    }
+
+    /**
      * Apply for resources
      *
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
+        return preApplyResourcesWithCause(subPlan) == PreApplyResult.ADMITTED;
+    }
+
+    /**
+     * Apply for resources and report why the round was not admitted.
+     *
+     * <p>Callers that have their own retry lifecycle need to distinguish a temporary capacity
+     * shortfall from an unconfirmed ownership write: the first one has to go back through the
+     * configured retries, the second one is retried in place with the retained slots.
+     *
+     * @param subPlan pipeline that applies for its own replacement allocation, or {@code null} to
+     *     apply for the whole job
+     * @return the outcome of the round
+     */
+    public PreApplyResult preApplyResourcesWithCause(SubPlan subPlan) {
 
         long attemptSequence = preApplyAttemptSequence.incrementAndGet();
         currentPreApplyAttemptSequence = attemptSequence;
@@ -685,7 +719,14 @@ public class JobMaster {
 
         if (!enoughResource) {
             releaseUnusedPreAppliedResources(preApplyResourceFutures, reusedSlotProfiles);
-            return false;
+            // A slot adopted from the Worker-reported state of this job is already allocated to it,
+            // so this round excluded it from the release. The round records no ownership for it
+            // and does not reach retainFailedAdmissionSlots either, which leaves the allocation
+            // held with no usable handle: the next round would skip it as already claimed and ask
+            // the Workers for capacity the job already occupies. Hand the adopted slots to the
+            // attempt ledger so the next round reuses them for the same task group.
+            retainReconciledSlotsForNextAttempt(preApplyResourceFutures, attemptSequence);
+            return PreApplyResult.CAPACITY_REJECTED;
         }
 
         for (Map.Entry<TaskGroupLocation, CompletableFuture<SlotProfile>> entry :
@@ -716,7 +757,7 @@ public class JobMaster {
             // record and its slots. The attempt ledger lets the next admission of this master reuse
             // them, and the terminal cleanup of this job releases them when it never retries.
             retainFailedAdmissionSlots(preAppliedSlotProfiles, attemptSequence);
-            return false;
+            return PreApplyResult.OWNERSHIP_UNCONFIRMED;
         }
 
         return admitPreAppliedResources(preApplyResourceFutures, isSubPlan, attemptSequence);
@@ -737,9 +778,10 @@ public class JobMaster {
      * @param preApplyResourceFutures allocation futures of the round
      * @param isSubPlan whether the round allocated for a single pipeline
      * @param attemptSequence sequence of the admission round that allocated the slots
-     * @return true when the plan owns the slots of this round
+     * @return {@link PreApplyResult#ADMITTED} when the plan owns the slots of this round, {@link
+     *     PreApplyResult#JOB_TERMINATED} when the job ended before it could admit them
      */
-    private boolean admitPreAppliedResources(
+    private PreApplyResult admitPreAppliedResources(
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
             boolean isSubPlan,
             long attemptSequence) {
@@ -756,7 +798,7 @@ public class JobMaster {
                 // dropping the result of a failed release would leave no owner for those slots.
                 retainFailedAdmissionSlots(
                         collectPreAppliedSlotProfiles(preApplyResourceFutures), attemptSequence);
-                return false;
+                return PreApplyResult.JOB_TERMINATED;
             }
             if (isSubPlan) {
                 // SubPlan applies for resources separately and needs to be merged into the entire
@@ -772,7 +814,7 @@ public class JobMaster {
             // Retained slots are valid only for the first successful allocation after failover.
             // A later pipeline retry must obtain a fresh allocation instead of reusing them.
             masterFailoverRestore = false;
-            return true;
+            return PreApplyResult.ADMITTED;
         }
     }
 
@@ -921,6 +963,56 @@ public class JobMaster {
             return;
         }
         persistRetainedSlotOwnership(profilesByPipeline);
+    }
+
+    /**
+     * Keeps the Worker-reported slots a capacity-rejected round adopted for a later attempt.
+     *
+     * <p>Such a slot is already allocated to this job, so the rejected round excluded it from the
+     * release as a reused slot. It carried no ownership record, which is why the round adopted it,
+     * and the capacity rejection returns before the round persists or retains anything. Leaving it
+     * in {@link #reconciledSlotProfiles} would strand it: the set is the claim of this master, so
+     * every later round would skip the slot as already handed out while the retry asks the Workers
+     * for the capacity the job still holds.
+     *
+     * <p>Recording the adopted slots in the attempt ledger instead hands each one back to the same
+     * task group of a later round, writes it to the distributed ownership record so a successor
+     * master can adopt it too, and gives the terminal drain a handle on it. Releasing it here would
+     * give up capacity the job already owns, and clearing the shared claim without recording the
+     * owner would let two task groups of concurrent rounds adopt one slot.
+     *
+     * @param preApplyResourceFutures allocation futures of the rejected round
+     * @param attemptSequence sequence of the rejected round
+     */
+    private void retainReconciledSlotsForNextAttempt(
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
+            long attemptSequence) {
+        Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> adoptedSlots = new HashMap<>();
+        preApplyResourceFutures.forEach(
+                (taskGroupLocation, future) -> {
+                    if (future == null || future.isCompletedExceptionally()) {
+                        return;
+                    }
+                    SlotProfile slotProfile = future.getNow(null);
+                    if (slotProfile == null || !reconciledSlotProfiles.remove(slotProfile)) {
+                        // Freshly allocated by this round, reused from the attempt ledger, or
+                        // already mapped by a surviving ownership record: nothing to hand over.
+                        return;
+                    }
+                    adoptedSlots
+                            .computeIfAbsent(
+                                    taskGroupLocation.getPipelineLocation(), key -> new HashMap<>())
+                            .put(taskGroupLocation, slotProfile);
+                });
+        if (adoptedSlots.isEmpty()) {
+            return;
+        }
+        LOGGER.info(
+                String.format(
+                        "Job %d keeps the %d slot(s) it adopted from the Worker-reported state for the next admission attempt of this master",
+                        jobImmutableInformation.getJobId(),
+                        adoptedSlots.values().stream().mapToInt(Map::size).sum()));
+        retainFailedAdmissionSlots(adoptedSlots, attemptSequence);
     }
 
     /**
@@ -1081,11 +1173,17 @@ public class JobMaster {
      * Re-runs the terminal release of the admission-owned slots of a job whose release could not be
      * confirmed.
      *
-     * <p>{@link #cleanJob()} is the only production caller of the drain and it runs once, so a
+     * <p>The drain has three production callers: {@link #cleanJob()}, {@link
+     * #retainFailedAdmissionSlots} when the job already ended, and {@link
+     * #admitPreAppliedResources} on the terminal hand-off. All of them run once per event, so a
      * transient release outage would otherwise leave the capacity of a finished job held for good:
      * a later cancel of the same job only sees an end state and returns. This chain keeps the
      * ledger entry and the ownership record as evidence until a release is confirmed, and stops
-     * after a bounded number of attempts instead of retrying an unreachable worker forever.
+     * after a bounded number of release attempts instead of retrying an unreachable worker forever.
+     * The ceiling bounds release attempts, not dispatch attempts: a dispatch the saturated cleanup
+     * path rejects is re-armed with the same attempt, because dropping it would give up the only
+     * handle on a live allocation. Once the release attempts are exhausted, the ownership record
+     * and the coordinator cleanup remain the durable owners of the allocation.
      *
      * @param attempt number of this retry, starting at one
      */

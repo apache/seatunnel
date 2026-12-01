@@ -576,6 +576,100 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     /**
+     * A capacity-rejected admission round must hand the Worker-reported slots it adopted to the
+     * next round instead of stranding them.
+     *
+     * <p>An adopted slot is already allocated to the job and carried no ownership record, which is
+     * why the round adopted it. When the same round then finds no capacity for its last task group,
+     * it returns before it persists or retains anything. Keeping the slot marked as claimed for the
+     * whole JobMaster would make every later round skip it while asking the Workers for capacity
+     * the job already holds, so a fixed pool whose last free slot returns later would still never
+     * start the job. The adopted slots must therefore stay reusable by the same task group of the
+     * next round, and must keep an ownership record for a successor master and the terminal
+     * cleanup.
+     */
+    @Test
+    void testCapacityRejectedAdoptionKeepsSlotsReusableForTheNextRound() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("master-failover-rejected-adoption").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
+        JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
+        original.init(System.currentTimeMillis(), false);
+        Assertions.assertTrue(original.preApplyResources());
+        persistPreAppliedSlots(original);
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> realOwnershipMap =
+                nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+        Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> allocatedOwnership =
+                readPersistedSlots(realOwnershipMap, original);
+        Assertions.assertFalse(allocatedOwnership.isEmpty());
+        // The allocations are alive on the Workers, but their ownership write never committed.
+        allocatedOwnership.keySet().forEach(realOwnershipMap::remove);
+        Set<SlotProfile> allocated = new HashSet<>();
+        allocatedOwnership.values().forEach(profiles -> allocated.addAll(profiles.values()));
+        Assertions.assertTrue(
+                allocated.size() > 1, "the fixture must expose more than one slot of the job");
+        // One allocation was lost with its Worker, so the successor can adopt only the remainder
+        // and needs the single free slot for its last task group.
+        SlotProfile lostSlot = allocated.iterator().next();
+        resourceManager.releaseResource(jobId, lostSlot).join();
+
+        List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
+        JobMaster successor = newJobMaster(jobId, jobImmutableInformationData);
+        successor.init(System.currentTimeMillis(), true);
+        try {
+            Assertions.assertEquals(
+                    JobMaster.PreApplyResult.CAPACITY_REJECTED,
+                    successor.preApplyResourcesWithCause(null),
+                    "a round without capacity for its last task group must report a capacity"
+                            + " rejection");
+
+            Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> retainedOwnership =
+                    readPersistedSlots(realOwnershipMap, successor);
+            Set<SlotProfile> retained = new HashSet<>();
+            retainedOwnership.values().forEach(profiles -> retained.addAll(profiles.values()));
+            Assertions.assertFalse(
+                    retained.isEmpty(),
+                    "the adopted slots of a capacity-rejected round must be kept for the next"
+                            + " round and recorded for the successor and the terminal cleanup");
+            Set<SlotProfile> expectedRetained = new HashSet<>(allocated);
+            expectedRetained.remove(lostSlot);
+            Assertions.assertEquals(
+                    expectedRetained,
+                    retained,
+                    "the rejected round must keep exactly the allocations it adopted");
+            retained.forEach(
+                    slotProfile ->
+                            Assertions.assertTrue(
+                                    resourceManager.slotActiveCheck(slotProfile),
+                                    "a kept allocation must stay active for the job"));
+
+            // The missing capacity returns, so the retry of the same master must succeed by reusing
+            // the retained slots instead of asking the Workers for capacity the job already holds.
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+            blockerSlots.clear();
+            Assertions.assertEquals(
+                    JobMaster.PreApplyResult.ADMITTED,
+                    successor.preApplyResourcesWithCause(null),
+                    "the retry must reuse the slots the rejected round adopted");
+            Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> admittedOwnership =
+                    readPersistedSlots(realOwnershipMap, successor);
+            Set<SlotProfile> admitted = new HashSet<>();
+            admittedOwnership.values().forEach(profiles -> admitted.addAll(profiles.values()));
+            Assertions.assertEquals(
+                    allocated.size(),
+                    admitted.size(),
+                    "the admitted job must own exactly the capacity it requires");
+            Assertions.assertTrue(
+                    admitted.containsAll(expectedRetained),
+                    "the admitted job must keep the allocations the rejected round adopted");
+        } finally {
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+            releasePersistedSlots(resourceManager, successor, jobId);
+        }
+    }
+
+    /**
      * A failed admission round must leave the allocations it keeps in the distributed ownership
      * record, so a successor master can adopt them instead of stranding the capacity.
      *

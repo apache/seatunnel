@@ -155,8 +155,9 @@ public class CoordinatorService {
      *
      * <p>A fixed thread count bounds the work a master does at once, not the work it remembers: one
      * terminal job contributes one queued cleanup, so the queue is what bounds the memory a burst
-     * of terminal jobs can occupy while a Worker is unreachable. A cleanup that cannot be queued
-     * runs on the caller instead of being dropped.
+     * of terminal jobs can occupy while a Worker is unreachable. A cleanup that cannot be queued is
+     * not dropped: its durable obligation is kept and the dispatch is retried after a bounded
+     * delay, so the timer that dispatched it never becomes a release thread.
      */
     private static final int SLOT_CLEANUP_QUEUE_CAPACITY = 1024;
 
@@ -334,7 +335,8 @@ public class CoordinatorService {
 
         this.seaTunnelServer = seaTunnelServer;
         // Two threads keep one unreachable Worker from blocking every other job's release while
-        // still bounding the cost of a master. Threads are created on demand.
+        // still bounding the cost of a master. Activations prestart both, so a release never pays
+        // the start-up of its thread.
         this.slotCleanupExecutor = createSlotCleanupExecutor();
         masterActiveListener = Executors.newSingleThreadScheduledExecutor();
         masterActiveListener.scheduleAtFixedRate(
@@ -1024,11 +1026,11 @@ public class CoordinatorService {
     /**
      * Runs blocking slot-release work on the bounded cleanup path of this master.
      *
-     * <p>Falls back to the caller when the cleanup executor is unavailable, so a shutdown or a test
-     * fixture that does not own the executor still performs the work instead of dropping it. A
-     * rejected dispatch is also run on the caller here: this entry point serves callers that are
-     * not the shared monitor timer. Timer-driven callers use {@link #tryRunSlotCleanup(Runnable)}
-     * and retry the dispatch instead.
+     * <p>Unlike {@link #tryRunSlotCleanup(Runnable)}, a rejected dispatch is run on the caller
+     * instead of being handed back, so a caller that must not lose the work still releases its
+     * slots. The production timers do not use this entry point; they dispatch through {@link
+     * #tryRunSlotCleanup(Runnable)} and retry, because the shared monitor scheduler must never run
+     * Worker RPCs.
      *
      * @param cleanup work to run, which may join Worker RPCs
      */
@@ -1040,21 +1042,38 @@ public class CoordinatorService {
 
     /**
      * Dispatches blocking slot-release work to the bounded cleanup path of this master without
-     * running it on the caller when that path rejects it.
+     * running it on the caller when that path rejects it or when this node is no longer the active
+     * master.
      *
      * <p>The caller keeps its cleanup obligation and retries the dispatch after a bounded delay, so
      * a saturated path or an unreachable Worker does not block a caller that also drives other
-     * work.
+     * work. A shut-down cleanup path means the coordinator was cleared: this node no longer owns
+     * the release, the durable cleanup record survives it, and the next active master re-arms it,
+     * so master-only release work must not run here on the shared monitor scheduler of a standby.
      *
      * @param cleanup work to run, which may join Worker RPCs
-     * @return true when the work was queued or already ran; false when the bounded path rejected it
+     * @return true when the work was queued, already ran, or belongs to the next active master;
+     *     false when the bounded path rejected it
      */
     public boolean tryRunSlotCleanup(Runnable cleanup) {
         if (cleanup == null) {
             return true;
         }
         ExecutorService cleanupExecutor = slotCleanupExecutor;
-        if (cleanupExecutor == null || cleanupExecutor.isShutdown()) {
+        if (cleanupExecutor == null) {
+            // A fixture that does not own a cleanup path of its own still has to run the work.
+            cleanup.run();
+            return true;
+        }
+        if (cleanupExecutor.isShutdown()) {
+            if (coordinatorServiceCleared.get()) {
+                // Stepped down: running the release here would join Worker RPCs on a scheduler of
+                // a node that is no longer master, lazily recreate its ResourceManager and race
+                // the new active master. The durable cleanup record is the successor's obligation.
+                logger.fine(
+                        "Skipping slot cleanup on a stepped-down coordinator; the next active master re-arms its durable record");
+                return true;
+            }
             cleanup.run();
             return true;
         }
@@ -1238,7 +1257,18 @@ public class CoordinatorService {
 
         Set<SlotProfile> profiles = new LinkedHashSet<>();
         recorded.values().forEach(pipelineProfiles -> profiles.addAll(pipelineProfiles.values()));
-        profiles.addAll(activeSlotsOwnedByJob(jobId));
+        try {
+            profiles.addAll(activeSlotsOwnedByJob(jobId));
+        } catch (Exception e) {
+            // The slots the Workers report are the only handle on an allocation whose ownership
+            // write never committed, so an unreadable Worker state must not be mistaken for "the
+            // job holds nothing": that would drop the last durable obligation on live capacity.
+            logger.warning(
+                    String.format(
+                            "Could not read the slots the Workers report for terminal job %s, keeping its cleanup obligation: %s",
+                            jobId, ExceptionUtils.getMessage(e)));
+            return false;
+        }
         if (profiles.isEmpty()) {
             return true;
         }
@@ -1277,6 +1307,8 @@ public class CoordinatorService {
                 continue;
             }
             try {
+                // A false result means the record changed after it was read, which is a newer
+                // execution of the same job id, not a failed release: never delete that owner.
                 ownedSlotProfilesIMap.remove(entry.getKey(), entry.getValue());
             } catch (Exception e) {
                 allReleased = false;
@@ -1289,34 +1321,49 @@ public class CoordinatorService {
         return allReleased;
     }
 
-    /** Slots every registered Worker currently reports as assigned to the given job. */
+    /**
+     * Slots every registered Worker currently reports as assigned to the given job.
+     *
+     * <p>The Worker-reported state is the only trace of an allocation whose ownership write never
+     * committed, so a read that could not be served is reported instead of being turned into an
+     * empty result: the caller must keep the cleanup obligation in that case.
+     *
+     * @param jobId job whose Worker-reported allocations are collected
+     * @return the profiles the Workers report for the job, never {@code null}
+     * @throws IllegalStateException when the Worker registration cannot be read
+     */
     private List<SlotProfile> activeSlotsOwnedByJob(long jobId) {
         Set<SlotProfile> owned = new LinkedHashSet<>();
+        Map<Address, WorkerProfile> workers;
         try {
-            Map<Address, WorkerProfile> workers = resourceManager.getRegisterWorker();
-            if (workers == null) {
-                return new ArrayList<>();
-            }
-            workers.values()
-                    .forEach(
-                            worker -> {
-                                SlotProfile[] assigned =
-                                        worker == null ? null : worker.getAssignedSlots();
-                                if (assigned == null) {
-                                    return;
-                                }
-                                for (SlotProfile slot : assigned) {
-                                    if (slot != null && slot.getOwnerJobID() == jobId) {
-                                        owned.add(slot);
-                                    }
-                                }
-                            });
+            workers = resourceManager.getRegisterWorker();
         } catch (Exception e) {
-            logger.fine(
+            throw new IllegalStateException(
                     String.format(
-                            "Could not read the Worker-reported slots of job %s: %s",
-                            jobId, ExceptionUtils.getMessage(e)));
+                            "Could not read the Worker registration of job %s: %s",
+                            jobId, ExceptionUtils.getMessage(e)),
+                    e);
         }
+        if (workers == null) {
+            throw new IllegalStateException(
+                    String.format(
+                            "The Worker registration is not available, so the slots of job %s are unknown",
+                            jobId));
+        }
+        workers.values()
+                .forEach(
+                        worker -> {
+                            SlotProfile[] assigned =
+                                    worker == null ? null : worker.getAssignedSlots();
+                            if (assigned == null) {
+                                return;
+                            }
+                            for (SlotProfile slot : assigned) {
+                                if (slot != null && slot.getOwnerJobID() == jobId) {
+                                    owned.add(slot);
+                                }
+                            }
+                        });
         return new ArrayList<>(owned);
     }
 

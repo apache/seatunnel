@@ -45,6 +45,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -61,6 +62,13 @@ import static org.mockito.Mockito.when;
  * replacement admission must publish.
  */
 class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
+
+    /**
+     * Default {@code job.retry.times} of the fixture. A capacity-rejected restore has to consume
+     * one restore round per attempt instead of ending the pipeline after the in-place admission
+     * loop.
+     */
+    private static final int MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION = 3;
 
     @Test
     void shouldKeepCheckpointCoordinatorStartedWithFinishedIdlePhysicalTask() {
@@ -412,7 +420,21 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
      */
     @Test
     void shouldEndJobAsFailedWhenRestoreAdmissionIsRejected() throws Exception {
-        assertJobWithRejectedRestoreAdmission(false, JobStatus.FAILED);
+        assertJobWithRejectedRestoreAdmission(
+                false, JobMaster.PreApplyResult.OWNERSHIP_UNCONFIRMED, JobStatus.FAILED);
+    }
+
+    /**
+     * A rejected replacement admission must not skip the configured restore budget: a capacity
+     * shortfall is a temporary cluster property, so the pipeline has to wait {@code
+     * job.retry.interval.seconds} and consume one of {@code job.retry.times} instead of ending
+     * after the short in-place admission loop.
+     */
+    @Test
+    void shouldConsumeTheConfiguredRestoreBudgetWhenReplacementCapacityIsRejected()
+            throws Exception {
+        assertJobWithRejectedRestoreAdmission(
+                false, JobMaster.PreApplyResult.CAPACITY_REJECTED, JobStatus.FAILED);
     }
 
     /**
@@ -422,7 +444,8 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
      */
     @Test
     void shouldEndJobAsCanceledWhenRestoreAdmissionIsRejectedAfterCancelRequest() throws Exception {
-        assertJobWithRejectedRestoreAdmission(true, JobStatus.CANCELED);
+        assertJobWithRejectedRestoreAdmission(
+                true, JobMaster.PreApplyResult.OWNERSHIP_UNCONFIRMED, JobStatus.CANCELED);
     }
 
     /**
@@ -466,7 +489,10 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
      * replacement admission, and checks the job and pipeline status the plan publishes.
      */
     private void assertJobWithRejectedRestoreAdmission(
-            boolean cancelDuringAdmission, JobStatus expectedJobStatus) throws Exception {
+            boolean cancelDuringAdmission,
+            JobMaster.PreApplyResult rejection,
+            JobStatus expectedJobStatus)
+            throws Exception {
         CheckpointManager checkpointManager = mock(CheckpointManager.class);
         CompletableFuture<Void> pipelineEndListen = new CompletableFuture<>();
         pipelineEndListen.complete(null);
@@ -480,15 +506,17 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
         // A restore only happens while the job still wants to restore.
         when(jobMaster.isNeedRestore()).thenReturn(true);
-        when(jobMaster.preApplyResources(any(SubPlan.class)))
+        AtomicInteger admissionAttempts = new AtomicInteger();
+        when(jobMaster.preApplyResourcesWithCause(any(SubPlan.class)))
                 .thenAnswer(
                         invocation -> {
+                            admissionAttempts.incrementAndGet();
                             if (cancelDuringAdmission) {
                                 // PhysicalPlan marks every pipeline cancel-requested before it
                                 // starts the cancel, which can happen while this admission runs.
                                 ((SubPlan) invocation.getArgument(0)).markCancelRequested();
                             }
-                            return false;
+                            return rejection;
                         });
 
         ExecutorService subPlanExecutor = Executors.newSingleThreadExecutor();
@@ -543,6 +571,18 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                     subPlan.getErrorByPhysicalVertex().get().contains("not restored"),
                     "the rejected admission must retain its error: "
                             + subPlan.getErrorByPhysicalVertex().get());
+            if (rejection == JobMaster.PreApplyResult.CAPACITY_REJECTED) {
+                // The default job.retry.times is 3, and every capacity rejection has to consume one
+                // restore round instead of ending the pipeline after the in-place admission loop.
+                Assertions.assertEquals(
+                        MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION,
+                        admissionAttempts.get(),
+                        "a capacity rejection must be retried once per configured restore round");
+                Assertions.assertEquals(
+                        MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION,
+                        subPlan.getPipelineRestoreNum(),
+                        "a capacity rejection must consume the configured restore budget");
+            }
         } finally {
             subPlanExecutor.shutdownNow();
             planExecutor.shutdownNow();

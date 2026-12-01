@@ -61,7 +61,8 @@ public class SubPlan {
      * Bounded number of admission attempts of one restore. The first attempt is the normal one; the
      * remaining two only have to survive a transient ownership-write failure, because a rejected
      * round keeps its slots allocated to this job and a longer wait would hold the pipeline for a
-     * storage outage that the job-level retry handles better.
+     * storage outage that the job-level retry handles better. A capacity shortfall is not retried
+     * here at all: it goes back to the configured {@code job.retry.times} restore lifecycle.
      */
     private static final int RESTORE_ADMISSION_ATTEMPT = 3;
 
@@ -650,36 +651,39 @@ public class SubPlan {
     }
 
     /**
-     * Applies the resources a restoring pipeline needs and reports whether the replacement
-     * allocation was admitted.
+     * Applies the resources a restoring pipeline needs and reports why the replacement allocation
+     * was not admitted.
      *
      * <p>The JobMaster confirms the ownership of the new slots before it admits a round, and it
      * keeps the slots of a rejected round allocated to this job so a later attempt can reuse them.
-     * Retrying here rides out a transient ownership-write failure with those retained slots instead
-     * of starting another allocation round, and a job that is cancelled while waiting stops the
-     * retries immediately because {@link #checkNeedRestore(PipelineStatus)} consults the job's
-     * restore intent.
+     * Only an unconfirmed ownership write is retried here: it is a storage-side symptom that the
+     * same master can ride out with the slots it already retained, so a short in-place retry is
+     * enough. A capacity shortfall is different in kind: the cluster has no free slot yet, the job
+     * may have to wait far longer than this loop, and the configured restore budget is what has to
+     * apply, so the result is returned to the caller instead of being retried here.
      *
-     * @return true when the replacement allocation is admitted with confirmed ownership
+     * @return the outcome of the admission attempts
      */
-    private boolean applyRestoreResources() {
+    private JobMaster.PreApplyResult applyRestoreResources() {
+        JobMaster.PreApplyResult result = JobMaster.PreApplyResult.JOB_TERMINATED;
         for (int attempt = 1; attempt <= RESTORE_ADMISSION_ATTEMPT; attempt++) {
-            if (jobMaster.preApplyResources(this)) {
-                return true;
+            result = jobMaster.preApplyResourcesWithCause(this);
+            if (result != JobMaster.PreApplyResult.OWNERSHIP_UNCONFIRMED) {
+                return result;
             }
             if (!isRunning || !checkNeedRestore(getPipelineState())) {
-                return false;
+                return result;
             }
             if (attempt < RESTORE_ADMISSION_ATTEMPT) {
                 try {
                     Thread.sleep(RESTORE_ADMISSION_RETRY_SLEEP_MS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return false;
+                    return result;
                 }
             }
         }
-        return false;
+        return result;
     }
 
     /**
@@ -687,7 +691,9 @@ public class SubPlan {
      *
      * <p>{@link #prepareRestorePipeline()} reset this run to {@code CREATED} and installed a new
      * completion future, so stopping after a rejected admission without a transition would publish
-     * {@code CREATED} as the result of the pipeline. {@link
+     * {@code CREATED} as the result of the pipeline. This is reached when the admission is rejected
+     * for good (an unconfirmed ownership write that outlived the in-place retries, a terminal job,
+     * or a capacity shortfall that outlived the configured restore budget). {@link
      * PhysicalPlan#addPipelineEndCallback(SubPlan)} counts every completed pipeline as a finished
      * one and only {@code FAILED} and {@code CANCELED} as failures or cancellations, so a
      * single-pipeline job would be reported {@code FINISHED} and the job-level checkpoint cleanup
@@ -704,8 +710,8 @@ public class SubPlan {
         errorByPhysicalVertex.compareAndSet(
                 null,
                 String.format(
-                        "Pipeline %s was not restored: the resources of its replacement allocation were not admitted after %d attempts",
-                        pipelineFullName, RESTORE_ADMISSION_ATTEMPT));
+                        "Pipeline %s was not restored: the resources of its replacement allocation were not admitted before the restore attempts of the job were exhausted",
+                        pipelineFullName));
         // Stop the state process first: updatePipelineState() re-enters stateProcess(), and a
         // transition out of CREATED would otherwise start another restore round (and another
         // admission) for a pipeline that just failed admission.
@@ -976,13 +982,36 @@ public class SubPlan {
             case FAILED:
             case CANCELED:
                 if (checkNeedRestore(state) && prepareRestorePipeline()) {
+                    // The previous allocation is released once, before the first admission: a
+                    // capacity-rejected round keeps its replacement slots allocated to this job,
+                    // and releasing the pipeline again would give those slots up before the retry
+                    // can reuse them.
                     jobMaster.releasePipelineResource(this);
-                    // The previous allocation is released by now, so the restore must be admitted
-                    // on the replacement one. A rejected round keeps its replacement slots
-                    // allocated to this job and reports that the ownership of those slots is not
-                    // confirmed; deploying anyway would run the pipeline on the identities that
-                    // were just released and could later overwrite the retained mapping with them.
-                    if (!applyRestoreResources()) {
+                    while (true) {
+                        // The previous allocation is released by now, so the restore must be
+                        // admitted on the replacement one. A rejected round keeps its replacement
+                        // slots allocated to this job and reports that the ownership of those
+                        // slots is not confirmed; deploying anyway would run the pipeline on the
+                        // identities that were just released and could later overwrite the
+                        // retained mapping with them.
+                        JobMaster.PreApplyResult admission = applyRestoreResources();
+                        if (admission == JobMaster.PreApplyResult.ADMITTED) {
+                            restorePipeline();
+                            return;
+                        }
+                        if (admission == JobMaster.PreApplyResult.CAPACITY_REJECTED
+                                && checkNeedRestore(state)
+                                && prepareRestorePipeline()) {
+                            // The replacement capacity is not free yet. Return to the configured
+                            // restore lifecycle instead of ending the pipeline: the next round
+                            // waits job.retry.interval.seconds and consumes one of
+                            // job.retry.times, exactly as a deployment that found no slot did
+                            // before the replacement allocation was admitted explicitly.
+                            log.info(
+                                    "The replacement capacity of pipeline {} is not available yet; waiting for the next restore round",
+                                    pipelineFullName);
+                            continue;
+                        }
                         // The run was reset to CREATED for the replacement admission, so it has no
                         // terminal state of its own yet. Publishing CREATED here would count as a
                         // successful completion in PhysicalPlan; end the run explicitly instead.
@@ -997,8 +1026,6 @@ public class SubPlan {
                                         pipelineId, rejectedState, errorByPhysicalVertex.get()));
                         return;
                     }
-                    restorePipeline();
-                    return;
                 }
                 subPlanDone(state);
                 stopSubPlanStateProcess();
