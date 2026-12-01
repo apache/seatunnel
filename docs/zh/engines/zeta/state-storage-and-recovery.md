@@ -183,6 +183,16 @@ IMap / MapStore  <────────────────────�
 作业可以从 Checkpoint 恢复，即使 IMap MapStore 数据已被清除——但作业 ID 和流水线映射需要**重新提交**，
 因为运行作业的状态已丢失。
 
+### Master 切换前已受理的取消
+
+活跃 Master 受理停止请求后，作业会以 `CANCELING` 状态持久化在 `engine_runningJobState` 中，该 Master
+宕机时其中部分流水线可能已经是 `CANCELED`。被提升的新 Master 会从该状态恢复作业并继续执行取消，而不是
+把它重新放回待调度队列，因此已受理的取消不会被撤销，作业也不会被重新拉起。
+
+新 Master 仍需要先完成常规的故障切换工作：Worker 需要重新注册（Worker 发现），流水线执行状态需要重建。
+在两者都完成、且剩余流水线取消完毕之前，作业保持 `CANCELING` 状态。恢复取消时会关闭 Restore，因此
+上一个 Master 已经取消的流水线不会在新 Master 上被重新部署。
+
 ---
 
 ## 4. MapStore 文件维护

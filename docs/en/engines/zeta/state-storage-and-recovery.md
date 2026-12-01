@@ -195,6 +195,20 @@ They are **independent**. Deleting checkpoint storage does not affect IMap, and 
 A job can be restarted from a checkpoint even if the IMap MapStore data is wiped, **but the job ID
 and pipeline mapping must be re-submitted** because the running job state is lost.
 
+### Cancellation accepted before a master switch
+
+Once the active master has accepted a stop request, the job is persisted as `CANCELING` in
+`engine_runningJobState`, and some of its pipelines may already be `CANCELED` when that master dies.
+The promoted master restores the job from that state and resumes the cancellation instead of
+putting it back into the pending queue, so an accepted cancellation is never silently undone and
+the job is not restarted.
+
+The new master still has to finish its normal failover work first: workers must register again
+(worker discovery) and the pipeline execution state must be reconstructed. The job therefore stays
+`CANCELING` until both are done and the remaining pipelines have finished cancelling. Restore is
+disabled while the cancellation is resumed, so a pipeline the previous master had already cancelled
+is not redeployed on the new master.
+
 ---
 
 ## 4. MapStore File Maintenance
