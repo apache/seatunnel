@@ -185,6 +185,10 @@ public class SavepointRestorePendingFailoverIT {
     private static final int WORKER_SLOT_NUM = 2;
 
     private static final long CLUSTER_TIMEOUT_SECONDS = 60L;
+
+    /** Upper bound for each teardown control call; it must never hold up the later shutdown. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
+
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 180L;
     private static final long CHECKPOINT_TIMEOUT_SECONDS = 180L;
 
@@ -1135,16 +1139,44 @@ public class SavepointRestorePendingFailoverIT {
         return node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
     }
 
+    /**
+     * Best-effort cancel with a test-local deadline for both the status read and the cancellation.
+     *
+     * <p>Both calls join a remote response without any test-controlled timeout. They run on a
+     * test-owned daemon executor so a pending RPC cannot hold up the client and member shutdown
+     * that follow; the daemon thread is abandoned after the bounded wait.
+     */
     private static void cancelQuietly(ClientJobProxy job) {
         if (job == null) {
             return;
         }
+        ExecutorService cancelExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(
+                                            runnable,
+                                            "savepoint-restore-pending-cancel-" + job.getJobId());
+                            thread.setDaemon(true);
+                            return thread;
+                        });
         try {
-            if (!job.getJobStatus().isEndState()) {
-                job.cancelJob();
+            Future<Boolean> needsCancel =
+                    cancelExecutor.submit(() -> !job.getJobStatus().isEndState());
+            if (!needsCancel.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                return;
             }
-        } catch (Exception e) {
-            log.warn("Failed to cancel job {} during cleanup", job.getJobId(), e);
+            Future<?> cancellation = cancelExecutor.submit(job::cancelJob);
+            cancellation.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            log.warn(
+                    "The cleanup control call for job {} did not return within {} s",
+                    job.getJobId(),
+                    CANCEL_TIMEOUT_SECONDS);
+        } catch (Throwable cleanupFailure) {
+            log.warn("Failed to cancel job {} during cleanup", job.getJobId(), cleanupFailure);
+        } finally {
+            cancelExecutor.shutdownNow();
         }
     }
 
