@@ -70,6 +70,7 @@ Zeta 批处理和流处理作业中可选的每日定时刷写窗口。以下示
 
 ```hocon
 env {
+  job.mode = "STREAMING"
   sink.flush {
     interval = 5000
     window {
@@ -80,6 +81,8 @@ env {
   }
 }
 ```
+
+源端指标 `FlushWindowSkippedTicksTotal` 统计窗口外跳过的定时器触发次数；`FlushSignalTotal` 仅统计实际发送的信号。
 
 起止时间必须同时配置，采用 24 小时制的 `HH:mm` 格式，并指定有效的 IANA 时区。窗口包含开始时间，不包含结束时间。开始时间晚于结束时间时，窗口跨越午夜。配置不完整、值为空或无效、起止时间相同均会导致作业提交失败。
 

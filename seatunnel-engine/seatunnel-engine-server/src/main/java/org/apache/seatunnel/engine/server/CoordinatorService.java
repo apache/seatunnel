@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.options.EnvOptionRule;
 import org.apache.seatunnel.api.tracing.MDCExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
@@ -34,7 +35,6 @@ import org.apache.seatunnel.common.utils.StringFormatUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
-import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobException;
@@ -1418,6 +1418,14 @@ public class CoordinatorService {
         return resourceManager;
     }
 
+    private void validateSubmittedTimerOptions(JobImmutableInformation submittedJob) {
+        submittedJob
+                .getJobConfig()
+                .setEnvOptions(
+                        EnvOptionRule.validateTimerOptions(
+                                submittedJob.getJobConfig().getEnvOptions()));
+    }
+
     /** call by client to submit job */
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
@@ -1443,11 +1451,8 @@ public class CoordinatorService {
                         JobImmutableInformation submittedJobImmutableInformation =
                                 deserializeJobImmutableInformation(jobImmutableInformation);
                         try {
-                            TimerFlushWindow.fromEnv(
-                                    submittedJobImmutableInformation
-                                            .getJobConfig()
-                                            .getEnvOptions());
-                        } catch (IllegalArgumentException e) {
+                            validateSubmittedTimerOptions(submittedJobImmutableInformation);
+                        } catch (RuntimeException e) {
                             // This request did not create any job state. Do not run the failed-job
                             // cleanup, which could remove a concurrent submission of this job ID.
                             jobSubmitFuture.completeExceptionally(

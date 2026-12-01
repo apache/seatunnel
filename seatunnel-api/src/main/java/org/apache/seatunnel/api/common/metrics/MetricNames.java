@@ -83,6 +83,7 @@ public final class MetricNames {
     /** Total nanoseconds spent in SinkCommitter.abort. */
     public static final String SINK_ABORT_NANOS = "SinkAbortNs";
 
+    public static final String FLUSH_WINDOW_SKIPPED_TICKS_TOTAL = "FlushWindowSkippedTicksTotal";
     public static final String FLUSH_SIGNAL_TOTAL = "FlushSignalTotal";
     public static final String FLUSH_SIGNAL_QUEUE_SUCCESS_TOTAL = "FlushSignalQueueSuccessTotal";
     public static final String FLUSH_SIGNAL_QUEUE_FAILURE_TOTAL = "FlushSignalQueueFailureTotal";

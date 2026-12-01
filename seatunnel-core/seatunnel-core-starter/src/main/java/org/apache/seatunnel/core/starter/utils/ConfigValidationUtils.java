@@ -205,7 +205,11 @@ public final class ConfigValidationUtils {
         if (!config.hasPath(Constants.ENV)) {
             return;
         }
-        ReadonlyConfig envConfig = ReadonlyConfig.fromConfig(config.getConfig(Constants.ENV));
+        ReadonlyConfig envConfig =
+                ReadonlyConfig.fromMap(
+                        EnvOptionRule.normalizeTimerOptions(
+                                ReadonlyConfig.fromConfig(config.getConfig(Constants.ENV))
+                                        .getSourceMap()));
         OptionRule optionRule = new EnvOptionRule().optionRule();
         validateOptionTypes(envConfig, optionRule);
         org.apache.seatunnel.api.configuration.util.ConfigValidator.of(envConfig)

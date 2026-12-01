@@ -361,6 +361,76 @@ public class MultipleTableJobConfigParserTest {
     }
 
     @Test
+    public void testTimerSdkFileMergeAndSpellingPrecedence() {
+        // File entries replace the same SDK map keys; exact dotted leaves still win over objects.
+        String[] fileIntervals = {
+            "\"sink.flush.interval\" = 200",
+            "\"sink.flush\" { interval = 200 }",
+            "sink { flush { interval = 200 } }"
+        };
+        for (int sdkShape = 0; sdkShape < 3; sdkShape++) {
+            for (int fileShape = 0; fileShape < 3; fileShape++) {
+                JobConfig job = new JobConfig();
+                job.setJobContext(new JobContext());
+                if (sdkShape == 0) {
+                    job.getEnvOptions().put("sink.flush.interval", 500L);
+                } else if (sdkShape == 1) {
+                    job.getEnvOptions()
+                            .put("sink.flush", Collections.singletonMap("interval", 500L));
+                } else {
+                    job.getEnvOptions()
+                            .put(
+                                    "sink",
+                                    Collections.singletonMap(
+                                            "flush", Collections.singletonMap("interval", 500L)));
+                }
+                new MultipleTableJobConfigParser(
+                        ConfigFactory.parseString(
+                                "env { job.mode = BATCH, " + fileIntervals[fileShape] + " }"),
+                        new IdGenerator(),
+                        job);
+                long expected = fileShape <= sdkShape ? 200L : 500L;
+                Assertions.assertEquals(
+                        expected,
+                        ReadonlyConfig.fromMap(job.getEnvOptions())
+                                .get(
+                                        org.apache.seatunnel.api.options.EnvCommonOptions
+                                                .SINK_FLUSH_INTERVAL),
+                        "SDK shape " + sdkShape + ", file shape " + fileShape);
+            }
+        }
+    }
+
+    @Test
+    public void testEffectiveWindowCanCombineSdkAndFileBounds() {
+        JobConfig job = new JobConfig();
+        job.setJobContext(new JobContext());
+        job.getEnvOptions().put("sink.flush.window.start", "23:00");
+        new MultipleTableJobConfigParser(
+                ConfigFactory.parseString(
+                        "env { job.mode = BATCH, sink.flush.window { end = \"06:00\", timezone = UTC } }"),
+                new IdGenerator(),
+                job);
+        Assertions.assertEquals("23:00", job.getEnvOptions().get("sink.flush.window.start"));
+        Assertions.assertEquals("06:00", job.getEnvOptions().get("sink.flush.window.end"));
+    }
+
+    @Test
+    public void testSdkIntervalObjectDoesNotHideFileWindow() {
+        JobConfig job = new JobConfig();
+        job.setJobContext(new JobContext());
+        job.getEnvOptions().put("sink.flush", Collections.singletonMap("interval", 200L));
+        new MultipleTableJobConfigParser(
+                ConfigFactory.parseString(
+                        "env { job.mode = BATCH, sink { flush { window { start = \"23:00\", end = \"06:00\", timezone = UTC } } } }"),
+                new IdGenerator(),
+                job);
+        Assertions.assertEquals("23:00", job.getEnvOptions().get("sink.flush.window.start"));
+        Assertions.assertEquals("06:00", job.getEnvOptions().get("sink.flush.window.end"));
+        Assertions.assertEquals(200L, job.getEnvOptions().get("sink.flush.interval"));
+    }
+
+    @Test
     public void testInvalidTimerWindowRejectedBeforeJobPlanning() {
         Config config =
                 ConfigFactory.parseString(
@@ -368,9 +438,9 @@ public class MultipleTableJobConfigParserTest {
                                 + "sink.flush.window { start = \"23:00\", timezone = \"UTC\" } }");
         JobConfig jobConfig = new JobConfig();
         jobConfig.setJobContext(new JobContext());
-        IllegalArgumentException error =
+        org.apache.seatunnel.api.configuration.util.OptionValidationException error =
                 Assertions.assertThrows(
-                        IllegalArgumentException.class,
+                        org.apache.seatunnel.api.configuration.util.OptionValidationException.class,
                         () ->
                                 new MultipleTableJobConfigParser(
                                         config, new IdGenerator(), jobConfig));

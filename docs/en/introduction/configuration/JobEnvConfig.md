@@ -69,6 +69,7 @@ Optional daily window for the Zeta sink flush timer in batch and streaming jobs.
 
 ```hocon
 env {
+  job.mode = "STREAMING"
   sink.flush {
     interval = 5000
     window {
@@ -82,7 +83,7 @@ env {
 
 Set both bounds in 24-hour `HH:mm` format and provide an IANA time zone ID. The start is inclusive and the end is exclusive. A start later than the end crosses midnight. Zeta rejects incomplete windows, blank or invalid values, and equal bounds at submission.
 
-Each tick uses local time in the configured zone. Nonexistent times during a spring-forward transition have no ticks. Both occurrences of a repeated time during a fall-back transition are evaluated against the window. Outside the window the source skips the tick before acquiring the checkpoint lock. Skipped ticks are discarded. A tick admitted inside the window can finish after the window closes.
+Each tick uses local time in the configured zone. Nonexistent times during a spring-forward transition have no ticks. Both occurrences of a repeated time during a fall-back transition are evaluated against the window. Outside the window the source skips the tick before acquiring the checkpoint lock. Skipped ticks are discarded and counted by the source metric `FlushWindowSkippedTicksTotal`. `FlushSignalTotal` counts only transmitted signals. A tick admitted inside the window can finish after the window closes.
 
 Omit the window to run the timer at its configured interval throughout the day. An interval of zero or less disables the timer regardless of the window. Checkpoints, connector batch-size triggers, and writer close can still flush at any hour.
 

@@ -1420,6 +1420,17 @@ public class CoordinatorServiceTest {
             Assertions.assertNull(coordinator.getJobMaster(jobId));
             Assertions.assertFalse(
                     instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).containsKey(jobId));
+            // A rejected request must also leave retained state belonging to this ID untouched.
+            IMap<Long, JobInfo> retainedInfo = instance.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            retainedInfo.put(jobId, new JobInfo(123L, null));
+            instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).put(jobId, JobStatus.FINISHED);
+            Assertions.assertThrows(
+                    CompletionException.class,
+                    () -> coordinator.submitJob(jobId, data, false).join());
+            Assertions.assertEquals(123L, retainedInfo.get(jobId).getInitializationTimestamp());
+            Assertions.assertEquals(
+                    JobStatus.FINISHED,
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).get(jobId));
         } finally {
             instance.shutdown();
         }

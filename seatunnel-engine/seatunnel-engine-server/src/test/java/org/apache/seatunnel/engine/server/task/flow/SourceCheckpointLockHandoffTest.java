@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.task.flow;
 
 import org.apache.seatunnel.api.common.metrics.MetricNames;
+import org.apache.seatunnel.api.options.TimerFlushWindow;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.source.Boundedness;
@@ -32,7 +33,6 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
@@ -330,6 +330,13 @@ public class SourceCheckpointLockHandoffTest {
                 Assertions.assertTrue(fixture.records.isEmpty());
                 SourceCheckpointLockHandoff handoff = handoffs.constructed().get(0);
                 Mockito.verifyNoInteractions(handoff);
+                Assertions.assertEquals(
+                        2L,
+                        fixture.metrics
+                                .counter(MetricNames.FLUSH_WINDOW_SKIPPED_TICKS_TOTAL)
+                                .getCount());
+                Assertions.assertEquals(
+                        0L, fixture.metrics.counter(MetricNames.FLUSH_SIGNAL_TOTAL).getCount());
 
                 fixture.flow.triggerBarrier(fixture.barrier);
                 Assertions.assertSame(fixture.barrier, fixture.records.get(0).getData());

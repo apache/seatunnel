@@ -61,7 +61,6 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
 import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
-import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
 import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -207,13 +206,31 @@ public class MultipleTableJobConfigParser {
         this.jobConfig = jobConfig;
         this.commonPluginJars = commonPluginJars;
         this.isStartWithSavePoint = isStartWithSavePoint;
-        this.envOptions = ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env"));
-        // Reject invalid timer settings before planning can execute client-side sink save modes.
-        TimerFlushWindow.fromEnv(envOptions.getSourceMap());
+        Map<String, Object> fileEnv =
+                ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env")).getSourceMap();
+        Map<String, Object> effectiveEnv = new HashMap<>(jobConfig.getEnvOptions());
+        effectiveEnv.putAll(fileEnv);
+        // Validate the submitted configuration before sink preparation or client-side save modes.
+        effectiveEnv = EnvOptionRule.normalizeTimerOptions(effectiveEnv);
+        // Keep other parser options (including job.mode) under the existing file rules.
+        for (String key :
+                new String[] {
+                    EnvCommonOptions.SINK_FLUSH_INTERVAL.key(),
+                    EnvCommonOptions.SINK_FLUSH_WINDOW.key(),
+                    EnvCommonOptions.SINK_FLUSH_WINDOW_START.key(),
+                    EnvCommonOptions.SINK_FLUSH_WINDOW_END.key(),
+                    EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE.key()
+                }) {
+            if (effectiveEnv.containsKey(key)) {
+                fileEnv.put(key, effectiveEnv.get(key));
+            }
+        }
+        this.envOptions = ReadonlyConfig.fromMap(fileEnv);
+        ConfigValidator.of(this.envOptions).validate(new EnvOptionRule().optionRule());
+        jobConfig.setEnvOptions(effectiveEnv);
         this.seaTunnelJobConfig = handleDataSource(seaTunnelJobConfig, metaDataConfig);
         this.pipelineCheckpoints = pipelineCheckpoints;
         this.metaDataConfig = metaDataConfig;
-        ConfigValidator.of(this.envOptions).validate(new EnvOptionRule().optionRule());
     }
 
     public ImmutablePair<List<Action>, Set<URL>> parse(ClassLoaderService classLoaderService) {
@@ -369,7 +386,6 @@ public class MultipleTableJobConfigParser {
                 || jobConfig.getName().equals(EnvCommonOptions.JOB_NAME.defaultValue())) {
             jobConfig.setName(envOptions.get(EnvCommonOptions.JOB_NAME));
         }
-        jobConfig.getEnvOptions().putAll(envOptions.getSourceMap());
         DryRunSampleConfig.applyTrustedConfiguration(jobConfig);
         if (DryRunSampleConfig.isEnabled(jobConfig.getEnvOptions())) {
             jobConfig.getJobContext().setEnableCheckpoint(false);

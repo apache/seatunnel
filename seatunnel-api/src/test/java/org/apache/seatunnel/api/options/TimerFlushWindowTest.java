@@ -15,7 +15,9 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.common.config;
+package org.apache.seatunnel.api.options;
+
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -52,39 +54,39 @@ class TimerFlushWindowTest {
     @Test
     void validatesExplicitObjectAndRequiredFields() {
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(Collections.singletonMap(KEY, null)));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(Collections.singletonMap(KEY, "23:00")));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () ->
                         TimerFlushWindow.fromEnv(
                                 Collections.singletonMap(KEY, Collections.emptyMap())));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(Collections.singletonMap(KEY + ".start", "23:00")));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(window("23:00", "23:00", "UTC")));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(window("23:00", "06:00", null)));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(window("23:00", "06:00", "+05:30")));
         assertThrows(
-                IllegalArgumentException.class,
+                OptionValidationException.class,
                 () -> TimerFlushWindow.fromEnv(window("23:00", "06:00", "Mars/Olympus")));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"", " ", "7:00", "24:00", "01:60", "07:00:01", "2026-02-10T07:00"})
     void rejectsValuesOtherThanStrictHoursAndMinutes(String invalidTime) {
-        IllegalArgumentException error =
+        OptionValidationException error =
                 assertThrows(
-                        IllegalArgumentException.class,
+                        OptionValidationException.class,
                         () -> TimerFlushWindow.fromEnv(window(invalidTime, "08:00", "UTC")));
         assertTrue(error.getMessage().contains(KEY + ".start"));
     }

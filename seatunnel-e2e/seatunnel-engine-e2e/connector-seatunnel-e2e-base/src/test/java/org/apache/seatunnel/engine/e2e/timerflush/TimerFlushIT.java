@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e.timerflush;
 
+import org.apache.seatunnel.api.common.metrics.Counter;
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -26,7 +28,12 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.e2e.TestUtils;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -183,7 +190,66 @@ public class TimerFlushIT {
         }
     }
 
+    @Test
+    void testInvalidSdkWindowPreservesDestination() throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Path destination = Files.createDirectory(tempDir.resolve("destination"));
+        Path marker =
+                Files.write(
+                        destination.resolve("marker.txt"), "keep".getBytes(StandardCharsets.UTF_8));
+        String fixture =
+                new String(
+                        Files.readAllBytes(
+                                Paths.get(TestUtils.getResource("timer_flush_enabled.conf"))),
+                        StandardCharsets.UTF_8);
+        String config =
+                fixture.replace("sink.flush.interval = 200", "savemode.execute.location = CLIENT")
+                        .replace(
+                                "TimerFlushTest {}",
+                                "LocalFile {\n path = \""
+                                        + destination
+                                        + "\"\n file_format_type = text\n schema_save_mode = RECREATE_SCHEMA\n}");
+        Path jobFile =
+                Files.write(
+                        tempDir.resolve("invalid-sdk.conf"),
+                        config.getBytes(StandardCharsets.UTF_8));
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.getEnvOptions().put("sink.flush.window.start", "23:00");
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
+        try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+            Exception error =
+                    Assertions.assertThrows(
+                            Exception.class,
+                            () -> {
+                                ClientJobProxy job =
+                                        client.createExecutionContext(
+                                                        jobFile.toString(),
+                                                        jobConfig,
+                                                        seaTunnelConfig)
+                                                .execute();
+                                job.cancelJob();
+                            });
+            Assertions.assertTrue(
+                    error.toString().contains("sink.flush.window.end"), error::toString);
+            Assertions.assertTrue(
+                    Files.exists(marker), "Invalid SDK window must not recreate the destination");
+            Assertions.assertEquals(
+                    "keep", new String(Files.readAllBytes(marker), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void testCheckpointFlushesOutsideWindow() throws Exception {
+        verifyFlushWindow(false, 200, true);
+    }
+
     private void verifyFlushWindow(boolean inside, long interval) throws Exception {
+        verifyFlushWindow(inside, interval, false);
+    }
+
+    private void verifyFlushWindow(boolean inside, long interval, boolean checkpoint)
+            throws Exception {
         Common.setDeployMode(DeployMode.CLIENT);
         // Use a UTC window several hours away from either boundary in both cases. The source
         // produces one small split, then stays idle while the timer controls visibility.
@@ -201,6 +267,13 @@ public class TimerFlushIT {
                                 end.format(timeFormat)));
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("timer-flush-window");
+        if (checkpoint) {
+            String contents = new String(Files.readAllBytes(jobFile), StandardCharsets.UTF_8);
+            Files.write(
+                    jobFile,
+                    contents.replace("checkpoint.interval = 300000", "checkpoint.interval = 5000")
+                            .getBytes(StandardCharsets.UTF_8));
+        }
 
         ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
         clientConfig.setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
@@ -214,7 +287,28 @@ public class TimerFlushIT {
                                 () ->
                                         Assertions.assertEquals(
                                                 100, TimerFlushTestSinkWriter.WRITE_COUNT.get()));
-                if (inside && interval > 0) {
+                Counter skipped =
+                        sourceCounter(job.getJobId(), MetricNames.FLUSH_WINDOW_SKIPPED_TICKS_TOTAL);
+                Counter emitted = sourceCounter(job.getJobId(), MetricNames.FLUSH_SIGNAL_TOTAL);
+                if (!inside && interval > 0) {
+                    await().atMost(5, TimeUnit.SECONDS).until(() -> skipped.getCount() > 0);
+                } else {
+                    Assertions.assertEquals(0, skipped.getCount());
+                }
+                if (checkpoint) {
+                    await().atMost(15, TimeUnit.SECONDS)
+                            .untilAsserted(
+                                    () -> {
+                                        Assertions.assertEquals(
+                                                100, TimerFlushTestSinkWriter.FLUSHED_ROWS.size());
+                                        Assertions.assertTrue(
+                                                TimerFlushTestSinkWriter.CHECKPOINT_FLUSH_COUNT
+                                                                .get()
+                                                        > 0);
+                                    });
+                    Assertions.assertEquals(0, emitted.getCount());
+                    Assertions.assertEquals(0, TimerFlushTestSinkWriter.FLUSH_COUNT.get());
+                } else if (inside && interval > 0) {
                     await().atMost(5, TimeUnit.SECONDS)
                             .untilAsserted(
                                     () ->
@@ -222,6 +316,7 @@ public class TimerFlushIT {
                                                     100,
                                                     TimerFlushTestSinkWriter.FLUSHED_ROWS.size()));
                 } else {
+                    Assertions.assertEquals(0, emitted.getCount());
                     await().during(1, TimeUnit.SECONDS)
                             .atMost(2, TimeUnit.SECONDS)
                             .untilAsserted(
@@ -235,7 +330,37 @@ public class TimerFlushIT {
             } finally {
                 job.cancelJob();
             }
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> TimerFlushTestSinkWriter.CLOSE_FLUSH_COUNT.get() > 0);
+            Assertions.assertEquals(
+                    100,
+                    TimerFlushTestSinkWriter.FLUSHED_ROWS.size(),
+                    "close must retain the partial batch even outside the window");
         }
+    }
+
+    private Counter sourceCounter(long jobId, String metric) {
+        SeaTunnelServer server =
+                hazelcastInstance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        for (SubPlan pipeline :
+                server.getCoordinatorService()
+                        .getJobMaster(jobId)
+                        .getPhysicalPlan()
+                        .getPipelineList()) {
+            for (PhysicalVertex vertex : pipeline.getPhysicalVertexList()) {
+                for (Task template : vertex.getTaskGroup().getTasks()) {
+                    if (template instanceof SourceSeaTunnelTask) {
+                        SourceSeaTunnelTask<?, ?> source =
+                                server.getTaskExecutionService()
+                                        .getTask(
+                                                ((SourceSeaTunnelTask<?, ?>) template)
+                                                        .getTaskLocation());
+                        return source.getMetricsContext().counter(metric);
+                    }
+                }
+            }
+        }
+        throw new AssertionError("No running source for job " + jobId);
     }
 
     private Path windowJobFile(long interval, String settings) throws Exception {
@@ -250,7 +375,7 @@ public class TimerFlushIT {
                                 "sink.flush.interval = 200",
                                 String.format(
                                         Locale.ROOT,
-                                        "sink.flush.interval = %d%n  sink.flush.window { %s }",
+                                        "sink.flush { interval = %d%n window { %s } }",
                                         interval,
                                         settings));
         return Files.write(

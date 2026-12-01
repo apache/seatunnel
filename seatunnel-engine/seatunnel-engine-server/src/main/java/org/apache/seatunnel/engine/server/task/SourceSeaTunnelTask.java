@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.EnvOptionRule;
+import org.apache.seatunnel.api.options.TimerFlushWindow;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
@@ -31,7 +33,6 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig;
@@ -133,7 +134,8 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext) {
 
-        long flushIntervalMs = ReadonlyConfig.fromMap(envOption).get(SINK_FLUSH_INTERVAL);
+        Map<String, Object> timerOptions = EnvOptionRule.normalizeTimerOptions(envOption);
+        long flushIntervalMs = ReadonlyConfig.fromMap(timerOptions).get(SINK_FLUSH_INTERVAL);
         if (flushIntervalMs > 0 && flushIntervalMs < 100) {
             LOGGER.warning(
                     String.format(
@@ -150,7 +152,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
                 completableFuture,
                 metricsContext,
                 flushIntervalMs,
-                TimerFlushWindow.fromEnv(envOption),
+                TimerFlushWindow.fromEnv(timerOptions),
                 Clock.systemUTC());
     }
 

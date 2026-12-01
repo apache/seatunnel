@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.task.flow;
 import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.options.TimerFlushWindow;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
@@ -27,7 +28,6 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.api.table.type.Record;
-import org.apache.seatunnel.engine.common.config.TimerFlushWindow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
@@ -68,6 +68,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import static org.apache.seatunnel.api.common.metrics.MetricNames.FLUSH_WINDOW_SKIPPED_TICKS_TOTAL;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_IDLE_NANOS;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_READ_NANOS;
 import static org.apache.seatunnel.engine.server.task.AbstractTask.serializeStates;
@@ -122,6 +123,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private transient Counter sourceReadNs;
     private transient Counter sourceIdleNs;
+    private transient Counter flushWindowSkippedTicks;
 
     private final AtomicReference<SchemaChangePhase> schemaChangePhase = new AtomicReference<>();
 
@@ -212,6 +214,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         this,
                         metricsContext,
                         eventListener);
+        this.flushWindowSkippedTicks = metricsContext.counter(FLUSH_WINDOW_SKIPPED_TICKS_TOTAL);
         this.sourceReadNs = metricsContext.counter(SOURCE_READ_NANOS + "#" + sourceAction.getId());
         this.sourceIdleNs = metricsContext.counter(SOURCE_IDLE_NANOS + "#" + sourceAction.getId());
         this.reader = sourceAction.getSource().createReader(context);
@@ -251,7 +254,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * provided the source is still open when it obtains the checkpoint lock.
      */
     private void onTimerTick() {
-        if (prepareClose || (flushWindow != null && !flushWindow.includes(flushClock.instant()))) {
+        if (prepareClose) {
+            return;
+        }
+        if (flushWindow != null && !flushWindow.includes(flushClock.instant())) {
+            flushWindowSkippedTicks.inc();
             return;
         }
         // Timer ticks contend on the same monitor as barriers. Register before contending so a
