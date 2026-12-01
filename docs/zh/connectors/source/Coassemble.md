@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-import ChangeLog from "../changelog/connector-http-coassemble.md";
+import ChangeLog from '../changelog/connector-http-coassemble.md';
 
 # Coassemble
 
@@ -65,12 +65,12 @@ source {
   Coassemble {
     token = ${COASSEMBLE_AUTHORIZATION}
     resources = ["courses", "trackings"]
-    result_table_name = "coassemble"
+    plugin_output = "coassemble"
   }
 }
 sink {
   Console {
-    source_table_name = "coassemble"
+    plugin_input = "coassemble"
   }
 }
 ```
