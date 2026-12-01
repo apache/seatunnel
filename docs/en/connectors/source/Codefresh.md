@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-codefresh.md';
+
 # Codefresh
 
 The Codefresh source reads 13 resources in bounded batch mode with source parallelism 1.
@@ -95,3 +97,5 @@ sink {
   Console {}
 }
 ```
+
+<ChangeLog />

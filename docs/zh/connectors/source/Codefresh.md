@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-codefresh.md';
+
 # Codefresh
 
 Codefresh Source 以有界批模式读取 13 种资源，Source 并行度为 1。
@@ -95,3 +97,5 @@ sink {
   Console {}
 }
 ```
+
+<ChangeLog />

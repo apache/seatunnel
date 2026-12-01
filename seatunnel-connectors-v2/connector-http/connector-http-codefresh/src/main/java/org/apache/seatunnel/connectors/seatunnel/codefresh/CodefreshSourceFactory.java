@@ -44,7 +44,7 @@ public final class CodefreshSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CodefreshConfig.rules();
+        return CodefreshSourceOptions.rules();
     }
 
     /**
