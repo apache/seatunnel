@@ -211,8 +211,9 @@ public class TextSerializationSchema implements SerializationSchema {
                 BigDecimal bd = (BigDecimal) field;
                 return bd.stripTrailingZeros().toPlainString();
             case STRING:
-                byte[] bytes = field.toString().getBytes(StandardCharsets.UTF_8);
-                return new String(bytes, StandardCharsets.UTF_8);
+                // The joined line is encoded once by serialize(), so a per-field UTF-8
+                // encode/decode round trip here only allocates and re-decodes the same text.
+                return field.toString();
             case DATE:
                 return DateUtils.toString((LocalDate) field, dateFormatter);
             case TIME:
