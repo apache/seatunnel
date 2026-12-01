@@ -17,7 +17,6 @@
 package org.apache.seatunnel.connectors.seatunnel.clockify;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 
@@ -31,6 +30,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
+
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.ACCESS_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.INCLUDE_LIMITED;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.REGION;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.REQUEST_INTERVAL;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.clockify.ClockifySourceOptions.WORKSPACE_ID;
 
 /**
  * Resolves a Clockify workspace and its bounded, fixed-host traversal.
@@ -47,70 +59,6 @@ final class ClockifyConfig implements Serializable {
                     "use2", "https://use2.clockify.me",
                     "euw2", "https://euw2.clockify.me",
                     "apse2", "https://apse2.clockify.me");
-
-    static final Option<String> ACCESS_KEY =
-            Options.key("access_key")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Clockify API key for the selected workspace.");
-    static final Option<String> WORKSPACE_ID =
-            Options.key("workspace_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Clockify workspace identifier.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription("Clockify workspace collections to export.");
-    static final Option<String> REGION =
-            Options.key("region")
-                    .stringType()
-                    .defaultValue("global")
-                    .withDescription("Documented API region: global, euc1, use2, euw2, or apse2.");
-    static final Option<Boolean> INCLUDE_LIMITED =
-            Options.key("include_limited_users")
-                    .booleanType()
-                    .defaultValue(true)
-                    .withDescription("Include the separate LIMITED account-status user list.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(50)
-                    .withDescription("Requested rows per native Clockify page.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("Maximum committed top-level and child pages in a scan.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Maximum attempts per page, including the initial GET.");
-    static final Option<Integer> REQUEST_INTERVAL =
-            Options.key("min_request_interval_ms")
-                    .intType()
-                    .defaultValue(50)
-                    .withDescription(
-                            "Minimum worker-local delay after each HTTP attempt in milliseconds.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Page deadline including spacing, retries, transfer, and decoding.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded response bytes per page.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Optional worker-local X.509 PEM trust file for the fixed region.");
 
     final String accessKey;
     final String workspace;

@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-clockify.md';
+
 # Clockify
 
 The Clockify source reads one workspace using the regular HTTPS API v1. Use a Clockify API key with access to the workspace and all selected resources. Configure the key for the workspace's subdomain when Clockify requires one. The source uses bounded batch mode and source parallelism 1.
@@ -94,3 +96,7 @@ sink {
 ```
 
 [Clockify API reference](https://docs.clockify.me/), [Clockify pagination guide](https://clockify.me/help/troubleshooting/how-to-retrieve-more-than-50-results-via-api).
+
+## Changelog
+
+<ChangeLog />

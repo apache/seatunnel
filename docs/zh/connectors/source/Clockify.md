@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-clockify.md';
+
 # Clockify
 
 Clockify Source 使用常规 HTTPS API v1 读取一个工作区。请选择有权访问该工作区和所选资源的 API 密钥。若供应商对工作区子域名要求单独的密钥，请使用对应密钥。本 Source 使用有界批模式，Source 并行度为 1。
@@ -94,3 +96,7 @@ sink {
 ```
 
 [Clockify API 文档](https://docs.clockify.me/)、[Clockify 分页指南](https://clockify.me/help/troubleshooting/how-to-retrieve-more-than-50-results-via-api)。
+
+## 变更日志
+
+<ChangeLog />
