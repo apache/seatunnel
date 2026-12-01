@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -55,8 +56,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
@@ -100,7 +104,9 @@ import java.util.stream.Stream;
  * <ol>
  *   <li>the initial run checkpoints periodically and is stopped with a savepoint at offset 300;
  *   <li>a savepoint restore of the same job id continues from 300, checkpoints again (so periodic
- *       checkpoints newer than the savepoint now exist in the same namespace) and is cancelled;
+ *       checkpoints newer than the savepoint now exist in the same namespace) and is cancelled; the
+ *       newer periodic checkpoint must still be stored after that cancellation, otherwise the third
+ *       phase would compare the savepoint against nothing;
  *   <li>a second savepoint restore must again resume at 300 and replay exactly {@code [300, 700)}
  *       before the fixture parks the reader.
  * </ol>
@@ -153,6 +159,15 @@ public class SavepointRestorePointSelectionIT {
     private static final long SAVEPOINT_TIMEOUT_SECONDS = 180L;
     private static final long CANCEL_TIMEOUT_SECONDS = 60L;
 
+    /**
+     * Deadline for one bounded client RPC: a job-status read, a cancel request, a savepoint request
+     * or a checkpoint query. Every one of them is issued to the master, and {@code
+     * ClientJobProxy#cancelJob} additionally joins a master-bound future, so without this bound a
+     * stalled client or master would strand the calling thread and, during teardown, keep the
+     * client and the in-process member alive.
+     */
+    private static final long CLIENT_CALL_TIMEOUT_SECONDS = 60L;
+
     @Test
     public void testSavepointRestoreIgnoresNewerPeriodicCheckpoints() throws Exception {
         Path testRoot =
@@ -173,6 +188,11 @@ public class SavepointRestorePointSelectionIT {
         ClientJobProxy sourceProxy = null;
         ClientJobProxy intermediateProxy = null;
         ClientJobProxy secondRestoreProxy = null;
+        // The status, cancel, savepoint and checkpoint calls all reach the master, and the cancel
+        // additionally joins a master-bound future. Run them on a test-owned daemon executor and
+        // await each one with a deadline, so a stalled client or master fails the test instead of
+        // stranding it before teardown.
+        ExecutorService clientCalls = boundedClientCallExecutor();
         try {
             SeaTunnelConfig seaTunnelConfig = getSeaTunnelConfig(testClusterName);
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
@@ -193,7 +213,7 @@ public class SavepointRestorePointSelectionIT {
                                     initialConf.toString(), newJobConfig(), seaTunnelConfig)
                             .execute();
             long jobId = sourceProxy.getJobId();
-            awaitJobStatus(sourceProxy, JobStatus.RUNNING);
+            awaitJobStatus(clientCalls, sourceProxy, JobStatus.RUNNING);
 
             // The fixture parks the reader once it emitted SAVEPOINT_OFFSETS offsets, so this is a
             // controlled snapshot of a half processed input, not a race with the emission rate.
@@ -203,16 +223,17 @@ public class SavepointRestorePointSelectionIT {
                     expectedRange(0L, SAVEPOINT_OFFSETS - 1L),
                     "of the initial run before the savepoint");
             awaitCheckpointIdAbove(
+                    clientCalls,
                     jobClient,
                     jobId,
                     RestoreMode.CHECKPOINT,
                     0L,
                     "periodic checkpoints of the initial run");
 
-            savepointJob(engineClient, jobId);
-            awaitJobStatus(sourceProxy, JobStatus.SAVEPOINT_DONE);
+            savepointJob(clientCalls, engineClient, jobId);
+            awaitJobStatus(clientCalls, sourceProxy, JobStatus.SAVEPOINT_DONE);
             JobPipelineCheckpointData savepoint =
-                    awaitLatestCheckpoint(jobClient, jobId, RestoreMode.SAVEPOINT);
+                    awaitLatestCheckpoint(clientCalls, jobClient, jobId, RestoreMode.SAVEPOINT);
             Assertions.assertEquals(
                     CheckpointType.SAVEPOINT_TYPE,
                     savepoint.getCheckpointType(),
@@ -245,7 +266,7 @@ public class SavepointRestorePointSelectionIT {
                     jobId,
                     intermediateProxy.getJobId(),
                     "A savepoint restore must keep the source job id");
-            awaitJobStatus(intermediateProxy, JobStatus.RUNNING);
+            awaitJobStatus(clientCalls, intermediateProxy, JobStatus.RUNNING);
 
             // The restore resumes at the savepoint boundary. Requiring the first committed offset
             // of this epoch to be exactly SAVEPOINT_OFFSETS is the precondition of the whole
@@ -259,6 +280,7 @@ public class SavepointRestorePointSelectionIT {
                     "of the intermediate restore");
             long newestPeriodicCheckpointId =
                     awaitCheckpointIdAbove(
+                            clientCalls,
                             jobClient,
                             jobId,
                             RestoreMode.CHECKPOINT,
@@ -272,15 +294,40 @@ public class SavepointRestorePointSelectionIT {
                     newestPeriodicCheckpointId,
                     savepointId);
 
-            cancelJob(engineClient, jobId, intermediateProxy);
-            awaitJobStatus(intermediateProxy, JobStatus.CANCELED);
+            cancelJob(clientCalls, engineClient, jobId, intermediateProxy);
+            awaitJobStatus(clientCalls, intermediateProxy, JobStatus.CANCELED);
             intermediateProxy = null;
             awaitJobMasterRemoved(node, jobId);
 
             // The savepoint has to survive the cancellation of the run restored from it, otherwise
             // the third phase could not ask the engine to choose between the two restore points.
             // The fixture pins checkpoint.retain-after-job-cancelled = true for this.
-            assertSavepointRetained(jobClient, jobId, savepointId);
+            assertSavepointRetained(clientCalls, jobClient, jobId, savepointId);
+
+            // The competing periodic checkpoint has to survive that cancellation too. Without this
+            // re-read, a cleanup that dropped it would leave the savepoint as the only candidate,
+            // and the third phase would replay the expected range even with a broken type filter:
+            // the savepoint would win by being the only entry, not by being a savepoint. Read it
+            // back from the stored namespace, not from the cached id above, so the check covers the
+            // storage after the intermediate master is gone.
+            JobPipelineCheckpointData competingPeriodicCheckpoint =
+                    latestStoredCheckpoint(clientCalls, jobClient, jobId, RestoreMode.CHECKPOINT);
+            Assertions.assertNotNull(
+                    competingPeriodicCheckpoint,
+                    "No periodic checkpoint of job "
+                            + jobId
+                            + " is still stored after cancelling the intermediate run, so the third"
+                            + " phase could not tell a savepoint restore from a restore of the only"
+                            + " remaining checkpoint");
+            long competingPeriodicCheckpointId = competingPeriodicCheckpoint.getCheckpointId();
+            Assertions.assertTrue(
+                    competingPeriodicCheckpointId > savepointId,
+                    "The newest periodic checkpoint of job "
+                            + jobId
+                            + " must still be above savepoint "
+                            + savepointId
+                            + " at the final restore, but the newest stored one is "
+                            + competingPeriodicCheckpointId);
             Set<Path> filesBeforeSecondRestore = listFiles(sinkDir);
 
             // --------------------------- phase 3: the savepoint must win over newer checkpoints
@@ -304,7 +351,7 @@ public class SavepointRestorePointSelectionIT {
                     jobId,
                     secondRestoreProxy.getJobId(),
                     "A savepoint restore must keep the source job id");
-            awaitJobStatus(secondRestoreProxy, JobStatus.RUNNING);
+            awaitJobStatus(clientCalls, secondRestoreProxy, JobStatus.RUNNING);
 
             // A restore from the newest periodic checkpoint would resume at the intermediate run's
             // last checkpoint boundary, which is above SECOND_RESTORE_GATE_OFFSETS, so the fixture
@@ -320,22 +367,53 @@ public class SavepointRestorePointSelectionIT {
                     "Job {} restored the savepoint {} instead of the newer periodic checkpoint {}",
                     jobId,
                     savepointId,
-                    newestPeriodicCheckpointId);
+                    competingPeriodicCheckpointId);
 
-            cancelJob(engineClient, jobId, secondRestoreProxy);
-            awaitJobStatus(secondRestoreProxy, JobStatus.CANCELED);
+            cancelJob(clientCalls, engineClient, jobId, secondRestoreProxy);
+            awaitJobStatus(clientCalls, secondRestoreProxy, JobStatus.CANCELED);
             secondRestoreProxy = null;
         } finally {
-            cancelQuietly(secondRestoreProxy);
-            cancelQuietly(intermediateProxy);
-            cancelQuietly(sourceProxy);
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
-            }
-            deleteQuietly(testRoot);
+            // Every teardown step is independently guarded, and the client RPCs inside them run on
+            // the bounded client-call executor, so a stalled client or master cannot block the
+            // remaining steps: the client and the in-process member are released even when a
+            // cancellation fails, and no teardown exception may mask an assertion that is already
+            // propagating.
+            final ClientJobProxy secondRestoreToCancel = secondRestoreProxy;
+            final ClientJobProxy intermediateToCancel = intermediateProxy;
+            final ClientJobProxy sourceToCancel = sourceProxy;
+            cleanupQuietly(
+                    "cancel the second restore",
+                    () -> cancelQuietly(clientCalls, secondRestoreToCancel));
+            cleanupQuietly(
+                    "cancel the intermediate restore",
+                    () -> cancelQuietly(clientCalls, intermediateToCancel));
+            cleanupQuietly(
+                    "cancel the initial run", () -> cancelQuietly(clientCalls, sourceToCancel));
+            final SeaTunnelClient clientToClose = engineClient;
+            cleanupQuietly(
+                    "close the engine client",
+                    () -> {
+                        if (clientToClose != null) {
+                            callWithinDeadline(
+                                    clientCalls,
+                                    "close of the engine client",
+                                    CLIENT_CALL_TIMEOUT_SECONDS,
+                                    () -> {
+                                        clientToClose.close();
+                                        return null;
+                                    });
+                        }
+                    });
+            final HazelcastInstanceImpl nodeToStop = node;
+            cleanupQuietly(
+                    "shut down the hybrid node",
+                    () -> {
+                        if (nodeToStop != null) {
+                            nodeToStop.shutdown();
+                        }
+                    });
+            cleanupQuietly("delete the test output", () -> deleteQuietly(testRoot));
+            cleanupQuietly("shut down the bounded client-call executor", clientCalls::shutdownNow);
         }
     }
 
@@ -362,84 +440,83 @@ public class SavepointRestorePointSelectionIT {
         return confFile;
     }
 
-    private static void savepointJob(SeaTunnelClient engineClient, long jobId) {
-        // The client call blocks until the savepoint resolves. Run it on a worker so a job stuck in
-        // DOING_SAVEPOINT surfaces as a bounded failure instead of hanging the suite.
-        CompletableFuture<Void> savepoint =
-                CompletableFuture.runAsync(() -> engineClient.savePointJob(jobId));
-        try {
-            savepoint.get(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            throw new AssertionError(
-                    "Stop-with-savepoint for job "
-                            + jobId
-                            + " did not complete within "
-                            + SAVEPOINT_TIMEOUT_SECONDS
-                            + "s",
-                    e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("Interrupted while waiting for the savepoint of " + jobId, e);
-        } catch (ExecutionException e) {
-            throw new AssertionError(
-                    "Stop-with-savepoint for job " + jobId + " failed: " + e.getCause(), e);
-        }
+    private static void savepointJob(
+            ExecutorService clientCalls, SeaTunnelClient engineClient, long jobId)
+            throws Exception {
+        // The client call blocks until the savepoint resolves. Run it on the bounded executor so a
+        // job stuck in DOING_SAVEPOINT surfaces as a bounded failure instead of hanging the suite.
+        callWithinDeadline(
+                clientCalls,
+                "stop-with-savepoint of job " + jobId,
+                SAVEPOINT_TIMEOUT_SECONDS,
+                () -> {
+                    engineClient.savePointJob(jobId);
+                    return null;
+                });
     }
 
     private static void cancelJob(
-            SeaTunnelClient engineClient, long jobId, ClientJobProxy jobProxy) {
-        CompletableFuture<Void> cancel =
-                CompletableFuture.runAsync(() -> engineClient.cancelJob(jobId));
-        try {
-            cancel.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            throw new AssertionError(
-                    "Cancel of job "
-                            + jobId
-                            + " did not resolve within "
-                            + CANCEL_TIMEOUT_SECONDS
-                            + "s",
-                    e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("Interrupted while cancelling job " + jobId, e);
-        } catch (ExecutionException e) {
-            throw new AssertionError("Cancel of job " + jobId + " failed: " + e.getCause(), e);
-        }
+            ExecutorService clientCalls,
+            SeaTunnelClient engineClient,
+            long jobId,
+            ClientJobProxy jobProxy)
+            throws Exception {
+        callWithinDeadline(
+                clientCalls,
+                "cancel of job " + jobId,
+                CANCEL_TIMEOUT_SECONDS,
+                () -> {
+                    engineClient.cancelJob(jobId);
+                    return null;
+                });
         if (jobProxy != null) {
-            // Surface a job that keeps running although the cancel request resolved.
+            // Surface a job that keeps running although the cancel request resolved. Every status
+            // read is bounded, so this loop cannot hang on a stalled client or master.
             Awaitility.await()
                     .atMost(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(200, TimeUnit.MILLISECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            jobProxy.getJobStatus().isEndState(),
-                                            "Job "
-                                                    + jobId
-                                                    + " did not reach a terminal state after cancel,"
-                                                    + " status "
-                                                    + jobProxy.getJobStatus()));
+                            () -> {
+                                JobStatus status = jobStatusWithinDeadline(clientCalls, jobProxy);
+                                Assertions.assertTrue(
+                                        status.isEndState(),
+                                        "Job "
+                                                + jobId
+                                                + " did not reach a terminal state after cancel,"
+                                                + " status "
+                                                + status);
+                            });
         }
     }
 
-    private static void cancelQuietly(ClientJobProxy jobProxy) {
+    /**
+     * Best-effort cancellation of one job during teardown. Both RPCs go through the bounded
+     * client-call executor, so a stalled client or master cannot block teardown past the deadline,
+     * and a failure is logged so the caller can still release the client and the node.
+     */
+    private static void cancelQuietly(ExecutorService clientCalls, ClientJobProxy jobProxy) {
         if (jobProxy == null) {
             return;
         }
+        long jobId = jobProxy.getJobId();
         try {
-            if (!jobProxy.getJobStatus().isEndState()) {
-                jobProxy.cancelJob();
+            if (!jobStatusWithinDeadline(clientCalls, jobProxy).isEndState()) {
+                callWithinDeadline(
+                        clientCalls,
+                        "teardown cancel of job " + jobId,
+                        CANCEL_TIMEOUT_SECONDS,
+                        () -> {
+                            jobProxy.cancelJob();
+                            return null;
+                        });
             }
         } catch (Exception e) {
-            log.warn(
-                    "Failed to cancel job {} during teardown: {}",
-                    jobProxy.getJobId(),
-                    e.getMessage());
+            log.warn("Failed to cancel job {} during teardown: {}", jobId, e.getMessage());
         }
     }
 
-    private static void awaitJobStatus(ClientJobProxy jobProxy, JobStatus expected) {
+    private static void awaitJobStatus(
+            ExecutorService clientCalls, ClientJobProxy jobProxy, JobStatus expected) {
         Awaitility.await()
                 .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
@@ -447,11 +524,26 @@ public class SavepointRestorePointSelectionIT {
                         () ->
                                 Assertions.assertEquals(
                                         expected,
-                                        jobProxy.getJobStatus(),
+                                        jobStatusWithinDeadline(clientCalls, jobProxy),
                                         "Waiting for job "
                                                 + jobProxy.getJobId()
                                                 + " to reach "
                                                 + expected));
+    }
+
+    /**
+     * Reads the status of a job through the bounded client-call executor. {@code
+     * ClientJobProxy#getJobStatus} invokes the master synchronously, so a stalled client or master
+     * would otherwise block the polling thread and, during teardown, the release of the client and
+     * the node.
+     */
+    private static JobStatus jobStatusWithinDeadline(
+            ExecutorService clientCalls, ClientJobProxy jobProxy) throws Exception {
+        return callWithinDeadline(
+                clientCalls,
+                "status of job " + jobProxy.getJobId(),
+                CLIENT_CALL_TIMEOUT_SECONDS,
+                jobProxy::getJobStatus);
     }
 
     /**
@@ -473,12 +565,15 @@ public class SavepointRestorePointSelectionIT {
     }
 
     /**
-     * Waits until the offsets written after {@code filesBefore} are a gapless, duplicate-free run
-     * that starts at {@code firstOffset} and has at least {@code minCount} elements.
+     * Waits until the offsets written after {@code filesBefore} form a duplicate-free run that
+     * starts at {@code firstOffset} and has at least {@code minCount} elements. It deliberately
+     * checks neither the exact range nor contiguity: it is only a progress precondition.
      *
      * <p>Used for the intermediate restore, whose end state is a moving target: the assertion only
      * needs the resume point and a minimum amount of progress, both of which are stable once the
-     * restored reader has advanced past them.
+     * restored reader has advanced past them. {@link #assertCommittedOffsets} is the only oracle
+     * for a gapless, duplicate-free range, and the third phase applies it to the replay that
+     * decides which restore point was used.
      */
     private static void awaitCommittedOffsetsAtLeast(
             Path sinkDir, Set<Path> filesBefore, long firstOffset, long minCount, String phase) {
@@ -646,11 +741,13 @@ public class SavepointRestorePointSelectionIT {
      * asking the same question the engine asks keeps this precondition honest.
      */
     private static long awaitCheckpointIdAbove(
+            ExecutorService clientCalls,
             JobClient jobClient,
             long jobId,
             RestoreMode restoreMode,
             long minExclusive,
-            String description) {
+            String description)
+            throws Exception {
         long[] newest = new long[1];
         Awaitility.await()
                 .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -659,7 +756,8 @@ public class SavepointRestorePointSelectionIT {
                 .untilAsserted(
                         () -> {
                             JobPipelineCheckpointData latest =
-                                    latestCheckpoint(jobClient, jobId, restoreMode);
+                                    latestStoredCheckpoint(
+                                            clientCalls, jobClient, jobId, restoreMode);
                             Assertions.assertNotNull(
                                     latest,
                                     "No checkpoint was stored for "
@@ -680,7 +778,8 @@ public class SavepointRestorePointSelectionIT {
     }
 
     private static JobPipelineCheckpointData awaitLatestCheckpoint(
-            JobClient jobClient, long jobId, RestoreMode restoreMode) {
+            ExecutorService clientCalls, JobClient jobClient, long jobId, RestoreMode restoreMode)
+            throws Exception {
         JobPipelineCheckpointData[] latest = new JobPipelineCheckpointData[1];
         Awaitility.await()
                 .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -689,7 +788,8 @@ public class SavepointRestorePointSelectionIT {
                 .untilAsserted(
                         () -> {
                             JobPipelineCheckpointData checkpoint =
-                                    latestCheckpoint(jobClient, jobId, restoreMode);
+                                    latestStoredCheckpoint(
+                                            clientCalls, jobClient, jobId, restoreMode);
                             Assertions.assertNotNull(
                                     checkpoint,
                                     "No "
@@ -701,16 +801,34 @@ public class SavepointRestorePointSelectionIT {
         return latest[0];
     }
 
-    private static JobPipelineCheckpointData latestCheckpoint(
-            JobClient jobClient, long jobId, RestoreMode restoreMode) {
-        return jobClient.getCheckpointData(jobId, restoreMode).stream()
+    /**
+     * Reads the newest stored checkpoint of the requested restore mode from the job's checkpoint
+     * namespace. The read is a master RPC like the status and cancel calls, so it goes through the
+     * same bounded client call instead of blocking the caller.
+     */
+    private static JobPipelineCheckpointData latestStoredCheckpoint(
+            ExecutorService clientCalls, JobClient jobClient, long jobId, RestoreMode restoreMode)
+            throws Exception {
+        return checkpointDataWithinDeadline(clientCalls, jobClient, jobId, restoreMode).stream()
                 .max(Comparator.comparingLong(JobPipelineCheckpointData::getCheckpointId))
                 .orElse(null);
     }
 
-    private static void assertSavepointRetained(JobClient jobClient, long jobId, long savepointId) {
+    private static List<JobPipelineCheckpointData> checkpointDataWithinDeadline(
+            ExecutorService clientCalls, JobClient jobClient, long jobId, RestoreMode restoreMode)
+            throws Exception {
+        return callWithinDeadline(
+                clientCalls,
+                restoreMode + " checkpoint data of job " + jobId,
+                CLIENT_CALL_TIMEOUT_SECONDS,
+                () -> jobClient.getCheckpointData(jobId, restoreMode));
+    }
+
+    private static void assertSavepointRetained(
+            ExecutorService clientCalls, JobClient jobClient, long jobId, long savepointId)
+            throws Exception {
         List<JobPipelineCheckpointData> savepoints =
-                jobClient.getCheckpointData(jobId, RestoreMode.SAVEPOINT);
+                checkpointDataWithinDeadline(clientCalls, jobClient, jobId, RestoreMode.SAVEPOINT);
         boolean retained =
                 savepoints.stream().anyMatch(data -> data.getCheckpointId() == savepointId);
         Assertions.assertTrue(
@@ -779,5 +897,65 @@ public class SavepointRestorePointSelectionIT {
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(SLOT_NUM);
         return seaTunnelConfig;
+    }
+
+    /**
+     * Creates the daemon executor used to bound master-bound client calls. Daemon threads cannot
+     * prevent JVM exit if an invocation ignores interruption, and the test's finally block calls
+     * {@link ExecutorService#shutdownNow()} so the pool is always released.
+     */
+    private static ExecutorService boundedClientCallExecutor() {
+        return Executors.newCachedThreadPool(
+                runnable -> {
+                    Thread thread =
+                            new Thread(runnable, "SavepointRestorePointSelectionIT-client-call");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
+
+    /**
+     * Runs one client RPC on the bounded executor and fails once {@code timeoutSeconds} elapse.
+     * {@code ClientJobProxy#cancelJob} joins a master-bound future and {@code getJobStatus} invokes
+     * the master synchronously, so neither returns on its own when the client or the master stops
+     * responding. Turning that into a bounded failure keeps the test from hanging and, during
+     * teardown, lets the client and the in-process member be released.
+     */
+    private static <T> T callWithinDeadline(
+            ExecutorService executor, String description, long timeoutSeconds, Callable<T> call)
+            throws Exception {
+        Future<T> future = executor.submit(call);
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new AssertionError(
+                    "Timed out after " + timeoutSeconds + "s waiting for " + description, e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+            throw new IllegalStateException(description + " failed", cause);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while waiting for " + description, e);
+        }
+    }
+
+    /**
+     * Runs one teardown step. Failures are logged instead of thrown, so the remaining steps still
+     * run and an assertion failure that is already propagating is preserved.
+     */
+    private static void cleanupQuietly(String description, Executable cleanup) {
+        try {
+            cleanup.execute();
+        } catch (Throwable e) {
+            log.warn("Teardown step '{}' failed; continuing with teardown", description, e);
+        }
     }
 }
