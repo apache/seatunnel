@@ -226,8 +226,16 @@ public class CheckpointManager {
      * pipeline is returned, which replays source data produced after it. When every candidate of
      * the pipeline is unreadable the restore fails instead of returning {@code null}, because a
      * {@code null} result would start the job from scratch and silently discard the recovery point
-     * the restore asked for. Listing/read failures and envelopes that storage cannot decode are not
-     * tolerated here; they propagate.
+     * the restore asked for.
+     *
+     * <p>That guarantee covers only the candidates that the checkpoint storage plugin returns.
+     * Selection never sees a candidate that the plugin dropped before returning it: the bundled
+     * local-file and HDFS plugins catch a per-file read or envelope-decode {@code IOException}, log
+     * it and omit that file from the returned list. When every matching file of this pipeline was
+     * omitted that way {@code pipelineStates} is empty and this method returns {@code null}, so the
+     * coordinator starts the pipeline from scratch; that case is outside the guarantee. A backend
+     * failure that reaches this method, for example a failure to list the checkpoint directory,
+     * still fails the restore.
      */
     private PipelineState getLatestCheckpointStateByType(
             String sourceJobId, String pipelineId, RestoreMode restoreMode) throws Exception {

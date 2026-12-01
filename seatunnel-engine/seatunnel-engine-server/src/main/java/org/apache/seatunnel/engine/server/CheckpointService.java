@@ -111,16 +111,24 @@ public class CheckpointService {
      *   <li>group by pipeline id
      *   <li>select the latest checkpoint within each pipeline by checkpoint id, then completed
      *       timestamp as tie-breaker
-     *   <li>fail with a {@link SeaTunnelEngineException} when a pipeline only has unreadable
-     *       candidates, instead of restoring that pipeline from scratch
+     *   <li>fail with a {@link SeaTunnelEngineException} when every candidate of a pipeline that
+     *       storage returned is unreadable, instead of restoring that pipeline from scratch
      *   <li>sort the final result by pipeline id
      * </ul>
      *
-     * <p>The fallback only covers payload decode failures: checkpoint listing and read failures,
-     * envelopes that storage itself cannot decode, and payloads that decode but are semantically
-     * wrong are not masked. Restoring from an older checkpoint replays the source data produced
-     * after it, so a downstream sink that is not idempotent can observe duplicated records for the
-     * replayed interval.
+     * <p>The fail-closed guarantee above covers only the candidates that the checkpoint storage
+     * plugin returns. Selection never sees a candidate that the plugin dropped before returning it:
+     * the bundled local-file and HDFS plugins catch a per-file read or envelope-decode {@code
+     * IOException}, log it and omit that file from the returned list. A pipeline whose only
+     * candidate was omitted that way is indistinguishable here from a pipeline that never wrote a
+     * checkpoint, so it is outside the guarantee. A backend failure that reaches this method, for
+     * example a failure to list the checkpoint directory, still fails the restore. Rejecting
+     * individual backend read failures would require the storage call to return or propagate them
+     * together with their pipeline identity.
+     *
+     * <p>Restoring from an older checkpoint replays the source data produced after it, so a
+     * downstream sink that is not idempotent can observe duplicated records for the replayed
+     * interval.
      */
     @SneakyThrows
     public List<CompletedCheckpoint> getLatestCheckpointsForRestore(
