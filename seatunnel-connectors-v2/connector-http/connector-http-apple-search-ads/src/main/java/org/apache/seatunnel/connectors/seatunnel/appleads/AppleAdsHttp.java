@@ -383,8 +383,8 @@ final class AppleAdsHttp implements AutoCloseable {
         byte[] bytes = output.toByteArray();
         // Both passes share one response-owned factory. Native byte canonicalization stays on;
         // only this short-lived root sees incoming names, and the template never parses a body.
-        ObjectMapper response = json.copy();
-        try (JsonParser parser = response.getFactory().createParser(bytes)) {
+        ObjectMapper responseMapper = json.copy();
+        try (JsonParser parser = responseMapper.getFactory().createParser(bytes)) {
             int tokens = 0;
             while (parser.nextToken() != null) {
                 if (++tokens > 500000) {
@@ -395,7 +395,7 @@ final class AppleAdsHttp implements AutoCloseable {
                 }
             }
         }
-        JsonNode root = response.readTree(bytes);
+        JsonNode root = responseMapper.readTree(bytes);
         remaining(resource, deadline);
         if (root == null || !root.isObject()) {
             throw resource.fail("expected a JSON object");
