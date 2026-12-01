@@ -312,6 +312,11 @@ final class ClarifaiReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // HTTP reads have no external acknowledgment; snapshotState carries progress.
+    }
+
     /**
      * Replays checkpoint positions only within the same connector scope.
      *
