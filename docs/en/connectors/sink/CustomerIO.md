@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-customerio.md';
+
 # CustomerIO Sink
 
 Use Customer.io Track v2 to upsert a person or send a person event. The sink sends batches over HTTPS to the configured workspace region.
@@ -43,7 +45,7 @@ A Track request takes effect before SeaTunnel completes the checkpoint. A restor
 ```hocon
 sink {
   CustomerIO {
-    source_table_name = "orders"
+    plugin_input = "orders"
     operation = "person_event"
     username = "${customer_track_site}"
     password = "${customer_track_key}"
@@ -54,3 +56,7 @@ sink {
 ```
 
 [Customer.io Track API](https://docs.customer.io/integrations/api/track/)
+
+## Changelog
+
+<ChangeLog />

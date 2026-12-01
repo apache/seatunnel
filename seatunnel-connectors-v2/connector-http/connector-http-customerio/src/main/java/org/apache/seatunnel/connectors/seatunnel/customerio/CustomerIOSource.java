@@ -41,7 +41,7 @@ import java.util.List;
  */
 public final class CustomerIOSource
         implements SeaTunnelSource<SeaTunnelRow, CustomerIOSource.Split, CustomerIOSource.State> {
-    static final String IDENTIFIER = CustomerIOSourceOptions.NAME;
+    static final String IDENTIFIER = CustomerIOOptions.NAME;
     private static final long serialVersionUID = 1L;
     private final CustomerIOSourceConfig config;
     private final CatalogTable table;

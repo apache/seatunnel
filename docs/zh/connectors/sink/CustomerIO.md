@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-customerio.md';
+
 # CustomerIO Sink
 
 使用 Customer.io Track v2 新建或更新人员属性，或写入人员事件。Sink 通过 HTTPS 向指定的工作区区域发送批次。
@@ -43,7 +45,7 @@ Track 请求先于 SeaTunnel Checkpoint 完成而生效。作业从之前的 Che
 ```hocon
 sink {
   CustomerIO {
-    source_table_name = "orders"
+    plugin_input = "orders"
     operation = "person_event"
     username = "${customer_track_site}"
     password = "${customer_track_key}"
@@ -54,3 +56,7 @@ sink {
 ```
 
 [Customer.io Track API](https://docs.customer.io/integrations/api/track/)
+
+## 变更日志
+
+<ChangeLog />

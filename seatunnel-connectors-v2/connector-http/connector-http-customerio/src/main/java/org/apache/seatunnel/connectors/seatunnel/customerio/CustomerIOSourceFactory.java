@@ -29,23 +29,23 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.CONNECT_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.DEADLINE;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.READ_TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.REGION;
+import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOOptions.TRUST;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.ACTIVITY_LOOKBACK;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.CONNECT_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.DEADLINE;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.DOMAINS;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.END_DATE;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.MAX_BYTES;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.MAX_PAGES;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.MESSAGE_LOOKBACK;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.PAGE_SIZE;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.PREVIOUS_WATERMARK;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.READ_TIMEOUT;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.REGION;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.RESOURCE;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.START_DATE;
 import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.TOKEN;
-import static org.apache.seatunnel.connectors.seatunnel.customerio.CustomerIOSourceOptions.TRUST;
 
 /**
  * Registers the bounded CustomerIO V2 table source.

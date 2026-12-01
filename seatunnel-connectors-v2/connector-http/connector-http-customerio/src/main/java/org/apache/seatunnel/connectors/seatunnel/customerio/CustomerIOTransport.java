@@ -43,7 +43,7 @@ final class CustomerIOTransport implements Serializable {
     final int maxBytes;
 
     private CustomerIOTransport(ReadonlyConfig options, boolean source) {
-        String region = options.get(CustomerIOSourceOptions.REGION);
+        String region = options.get(CustomerIOOptions.REGION);
         if (!"US".equals(region) && !"EU".equals(region)) {
             throw invalid("region must be US or EU");
         }
@@ -51,22 +51,22 @@ final class CustomerIOTransport implements Serializable {
         if (source) {
             authorization = "Bearer " + credential(options, CustomerIOSourceOptions.TOKEN);
         } else {
-            String username = credential(options, CustomerIOSourceOptions.USERNAME);
+            String username = credential(options, CustomerIOSinkOptions.USERNAME);
             if (username.contains(":")) {
                 throw invalid("username must not contain a colon");
             }
-            String value = username + ":" + credential(options, CustomerIOSourceOptions.PASSWORD);
+            String value = username + ":" + credential(options, CustomerIOSinkOptions.PASSWORD);
             authorization =
                     "Basic "
                             + Base64.getEncoder()
                                     .encodeToString(value.getBytes(StandardCharsets.US_ASCII));
         }
         maxAttempts = source ? integer(options, CustomerIOSourceOptions.ATTEMPTS, 1, 10) : 1;
-        deadlineMs = integer(options, CustomerIOSourceOptions.DEADLINE, 1, 600000);
-        connectTimeout = integer(options, CustomerIOSourceOptions.CONNECT_TIMEOUT, 1, 120000);
-        readTimeout = integer(options, CustomerIOSourceOptions.READ_TIMEOUT, 1, 120000);
-        maxBytes = integer(options, CustomerIOSourceOptions.MAX_BYTES, 1024, 33554432);
-        trustCertificate = options.getOptional(CustomerIOSourceOptions.TRUST).orElse(null);
+        deadlineMs = integer(options, CustomerIOOptions.DEADLINE, 1, 600000);
+        connectTimeout = integer(options, CustomerIOOptions.CONNECT_TIMEOUT, 1, 120000);
+        readTimeout = integer(options, CustomerIOOptions.READ_TIMEOUT, 1, 120000);
+        maxBytes = integer(options, CustomerIOOptions.MAX_BYTES, 1024, 33554432);
+        trustCertificate = options.getOptional(CustomerIOOptions.TRUST).orElse(null);
         try {
             if (trustCertificate != null && !Path.of(trustCertificate).isAbsolute()) {
                 throw invalid("tls_trust_certificate must be an absolute worker path");

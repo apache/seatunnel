@@ -43,13 +43,12 @@ public final class CustomerIOSink implements SeaTunnelSink<SeaTunnelRow, Void, V
     CustomerIOSink(ReadonlyConfig options, CatalogTable table) {
         transport = CustomerIOTransport.track(options);
         this.table = table;
-        String operation = options.get(CustomerIOSourceOptions.OPERATION);
+        String operation = options.get(CustomerIOSinkOptions.OPERATION);
         if (!"person_identify".equals(operation) && !"person_event".equals(operation)) {
             throw CustomerIOTransport.invalid("operation must be person_identify or person_event");
         }
         event = "person_event".equals(operation);
-        batchSize =
-                CustomerIOTransport.integer(options, CustomerIOSourceOptions.BATCH_SIZE, 1, 500);
+        batchSize = CustomerIOTransport.integer(options, CustomerIOSinkOptions.BATCH_SIZE, 1, 500);
         SeaTunnelRowType schema = table.getSeaTunnelRowType();
         validateField(schema, "person_email", true, SqlType.STRING);
         if (event) {
@@ -84,7 +83,7 @@ public final class CustomerIOSink implements SeaTunnelSink<SeaTunnelRow, Void, V
 
     @Override
     public String getPluginName() {
-        return CustomerIOSourceOptions.NAME;
+        return CustomerIOOptions.NAME;
     }
 
     /**
