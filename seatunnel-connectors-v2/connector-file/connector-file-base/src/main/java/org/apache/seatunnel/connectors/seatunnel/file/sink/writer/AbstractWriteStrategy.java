@@ -737,13 +737,32 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         return getPathWithPartitionInfo(null, true);
     }
 
+    /**
+     * Returns the file currently being written for this row.
+     *
+     * <p>This is on the per-row path of every file sink. A table without partition columns always
+     * resolves to the same file, so it takes the already supported "no partition" path directly
+     * instead of deriving the partition directory from the row first: that derivation builds a map,
+     * copies its key set into an array and stringifies the key for every single row, only to
+     * discard the result and return the constant {@link FileBaseSinkOptions#NON_PARTITION} key.
+     *
+     * @param seaTunnelRow the row being written
+     * @return the path of the file that receives this row
+     */
     public String getOrCreateFilePathBeingWritten(@NonNull SeaTunnelRow seaTunnelRow) {
+        if (CollectionUtils.isEmpty(partitionFieldsIndexInRow)) {
+            return getPathWithPartitionInfo(null, true);
+        }
         LinkedHashMap<String, List<String>> dataPartitionDirAndValuesMap =
                 generatorPartitionDir(seaTunnelRow);
         boolean noPartition =
-                FileBaseSinkOptions.NON_PARTITION.equals(
-                        dataPartitionDirAndValuesMap.keySet().toArray()[0].toString());
+                FileBaseSinkOptions.NON_PARTITION.equals(firstKey(dataPartitionDirAndValuesMap));
         return getPathWithPartitionInfo(dataPartitionDirAndValuesMap, noPartition);
+    }
+
+    /** Reads the single partition directory key of a one-entry map without copying the key set. */
+    private static String firstKey(Map<String, ?> map) {
+        return map.keySet().iterator().next().toString();
     }
 
     private String getPathWithPartitionInfo(
@@ -751,7 +770,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         String beingWrittenFileKey =
                 noPartition
                         ? FileBaseSinkOptions.NON_PARTITION
-                        : dataPartitionDirAndValuesMap.keySet().toArray()[0].toString();
+                        : firstKey(dataPartitionDirAndValuesMap);
         // get filePath from beingWrittenFile
         String beingWrittenFilePath = beingWrittenFile.get(beingWrittenFileKey);
         if (beingWrittenFilePath != null) {
