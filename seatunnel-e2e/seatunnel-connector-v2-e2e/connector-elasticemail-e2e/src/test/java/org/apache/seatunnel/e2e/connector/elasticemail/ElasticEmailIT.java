@@ -602,7 +602,7 @@ class ElasticEmailIT extends TestSuiteBase {
         program(s.name, List.of(page("events", 0, 100).put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -655,7 +655,7 @@ class ElasticEmailIT extends TestSuiteBase {
                                 page("events", 1, 1, b).put("mode", "partial")));
         assertRows(s.name, List.of(expected("events", null, FIRST, a)));
         program("offset-restored", List.of(page("events", 1, 1, b), page("events", 2, 1)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("offset-restored", 2);
         assertRows(
                 s.name,
@@ -676,7 +676,7 @@ class ElasticEmailIT extends TestSuiteBase {
                                 page("files", 0, 100, file).put("mode", "partial")));
         assertRows(s.name, List.of(expected("contacts", "done@example.invalid", null, contact)));
         program("resource-restored", List.of(page("files", 0, 100, file)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("resource-restored", 1);
         assertRows(
                 s.name,
@@ -808,7 +808,7 @@ class ElasticEmailIT extends TestSuiteBase {
         program(s.name, List.of(page("events", 0, 100, row)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -827,7 +827,7 @@ class ElasticEmailIT extends TestSuiteBase {
         consumed(s.name, 1);
         program("terminal-restored", List.of());
         Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -848,7 +848,7 @@ class ElasticEmailIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -921,7 +921,7 @@ class ElasticEmailIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -992,8 +992,7 @@ class ElasticEmailIT extends TestSuiteBase {
     /**
      * Supplies native resource, event/report bounds and explicit template visibility.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are encoded in the runtime HOCON job, not passed in the command.
      */
     private static final class Settings {
         final String name;
@@ -1020,14 +1019,9 @@ class ElasticEmailIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "ElasticEmail")
                             .put("parallelism", 1)
                             .put("plugin_output", "elasticemail_rows")
                             .put("api_key", ElasticEmailPeer.SECRET)
@@ -1053,7 +1047,7 @@ class ElasticEmailIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1069,6 +1063,29 @@ class ElasticEmailIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Materialize the typed job before plugin discovery, then keep the standard
+            // E2E entry point (including its thread cleanup checks).
+            Path template = ContainerUtil.getResourcesFile(settings.config).toPath();
+            String document = Files.readString(template);
+            String sourceMarker = "ElasticEmail { parallelism = 1 }";
+            if (!document.contains(sourceMarker)) {
+                throw new IOException("Missing ElasticEmail source in the fixture template");
+            }
+            document = document.replace(sourceMarker, "ElasticEmail " + settings.source());
+            Path config = Files.createTempFile(template.getParent(), "elasticemail-job-", ".conf");
+            try {
+                Files.writeString(config, document);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore ? restoreJob(file, jobId, output) : executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
         }
 
         /**
