@@ -48,7 +48,11 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -87,8 +91,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * a stateful test sink, takes a real savepoint after two completed periodic checkpoints, arms the
  * sink's restore gate, restores the savepoint into the same job id, waits until the restored writer
  * is provably parked inside {@code restoreWriter} with the savepoint's row counter, and only then
- * issues the real client cancel (from a separate thread, because the cancel waits for the parked
- * task to finish its restore) and releases the gate.
+ * issues the real client cancel from a test-owned thread. The gate is released only after the
+ * server reported a cancellation state while the restored writer was still parked, so the
+ * assertions below cannot be satisfied by a cancel that arrives after the restore completed.
  */
 @Slf4j
 public class CancelDuringRestoreIT {
@@ -107,6 +112,16 @@ public class CancelDuringRestoreIT {
     /** Completed checkpoints required before the savepoint is taken. */
     private static final long REQUIRED_CHECKPOINTS = 2L;
 
+    /**
+     * Upper bound for the server to acknowledge the cancel while the restored writer is still
+     * parked. Kept below the fixture's own 120s park limit, so the park cannot expire underneath
+     * the wait.
+     */
+    private static final long CANCEL_ACK_TIMEOUT_SECONDS = 60L;
+
+    /** Upper bound for a best-effort teardown cancel; it must not delay the shutdown below. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30L;
+
     @Test
     public void testCancelWinsOverSavepointRestoreInProgress() throws Exception {
         String testClusterName = "CancelDuringRestoreIT_" + System.currentTimeMillis();
@@ -114,6 +129,16 @@ public class CancelDuringRestoreIT {
         HazelcastInstanceImpl node = null;
         SeaTunnelClient engineClient = null;
         ClientJobProxy restoredJob = null;
+        // A client cancel joins a remote future that the test does not bound, so it runs on a
+        // test-owned daemon executor: the test must stay in control while the request is in
+        // flight.
+        ExecutorService cancelExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "cancel-during-restore-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
 
         SeaTunnelConfig seaTunnelConfig = getSeaTunnelConfig(testClusterName);
         ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
@@ -197,11 +222,13 @@ public class CancelDuringRestoreIT {
                     RestoreParkSinkWriter.writerCreations(),
                     "The restore must have created exactly one restored writer");
 
-            // The cancel waits for the parked task to leave restoreWriter, so it is issued from a
-            // separate thread; the gate is released right afterwards.
-            CompletableFuture<Void> cancel =
-                    CompletableFuture.runAsync(() -> jobClient.cancelJob(jobId));
-            Thread.sleep(500L);
+            // The cancel is issued from a test-owned thread so the test keeps control while the
+            // request is in flight. The gate is released only after the server acknowledged the
+            // request while the restore was still parked: a fixed sleep could let the request be
+            // issued after the restore finished, and a normal post-restore cancel would then
+            // satisfy every assertion below without exercising the race.
+            Future<?> cancel = cancelExecutor.submit(() -> jobClient.cancelJob(jobId));
+            awaitCancelAcknowledged(restoredJob);
             RestoreParkSinkWriter.releasePark();
             cancel.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
@@ -247,20 +274,115 @@ public class CancelDuringRestoreIT {
                     jobClient.getJobStatus(jobId),
                     "The finished-job status must remain CANCELED");
         } finally {
+            // A parked restored writer must be unblocked on every path: the cleanup cancel below
+            // and the member shutdown would otherwise wait for it.
             RestoreParkSinkWriter.releasePark();
-            if (restoredJob != null) {
-                try {
-                    restoredJob.cancelJob();
-                } catch (Throwable ignored) {
-                    // The job is expected to be terminal already.
-                }
-            }
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (node != null) {
-                node.shutdown();
-            }
+            // Abandon the in-flight cancel first so a stuck one cannot occupy the cleanup path.
+            cancelExecutor.shutdownNow();
+            cancelRestoredJobQuietly(restoredJob);
+            closeClientQuietly(engineClient);
+            shutdownNodeQuietly(node);
+        }
+    }
+
+    /**
+     * Waits until the server acknowledged the cancel request while the restored writer is still
+     * parked inside {@code restoreWriter}.
+     *
+     * <p>The acknowledgement is the cancellation state itself: the job has left {@code RUNNING} for
+     * {@code CANCELING} or {@code CANCELED} while the fixture gate is still closed, so the request
+     * provably reached the coordinator during the restore and not after it. Both states are
+     * accepted because this engine resolves a cancelled restore within a few tens of milliseconds,
+     * which makes the intermediate {@code CANCELING} state too short to poll for reliably. The wait
+     * is bounded and the park is re-checked on every poll, so a restore that finished first fails
+     * here instead of passing on a post-restore cancel.
+     */
+    private static void awaitCancelAcknowledged(ClientJobProxy job) {
+        Awaitility.await()
+                .atMost(CANCEL_ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(20, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(
+                                    RestoreParkSinkWriter.isRestoreParked(),
+                                    "The restored writer left restoreWriter before the cancel was"
+                                            + " acknowledged, so the cancel did not race a real"
+                                            + " state replay");
+                            JobStatus status = job.getJobStatus();
+                            Assertions.assertTrue(
+                                    status == JobStatus.CANCELING || status == JobStatus.CANCELED,
+                                    "Waiting for the cancel request to be acknowledged while the"
+                                            + " restored writer is parked, but the job status is "
+                                            + status);
+                        });
+    }
+
+    /**
+     * Best-effort cancel of the restored job on teardown, bounded so a stuck master cannot block
+     * the client and member shutdown.
+     *
+     * <p>{@link ClientJobProxy#cancelJob()} joins its remote future without a test-controlled
+     * timeout. It therefore runs on a test-owned daemon executor with a bounded wait, and on its
+     * own executor, so a main cancel that is still blocked on the parked writer cannot delay it.
+     */
+    private static void cancelRestoredJobQuietly(ClientJobProxy restoredJob) {
+        if (restoredJob == null) {
+            return;
+        }
+        ExecutorService cleanupExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "cancel-during-restore-cleanup");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<?> cleanup = cleanupExecutor.submit(restoredJob::cancelJob);
+            cleanup.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            log.warn(
+                    "Cancelling restored job {} did not acknowledge within {}s; continuing teardown",
+                    restoredJob.getJobId(),
+                    CANCEL_TIMEOUT_SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            log.warn(
+                    "Interrupted while cancelling restored job {} during teardown",
+                    restoredJob.getJobId(),
+                    interrupted);
+        } catch (Throwable cancelFailure) {
+            log.warn(
+                    "Could not cancel restored job {} during teardown",
+                    restoredJob.getJobId(),
+                    cancelFailure);
+        } finally {
+            // The remote join is not interruptible through Future.cancel alone, so the executor is
+            // daemon-backed and abandoned after this bounded wait.
+            cleanupExecutor.shutdownNow();
+        }
+    }
+
+    /** Closes the engine client without letting a failure skip the member shutdown. */
+    private static void closeClientQuietly(SeaTunnelClient engineClient) {
+        if (engineClient == null) {
+            return;
+        }
+        try {
+            engineClient.close();
+        } catch (Throwable closeFailure) {
+            log.warn("Could not close the SeaTunnel client during teardown", closeFailure);
+        }
+    }
+
+    /** Shuts the member down independently of the client shutdown. */
+    private static void shutdownNodeQuietly(HazelcastInstanceImpl node) {
+        if (node == null) {
+            return;
+        }
+        try {
+            node.shutdown();
+        } catch (Throwable shutdownFailure) {
+            log.warn("Could not shut the test member down during teardown", shutdownFailure);
         }
     }
 

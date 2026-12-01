@@ -42,7 +42,17 @@ public class RestoreParkSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Long
     private static final AtomicInteger RESTORE_CALLS = new AtomicInteger();
     private static final AtomicBoolean PARK_ARMED = new AtomicBoolean(false);
     private static final AtomicBoolean PARK_ENTERED = new AtomicBoolean(false);
-    private static final CountDownLatch PARK_RELEASE = new CountDownLatch(1);
+    private static final AtomicBoolean PARKED = new AtomicBoolean(false);
+
+    /**
+     * Gate of the current arm. It is replaced by {@link #armRestorePark()} for every restore,
+     * because a latch can only be opened once: a single shared latch would already be open after
+     * the first {@link #reset()} and every later park would return immediately.
+     */
+    private static volatile CountDownLatch parkGate = new CountDownLatch(0);
+
+    /** How long a parked restored writer waits for the test before it resumes on its own. */
+    private static final long PARK_TIMEOUT_SECONDS = 120L;
 
     private final int subtaskIndex;
     private long rows;
@@ -55,14 +65,48 @@ public class RestoreParkSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Long
             RESTORE_CALLS.incrementAndGet();
             RESTORED_ROWS.set((int) restoredRows);
             if (PARK_ARMED.compareAndSet(true, false)) {
-                PARK_ENTERED.set(true);
-                try {
-                    PARK_RELEASE.await(120, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                parkRestore(parkGate);
             }
         }
+    }
+
+    /**
+     * Parks the restored writer until the test opens the gate.
+     *
+     * <p>A cancel interrupts the task thread that is inside {@code restoreWriter}. The fixture
+     * keeps parking through that interrupt, so the restore is still in progress while the test
+     * waits for the cancel to reach the coordinator, and it clears the interrupt afterwards so the
+     * cancelled task can still finish normally.
+     */
+    private static void parkRestore(CountDownLatch gate) {
+        PARK_ENTERED.set(true);
+        PARKED.set(true);
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PARK_TIMEOUT_SECONDS);
+            boolean interrupted = false;
+            while (gate.getCount() > 0) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) {
+                    break;
+                }
+                try {
+                    gate.await(remaining, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                // The cancel's interrupt must not leak into the rest of the cancelled task.
+                Thread.interrupted();
+            }
+        } finally {
+            PARKED.set(false);
+        }
+    }
+
+    /** Whether a restored writer is currently parked inside {@code restoreWriter}. */
+    public static boolean isRestoreParked() {
+        return PARKED.get();
     }
 
     /** Clears every counter and disarms the restore gate. */
@@ -72,12 +116,15 @@ public class RestoreParkSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Long
         RESTORED_ROWS.set(0);
         RESTORE_CALLS.set(0);
         PARK_ENTERED.set(false);
+        PARKED.set(false);
         PARK_ARMED.set(false);
+        // Unblock a writer parked by a previous arm; the next arm installs a fresh closed gate.
         releasePark();
     }
 
     /** Arms the gate so the next {@code restoreWriter} parks until {@link #releasePark()}. */
     public static void armRestorePark() {
+        parkGate = new CountDownLatch(1);
         PARK_ENTERED.set(false);
         PARK_ARMED.set(true);
     }
@@ -97,9 +144,7 @@ public class RestoreParkSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Long
 
     /** Releases the armed restore gate. */
     public static void releasePark() {
-        while (PARK_RELEASE.getCount() > 0) {
-            PARK_RELEASE.countDown();
-        }
+        parkGate.countDown();
     }
 
     public static int writerCreations() {
