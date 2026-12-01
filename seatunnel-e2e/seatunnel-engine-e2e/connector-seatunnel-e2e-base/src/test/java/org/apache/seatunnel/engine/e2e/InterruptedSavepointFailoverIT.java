@@ -53,7 +53,8 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -381,7 +382,7 @@ public class InterruptedSavepointFailoverIT {
 
             // 11. The recovered job must stay operable: it can still be cancelled to a terminal
             //     state, and the interrupted savepoint still must not surface afterwards.
-            client.getJobClient().cancelJob(finalJobId);
+            cancelJobBounded(client, finalJobId);
             Awaitility.await()
                     .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(500, TimeUnit.MILLISECONDS)
@@ -636,14 +637,44 @@ public class InterruptedSavepointFailoverIT {
         return counter == null ? 0L : counter;
     }
 
+    /**
+     * Cancels the job on a test-owned daemon executor and waits at most {@link
+     * #CLEANUP_CANCEL_TIMEOUT_SECONDS}, propagating a timeout on the main path.
+     *
+     * <p>{@link org.apache.seatunnel.engine.client.job.ClientJobProxy#cancelJob()} joins the
+     * coordinator response without any test-controlled timeout. Running it here keeps a failover
+     * that leaves the cancel response pending from blocking the terminal assertion and the
+     * teardown.
+     */
+    private static void cancelJobBounded(SeaTunnelClient client, long jobId) throws Exception {
+        ExecutorService cancelExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(runnable, "interrupted-savepoint-failover-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            cancelExecutor
+                    .submit(
+                            () -> {
+                                client.getJobClient().cancelJob(jobId);
+                                return null;
+                            })
+                    .get(CLEANUP_CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            cancelExecutor.shutdownNow();
+        }
+    }
+
     /** Cancels the job with a bounded wait, so a stuck cancellation cannot block the teardown. */
     private static void cancelJobQuietly(SeaTunnelClient client, Long jobId) {
         if (client == null || jobId == null) {
             return;
         }
         try {
-            CompletableFuture.runAsync(() -> client.getJobClient().cancelJob(jobId))
-                    .get(CLEANUP_CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            cancelJobBounded(client, jobId);
         } catch (Throwable t) {
             log.warn(
                     "Failed to cancel job {} during teardown: {}",
