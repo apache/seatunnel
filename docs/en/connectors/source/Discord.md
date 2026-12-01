@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-discord.md';
+
 # Discord
 
 The Discord source reads guild resources from the Discord v10 REST API in a bounded job.
@@ -100,3 +102,7 @@ Checkpoints record the shard, active ancestry and page positions. The reader ver
 pages before applying offsets. Keep the bot token, resource, shard selectors, page size and page
 budget fixed during recovery. A fresh job can repeat previously exported rows. A thread can move
 between active and archived listings while a job is running, and the API returns live pages.
+
+## Changelog
+
+<ChangeLog />

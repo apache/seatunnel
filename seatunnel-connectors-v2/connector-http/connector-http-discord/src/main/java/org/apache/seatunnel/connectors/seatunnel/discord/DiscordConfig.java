@@ -28,17 +28,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.GUILD_SHARDS;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.RESOURCE;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.TLS_TRUST_CERTIFICATE;
-import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.GUILD_SHARDS;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.RESOURCE;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.discord.DiscordSourceOptions.TOKEN;
 
 /**
  * Validates the bot credential, read resource and native request budgets.

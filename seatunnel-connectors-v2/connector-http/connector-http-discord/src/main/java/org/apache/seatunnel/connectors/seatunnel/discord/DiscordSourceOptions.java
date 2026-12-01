@@ -27,7 +27,7 @@ import java.util.List;
  *
  * <p>Each route supplies its native maximum page size.
  */
-final class DiscordOptions {
+final class DiscordSourceOptions {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -98,5 +98,5 @@ final class DiscordOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private DiscordOptions() {}
+    private DiscordSourceOptions() {}
 }

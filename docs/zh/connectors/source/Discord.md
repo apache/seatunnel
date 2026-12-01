@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-discord.md';
+
 # Discord
 
 Discord Source 通过 Discord v10 REST API 批量读取服务器资源。安装 `connector-http-discord`，并将 Source 并行度设为 1。
@@ -92,3 +94,7 @@ Source 确认重叠结果包含已见的边界线程，并读取同一时间戳�
 检查点保存分片编号、当前父链与页面位置，恢复时校验相关页面后才应用偏移。
 恢复应维持相同的机器人令牌、资源、分片、页大小和页数上限。新作业可能重读已导出的记录。
 API 逐页返回实时数据，线程可能在作业运行期间从活动列表移到归档列表或从归档列表恢复。
+
+## 变更日志
+
+<ChangeLog />
