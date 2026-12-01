@@ -36,14 +36,16 @@ final class BreezyHrEnumerator
     // Final assignment is independent of whether the assigned split was restored or new.
     private boolean finalAssignmentSent;
 
-    BreezyHrEnumerator(Context<BreezyHrSplit> context, BreezyHrConfig config, Snapshot saved) {
+    BreezyHrEnumerator(
+            Context<BreezyHrSplit> context, BreezyHrSourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw BreezyHrConfig.invalid("parallelism", "Breezy HR requires source parallelism 1");
+            throw BreezyHrSourceOptions.invalid(
+                    "parallelism", "Breezy HR requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw BreezyHrConfig.invalid("checkpoint", "read scope changed");
+            throw BreezyHrSourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? new BreezyHrSplit(config) : saved.pending;
     }
@@ -93,7 +95,8 @@ final class BreezyHrEnumerator
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw BreezyHrConfig.invalid("checkpoint", "could not return the Breezy HR split");
+            throw BreezyHrSourceOptions.invalid(
+                    "checkpoint", "could not return the Breezy HR split");
         }
         pending = splits.get(0);
         offer();

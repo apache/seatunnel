@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class BreezyHrReader implements SourceReader<SeaTunnelRow, BreezyHrSplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final BreezyHrConfig options;
+    private final BreezyHrSourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -60,7 +60,7 @@ final class BreezyHrReader implements SourceReader<SeaTunnelRow, BreezyHrSplit> 
     private long deadline;
     private boolean ended;
 
-    BreezyHrReader(Context context, BreezyHrConfig options, String tableId) {
+    BreezyHrReader(Context context, BreezyHrSourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -233,11 +233,11 @@ final class BreezyHrReader implements SourceReader<SeaTunnelRow, BreezyHrSplit> 
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw BreezyHrConfig.invalid("checkpoint", "expected one Breezy HR split");
+                throw BreezyHrSourceOptions.invalid("checkpoint", "expected one Breezy HR split");
             }
             BreezyHrSplit restored = splits.get(0);
             if (!options.scope.equals(restored.scope)) {
-                throw BreezyHrConfig.invalid("checkpoint", "read scope changed");
+                throw BreezyHrSourceOptions.invalid("checkpoint", "read scope changed");
             }
             position = restored;
         }

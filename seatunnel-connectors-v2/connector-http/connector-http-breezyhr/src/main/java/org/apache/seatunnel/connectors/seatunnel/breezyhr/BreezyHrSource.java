@@ -40,10 +40,10 @@ public final class BreezyHrSource
     private static final long serialVersionUID = 1L;
     static final String NAME = "BreezyHR";
 
-    private final BreezyHrConfig options;
+    private final BreezyHrSourceOptions options;
     private final CatalogTable table;
 
-    BreezyHrSource(BreezyHrConfig options) {
+    BreezyHrSource(BreezyHrSourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()

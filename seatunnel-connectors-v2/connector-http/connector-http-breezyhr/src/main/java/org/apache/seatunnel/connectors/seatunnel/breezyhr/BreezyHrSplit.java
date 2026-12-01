@@ -36,7 +36,7 @@ final class BreezyHrSplit implements SourceSplit {
     final String fingerprint;
     final int published;
 
-    BreezyHrSplit(BreezyHrConfig config) {
+    BreezyHrSplit(BreezyHrSourceOptions config) {
         this(config.scope, initial(config), 0, null, 0);
     }
 
@@ -64,7 +64,7 @@ final class BreezyHrSplit implements SourceSplit {
         return new BreezyHrSplit(scope, pending, requests + 1, null, 0);
     }
 
-    private static List<BreezyHrWork> initial(BreezyHrConfig config) {
+    private static List<BreezyHrWork> initial(BreezyHrSourceOptions config) {
         List<BreezyHrWork> plan = new ArrayList<>(2);
         if (config.resources.contains(BreezyHrResource.POSITIONS)
                 || config.resources.contains(BreezyHrResource.CANDIDATES)) {

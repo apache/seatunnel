@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-breezyhr.md';
+
 # Breezy HR Source
 
 `BreezyHR` Source 从 Breezy HR v3 API 读取招聘数据。每次任务以源端并行度 1 对一家公司做有界扫描。发行包中缺少此连接器时，请安装 `connector-http-breezyhr`。
@@ -90,3 +92,7 @@ sink {
 检查点保存当前请求、待遍历岗位 ID、分页识别信息和页内已发记录数。页内恢复会重新请求该页，校验页面身份和内容后发送剩余记录。变更令牌、公司、资源选择、源地址、证书路径或页大小后，需要重新扫描。源端会拒绝页内重复、相邻页重叠和此前已返回的整页。Breezy HR 的页码接口没有快照隔离，源数据在扫描期间变动仍可影响列表成员和顺序。连接器提供支持检查点的有界读取。
 
 HTTPS 客户端校验证书和主机名，并禁止重定向。符合条件的 GET 失败会在尝试次数和期限内重试。HTTP 429 必须提供可用的 `Retry-After` 或 `X-RateLimit-Reset`，采用两者中较长的等待时间。供应商文档将重置时间描述为时间戳，未指定数值单位。连接器支持 10 位 Unix 秒、13 位 Unix 毫秒和显式日期格式。等待时间无效或超过本页期限时，请求失败。 [Breezy HR 限流说明](https://developer.breezy.hr/reference/rate-limiting)
+
+## 变更日志
+
+<ChangeLog />

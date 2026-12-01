@@ -36,7 +36,7 @@ import java.util.Objects;
  *
  * <p>Only a scope fingerprint is needed in checkpoint state.
  */
-final class BreezyHrConfig implements Serializable {
+final class BreezyHrSourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
 
     static final Option<String> TOKEN =
@@ -113,7 +113,7 @@ final class BreezyHrConfig implements Serializable {
     final String trustCertificate;
     final String scope;
 
-    BreezyHrConfig(ReadonlyConfig options) {
+    BreezyHrSourceOptions(ReadonlyConfig options) {
         token = options.get(TOKEN);
         if (token == null
                 || token.isEmpty()

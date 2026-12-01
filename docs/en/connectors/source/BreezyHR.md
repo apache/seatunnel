@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-breezyhr.md';
+
 # Breezy HR Source
 
 The `BreezyHR` source reads recruiting data from the Breezy HR v3 API. It performs a bounded scan of one company at source parallelism 1. Install `connector-http-breezyhr` if the connector is absent from your distribution.
@@ -90,3 +92,7 @@ Positions and candidates use 1-based pages sorted by `updated`. The source follo
 A checkpoint tracks the current request, pending position IDs, recent page identity evidence and the number of published rows in the current page. Partial-page restore re-reads that page and checks its identity and payload before emitting the remainder. Changing the token, company, resource selection, origin, certificate path or page size requires a fresh scan. The source rejects duplicates within a page, overlap between adjacent pages and repeated prior pages. Breezy HR's page-number API offers no snapshot isolation. Changes to the underlying lists can still affect membership or order during a scan. The source provides bounded reads with checkpointing.
 
 The HTTPS client validates the hostname and certificate and forbids redirects. It retries eligible GET failures within the configured attempts and deadline. For HTTP 429 it requires a usable `Retry-After` or `X-RateLimit-Reset` and waits for the largest indicated delay. The Breezy HR guide describes the reset as a timestamp without specifying a unit. The source accepts 10-digit epoch seconds, 13-digit epoch milliseconds and explicit timestamp dates. Malformed timing or a delay beyond the acquisition deadline fails the request. [Breezy HR rate limits](https://developer.breezy.hr/reference/rate-limiting)
+
+## Changelog
+
+<ChangeLog />

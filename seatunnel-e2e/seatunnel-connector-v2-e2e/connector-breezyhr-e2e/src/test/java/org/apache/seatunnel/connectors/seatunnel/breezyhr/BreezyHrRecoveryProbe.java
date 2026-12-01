@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
  * test to stop precisely inside a decoded response or before registration.
  */
 public final class BreezyHrRecoveryProbe {
-    private final BreezyHrConfig config;
+    private final BreezyHrSourceOptions config;
 
     public BreezyHrRecoveryProbe(String endpoint, String cert, String key, List<String> resources) {
         Map<String, Object> options = new HashMap<>();
@@ -54,7 +54,7 @@ public final class BreezyHrRecoveryProbe {
         options.put("token", key);
         options.put("company_id", "6a1ef2bc42b0");
         options.put("resources", resources);
-        config = new BreezyHrConfig(ReadonlyConfig.fromMap(options));
+        config = new BreezyHrSourceOptions(ReadonlyConfig.fromMap(options));
     }
 
     /**

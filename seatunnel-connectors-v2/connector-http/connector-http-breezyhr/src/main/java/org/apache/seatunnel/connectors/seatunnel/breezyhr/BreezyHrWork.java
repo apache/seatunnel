@@ -56,7 +56,7 @@ final class BreezyHrWork implements Serializable {
     BreezyHrWork nextPage(List<String> currentIds) throws BreezyHrReadException {
         List<String> sorted = new ArrayList<>(currentIds);
         Collections.sort(sorted);
-        String identity = BreezyHrConfig.digest(String.join("", sorted));
+        String identity = BreezyHrSourceOptions.digest(String.join("", sorted));
         int match = Collections.binarySearch(seenPages, identity);
         if (match >= 0) {
             throw failure("provider repeated a prior page");

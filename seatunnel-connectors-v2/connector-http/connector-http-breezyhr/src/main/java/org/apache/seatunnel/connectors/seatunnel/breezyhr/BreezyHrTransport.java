@@ -60,7 +60,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class BreezyHrTransport implements AutoCloseable {
     private static final int MAX_PEM_BYTES = 65536;
-    private final BreezyHrConfig options;
+    private final BreezyHrSourceOptions options;
     private final HttpUrl origin;
     private final OkHttpClient client;
 
@@ -68,7 +68,7 @@ final class BreezyHrTransport implements AutoCloseable {
     private Call running;
     private boolean closed;
 
-    BreezyHrTransport(BreezyHrConfig options) throws BreezyHrReadException {
+    BreezyHrTransport(BreezyHrSourceOptions options) throws BreezyHrReadException {
         this.options = options;
         origin = HttpUrl.get(options.origin);
         OkHttpClient.Builder builder =

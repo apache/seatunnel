@@ -77,7 +77,7 @@ final class BreezyHrPage {
      */
     static BreezyHrPage read(
             BreezyHrTransport client,
-            BreezyHrConfig options,
+            BreezyHrSourceOptions options,
             BreezyHrSplit state,
             String tableId,
             long deadline)
@@ -86,7 +86,7 @@ final class BreezyHrPage {
         JsonNode result = parse(client.get(work, deadline), work);
         List<SeaTunnelRow> rows = new ArrayList<>();
         List<BreezyHrWork> next = new ArrayList<>();
-        MessageDigest digest = BreezyHrConfig.sha256();
+        MessageDigest digest = BreezyHrSourceOptions.sha256();
         if (work.resource == BreezyHrResource.PIPELINES) {
             pipelines(result, work, tableId, rows, digest);
         } else {
@@ -117,7 +117,7 @@ final class BreezyHrPage {
     private static void list(
             JsonNode result,
             BreezyHrWork work,
-            BreezyHrConfig options,
+            BreezyHrSourceOptions options,
             String tableId,
             List<SeaTunnelRow> rows,
             List<BreezyHrWork> next,
@@ -141,7 +141,7 @@ final class BreezyHrPage {
             if (discoverCandidates && !safePosition(id)) {
                 throw work.failure("position identifier is unsafe in an API path segment");
             }
-            String hash = BreezyHrConfig.digest(id);
+            String hash = BreezyHrSourceOptions.digest(id);
             if (!unique.add(hash) || preceding.contains(hash)) {
                 throw work.failure("duplicate identifier within or across adjacent pages");
             }

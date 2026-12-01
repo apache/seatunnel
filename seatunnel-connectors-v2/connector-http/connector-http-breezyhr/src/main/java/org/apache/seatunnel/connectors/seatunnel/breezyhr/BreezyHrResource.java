@@ -38,6 +38,6 @@ enum BreezyHrResource {
                 return resource;
             }
         }
-        throw BreezyHrConfig.invalid("resources", "unknown resource name");
+        throw BreezyHrSourceOptions.invalid("resources", "unknown resource name");
     }
 }

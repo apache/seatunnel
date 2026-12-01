@@ -44,7 +44,7 @@ public final class BreezyHrSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BreezyHrConfig.rules();
+        return BreezyHrSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class BreezyHrSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        BreezyHrConfig config = new BreezyHrConfig(context.getOptions());
+        BreezyHrSourceOptions config = new BreezyHrSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new BreezyHrSource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new BreezyHrSource(new BreezyHrConfig(context.getOptions()))
+        return new BreezyHrSource(new BreezyHrSourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 
