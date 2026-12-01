@@ -253,6 +253,11 @@ public final class CoinGeckoCoinsSource
             return new State(config.scope, pending);
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // The reader owns the assigned traversal; the enumerator has no commit side effect.
+        }
+
         private void assign() {
             if (!started || !context.registeredReaders().contains(0)) {
                 return;

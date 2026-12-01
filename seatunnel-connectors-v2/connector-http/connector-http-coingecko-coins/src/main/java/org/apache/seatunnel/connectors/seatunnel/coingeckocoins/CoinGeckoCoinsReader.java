@@ -234,6 +234,11 @@ final class CoinGeckoCoinsReader implements SourceReader<SeaTunnelRow, Split> {
      * <p>Incompatible credentials, queries or date positions fail during restore.
      */
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // HTTP reads have no external acknowledgement; split progress is captured in snapshotState.
+    }
+
+    @Override
     public void addSplits(List<Split> splits) {
         if (splits.isEmpty()) {
             return;
