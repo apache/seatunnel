@@ -603,6 +603,38 @@ public class CheckpointCoordinatorTest
     }
 
     /**
+     * The coordinator executor aborts when saturated. A rejected trigger hand-off sends no barrier
+     * and arms no watchdog, so unless its generation fails, the raised pending counter makes every
+     * later trigger re-arm and skip forever.
+     */
+    @Test
+    void testRejectedTriggerHandOffFailsTheOwningGeneration() throws Exception {
+        ExecutorService rejecting = Executors.newSingleThreadExecutor();
+        rejecting.shutdown();
+        CheckpointManager checkpointManager = mockCheckpointManager();
+        CheckpointCoordinator coordinator =
+                buildExpiryTestCoordinator(checkpointManager, rejecting);
+        CompletableFuture<CheckpointCoordinatorState> generation = coordinatorFuture(coordinator);
+
+        // Already complete, so the hand-off is rejected on the registering thread itself.
+        CompletableFuture<PendingCheckpoint> pending = new CompletableFuture<>();
+        pending.complete(Mockito.mock(PendingCheckpoint.class));
+        ReflectionUtils.invoke(
+                coordinator,
+                "startTriggerPendingCheckpoint",
+                new Class[] {CompletableFuture.class},
+                new Object[] {pending});
+
+        CheckpointCoordinatorState state = generation.get(10, TimeUnit.SECONDS);
+        Assertions.assertEquals(
+                CheckpointCoordinatorStatus.FAILED, state.getCheckpointCoordinatorStatus());
+        Mockito.verify(checkpointManager, Mockito.timeout(10_000)).handleCheckpointError(1, false);
+        AtomicInteger pendingCounter =
+                (AtomicInteger) ReflectionUtils.getField(coordinator, "pendingCounter").get();
+        Assertions.assertEquals(0, pendingCounter.get());
+    }
+
+    /**
      * The timeout watchdog fires on a shared checkpoint dispatch thread, so only the cheap "is this
      * checkpoint still pending" lookup may run there. Expiry handling itself drives IMap reads and
      * writes with retries and takes the coordinator lock, which a savepoint can hold for seconds,
