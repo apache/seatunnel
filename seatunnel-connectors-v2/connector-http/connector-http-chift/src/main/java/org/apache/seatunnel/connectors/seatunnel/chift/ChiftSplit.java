@@ -42,7 +42,7 @@ final class ChiftSplit implements SourceSplit {
     final String fingerprint;
     final int published;
 
-    ChiftSplit(ChiftConfig config) {
+    ChiftSplit(ChiftSourceOptions config) {
         this(config.scope, config.cutoff(), 0, 1, -1L, List.of(), 0, 0, Set.of(), null, 0);
     }
 
@@ -91,7 +91,7 @@ final class ChiftSplit implements SourceSplit {
     }
 
     ChiftSplit advance(
-            ChiftConfig config,
+            ChiftSourceOptions config,
             ChiftResource resource,
             long validatedTotal,
             boolean hasNextPage,

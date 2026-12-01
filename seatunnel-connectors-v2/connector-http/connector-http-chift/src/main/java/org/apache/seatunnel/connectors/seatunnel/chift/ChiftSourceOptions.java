@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
  *
  * <p>Only a scope fingerprint is needed in checkpoint state.
  */
-final class ChiftConfig implements Serializable {
+final class ChiftSourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Pattern UUID_PATTERN =
             Pattern.compile("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
@@ -153,7 +153,7 @@ final class ChiftConfig implements Serializable {
     final String trustCertificate;
     final String scope;
 
-    ChiftConfig(ReadonlyConfig options) {
+    ChiftSourceOptions(ReadonlyConfig options) {
         clientId = credential(options, CLIENT_ID);
         clientSecret = credential(options, CLIENT_SECRET);
         accountId = options.get(ACCOUNT_ID);

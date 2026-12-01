@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-chift.md';
+
 # Chift
 
 ## Description
@@ -95,3 +97,7 @@ sink {
 ```
 
 See [Chift authentication](https://docs.chift.eu/home/authentication.md), [execution list](https://docs.chift.eu/api-reference/endpoints/syncs/get-executions-for-a-sync.md), and [retry timing](https://docs.chift.eu/home/rate-limits.md).
+
+## Changelog
+
+<ChangeLog />

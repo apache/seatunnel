@@ -67,7 +67,7 @@ final class ChiftTransport implements AutoCloseable {
     private static final int MAX_TOKEN_BYTES = 65536;
     private static final MediaType JSON_TYPE = MediaType.get("application/json");
     private static final String USER_AGENT = "Apache-SeaTunnel-Chift/1.0";
-    private final ChiftConfig options;
+    private final ChiftSourceOptions options;
     private final HttpUrl origin;
     private final OkHttpClient client;
     // These values are used by the single acquisition worker and never enter its checkpoint.
@@ -78,7 +78,7 @@ final class ChiftTransport implements AutoCloseable {
     private Call running;
     private boolean closed;
 
-    ChiftTransport(ChiftConfig options) throws ChiftReadException {
+    ChiftTransport(ChiftSourceOptions options) throws ChiftReadException {
         this.options = options;
         origin = HttpUrl.get(options.origin);
         OkHttpClient.Builder builder =

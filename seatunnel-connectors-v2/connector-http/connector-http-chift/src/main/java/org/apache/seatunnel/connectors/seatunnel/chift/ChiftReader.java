@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class ChiftReader implements SourceReader<SeaTunnelRow, ChiftSplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final ChiftConfig options;
+    private final ChiftSourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -60,7 +60,7 @@ final class ChiftReader implements SourceReader<SeaTunnelRow, ChiftSplit> {
     private long deadline;
     private boolean ended;
 
-    ChiftReader(Context context, ChiftConfig options, String tableId) {
+    ChiftReader(Context context, ChiftSourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -227,11 +227,11 @@ final class ChiftReader implements SourceReader<SeaTunnelRow, ChiftSplit> {
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw ChiftConfig.invalid("checkpoint", "expected one Chift split");
+                throw ChiftSourceOptions.invalid("checkpoint", "expected one Chift split");
             }
             ChiftSplit restored = splits.get(0);
             if (!options.scope.equals(restored.scope)) {
-                throw ChiftConfig.invalid("checkpoint", "read scope changed");
+                throw ChiftSourceOptions.invalid("checkpoint", "read scope changed");
             }
             position = restored;
         }

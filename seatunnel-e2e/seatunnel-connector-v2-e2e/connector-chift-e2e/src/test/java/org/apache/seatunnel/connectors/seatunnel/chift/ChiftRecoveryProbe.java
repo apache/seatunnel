@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
  * test to stop precisely inside a decoded response or before registration.
  */
 public final class ChiftRecoveryProbe {
-    private final ChiftConfig config;
+    private final ChiftSourceOptions config;
 
     public ChiftRecoveryProbe(
             String endpoint,
@@ -65,7 +65,7 @@ public final class ChiftRecoveryProbe {
             options.put("start_date", "2025-01-02T00:00:00.123456789Z");
             options.put("end_date", "2025-01-03T00:00:00Z");
         }
-        config = new ChiftConfig(ReadonlyConfig.fromMap(options));
+        config = new ChiftSourceOptions(ReadonlyConfig.fromMap(options));
     }
 
     /**

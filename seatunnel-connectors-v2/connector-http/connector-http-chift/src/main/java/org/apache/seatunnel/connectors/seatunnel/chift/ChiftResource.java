@@ -55,7 +55,7 @@ enum ChiftResource {
                 return candidate;
             }
         }
-        throw ChiftConfig.invalid("resources", "unsupported resource name");
+        throw ChiftSourceOptions.invalid("resources", "unsupported resource name");
     }
 
     ChiftReadException failure(String detail) {

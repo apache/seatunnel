@@ -40,10 +40,10 @@ public final class ChiftSource
     private static final long serialVersionUID = 1L;
     static final String NAME = "Chift";
 
-    private final ChiftConfig options;
+    private final ChiftSourceOptions options;
     private final CatalogTable table;
 
-    ChiftSource(ChiftConfig options) {
+    ChiftSource(ChiftSourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()

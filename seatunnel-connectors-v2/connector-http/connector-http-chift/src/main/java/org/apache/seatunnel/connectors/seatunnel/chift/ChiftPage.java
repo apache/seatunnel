@@ -78,7 +78,7 @@ final class ChiftPage {
      */
     static ChiftPage read(
             ChiftTransport transport,
-            ChiftConfig config,
+            ChiftSourceOptions config,
             ChiftSplit state,
             String table,
             long deadline)
@@ -107,14 +107,15 @@ final class ChiftPage {
         Set<String> identities = new HashSet<>();
         boolean emit = config.resources.contains(resource);
         List<SeaTunnelRow> output = new ArrayList<>();
-        MessageDigest digest = ChiftConfig.sha256();
+        MessageDigest digest = ChiftSourceOptions.sha256();
         hashField(digest, Long.toString(total));
         for (JsonNode record : records) {
             if (!record.isObject()) {
                 throw resource.failure("expected a provider record object");
             }
             String id = id(record.path(resource.idField), execution, resource);
-            String identity = execution ? ChiftConfig.digest(id) : id.toLowerCase(Locale.ROOT);
+            String identity =
+                    execution ? ChiftSourceOptions.digest(id) : id.toLowerCase(Locale.ROOT);
             if (!identities.add(identity)) {
                 throw resource.failure("duplicate provider id in one response");
             }
@@ -163,7 +164,7 @@ final class ChiftPage {
     }
 
     private static long validateCount(
-            JsonNode envelope, int rows, ChiftConfig config, ChiftSplit state)
+            JsonNode envelope, int rows, ChiftSourceOptions config, ChiftSplit state)
             throws ChiftReadException {
         ChiftResource operation = ChiftResource.EXECUTIONS;
         long page = dimension(envelope.path("page"), operation);
@@ -216,7 +217,7 @@ final class ChiftPage {
                                                                     <= Character.MAX_SURROGATE)) {
                 return text;
             }
-        } else if (ChiftConfig.isUuid(text)) {
+        } else if (ChiftSourceOptions.isUuid(text)) {
             return text;
         }
         throw resource.failure(
@@ -237,7 +238,7 @@ final class ChiftPage {
         throw resource.failure("expected a single valid UTF-8 JSON document");
     }
 
-    static byte[] credentials(ChiftConfig config, ChiftResource operation)
+    static byte[] credentials(ChiftSourceOptions config, ChiftResource operation)
             throws ChiftReadException {
         try {
             return JSON.writeValueAsBytes(

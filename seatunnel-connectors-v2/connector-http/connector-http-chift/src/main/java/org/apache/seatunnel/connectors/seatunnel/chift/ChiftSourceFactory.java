@@ -44,7 +44,7 @@ public final class ChiftSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return ChiftConfig.rules();
+        return ChiftSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,14 @@ public final class ChiftSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        ChiftConfig config = new ChiftConfig(context.getOptions());
+        ChiftSourceOptions config = new ChiftSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new ChiftSource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new ChiftSource(new ChiftConfig(context.getOptions())).getProducedCatalogTables();
+        return new ChiftSource(new ChiftSourceOptions(context.getOptions()))
+                .getProducedCatalogTables();
     }
 
     @Override

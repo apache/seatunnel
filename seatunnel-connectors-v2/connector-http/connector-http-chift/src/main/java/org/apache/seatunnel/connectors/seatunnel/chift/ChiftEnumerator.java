@@ -35,14 +35,14 @@ final class ChiftEnumerator implements SourceSplitEnumerator<ChiftSplit, ChiftEn
     // Final assignment is independent of whether the assigned split was restored or new.
     private boolean finalAssignmentSent;
 
-    ChiftEnumerator(Context<ChiftSplit> context, ChiftConfig config, Snapshot saved) {
+    ChiftEnumerator(Context<ChiftSplit> context, ChiftSourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw ChiftConfig.invalid("parallelism", "Chift requires source parallelism 1");
+            throw ChiftSourceOptions.invalid("parallelism", "Chift requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw ChiftConfig.invalid("checkpoint", "read scope changed");
+            throw ChiftSourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? new ChiftSplit(config) : saved.pending;
     }
@@ -92,7 +92,7 @@ final class ChiftEnumerator implements SourceSplitEnumerator<ChiftSplit, ChiftEn
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw ChiftConfig.invalid("checkpoint", "could not return the Chift split");
+            throw ChiftSourceOptions.invalid("checkpoint", "could not return the Chift split");
         }
         pending = splits.get(0);
         offer();
