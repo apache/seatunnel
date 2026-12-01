@@ -45,9 +45,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Streaming (polling) mode: no duplicates between polls, late events, saved state, date range. */
 public class CleverTapSourceStreamingTest {
+
+    private static final Object LOCK = new Object();
 
     private static Map<String, Object> options() {
         Map<String, Object> options = new HashMap<>();
@@ -70,6 +73,7 @@ public class CleverTapSourceStreamingTest {
         reader.setHttpClient(api);
         reader.setInProgressWaitMs(0);
         reader.setClock(Clock.fixed(Instant.parse("2024-01-05T10:00:00Z"), ZoneOffset.UTC));
+        reader.setSleeper(millis -> {}); // never really sleep in tests
         return reader;
     }
 
@@ -84,7 +88,7 @@ public class CleverTapSourceStreamingTest {
 
                     @Override
                     public Object getCheckpointLock() {
-                        return rows;
+                        return LOCK;
                     }
                 });
     }
@@ -201,12 +205,108 @@ public class CleverTapSourceStreamingTest {
         api.records.add(record(20240102120000L, "u1"));
         List<SeaTunnelRow> rows = new ArrayList<>();
         CleverTapSourceReader reader = reader(options, api, rows);
+        List<Long> slept = new ArrayList<>();
+        reader.setSleeper(slept::add);
+        AtomicLong now = new AtomicLong(Instant.parse("2024-01-05T10:00:00Z").toEpochMilli());
+        reader.setClock(
+                new Clock() {
+                    @Override
+                    public ZoneOffset getZone() {
+                        return ZoneOffset.UTC;
+                    }
+
+                    @Override
+                    public Clock withZone(java.time.ZoneId zone) {
+                        return this;
+                    }
+
+                    @Override
+                    public Instant instant() {
+                        return Instant.ofEpochMilli(now.get());
+                    }
+                });
 
         poll(reader, rows);
-        poll(reader, rows); // interval not over: idles instead of calling the API
-
         Assertions.assertEquals(1, api.bodies.size());
+
+        poll(reader, rows); // interval not over: idles in short slices instead of calling the API
+        Assertions.assertEquals(1, api.bodies.size());
+        Assertions.assertEquals(Collections.singletonList(500L), slept);
+
+        now.addAndGet(60_000);
+        api.records.add(record(20240102120100L, "u2"));
+        poll(reader, rows);
+        Assertions.assertEquals(2, api.bodies.size());
+        Assertions.assertEquals(2, rows.size());
+    }
+
+    @Test
+    public void testEmptyFirstPollWithLookbackThenLaterEvent() throws Exception {
+        Map<String, Object> options = options();
+        options.put("lookback_seconds", 60);
+        FakeApi api = new FakeApi();
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        CleverTapSourceReader reader = reader(options, api, rows);
+
+        poll(reader, rows); // a range without events is a valid answer
+        Assertions.assertTrue(rows.isEmpty());
+        Assertions.assertEquals(0L, reader.getWatermark());
+
+        api.records.add(record(20240102120000L, "u1"));
+        poll(reader, rows);
         Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(20240102120000L, reader.getWatermark());
+    }
+
+    @Test
+    public void testUnchangedEventIsNotSentAgainWhenOtherFieldsChange() throws Exception {
+        FakeApi api = new FakeApi();
+        api.records.add(
+                "{\"ts\":20240102120000,\"profile\":{\"objectId\":\"u1\",\"email\":\"a@x.com\"},"
+                        + "\"events\":{\"App Launched\":{\"count\":1}},"
+                        + "\"event_props\":{\"a\":1,\"b\":{\"y\":2,\"x\":1}}}");
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        CleverTapSourceReader reader = reader(options(), api, rows);
+        poll(reader, rows);
+        Assertions.assertEquals(1, rows.size());
+
+        // same event on the next read: profile changed, window summary changed, members reordered
+        api.records.clear();
+        api.records.add(
+                "{\"event_props\":{\"b\":{\"x\":1,\"y\":2},\"a\":1},"
+                        + "\"events\":{\"App Launched\":{\"count\":7}},"
+                        + "\"profile\":{\"email\":\"new@x.com\",\"objectId\":\"u1\"},\"ts\":20240102120000}");
+        poll(reader, rows);
+        Assertions.assertEquals(1, rows.size());
+
+        // a different event of the same user in the same second is a new record
+        api.records.add(
+                "{\"ts\":20240102120000,\"profile\":{\"objectId\":\"u1\"},\"event_props\":{\"a\":2}}");
+        poll(reader, rows);
+        Assertions.assertEquals(2, rows.size());
+    }
+
+    @Test
+    public void testConfiguredEndDateInTheFutureIsClamped() throws Exception {
+        Map<String, Object> options = options();
+        options.put("to_date", 20240110); // the clock says 2024-01-05
+        FakeApi api = new FakeApi();
+        List<SeaTunnelRow> rows = new ArrayList<>();
+
+        poll(reader(options, api, rows), rows);
+
+        Assertions.assertTrue(api.bodies.get(0).contains("\"to\":20240105"));
+    }
+
+    @Test
+    public void testNoRequestIsMadeWhileHoldingTheCheckpointLock() throws Exception {
+        FakeApi api = new FakeApi();
+        api.records.add(record(20240102120000L, "u1"));
+        List<SeaTunnelRow> rows = new ArrayList<>();
+
+        poll(reader(options(), api, rows), rows);
+
+        Assertions.assertFalse(api.lockHeldDuringRequest);
     }
 
     @Test
@@ -224,6 +324,7 @@ public class CleverTapSourceStreamingTest {
 
         private final List<String> records = new ArrayList<>();
         private final List<String> bodies = new ArrayList<>();
+        private boolean lockHeldDuringRequest;
 
         private FakeApi() {
             super(new HttpParameter());
@@ -231,6 +332,7 @@ public class CleverTapSourceStreamingTest {
 
         @Override
         public HttpResponse doPost(String url, Map<String, String> headers, String body) {
+            lockHeldDuringRequest |= Thread.holdsLock(LOCK);
             bodies.add(body);
             return new HttpResponse(200, "{\"status\":\"success\",\"cursor\":\"c\"}");
         }
@@ -238,6 +340,7 @@ public class CleverTapSourceStreamingTest {
         @Override
         public HttpResponse doGet(
                 String url, Map<String, String> headers, Map<String, String> params) {
+            lockHeldDuringRequest |= Thread.holdsLock(LOCK);
             return new HttpResponse(
                     200,
                     "{\"status\":\"success\",\"records\":[" + String.join(",", records) + "]}");

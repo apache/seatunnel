@@ -47,17 +47,23 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.UUID;
 
 /**
  * Reads one event's records through CleverTap's two-step Get Events API: a POST returns a cursor,
  * then GET calls with that cursor return batches until a response has no {@code next_cursor}.
  *
- * <p>In batch mode it reads the configured date range once. In streaming mode it repeats every
- * {@code poll_interval_millis}: the API only takes whole days, so each poll reads the days from the
- * newest record already emitted up to today and skips what was sent before. Progress (the newest
- * {@code ts} plus a fingerprint of each record in the recent window) is kept in checkpoints.
+ * <p>Batch mode reads the configured date range once and keeps no state: a restarted batch job
+ * reads the range again from the start. Streaming mode repeats every {@code poll_interval_millis}.
+ * The API only takes whole days, so each poll reads the days from the newest record already emitted
+ * up to today and skips records it has sent before. Progress (the newest {@code ts} plus an
+ * identity for each record in the recent window) is kept in checkpoints.
+ *
+ * <p>No network call or wait happens while the checkpoint lock is held; only emitting a record and
+ * updating progress do.
  */
 public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
 
@@ -76,10 +82,12 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
     private HttpClientProvider httpClient;
     private long inProgressWaitMs = 2000L;
     private Clock clock = Clock.systemUTC();
+    private Sleeper sleeper = Thread::sleep;
 
     // Streaming progress. Guarded by the checkpoint lock.
-    // ponytail: identical records in the same second collapse to one; the window map is also kept
-    // whole in the checkpoint, which is fine until a single window holds millions of events
+    // ponytail: records with the same ts, user and event data count as one; the window map is kept
+    // whole in the checkpoint, so a first scan of a huge day holds one entry per record until the
+    // poll ends (the window shrinks to lookback_seconds afterwards)
     private long watermark;
     private final Map<UUID, Long> window = new HashMap<>();
     private long nextPollAtMs;
@@ -116,9 +124,15 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
         this.inProgressWaitMs = inProgressWaitMs;
     }
 
+    /** Both today's date and the poll schedule use this clock. */
     @VisibleForTesting
     void setClock(Clock clock) {
         this.clock = clock;
+    }
+
+    @VisibleForTesting
+    void setSleeper(Sleeper sleeper) {
+        this.sleeper = sleeper;
     }
 
     @VisibleForTesting
@@ -135,42 +149,62 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
 
     @Override
     public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
-        if (!Boundedness.UNBOUNDED.equals(context.getBoundedness())) {
-            super.pollNext(output);
-            return;
+        if (Boundedness.UNBOUNDED.equals(context.getBoundedness())) {
+            pollStreaming(output);
+        } else {
+            pollBatch(output);
         }
-        // Wait out the poll interval outside the checkpoint lock, in short slices so a checkpoint
-        // barrier is never held up for the whole interval.
-        long waitMs = nextPollAtMs - System.currentTimeMillis();
-        if (waitMs > 0) {
-            Thread.sleep(Math.min(waitMs, MAX_IDLE_SLEEP_MS));
-            return;
-        }
-        pollOnce(output);
-        nextPollAtMs = System.currentTimeMillis() + parameter.getPollIntervalMillis();
     }
 
-    /** Batch mode: read the configured range once. */
-    @Override
-    public void internalPollNext(Collector<SeaTunnelRow> output) throws Exception {
-        Integer toDate = parameter.getToDate();
-        if (toDate == null) {
+    /** Batch mode: read the configured range once, then signal the end. */
+    private void pollBatch(Collector<SeaTunnelRow> output) throws Exception {
+        if (noMoreSplits) {
+            return;
+        }
+        Integer configuredTo = parameter.getToDate();
+        if (configuredTo == null) {
             throw new IllegalArgumentException(
                     "CleverTap option 'to_date' is required in BATCH mode");
         }
-        readRange(parameter.getFromDate(), toDate, record -> emit(record, output));
-        context.signalNoMoreElement();
+        int today = dayOf(today());
+        if (parameter.getFromDate() > today) {
+            throw new IllegalArgumentException(
+                    "CleverTap option 'from_date' is in the future (today is "
+                            + today
+                            + " in time zone "
+                            + parameter.getZone()
+                            + "); the API rejects future dates");
+        }
+        readRange(
+                parameter.getFromDate(),
+                Math.min(configuredTo, today),
+                record -> {
+                    synchronized (output.getCheckpointLock()) {
+                        emit(record, output);
+                    }
+                });
+        synchronized (output.getCheckpointLock()) {
+            noMoreSplits = true;
+            context.signalNoMoreElement();
+        }
+    }
+
+    private void pollStreaming(Collector<SeaTunnelRow> output) throws Exception {
+        // Wait out the poll interval outside the checkpoint lock, in short slices so a checkpoint
+        // barrier is never held up for the whole interval.
+        long waitMs = nextPollAtMs - clock.millis();
+        if (waitMs > 0) {
+            sleeper.sleep(Math.min(waitMs, MAX_IDLE_SLEEP_MS));
+            return;
+        }
+        pollOnce(output);
+        nextPollAtMs = clock.millis() + parameter.getPollIntervalMillis();
     }
 
     /** Streaming mode: one poll. Emits only records not sent by an earlier poll. */
     private void pollOnce(Collector<SeaTunnelRow> output) throws Exception {
-        LocalDate today = LocalDate.now(clock.withZone(parameter.getZone()));
-        int toDay =
-                parameter.getToDate() != null
-                        ? parameter.getToDate()
-                        : today.getYear() * 10000
-                                + today.getMonthValue() * 100
-                                + today.getDayOfMonth();
+        int today = dayOf(today());
+        int toDay = parameter.getToDate() != null ? Math.min(parameter.getToDate(), today) : today;
         long cutoff;
         int fromDay = parameter.getFromDate();
         synchronized (output.getCheckpointLock()) {
@@ -197,9 +231,7 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
                     if (ts < cutoff) {
                         return;
                     }
-                    UUID key =
-                            UUID.nameUUIDFromBytes(
-                                    record.toString().getBytes(StandardCharsets.UTF_8));
+                    UUID key = identity(record);
                     synchronized (output.getCheckpointLock()) {
                         if (window.putIfAbsent(key, ts) == null) {
                             emit(record, output);
@@ -210,9 +242,69 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
 
         synchronized (output.getCheckpointLock()) {
             watermark = Math.max(watermark, newest[0]);
-            long keepFrom = cutoff(watermark);
-            window.values().removeIf(ts -> ts < keepFrom);
+            if (watermark > 0) {
+                long keepFrom = cutoff(watermark);
+                window.values().removeIf(ts -> ts < keepFrom);
+            }
         }
+    }
+
+    /**
+     * Identity of one event for de-duplication: its time, user and event data. The rest of a record
+     * (profile details, per-window event summaries) can change between two reads of the same event,
+     * and object member order is not significant.
+     */
+    @VisibleForTesting
+    static UUID identity(JsonNode record) {
+        StringBuilder id = new StringBuilder();
+        id.append(record.path("ts").asLong(0L)).append('|');
+        id.append(record.path("profile").path("objectId").asText("")).append('|');
+        canonical(record.get("event_props"), id);
+        id.append('|');
+        canonical(record.get("session_props"), id);
+        return UUID.nameUUIDFromBytes(id.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void canonical(JsonNode node, StringBuilder out) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            out.append("null");
+        } else if (node.isObject()) {
+            TreeSet<String> names = new TreeSet<>();
+            Iterator<String> fieldNames = node.fieldNames();
+            while (fieldNames.hasNext()) {
+                names.add(fieldNames.next());
+            }
+            out.append('{');
+            boolean first = true;
+            for (String name : names) {
+                if (!first) {
+                    out.append(',');
+                }
+                first = false;
+                out.append(JsonUtils.toJsonString(name)).append(':');
+                canonical(node.get(name), out);
+            }
+            out.append('}');
+        } else if (node.isArray()) {
+            out.append('[');
+            for (int i = 0; i < node.size(); i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                canonical(node.get(i), out);
+            }
+            out.append(']');
+        } else {
+            out.append(node.toString());
+        }
+    }
+
+    private LocalDate today() {
+        return LocalDate.now(clock.withZone(parameter.getZone()));
+    }
+
+    private static int dayOf(LocalDate date) {
+        return date.getYear() * 10000 + date.getMonthValue() * 100 + date.getDayOfMonth();
     }
 
     private long cutoff(long ts) {
@@ -303,12 +395,13 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
     }
 
     private JsonNode fetchPage(String cursor) throws Exception {
+        // CleverTap returns cursors already percent-escaped (for example "...%2F..."), meant to be
+        // pasted into the URL as they are. The HTTP client escapes parameter values itself, so
+        // hand it the decoded value; it then puts the same escapes on the wire.
+        Map<String, String> params = Collections.singletonMap("cursor", percentDecode(cursor));
         for (int attempt = 1; ; attempt++) {
             HttpResponse response =
-                    httpClient.doGet(
-                            parameter.getUrl(),
-                            parameter.getHeaders(),
-                            Collections.singletonMap("cursor", cursor));
+                    httpClient.doGet(parameter.getUrl(), parameter.getHeaders(), params);
             JsonNode json = parse(response);
             if (json != null && json.path("code").asInt(-1) == IN_PROGRESS_CODE) {
                 if (attempt >= IN_PROGRESS_MAX_ATTEMPTS) {
@@ -317,11 +410,42 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
                                     + IN_PROGRESS_MAX_ATTEMPTS
                                     + " attempts");
                 }
-                Thread.sleep(inProgressWaitMs);
+                sleeper.sleep(inProgressWaitMs);
                 continue;
             }
             return parseSuccess(response, "page request");
         }
+    }
+
+    /** Decodes %XX escapes only. Unlike URLDecoder it leaves '+' alone. */
+    @VisibleForTesting
+    static String percentDecode(String value) {
+        if (value.indexOf('%') < 0) {
+            return value;
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(value.length());
+        int i = 0;
+        while (i < value.length()) {
+            char c = value.charAt(i);
+            if (c == '%'
+                    && i + 2 < value.length()
+                    && isHex(value.charAt(i + 1))
+                    && isHex(value.charAt(i + 2))) {
+                bytes.write(Integer.parseInt(value.substring(i + 1, i + 3), 16));
+                i += 3;
+            } else {
+                int codePoint = value.codePointAt(i);
+                byte[] encoded =
+                        new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8);
+                bytes.write(encoded, 0, encoded.length);
+                i += Character.charCount(codePoint);
+            }
+        }
+        return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static boolean isHex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
     private static JsonNode parse(HttpResponse response) {
@@ -373,5 +497,11 @@ public class CleverTapSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
     @FunctionalInterface
     private interface RecordHandler {
         void accept(JsonNode record) throws IOException;
+    }
+
+    /** Sleeping is injectable so tests do not depend on the wall clock. */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
     }
 }

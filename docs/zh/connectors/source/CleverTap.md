@@ -6,7 +6,7 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 
 ## 描述
 
-通过 [Get Events API](https://developer.clevertap.com/docs/get-events-api) 读取 CleverTap 中单个事件的原始记录。连接器先为指定事件和日期范围请求游标,然后按游标逐页读取,直到响应中不再返回 `next_cursor`。该连接器可作为有界批处理源运行;在流模式下会持续轮询,只输出新记录。
+通过 [Get Events API](https://developer.clevertap.com/docs/get-events-api) 读取 CleverTap 中单个事件的原始记录。连接器先为指定事件和日期范围请求游标,然后按游标逐页读取,直到响应中不再返回 `next_cursor`。该连接器可作为有界批处理源运行;在流模式下会持续轮询,并跳过已经发送过的记录。
 
 如需持续的批量导出,或读取该 API 不返回的通知类事件,请使用 CleverTap 的 S3 / GCS / 数据仓库导出,并配合对应的 SeaTunnel 源连接器。
 
@@ -49,18 +49,21 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 
 ## 流模式
 
-设置 `job.mode = "STREAMING"` 即可持续读取。Get Events API 只接受整天的日期范围,因此每次轮询会读取从已输出的最新记录所在日期到今天的所有天,连接器会跳过已经发送过的记录,只输出新记录。
+设置 `job.mode = "STREAMING"` 即可持续读取。Get Events API 只接受整天的日期范围,因此每次轮询会读取从已输出的最新记录所在日期到今天的所有天,连接器会跳过已经发送过的记录。
 
-- 进度(最新的 `ts` 以及近期窗口内每条记录的指纹)保存在 checkpoint 中,重启后不会重复发送。
-- 同一秒内的记录通过内容区分,内容完全相同的两条记录会被视为一条。
-- 每次轮询仍会下载该事件当天的全部数据,成本会随一天中时间推移而增加。请根据事件量选择合适的 `poll_interval_millis`;CleverTap 对每个账号最多允许 3 个并发的 Get Events 请求。
-- 事件可能延迟到达。设置 `lookback_seconds` 可读取比最新记录稍早的记录;超出该窗口才到达的记录不会被读取。
-- 每条记录都需要 `ts` 字段(API 会返回)。`ts` 为账号时区时间,请将 `timezone` 设置为一致。
+- **如何区分记录。** CleverTap 的记录没有事件 ID。连接器通过记录的时间(`ts`)、用户(`profile.objectId`)、`event_props` 和 `session_props` 来识别一条记录。用户资料的其他字段以及按时间窗口计算的事件汇总会被忽略(同一事件在两次读取之间可能变化),JSON 对象成员的顺序也无关紧要。因此同一秒内完全相同的两个事件会被视为一条。
+- **投递保证。** 进度(最新的 `ts` 以及近期窗口内各记录的标识)保存在 checkpoint 中。故障后作业从最近一次完成的 checkpoint 恢复,该 checkpoint 之后已输出的记录可能被再次发送,即至少一次(at least once)。如果重复会造成影响,请使用幂等的 sink,例如按用户、`ts` 和事件数据做 upsert。
+- **成本。** 每次轮询仍会下载该事件当天的全部数据,耗时会随一天中时间推移而增加。对非常大的一天首次扫描时,每条记录会占用一个很小的内存条目(并进入下一次 checkpoint),直到该次轮询结束;之后只保留 `lookback_seconds` 窗口内的条目。请根据事件量选择合适的 `poll_interval_millis`;CleverTap 对每个账号最多允许 3 个并发的 Get Events 请求。
+- **延迟事件。** 设置 `lookback_seconds` 可读取比最新记录稍早的记录;超出该窗口才到达的记录不会被读取。
+- **时间。** 每条记录都需要 `ts` 字段(API 会返回)。`ts` 为账号时区时间,请将 `timezone` 设置为一致。
+- **日期。** API 会拒绝未来的日期。流模式下,晚于今天的 `to_date` 会被限制为今天;在到达 `from_date` 之前不会发起请求。
 
 ## 使用说明
 
 - 一个作业只导出一个事件,多个事件请配置多个源。
 - 游标在创建 4 小时后或闲置 1 小时后失效,作业失败后会重新获取游标。
+- 批处理模式不做 checkpoint:作业重启后会从头重新读取整个日期范围。批处理模式下,晚于今天的 `to_date` 会被限制为今天,晚于今天的 `from_date` 会导致作业失败。
+- 游标会按 CleverTap 返回的原样(包括其中的百分号转义)传给 CleverTap。
 - CleverTap 对每个账号最多允许 3 个并发的 Get Events 请求。
 - 当 CleverTap 仍在准备数据时会返回“请求仍在处理中”,连接器会等待 2 秒并最多重试 30 次。
 - 通知类事件(Notification Sent、Bounce、Control Group、Rendered、System Control Group)无法通过该 API 获取。

@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.clevertap.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
+import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -70,7 +71,7 @@ public class CleverTapSourceHttpTest {
     }
 
     private void handle(HttpExchange exchange) throws IOException {
-        String query = exchange.getRequestURI().getQuery();
+        String query = exchange.getRequestURI().getRawQuery();
         String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         requests.add(exchange.getRequestMethod() + " " + query + " " + body);
         boolean authorized =
@@ -83,16 +84,16 @@ public class CleverTapSourceHttpTest {
                     401,
                     "{\"status\":\"fail\",\"error\":\"Invalid credentials\",\"code\":401}");
         } else if ("POST".equals(exchange.getRequestMethod())) {
-            reply(exchange, 200, "{\"status\":\"success\",\"cursor\":\"c1\"}");
-        } else if ("cursor=c1".equals(query) && firstPageInProgress) {
+            reply(exchange, 200, "{\"status\":\"success\",\"cursor\":\"ab%2Fcd\"}");
+        } else if ("cursor=ab%2Fcd".equals(query) && firstPageInProgress) {
             firstPageInProgress = false;
             reply(exchange, 202, "{\"status\":\"fail\",\"error\":\"in progress\",\"code\":2}");
-        } else if ("cursor=c1".equals(query)) {
+        } else if ("cursor=ab%2Fcd".equals(query)) {
             reply(
                     exchange,
                     200,
-                    "{\"status\":\"success\",\"next_cursor\":\"c2\",\"records\":[{\"ts\":1},{\"ts\":2}]}");
-        } else if ("cursor=c2".equals(query)) {
+                    "{\"status\":\"success\",\"next_cursor\":\"x/y+z=\",\"records\":[{\"ts\":1},{\"ts\":2}]}");
+        } else if ("cursor=x%2Fy%2Bz%3D".equals(query)) {
             reply(exchange, 200, "{\"status\":\"success\",\"records\":[{\"ts\":3}]}");
         } else {
             reply(
@@ -129,7 +130,7 @@ public class CleverTapSourceHttpTest {
         List<SeaTunnelRow> rows = new ArrayList<>();
         reader.open();
         try {
-            reader.internalPollNext(
+            reader.pollNext(
                     new Collector<SeaTunnelRow>() {
                         @Override
                         public void collect(SeaTunnelRow record) {
@@ -158,7 +159,9 @@ public class CleverTapSourceHttpTest {
                 requests.get(0));
         // cursor request, in-progress page, retried page, last page
         Assertions.assertEquals(4, requests.size());
-        Assertions.assertEquals("GET cursor=c2 ", requests.get(3));
+        // a cursor CleverTap returns already escaped goes out unchanged; a raw one is escaped once
+        Assertions.assertEquals("GET cursor=ab%2Fcd ", requests.get(1));
+        Assertions.assertEquals("GET cursor=x%2Fy%2Bz%3D ", requests.get(3));
     }
 
     @Test
@@ -193,6 +196,11 @@ public class CleverTapSourceHttpTest {
 
         private NoopContext() {
             super(null);
+        }
+
+        @Override
+        public Boundedness getBoundedness() {
+            return Boundedness.BOUNDED;
         }
 
         @Override

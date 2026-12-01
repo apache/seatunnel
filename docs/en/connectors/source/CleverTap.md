@@ -6,7 +6,7 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 
 ## Description
 
-Reads the raw records of one event from CleverTap through the [Get Events API](https://developer.clevertap.com/docs/get-events-api). The connector requests a cursor for one event and date range, then follows the cursor page by page until no `next_cursor` is returned. It runs as a bounded batch source, or in streaming mode it polls repeatedly and emits only new records.
+Reads the raw records of one event from CleverTap through the [Get Events API](https://developer.clevertap.com/docs/get-events-api). The connector requests a cursor for one event and date range, then follows the cursor page by page until no `next_cursor` is returned. It runs as a bounded batch source, or in streaming mode it polls repeatedly and skips records it has already sent.
 
 For ongoing bulk exports, or for notification events (which this API does not return), use CleverTap's S3 / GCS / warehouse exports together with the matching SeaTunnel source.
 
@@ -49,18 +49,21 @@ Each CleverTap record is passed to the schema as JSON, so the schema can name an
 
 ## Streaming Mode
 
-Set `job.mode = "STREAMING"` to read continuously. The Get Events API only accepts whole days, so each poll reads every day from the newest record already emitted up to today, and the connector skips the records it has already sent. Only new records are emitted.
+Set `job.mode = "STREAMING"` to read continuously. The Get Events API only accepts whole days, so each poll reads every day from the newest record already emitted up to today, and the connector skips the records it has already sent.
 
-- Progress (the newest `ts` and a fingerprint of each record in the recent window) is stored in checkpoints, so a restart does not send records again.
-- Records of the same second are told apart by their content. Two completely identical records in the same second are treated as one.
-- Each poll still downloads the whole current day for the event, so the cost grows through the day. Choose a `poll_interval_millis` that fits your event volume; CleverTap allows at most 3 concurrent Get Events requests per account.
-- Events can arrive late. Set `lookback_seconds` to pick up records slightly older than the newest one. Records older than that window that arrive late are not read.
-- Every record needs a `ts` field, which the API returns. `ts` is in the account time zone, so set `timezone` to match it.
+- **How records are told apart.** CleverTap records have no event ID. The connector identifies a record by its time (`ts`), the user (`profile.objectId`), `event_props` and `session_props`. Profile details and per-window event summaries are ignored, because they can change between two reads of the same event, and the order of members in a JSON object does not matter. Two completely identical events in the same second therefore count as one.
+- **Delivery guarantee.** Progress (the newest `ts` and the identities of the records in the recent window) is stored in checkpoints. After a failure the job resumes from the last completed checkpoint, so records emitted after that checkpoint can be sent again: delivery is at least once. Use an idempotent sink, for example an upsert on user, `ts` and event data, when a repeat would matter.
+- **Cost.** Each poll still downloads the whole current day for the event, so it grows through the day. A first scan of a very large day holds one small entry per record in memory (and in the next checkpoint) until the poll ends; after that only the `lookback_seconds` window is kept. Choose a `poll_interval_millis` that fits your event volume. CleverTap allows at most 3 concurrent Get Events requests per account.
+- **Late events.** Set `lookback_seconds` to pick up records slightly older than the newest one. Records that arrive later than that window are not read.
+- **Time.** Every record needs a `ts` field, which the API returns. `ts` is in the account time zone, so set `timezone` to match it.
+- **Dates.** The API rejects future dates. In streaming mode a `to_date` later than today is capped at today, and until `from_date` is reached nothing is requested.
 
 ## Usage Notes
 
 - One job exports one event. Create one source per event name.
 - A cursor expires 4 hours after creation or after 1 hour without use. A failed job starts again from a new cursor.
+- In batch mode nothing is checkpointed: a job that is restarted reads the date range again from the start. In batch mode a `to_date` later than today is capped at today, and a `from_date` later than today fails the job.
+- Cursors are passed to CleverTap exactly as it returned them, including any percent-escapes.
 - CleverTap allows at most 3 concurrent Get Events requests per account.
 - While CleverTap is still preparing a page it answers "request still in progress". The connector waits 2 seconds and retries up to 30 times.
 - Notification events (Notification Sent, Bounce, Control Group, Rendered, System Control Group) are not available through this API.

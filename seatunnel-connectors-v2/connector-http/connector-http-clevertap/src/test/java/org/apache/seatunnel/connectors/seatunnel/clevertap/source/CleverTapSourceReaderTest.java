@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
+import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -40,6 +41,9 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedList;
@@ -48,6 +52,8 @@ import java.util.Map;
 import java.util.Queue;
 
 public class CleverTapSourceReaderTest {
+
+    private static final Object LOCK = new Object();
 
     private static CleverTapSourceParameter parameter() {
         Map<String, Object> options = new HashMap<>();
@@ -77,7 +83,7 @@ public class CleverTapSourceReaderTest {
 
     private static List<SeaTunnelRow> run(CleverTapSourceReader reader) throws Exception {
         List<SeaTunnelRow> rows = new ArrayList<>();
-        reader.internalPollNext(
+        reader.pollNext(
                 new Collector<SeaTunnelRow>() {
                     @Override
                     public void collect(SeaTunnelRow record) {
@@ -86,7 +92,7 @@ public class CleverTapSourceReaderTest {
 
                     @Override
                     public Object getCheckpointLock() {
-                        return this;
+                        return LOCK;
                     }
                 });
         return rows;
@@ -184,6 +190,60 @@ public class CleverTapSourceReaderTest {
                 HttpConnectorException.class, () -> run(reader(stuck, new TestContext(), null)));
     }
 
+    @Test
+    public void testNoRequestIsMadeWhileHoldingTheCheckpointLock() throws Exception {
+        ScriptedHttpClient client = new ScriptedHttpClient();
+        client.post(200, "{\"status\":\"success\",\"cursor\":\"c1\"}");
+        client.get(202, "{\"status\":\"fail\",\"error\":\"in progress\",\"code\":2}");
+        client.get(200, "{\"status\":\"success\",\"records\":[{\"ts\":1}]}");
+
+        run(reader(client, new TestContext(), null));
+
+        Assertions.assertFalse(client.lockHeldDuringRequest);
+    }
+
+    @Test
+    public void testCursorIsDecodedBeforeTheHttpClientEscapesIt() throws Exception {
+        ScriptedHttpClient client = new ScriptedHttpClient();
+        client.post(200, "{\"status\":\"success\",\"cursor\":\"ZyZj%2FAbc\"}");
+        client.get(200, "{\"status\":\"success\",\"next_cursor\":\"x/y+z=\",\"records\":[]}");
+        client.get(200, "{\"status\":\"success\"}");
+
+        run(reader(client, new TestContext(), null));
+
+        Assertions.assertEquals("ZyZj/Abc", client.cursors.get(0));
+        Assertions.assertEquals("x/y+z=", client.cursors.get(1));
+    }
+
+    @Test
+    public void testPercentDecode() {
+        Assertions.assertEquals("ab/cd", CleverTapSourceReader.percentDecode("ab%2Fcd"));
+        Assertions.assertEquals("a+b+", CleverTapSourceReader.percentDecode("a+b%2B"));
+        Assertions.assertEquals("100%", CleverTapSourceReader.percentDecode("100%"));
+        Assertions.assertEquals("%zz", CleverTapSourceReader.percentDecode("%zz"));
+        Assertions.assertEquals("%2", CleverTapSourceReader.percentDecode("%2"));
+        Assertions.assertEquals("\u20ac", CleverTapSourceReader.percentDecode("%E2%82%AC"));
+        Assertions.assertEquals("plain", CleverTapSourceReader.percentDecode("plain"));
+    }
+
+    @Test
+    public void testBatchEndDateInTheFutureIsClampedAndStartDateInTheFutureFails()
+            throws Exception {
+        ScriptedHttpClient clamp = new ScriptedHttpClient();
+        clamp.post(200, "{\"status\":\"success\",\"cursor\":\"c1\"}");
+        clamp.get(200, "{\"status\":\"success\"}");
+        CleverTapSourceReader reader = reader(clamp, new TestContext(), null);
+        reader.setClock(Clock.fixed(Instant.parse("2024-01-20T10:00:00Z"), ZoneOffset.UTC));
+        run(reader);
+        // the job asks for 20240101..20240131, but CleverTap rejects future dates
+        Assertions.assertTrue(clamp.postBody.contains("\"to\":20240120"));
+
+        ScriptedHttpClient future = new ScriptedHttpClient();
+        CleverTapSourceReader tooEarly = reader(future, new TestContext(), null);
+        tooEarly.setClock(Clock.fixed(Instant.parse("2023-12-31T10:00:00Z"), ZoneOffset.UTC));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> run(tooEarly));
+    }
+
     private static final class JsonTextDeserializationSchema
             implements DeserializationSchema<SeaTunnelRow> {
 
@@ -211,6 +271,8 @@ public class CleverTapSourceReaderTest {
         private Map<String, String> postHeaders;
         private String postBody;
 
+        private boolean lockHeldDuringRequest;
+
         private ScriptedHttpClient() {
             super(new HttpParameter());
         }
@@ -225,6 +287,7 @@ public class CleverTapSourceReaderTest {
 
         @Override
         public HttpResponse doPost(String url, Map<String, String> headers, String body) {
+            lockHeldDuringRequest |= Thread.holdsLock(LOCK);
             postUrls.add(url);
             postHeaders = headers;
             postBody = body;
@@ -234,6 +297,7 @@ public class CleverTapSourceReaderTest {
         @Override
         public HttpResponse doGet(
                 String url, Map<String, String> headers, Map<String, String> params) {
+            lockHeldDuringRequest |= Thread.holdsLock(LOCK);
             cursors.add(params.get("cursor"));
             return getResponses.remove();
         }
@@ -245,6 +309,11 @@ public class CleverTapSourceReaderTest {
 
         private TestContext() {
             super(null);
+        }
+
+        @Override
+        public Boundedness getBoundedness() {
+            return Boundedness.BOUNDED;
         }
 
         @Override
