@@ -17,7 +17,6 @@
 package org.apache.seatunnel.connectors.seatunnel.clazar;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 
@@ -35,6 +34,19 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.CLIENT_ID;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.CLIENT_SECRET;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.clazar.ClazarSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates Clazar resource selection, authentication, and the bounded scan window.
  *
@@ -44,71 +56,6 @@ final class ClazarConfig implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Pattern UUID =
             Pattern.compile("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
-
-    static final Option<String> CLIENT_ID =
-            Options.key("client_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Clazar client ID for the token exchange.");
-    static final Option<String> CLIENT_SECRET =
-            Options.key("client_secret")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Clazar client secret for the token exchange.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Clazar entity collections or marketplace analytics datasets.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive modified timestamp with an offset for entities.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Exclusive modified timestamp with an offset for entities.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Requested page size for entity and analytics collections.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("Maximum committed pages per scan.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per page GET including authentication renewal.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Acquisition deadline including token exchange, retries, and decoding.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes per page response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Optional custom bare HTTPS origin requiring a trust file.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Worker-local X.509 PEM certificate file for a custom origin.");
 
     final String clientId;
     final String clientSecret;

@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-clazar.md';
+
 # Clazar
 
 The Clazar source reads entity collections and AWS, Azure, and Google Cloud marketplace analytics in bounded batch mode. Use source parallelism 1. The worker exchanges the configured client credentials for a bearer token and renews it during a long scan.
@@ -105,3 +107,7 @@ sink {
 ```
 
 [Clazar API index](https://developers.clazar.io/llms.txt), [authentication reference](https://developers.clazar.io/reference/retrieve-an-access-token.md).
+
+## Changelog
+
+<ChangeLog />

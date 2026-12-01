@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-clazar.md';
+
 # Clazar
 
 Clazar Source 在有界批模式下读取实体集合以及 AWS、Azure、Google Cloud 云市场分析报表。Source 并行度设为 1。Worker 使用配置的客户端凭据换取 Bearer 令牌，并在较长的扫描中续期。
@@ -105,3 +107,7 @@ sink {
 ```
 
 [Clazar API 索引](https://developers.clazar.io/llms.txt)、[令牌交换文档](https://developers.clazar.io/reference/retrieve-an-access-token.md)。
+
+## 变更日志
+
+<ChangeLog />
