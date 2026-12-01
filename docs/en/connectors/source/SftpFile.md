@@ -147,6 +147,7 @@ The source file or directory path.
 
 - If `path` is a directory, the connector finds the files by listing the directory, so the SFTP account needs read permission on it (to list it) and execute permission (to reach the files in it).
 - If `path` is a file, the connector opens it directly by its exact path. The account needs execute permission on the parent directories and read permission on the file; read permission on the parent directory is not required.
+- If the file is a symbolic link, the connector also looks up the link target by listing the target's parent directory, so the account needs read permission on that directory as well.
 
 ### file_filter_pattern [string]
 
