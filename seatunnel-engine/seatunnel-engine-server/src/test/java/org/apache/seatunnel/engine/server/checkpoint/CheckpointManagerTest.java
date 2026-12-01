@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -536,6 +537,94 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 10L,
                 restoreManager.getCheckpointCoordinator(2).getCheckpointIdCounter().get(),
                 "the restored pipeline must continue after its stored savepoint");
+    }
+
+    /**
+     * A savepoint request where every pipeline already completed cleanly has no participant and is
+     * reported as a failure. It must not leave behind a skip set or durable markers: those would
+     * describe a savepoint that never happened and make {@code isSavePointEnd()} report a completed
+     * savepoint, which keeps the job's checkpoint data alive through terminal cleanup.
+     */
+    @Test
+    public void testRejectedAllCompletedSavepointDoesNotSuppressTerminalCleanup() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        CheckpointManager checkpointManager =
+                createCheckpointManager(jobId, false, checkpointStorage, new CheckpointConfig(), 1);
+        checkpointManager
+                .getCheckpointCoordinator(1)
+                .completePendingCheckpoint(
+                        completedCheckpoint(jobId, 1, 3L, CheckpointType.COMPLETED_POINT_TYPE));
+        // A regular checkpoint the job owns; terminal cleanup has to remove it.
+        storeCompletedCheckpoint(checkpointStorage, jobId, 1, 2L, CheckpointType.CHECKPOINT_TYPE);
+
+        Assertions.assertTrue(
+                checkpointManager.selectSavepointCoordinators().isEmpty(),
+                "A request where every pipeline already completed cleanly has no participant");
+        Assertions.assertFalse(
+                checkpointManager.isSavePointEnd(),
+                "A rejected all-completed request must not look like a completed savepoint");
+        Assertions.assertEquals(
+                CheckpointType.CHECKPOINT_TYPE,
+                readLatestCheckpoint(checkpointStorage, jobId, 1).getCheckpointType(),
+                "A rejected request must not publish a completion marker for a savepoint that never happened");
+
+        checkpointManager.clearCheckpointIfNeed(JobStatus.FINISHED);
+        Assertions.assertTrue(
+                checkpointStorage.getAllCheckpoints(jobId + "").isEmpty(),
+                "Terminal cleanup must still delete the job's checkpoint data after the rejection");
+    }
+
+    /**
+     * The durable completion marker of a finished pipeline is found through the job's own namespace
+     * after a master switch. The skip decision has to be rebuilt from that marker, otherwise the
+     * restored job deploys the finished sibling again and a later savepoint includes it.
+     */
+    @Test
+    public void testMasterFailoverRestoreRebuildsTheCompletedPipelineSkipDecision()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        // Pipeline 1 finished cleanly before a savepoint, so the fan-out persisted its
+        // completed-point checkpoint under this job.
+        storeCompletedCheckpoint(
+                checkpointStorage,
+                jobId,
+                1,
+                Barrier.PREPARE_CLOSE_BARRIER_ID,
+                CheckpointType.COMPLETED_POINT_TYPE);
+        // Pipeline 2 kept running and has an ordinary checkpoint to continue from.
+        storeCompletedCheckpoint(checkpointStorage, jobId, 2, 6L, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointManager restoredManager =
+                createCheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.NONE,
+                        null,
+                        true,
+                        checkpointStorage,
+                        new CheckpointConfig(),
+                        2);
+
+        Assertions.assertTrue(
+                restoredManager.isCompletedBeforeRestore(1),
+                "the completion marker found on the new master must keep the finished pipeline finished");
+        Assertions.assertFalse(
+                restoredManager.isCompletedBeforeRestore(2),
+                "a pipeline with running state must be restored and run again");
+        Assertions.assertEquals(
+                new HashSet<>(Collections.singletonList(2)),
+                restoredManager.selectSavepointCoordinators().keySet(),
+                "the rebuilt skip decision must exclude the finished pipeline from the next savepoint");
+        Assertions.assertEquals(
+                7L,
+                restoredManager.getCheckpointCoordinator(2).getCheckpointIdCounter().get(),
+                "the restored pipeline must continue after its stored checkpoint");
+        Assertions.assertEquals(
+                1L,
+                restoredManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get(),
+                "a completion marker is not a counter position and must stay at the initial value");
     }
 
     /**

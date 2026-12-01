@@ -126,6 +126,24 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
 
+### Multi-pipeline jobs with a finished pipeline
+
+A job can run several pipelines. A pipeline that finishes cleanly while its siblings are still
+running keeps the job `RUNNING`, and the savepoint fan-out skips it: it has no running tasks and
+its coordinator rejects a new savepoint by contract. Its final completed-point checkpoint is
+persisted under the job as the durable explanation of that absence.
+
+On restore, such a pipeline is not deployed again. A restore of an explicit `SAVEPOINT` refuses a
+pipeline that has neither savepoint state nor that completion marker, instead of restarting it and
+replaying data the source job already delivered. A restore from a plain checkpoint
+(`--restore-with-checkpoint`) or a master switch reads the pipeline's latest state under the job
+itself; when that state is a completion marker, the pipeline stays finished and is still skipped by
+the next savepoint.
+
+A savepoint request for a job whose pipelines have all finished cleanly has no participant and is
+reported as a failure; the job's checkpoint data is then removed by the normal terminal cleanup
+instead of being retained as if a savepoint had been written.
+
 ### Savepoint path layout
 
 A savepoint is a checkpoint of savepoint type: it is written to the same checkpoint storage

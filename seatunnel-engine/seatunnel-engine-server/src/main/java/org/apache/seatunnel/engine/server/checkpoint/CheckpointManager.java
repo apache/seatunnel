@@ -228,6 +228,20 @@ public class CheckpointManager {
                                                 if (checkpointId
                                                         < Barrier.PREPARE_CLOSE_BARRIER_ID) {
                                                     idCounter.setCount(checkpointId + 1);
+                                                } else if (deserializeCheckpoint(pipelineState)
+                                                                .getCheckpointType()
+                                                        == CheckpointType.COMPLETED_POINT_TYPE) {
+                                                    // The loaded state is the durable completion
+                                                    // marker of a pipeline that finished cleanly
+                                                    // before a savepoint. On a master switch the
+                                                    // marker is found through this job's own
+                                                    // namespace instead of the savepoint source, so
+                                                    // the skip decision has to be rebuilt from it:
+                                                    // otherwise the restored job deploys the
+                                                    // finished sibling again and a later savepoint
+                                                    // includes it.
+                                                    completedPipelineIdsBeforeRestore.add(
+                                                            plan.getPipelineId());
                                                 }
                                                 log.info(
                                                         "pipeline({}) restore with {} on checkpointId({})",
@@ -413,6 +427,15 @@ public class CheckpointManager {
     @VisibleForTesting
     Map<Integer, CheckpointCoordinator> selectSavepointCoordinators() {
         Map<Integer, CheckpointCoordinator> activeCoordinators = activeCoordinatorsForSavepoint();
+        if (activeCoordinators.isEmpty()) {
+            // Every pipeline already ended cleanly, so this request cannot produce a savepoint
+            // and the caller reports it as a failure. Do not publish a skip set or durable
+            // markers: they would claim a savepoint that never happened and make
+            // isSavePointEnd() report a completed savepoint, which keeps the job's checkpoint
+            // data alive through terminal cleanup.
+            completedPipelineIdsBeforeSavepoint = Collections.emptySet();
+            return activeCoordinators;
+        }
         Set<Integer> completedPipelineIds = new HashSet<>(coordinatorMap.keySet());
         completedPipelineIds.removeAll(activeCoordinators.keySet());
         completedPipelineIdsBeforeSavepoint = completedPipelineIds;
