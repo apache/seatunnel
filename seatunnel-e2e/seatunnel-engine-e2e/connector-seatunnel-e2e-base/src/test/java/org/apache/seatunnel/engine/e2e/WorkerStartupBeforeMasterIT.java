@@ -330,21 +330,32 @@ public class WorkerStartupBeforeMasterIT {
                     "the cluster must keep the pre-started worker after the job is cancelled");
             awaitRegisteredWorker(finalMasterNode, workerAddress);
         } finally {
+            // Each step owns its failure: a wedged client call or a shutdown error must not skip
+            // the remaining cleanup, and the job cancellation itself is bounded by the test
+            // deadline because the master RPC it joins has no deadline of its own.
             if (job != null) {
-                try {
-                    job.cancelJob();
-                } catch (Throwable e) {
-                    log.warn("Teardown cancellation of the test job failed", e);
-                }
+                cancelJobBestEffort(job);
             }
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable e) {
+                    log.warn("Teardown of the engine client failed", e);
+                }
             }
             if (workerNode != null) {
-                workerNode.shutdown();
+                try {
+                    workerNode.shutdown();
+                } catch (Throwable e) {
+                    log.warn("Teardown of the worker node failed", e);
+                }
             }
             if (masterNode != null) {
-                masterNode.shutdown();
+                try {
+                    masterNode.shutdown();
+                } catch (Throwable e) {
+                    log.warn("Teardown of the master node failed", e);
+                }
             }
             if (workerStarter != null) {
                 workerStarter.shutdownNow();
@@ -352,6 +363,37 @@ public class WorkerStartupBeforeMasterIT {
             if (joinRetryCapture != null) {
                 joinRetryCapture.close();
             }
+        }
+    }
+
+    /**
+     * Cancels a leftover test job within {@link #CANCEL_TIMEOUT_SECONDS}. The finally path uses it
+     * because {@code ClientJobProxy.cancelJob()} joins a master RPC future without a deadline, so a
+     * stuck master would otherwise keep the test past its deadline and skip the resource cleanup
+     * that follows.
+     */
+    private static void cancelJobBestEffort(ClientJobProxy job) {
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread =
+                                    new Thread(
+                                            runnable,
+                                            "WorkerStartupBeforeMasterIT-teardown-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<?> future = executor.submit(job::cancelJob);
+            future.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (Throwable e) {
+            log.warn(
+                    "Teardown cancellation of job {} did not complete within {}s",
+                    job.getJobId(),
+                    CANCEL_TIMEOUT_SECONDS,
+                    e);
+        } finally {
+            executor.shutdownNow();
         }
     }
 
