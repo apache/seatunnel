@@ -15,12 +15,11 @@
  * limitations under the License.
  */
 
-import { computed, defineComponent, watch, watchEffect } from 'vue'
+import { computed, defineComponent, watch } from 'vue'
 import {
   NConfigProvider,
   NMessageProvider,
   NDialogProvider,
-  darkTheme,
   dateZhCN,
   dateEnUS,
   zhCN,
@@ -42,10 +41,6 @@ const App = defineComponent({
         locale.value = v
       }
     )
-
-    watchEffect(() => {
-      document.documentElement.dataset.theme = settingStore.theme
-    })
 
     const themeOverrides = computed(() => {
       const t = branding.token
@@ -69,7 +64,6 @@ const App = defineComponent({
       <NConfigProvider
         date-locale={this.settingStore.getLocales === 'zh_CN' ? dateZhCN : dateEnUS}
         locale={this.settingStore.getLocales === 'zh_CN' ? zhCN : enUS}
-        theme={this.settingStore.theme === 'dark' ? darkTheme : null}
         themeOverrides={this.themeOverrides}
       >
         <NMessageProvider>

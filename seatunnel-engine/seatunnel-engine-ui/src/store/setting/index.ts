@@ -16,18 +16,9 @@
  */
 
 import { defineStore } from 'pinia'
-import type { SettingStore, Locales, Theme } from './types'
+import type { SettingStore, Locales } from './types'
 
 const LOCALES_STORAGE_KEY = 'seatunnel.ui.locales'
-const THEME_STORAGE_KEY = 'seatunnel.ui.theme'
-
-const resolveInitialTheme = (): Theme => {
-  try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'
-  } catch {
-    return 'light'
-  }
-}
 
 const resolveInitialLocales = (): Locales => {
   try {
@@ -46,7 +37,6 @@ export const useSettingStore = defineStore({
     fillet: 15,
     requestTime: 6000,
     locales: resolveInitialLocales(),
-    theme: resolveInitialTheme(),
     primaryColor: '#4678B9'
   }),
   getters: {
@@ -78,14 +68,6 @@ export const useSettingStore = defineStore({
     },
     setRequestTimeValue(status: number): void {
       this.requestTime = status
-    },
-    toggleTheme(): void {
-      this.theme = this.theme === 'dark' ? 'light' : 'dark'
-      try {
-        localStorage.setItem(THEME_STORAGE_KEY, this.theme)
-      } catch {
-        // ignore
-      }
     },
     setLocales(lang: Locales): void {
       this.locales = lang

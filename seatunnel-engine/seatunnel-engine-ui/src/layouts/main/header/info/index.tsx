@@ -16,8 +16,7 @@
  */
 
 import { defineComponent, reactive, computed } from 'vue'
-import { NButton, NDropdown, NIcon, NSpace } from 'naive-ui'
-import { MoonOutline, SunnyOutline } from '@vicons/ionicons5'
+import { NButton, NDropdown, NSpace } from 'naive-ui'
 import { overviewService } from '@/service/overview'
 import type { Overview } from '@/service/overview/types'
 import { useSettingStore } from '@/store/setting'
@@ -45,7 +44,7 @@ const Logo = defineComponent({
         settingStore.setLocales(key as Locales)
       }
     }
-    return { data, t, langLabel, langOptions, onSelectLang, settingStore }
+    return { data, t, langLabel, langOptions, onSelectLang }
   },
   render() {
     return (
@@ -54,17 +53,6 @@ const Logo = defineComponent({
         <span class="text-base text-nowrap">{this.data.projectVersion}</span>
         <h2 class="text-base font-bold ml-4">{this.t('common.commit')}:</h2>
         <span class="text-base text-nowrap">{this.data.gitCommitAbbrev}</span>
-        <NButton
-          quaternary
-          size="small"
-          class="ml-4 text-white"
-          style="border: 1px solid rgba(255,255,255,0.6);"
-          onClick={() => this.settingStore.toggleTheme()}
-        >
-          <NIcon size={16}>
-            {this.settingStore.theme === 'dark' ? <SunnyOutline /> : <MoonOutline />}
-          </NIcon>
-        </NButton>
         <NDropdown
           trigger="click"
           options={this.langOptions}

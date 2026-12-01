@@ -16,7 +16,6 @@
  */
 
 export type Locales = 'zh_CN' | 'en_US'
-export type Theme = 'light' | 'dark'
 
 export interface SettingStore {
   sequenceColumn: boolean
@@ -24,6 +23,5 @@ export interface SettingStore {
   fillet: number
   requestTime: number
   locales: Locales
-  theme: Theme
   primaryColor: string
 }
