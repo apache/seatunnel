@@ -87,6 +87,14 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
      * every field index fed by a cell is kept.
      */
     private final Map<String, Map<ByteString, int[]>> cellFieldsByFamily;
+    /**
+     * Fields whose configured qualifier contains the Unicode replacement character, keyed by the
+     * qualifier decoded the way the previous string concatenation decoded it. A Bigtable qualifier
+     * is arbitrary bytes, so a configured name that only matched a non-UTF-8 qualifier through
+     * replacement decoding must keep working; exact byte matches are preferred for every other
+     * name.
+     */
+    private final Map<String, Map<String, int[]>> legacyQualifierFieldsByFamily;
 
     public BigtableSourceReader(
             BigtableParameters parameters, Context context, SeaTunnelRowType rowType) {
@@ -134,14 +142,24 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
                     .add(i);
         }
         this.cellFieldsByFamily = new HashMap<>(fieldsByCell.size());
+        this.legacyQualifierFieldsByFamily = new HashMap<>();
         for (Map.Entry<String, Map<ByteString, List<Integer>>> family : fieldsByCell.entrySet()) {
             Map<ByteString, int[]> qualifierFields = new HashMap<>(family.getValue().size());
+            Map<String, int[]> legacyQualifierFields = new HashMap<>();
             for (Map.Entry<ByteString, List<Integer>> qualifier : family.getValue().entrySet()) {
-                qualifierFields.put(
-                        qualifier.getKey(),
-                        qualifier.getValue().stream().mapToInt(Integer::intValue).toArray());
+                int[] indexes = qualifier.getValue().stream().mapToInt(Integer::intValue).toArray();
+                qualifierFields.put(qualifier.getKey(), indexes);
+                String configuredName = qualifier.getKey().toStringUtf8();
+                if (configuredName.indexOf('\uFFFD') >= 0) {
+                    // The configured name relies on replacement decoding, so record it under the
+                    // decoded form it used to be compared with.
+                    legacyQualifierFields.put(configuredName, indexes);
+                }
             }
             this.cellFieldsByFamily.put(family.getKey(), qualifierFields);
+            if (!legacyQualifierFields.isEmpty()) {
+                this.legacyQualifierFieldsByFamily.put(family.getKey(), legacyQualifierFields);
+            }
         }
     }
 
@@ -286,7 +304,10 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
             }
             int[] fieldIndexes = qualifierFields.get(cell.getQualifier());
             if (fieldIndexes == null) {
-                continue;
+                fieldIndexes = legacyFieldIndexes(cell);
+                if (fieldIndexes == null) {
+                    continue;
+                }
             }
             ByteString value = cell.getValue();
             for (int fieldIndex : fieldIndexes) {
@@ -306,6 +327,20 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
             }
         }
         return deserializationFormat.deserialize(rawCells, rowType);
+    }
+
+    /**
+     * Returns the fields of a configured replacement-character qualifier that matches the cell only
+     * after decoding the raw bytes with replacement, or {@code null} when no configured name relies
+     * on that legacy comparison. The exact byte lookup runs first, so ordinary qualifiers never
+     * reach this path.
+     */
+    private int[] legacyFieldIndexes(RowCell cell) {
+        Map<String, int[]> legacyQualifiers = legacyQualifierFieldsByFamily.get(cell.getFamily());
+        if (legacyQualifiers == null) {
+            return null;
+        }
+        return legacyQualifiers.get(cell.getQualifier().toStringUtf8());
     }
 
     @Override
