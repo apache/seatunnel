@@ -33,6 +33,11 @@ final class EventeeSplit implements SourceSplit {
         this.scope = scope;
     }
 
+    @Override
+    public String splitId() {
+        return "eventee";
+    }
+
     void validate(EventeeConfig config) {
         if (!config.scope.equals(scope)
                 || resourceIndex < 0

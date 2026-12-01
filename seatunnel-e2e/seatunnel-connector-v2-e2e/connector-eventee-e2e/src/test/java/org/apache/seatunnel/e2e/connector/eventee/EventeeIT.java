@@ -454,7 +454,7 @@ class EventeeIT extends TestSuiteBase {
         program(s.name, List.of(root("participants").put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -551,7 +551,7 @@ class EventeeIT extends TestSuiteBase {
         program(
                 "content-restored",
                 List.of(root("partners", partner), root("participants", person)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("content-restored", 2);
         assertRows(
                 s.name,
@@ -568,7 +568,7 @@ class EventeeIT extends TestSuiteBase {
                                 root("partners", partner),
                                 root("participants", person).put("mode", "partial")));
         program("partners-restored", List.of(root("participants", person)));
-        success(engine.restoreJob(array.file(), second, array.variables()));
+        success(engine.executeSettings(array, second, true));
         consumed("partners-restored", 1);
         assertRows(
                 array.name,
@@ -583,7 +583,7 @@ class EventeeIT extends TestSuiteBase {
         program(s.name, List.of(root("participants", raw)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -601,7 +601,7 @@ class EventeeIT extends TestSuiteBase {
         }
         program("terminal-restored", List.of());
         Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -738,7 +738,7 @@ class EventeeIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -811,7 +811,7 @@ class EventeeIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -882,8 +882,7 @@ class EventeeIT extends TestSuiteBase {
     /**
      * Supplies event-scoped native resource selections and finite response budgets.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Source arguments are rendered as a JSON object in the runtime HOCON fixture.
      */
     private static final class Settings {
         final String name;
@@ -904,14 +903,9 @@ class EventeeIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Eventee")
                             .put("parallelism", 1)
                             .put("plugin_output", "eventee_rows")
                             .put("api_token", EventeePeer.SECRET)
@@ -931,7 +925,7 @@ class EventeeIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -947,6 +941,47 @@ class EventeeIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Discovery reads the template before CLI variables are applied. Its source must
+            // always be a concrete plugin object, not an unresolved substitution.
+            ContainerUtil.copyConnectorJarToContainer(
+                    server,
+                    settings.config,
+                    getConnectorModulePath(),
+                    getConnectorNamePrefix(),
+                    getConnectorType(),
+                    SEATUNNEL_HOME);
+            String template =
+                    Files.readString(ContainerUtil.getResourcesFile(settings.config).toPath());
+            String document =
+                    template.replace("Eventee { parallelism = 1 }", "Eventee " + settings.source());
+            if (document.equals(template)) {
+                throw new IOException("Missing Eventee source in the fixture template");
+            }
+            Path config = Files.createTempFile(fixtures, "eventee-job-", ".conf");
+            String file = config.getFileName().toString();
+            try {
+                Files.writeString(config, document);
+                install(config, file);
+            } finally {
+                Files.deleteIfExists(config);
+            }
+            List<String> command =
+                    new ArrayList<>(
+                            List.of(
+                                    Path.of(SEATUNNEL_HOME, "bin", getStartShellName()).toString(),
+                                    "--config",
+                                    PEER + "/" + file,
+                                    restore ? getRestoreCommand() : "--set-job-id",
+                                    jobId,
+                                    "-i",
+                                    "api.output=" + settings.name));
+            command.addAll(getExtraStartShellCommands());
+            return executeCommand(server, command);
         }
 
         /**
