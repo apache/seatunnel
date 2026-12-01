@@ -110,6 +110,16 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     private static final String SINK_TABLE = "mysql_cdc_e2e_sink_table";
     private static final String SINK_TABLE_COLUMN_INCLUDE =
             "mysql_cdc_e2e_sink_table_column_include";
+    /**
+     * Records one row per write the sink applies to the sink table, so a change that is delivered
+     * twice is visible even when the primary-key upsert makes both writes store the same row.
+     */
+    private static final String SINK_APPLY_LOG_TABLE = "mysql_cdc_e2e_sink_apply_log";
+
+    /** Rows the snapshot reads in {@link #testMysqlCdcCheckDataE2e}, and their highest key. */
+    private static final int SNAPSHOT_SEED_ROW_COUNT = 18;
+
+    private static final int SNAPSHOT_SEED_MAX_KEY = 20;
 
     private static final String MULTI_DATABASE_A = "mysql_multi_cdc_db_a";
     private static final String MULTI_DATABASE_B = "mysql_multi_cdc_db_b";
@@ -162,6 +172,13 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         clearTable(MYSQL_DATABASE, SOURCE_TABLE_1);
         clearTable(MYSQL_DATABASE, SINK_TABLE);
 
+        // Seed the table before the job starts. The snapshot then splits a non-empty table, so its
+        // completed splits carry real key boundaries and the comparison below cannot succeed on an
+        // empty source and an empty sink.
+        seedSnapshotRows();
+        List<List<Object>> snapshotRows = query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1));
+        Assertions.assertEquals(SNAPSHOT_SEED_ROW_COUNT, snapshotRows.size());
+
         CompletableFuture.supplyAsync(
                 () -> {
                     try {
@@ -172,36 +189,84 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                     }
                     return null;
                 });
-        await().atMost(60000, TimeUnit.MILLISECONDS)
+        // the budget includes the submission of the job and the seeded snapshot
+        await().atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
                             log.info(query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE)).toString());
                             Assertions.assertIterableEquals(
-                                    query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1)),
+                                    snapshotRows,
                                     query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE)));
                         });
 
-        // A change on the highest key the snapshot split covered, applied while the table hands
-        // over from the finished snapshot splits to the binlog stream. That key is the boundary of
-        // the finished split, so the incremental reader has to emit the change exactly once.
+        String applyLog = MYSQL_DATABASE + "." + SINK_APPLY_LOG_TABLE;
         executeSql(
-                "UPDATE "
-                        + MYSQL_DATABASE
-                        + "."
-                        + SOURCE_TABLE_1
-                        + " SET f_bigint = 10000 where id = 1");
+                "CREATE TABLE IF NOT EXISTS "
+                        + applyLog
+                        + " (sink_id INT NOT NULL) ENGINE = InnoDB");
+        clearTable(MYSQL_DATABASE, SINK_APPLY_LOG_TABLE);
+        // Count the writes the sink applies to the boundary row. An identical UPDATE is idempotent
+        // for the primary-key upsert of the sink, so comparing the final rows alone cannot tell a
+        // single delivery from a repeated one.
+        String triggerName = "mysql_cdc_e2e_boundary_probe";
+        executeSql("DROP TRIGGER IF EXISTS " + MYSQL_DATABASE + "." + triggerName);
+        try {
+            executeSql(
+                    "CREATE TRIGGER "
+                            + MYSQL_DATABASE
+                            + "."
+                            + triggerName
+                            + " BEFORE UPDATE ON "
+                            + MYSQL_DATABASE
+                            + "."
+                            + SINK_TABLE
+                            + " FOR EACH ROW INSERT INTO "
+                            + applyLog
+                            + " (sink_id) VALUES (OLD.id)");
 
-        // insert update delete
-        upsertDeleteSourceTable(MYSQL_DATABASE, SOURCE_TABLE_1);
+            // The highest seeded key is the last key the snapshot split covered. Changing it while
+            // the table hands over from the finished snapshot splits to the binlog stream makes
+            // the incremental reader emit the change of a split boundary key exactly once.
+            int updatedRows =
+                    executeUpdateSql(
+                            "UPDATE "
+                                    + MYSQL_DATABASE
+                                    + "."
+                                    + SOURCE_TABLE_1
+                                    + " SET f_bigint = 20000 WHERE id = "
+                                    + SNAPSHOT_SEED_MAX_KEY);
+            Assertions.assertEquals(
+                    1,
+                    updatedRows,
+                    "the boundary change must update exactly one source row, otherwise it cannot "
+                            + "prove that a boundary event reached the sink");
 
-        // stream stage
-        await().atMost(60000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () -> {
-                            Assertions.assertIterableEquals(
-                                    query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1)),
-                                    query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE)));
-                        });
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            countSinkApplications(applyLog, SNAPSHOT_SEED_MAX_KEY),
+                                            "the boundary change must be applied exactly once"));
+
+            // insert update delete
+            upsertDeleteSourceTable(MYSQL_DATABASE, SOURCE_TABLE_1);
+
+            // stream stage
+            await().atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertIterableEquals(
+                                        query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1)),
+                                        query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE)));
+                                Assertions.assertEquals(
+                                        1,
+                                        countSinkApplications(applyLog, SNAPSHOT_SEED_MAX_KEY),
+                                        "the boundary change must stay applied exactly once");
+                            });
+        } finally {
+            executeSql("DROP TRIGGER IF EXISTS " + MYSQL_DATABASE + "." + triggerName);
+        }
     }
 
     @TestTemplate
@@ -1963,8 +2028,43 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         }
     }
 
+    /** Executes a DML statement and returns how many rows it changed. */
+    private int executeUpdateSql(String sql) {
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            return statement.executeUpdate(sql);
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** Returns how many writes the sink applied for the given key. */
+    private long countSinkApplications(String applyLogTable, int sinkId) {
+        return ((Number)
+                        query(
+                                        "select count(*) from "
+                                                + applyLogTable
+                                                + " where sink_id = "
+                                                + sinkId)
+                                .get(0)
+                                .get(0))
+                .longValue();
+    }
+
     private void initSourceTable(String database, String tableName) {
         insertSourceTableRows(database, tableName, 1, 100);
+    }
+
+    /**
+     * Seeds the rows {@link #testMysqlCdcCheckDataE2e} reads in the snapshot phase. The keys 5 and
+     * 6 are left out because {@link #upsertDeleteSourceTable} inserts them while the job is
+     * streaming.
+     */
+    private void seedSnapshotRows() {
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 1, 5);
+        for (int id = 7; id <= SNAPSHOT_SEED_MAX_KEY; id++) {
+            insertCopyOfRow(MYSQL_DATABASE, SOURCE_TABLE_1, 1, id);
+        }
     }
 
     private void insertSourceTableRows(
