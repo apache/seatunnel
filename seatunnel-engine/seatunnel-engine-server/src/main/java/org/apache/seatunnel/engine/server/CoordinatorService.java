@@ -1004,7 +1004,9 @@ public class CoordinatorService {
      * <p>The restore process scans shared job metadata, skips jobs that are already owned by the
      * local coordinator, waits for workers to register, and then recreates each missing {@link
      * JobMaster}. Each restored job is re-enqueued as a pending job so it can re-enter the normal
-     * scheduling path on the new master.
+     * scheduling path on the new master. The exception is a job persisted as {@link
+     * JobStatus#CANCELING}: it skips the pending queue and resumes its accepted cancellation
+     * through {@link #resumeCancelledJobFromMasterSwitch(Long, JobMaster)}.
      */
     private void restoreAllRunningJobFromMasterNodeSwitch() {
         List<Map.Entry<Long, JobInfo>> needRestoreFromMasterNodeSwitchJobs;
@@ -1123,8 +1125,10 @@ public class CoordinatorService {
      * <p>A job that was persisted as {@link JobStatus#CANCELING} is the exception: the previous
      * active master had already accepted a stop request, so re-enqueuing it as a new run would
      * silently undo the operator's cancellation and restart the job. Such a job skips the pending
-     * queue and is driven straight to its terminal state by {@link
-     * #resumeCancelledJobFromMasterSwitch(Long, JobMaster)}.
+     * queue and resumes its cancellation on the new master through {@link
+     * #resumeCancelledJobFromMasterSwitch(Long, JobMaster)}. It still waits for a registered worker
+     * and is still initialized through {@link JobMaster#init(long, boolean)}; only the
+     * pending-queue step is skipped.
      *
      * @param jobId restored job identifier
      * @param jobInfo distributed immutable job metadata captured before the master switch
@@ -1205,9 +1209,11 @@ public class CoordinatorService {
      *
      * <p>The cancel request was accepted by the previous master, so the new master must not revive
      * the job: putting it back into the pending queue would transition it to {@code PENDING} and
-     * then {@code RUNNING}, silently discarding the operator's stop request. This method restores
-     * the pipeline execution state (so the still running task groups can be reached) and then
-     * resumes the cancellation the previous master had started.
+     * then {@code RUNNING}, silently discarding the operator's stop request. The cancellation is
+     * resumed through {@link JobMaster#runRestoredCancellation()}, which restores the pipeline
+     * execution state (so the still running task groups can be reached) with restore disabled, so
+     * that a pipeline the previous master had already cancelled is not redeployed on the new
+     * master.
      *
      * @param jobId restored job identifier
      * @param jobMaster newly initialized master for the persisted cancellation
@@ -1218,10 +1224,6 @@ public class CoordinatorService {
         CompletableFuture.runAsync(
                 () -> {
                     try {
-                        jobMaster
-                                .getPhysicalPlan()
-                                .getPipelineList()
-                                .forEach(SubPlan::restorePipelineState);
                         jobMaster.runRestoredCancellation();
                     } catch (Exception e) {
                         logger.severe(ExceptionUtils.getMessage(e));

@@ -380,12 +380,20 @@ public class PhysicalPlan {
      * cancelled, and the regular state process drives the job to its terminal state. Restarting the
      * job here would silently undo the operator's stop request and revive a job that the previous
      * master was already stopping.
+     *
+     * <p>The order matters: restore is disabled and every pipeline is marked cancel-requested
+     * before any pipeline state is restored. Restoring the pipeline state of a job that is still
+     * {@code CANCELING} starts its state process, and a pipeline that had already reached {@code
+     * CANCELED} on the previous master would then be redeployed by {@code
+     * SubPlan#prepareRestorePipeline()} before the resumed cancellation could cancel it again. With
+     * restore disabled, such a pipeline completes instead of being revived.
      */
     public synchronized void resumeCancellation() {
         isRunning = true;
         log.info("{} resumes the cancellation accepted before the master switch", getJobFullName());
         jobMaster.neverNeedRestore();
         getPipelineList().forEach(SubPlan::markCancelRequested);
+        getPipelineList().forEach(SubPlan::restorePipelineState);
         getPipelineList().forEach(SubPlan::cancelPipeline);
         stateProcess();
     }

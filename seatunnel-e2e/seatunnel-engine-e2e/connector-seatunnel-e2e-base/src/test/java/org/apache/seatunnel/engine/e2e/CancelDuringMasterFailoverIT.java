@@ -66,8 +66,8 @@ import java.util.stream.Stream;
  * its tasks. One task is deliberately frozen inside {@code SinkWriter#close()} by {@link
  * FinalCheckpointCloseHoldGate}, so the old attempt cannot finish quietly on the worker while the
  * test changes master ownership. The test kills the active master (Hazelcast terminate, i.e. a
- * crash, not a graceful shutdown) as soon as it observes the persisted CANCELING state, then lets
- * the standby master take over.
+ * crash, not a graceful shutdown) once it observes both the persisted CANCELING state and a writer
+ * still held inside that gate, then lets the standby master take over.
  *
  * <p>The contract under test: once a cancel request has been accepted, a master failover must not
  * lose it. The new master must take over the persisted job and drive the cancellation to its
@@ -83,18 +83,20 @@ import java.util.stream.Stream;
  * cancel jobs only after the failover has already completed; {@code
  * SplitClusterFaultToleranceIT#testStreamJobRestoreInMasterDown} fails over a job that is simply
  * RUNNING with no cancel in flight. No existing engine E2E changes master ownership while the job
- * is already CANCELING, which is exactly the state the restore path must treat specially: {@code
- * CoordinatorService#restoreJobFromMasterActiveSwitch} recreates a JobMaster for every persisted
- * non-terminal job and re-enqueues it as PENDING/RESTORE, so a persisted CANCELING job that is not
- * handled explicitly would be revived instead of finishing its cancellation.
+ * is already CANCELING, which is exactly the state the restore path must treat specially: before
+ * this handling existed, {@code CoordinatorService#restoreJobFromMasterActiveSwitch} recreated a
+ * JobMaster for every persisted non-terminal job and re-enqueued it as PENDING/RESTORE, so a
+ * persisted CANCELING job that was not handled explicitly was revived instead of finishing its
+ * cancellation.
  *
  * <p>The CANCELING window is short (milliseconds to a couple of seconds), so this test tight-polls
- * the active master's job status and terminates the master the instant CANCELING is observed. The
- * status is read through the distributed job-state IMap even when the polled coordinator is local,
- * so a single sample is a round trip and the loop's high sampling rate is not a guarantee that
- * every attempt catches the window. If an attempt loses the race (the cancel completed before the
- * kill), the test retries the whole scenario on the same cluster instead of failing on timing; only
- * an attempt that provably crashed the master mid-cancel is used for the assertions.
+ * the active master's job status and terminates the master once CANCELING is observed together with
+ * a writer still held in the close gate. The status is read through the distributed job-state IMap
+ * even when the polled coordinator is local, so a single sample is a round trip and the loop's high
+ * sampling rate is not a guarantee that every attempt catches the window. If an attempt loses the
+ * race (the cancel completed before the kill), the test retries the whole scenario on the same
+ * cluster instead of failing on timing; only an attempt that provably crashed the master mid-cancel
+ * is used for the assertions.
  */
 @Slf4j
 public class CancelDuringMasterFailoverIT {
@@ -186,6 +188,7 @@ public class CancelDuringMasterFailoverIT {
             // budget fails the test instead of silently changing the schedule.
             AtomicReference<JobStatus> lastStatus = new AtomicReference<>();
             AtomicReference<Boolean> successorJobMasterSeen = new AtomicReference<>(false);
+            AtomicReference<JobMaster> successorJobMaster = new AtomicReference<>();
             try {
                 Awaitility.await()
                         .atMost(TAKEOVER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -199,10 +202,19 @@ public class CancelDuringMasterFailoverIT {
                                     if (status != null && status.isEndState()) {
                                         return true;
                                     }
-                                    boolean jobMasterPresent =
-                                            getJobMaster(standbyMaster, jobId) != null;
-                                    successorJobMasterSeen.set(jobMasterPresent);
-                                    return jobMasterPresent;
+                                    JobMaster jobMaster = getJobMaster(standbyMaster, jobId);
+                                    successorJobMasterSeen.set(jobMaster != null);
+                                    if (jobMaster == null) {
+                                        return false;
+                                    }
+                                    successorJobMaster.set(jobMaster);
+                                    // A registered JobMaster only proves that the promoted master
+                                    // adopted the job: resumeCancelledJobFromMasterSwitch puts it
+                                    // into runningJobMasterMap synchronously and restores the
+                                    // pipeline state asynchronously. Release the held writer only
+                                    // after the restore itself has started, so the old task's last
+                                    // status report cannot race it.
+                                    return isRestoreStarted(jobMaster);
                                 });
             } catch (ConditionTimeoutException e) {
                 Assertions.fail(
@@ -233,6 +245,22 @@ public class CancelDuringMasterFailoverIT {
                                             JobStatus.CANCELED,
                                             standbyCoordinatorService.getJobStatus(jobId),
                                             "The cancellation must complete on the new master"));
+
+            // The new master must not have revived anything: a pipeline that had already been
+            // persisted CANCELED while the job was still CANCELING must complete instead of being
+            // reset to CREATED, redeployed and cancelled again. The job still reaches CANCELED in
+            // that case, so the restore counter is what pins the absence of the reviving deploy.
+            JobMaster restoredJobMaster = successorJobMaster.get();
+            if (restoredJobMaster != null) {
+                for (SubPlan subPlan : restoredJobMaster.getPhysicalPlan().getPipelineList()) {
+                    Assertions.assertEquals(
+                            0,
+                            subPlan.getPipelineRestoreNum(),
+                            "The master that took over must not restore (redeploy) pipeline "
+                                    + subPlan.getPipelineFullName()
+                                    + " of a job it is cancelling");
+                }
+            }
 
             // Stability window: once terminal, the job must stay CANCELED (no late re-dispatch
             // from the restore path) and the client-visible status must agree.
@@ -485,6 +513,21 @@ public class CancelDuringMasterFailoverIT {
                 log.warn("A test-owned cancel observer failed during teardown", e);
             }
         }
+    }
+
+    /**
+     * True once the promoted master has started the restore of every pipeline of the job, or the
+     * pipeline has already completed. {@code SubPlan#restorePipelineState()} starts the pipeline
+     * state process, which is the signal the takeover wait uses instead of the mere presence of the
+     * restored {@code JobMaster}.
+     */
+    private static boolean isRestoreStarted(JobMaster jobMaster) {
+        List<SubPlan> pipelines = jobMaster.getPhysicalPlan().getPipelineList();
+        if (pipelines.isEmpty()) {
+            return false;
+        }
+        return pipelines.stream()
+                .allMatch(subPlan -> subPlan.isRunning || subPlan.getPipelineState().isEndState());
     }
 
     private static void assertAllVerticesRunning(
