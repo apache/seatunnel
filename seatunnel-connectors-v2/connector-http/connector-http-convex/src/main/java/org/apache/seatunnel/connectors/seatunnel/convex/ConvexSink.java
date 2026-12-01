@@ -35,10 +35,10 @@ import java.util.Optional;
 final class ConvexSink implements SeaTunnelSink<SeaTunnelRow, ConvexWriterState, Void, Void> {
     private static final long serialVersionUID = 1L;
 
-    private final ConvexSinkConfig options;
+    private final ConvexSinkOptions options;
     private final SeaTunnelRowType schema;
 
-    ConvexSink(ConvexSinkConfig options, SeaTunnelRowType schema) {
+    ConvexSink(ConvexSinkOptions options, SeaTunnelRowType schema) {
         this.options = options;
         this.schema = schema;
         ConvexDocument.validate(schema, options);

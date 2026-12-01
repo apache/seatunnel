@@ -44,7 +44,7 @@ public final class ConvexSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return ConvexSourceConfig.rules();
+        return ConvexSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class ConvexSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        ConvexSourceConfig config = new ConvexSourceConfig(context.getOptions());
+        ConvexSourceOptions config = new ConvexSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new ConvexSource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new ConvexSource(new ConvexSourceConfig(context.getOptions()))
+        return new ConvexSource(new ConvexSourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 

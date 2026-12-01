@@ -40,10 +40,10 @@ public final class ConvexSource
     private static final long serialVersionUID = 1L;
     static final String NAME = "Convex";
 
-    private final ConvexSourceConfig options;
+    private final ConvexSourceOptions options;
     private final CatalogTable table;
 
-    ConvexSource(ConvexSourceConfig options) {
+    ConvexSource(ConvexSourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()
@@ -81,7 +81,7 @@ public final class ConvexSource
 
     @Override
     public Boundedness getBoundedness() {
-        return options.mode == ConvexSourceConfig.Mode.STREAMING
+        return options.mode == ConvexSourceOptions.Mode.STREAMING
                 ? Boundedness.UNBOUNDED
                 : Boundedness.BOUNDED;
     }

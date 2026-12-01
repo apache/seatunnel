@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
  * <p>The resulting scope is compared before restoring a cursor for a different deployment or
  * selection.
  */
-final class ConvexSourceConfig implements Serializable {
+final class ConvexSourceOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final int MAX_SELECTION = 512;
 
@@ -81,10 +81,10 @@ final class ConvexSourceConfig implements Serializable {
     final int polling;
     final String scope;
 
-    ConvexSourceConfig(ReadonlyConfig input) {
+    ConvexSourceOptions(ReadonlyConfig input) {
         connection = new ConvexConnection(input);
         mode = input.get(MODE);
-        components = list(input.get(COMPONENTS), ConvexSourceConfig::component, COMPONENTS.key());
+        components = list(input.get(COMPONENTS), ConvexSourceOptions::component, COMPONENTS.key());
         tables = list(input.get(TABLE_NAMES), ConvexConnection::identifier, TABLE_NAMES.key());
         startCursor = input.get(START);
         if (startCursor != null && (mode == Mode.SNAPSHOT || startCursor < 0L)) {

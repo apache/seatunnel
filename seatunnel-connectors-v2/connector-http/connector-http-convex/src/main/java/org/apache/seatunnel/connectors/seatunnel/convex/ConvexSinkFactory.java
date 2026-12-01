@@ -40,13 +40,13 @@ public final class ConvexSinkFactory
 
     @Override
     public OptionRule optionRule() {
-        return ConvexSinkConfig.rules();
+        return ConvexSinkOptions.rules();
     }
 
     @Override
     public TableSink<SeaTunnelRow, ConvexWriterState, Void, Void> createSink(
             TableSinkFactoryContext context) {
-        ConvexSinkConfig options = new ConvexSinkConfig(context.getOptions());
+        ConvexSinkOptions options = new ConvexSinkOptions(context.getOptions());
         return () -> new ConvexSink(options, context.getCatalogTable().getSeaTunnelRowType());
     }
 }

@@ -33,7 +33,7 @@ import java.util.Optional;
  * interrupt an outstanding request without waiting for that thread.
  */
 final class ConvexWriter implements SinkWriter<SeaTunnelRow, Void, ConvexWriterState> {
-    private final ConvexSinkConfig options;
+    private final ConvexSinkOptions options;
     private final String scope;
     private final ConvexTransport transport;
     private final ConvexTarget target;
@@ -46,7 +46,7 @@ final class ConvexWriter implements SinkWriter<SeaTunnelRow, Void, ConvexWriterS
     private volatile boolean closed;
 
     ConvexWriter(
-            ConvexSinkConfig options, SeaTunnelRowType schema, String scope, boolean initialized)
+            ConvexSinkOptions options, SeaTunnelRowType schema, String scope, boolean initialized)
             throws ConvexReadException {
         this.options = options;
         this.scope = scope;
@@ -67,7 +67,7 @@ final class ConvexWriter implements SinkWriter<SeaTunnelRow, Void, ConvexWriterS
         try {
             String record = document.encode(row);
             int length = ConvexDocument.bytes(record);
-            if (bytes + length + 1 > ConvexSinkConfig.MAX_BATCH_BYTES) {
+            if (bytes + length + 1 > ConvexSinkOptions.MAX_BATCH_BYTES) {
                 flushBatch();
             }
             bytes += length + (batch.isEmpty() ? 0 : 1);

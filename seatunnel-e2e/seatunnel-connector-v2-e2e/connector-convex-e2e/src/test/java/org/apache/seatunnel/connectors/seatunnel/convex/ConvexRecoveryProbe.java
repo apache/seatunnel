@@ -65,7 +65,7 @@ public final class ConvexRecoveryProbe {
             options.put("read_mode", "SNAPSHOT_AND_DELTAS");
             options.put("start_cursor", 0L);
         }
-        ConvexSourceConfig config = new ConvexSourceConfig(ReadonlyConfig.fromMap(options));
+        ConvexSourceOptions config = new ConvexSourceOptions(ReadonlyConfig.fromMap(options));
         if (mode.equals("zero")) {
             zero(config, options);
             return;
@@ -138,7 +138,7 @@ public final class ConvexRecoveryProbe {
                 "all native columns, table scope and RowKind are exact");
     }
 
-    private static void zero(ConvexSourceConfig config, Map<String, Object> options)
+    private static void zero(ConvexSourceOptions config, Map<String, Object> options)
             throws Exception {
         terminal(config, ConvexSplit.first(config).discovered(config, List.of()));
         Context idle = new Context();
@@ -158,7 +158,7 @@ public final class ConvexRecoveryProbe {
         }
         Map<String, Object> changed = new HashMap<>(options);
         changed.put("table_names", List.of("other"));
-        ConvexSourceConfig other = new ConvexSourceConfig(ReadonlyConfig.fromMap(changed));
+        ConvexSourceOptions other = new ConvexSourceOptions(ReadonlyConfig.fromMap(changed));
         try (ConvexReader reader = opened(other, new Context())) {
             try {
                 reader.addSplits(List.of(ConvexSplit.first(config)));
@@ -172,7 +172,7 @@ public final class ConvexRecoveryProbe {
         throw new AssertionError("changed selection accepted old checkpoint");
     }
 
-    private static void terminal(ConvexSourceConfig config, ConvexSplit split) throws Exception {
+    private static void terminal(ConvexSourceOptions config, ConvexSplit split) throws Exception {
         Context done = new Context();
         Rows rows = new Rows();
         try (ConvexReader reader = opened(config, done)) {
@@ -184,7 +184,7 @@ public final class ConvexRecoveryProbe {
         }
     }
 
-    private static ConvexReader opened(ConvexSourceConfig config, Context context) {
+    private static ConvexReader opened(ConvexSourceOptions config, Context context) {
         ConvexReader reader = new ConvexReader(context, config, "fixture");
         reader.open();
         return reader;

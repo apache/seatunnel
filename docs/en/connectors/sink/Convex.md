@@ -86,7 +86,7 @@ TLS checks the deployment hostname and the HTTP client disables redirects.
 ```hocon
 sink {
   Convex {
-    source_table_name = "item_changes"
+    plugin_input = "item_changes"
     deployment_url = "https://example.convex.cloud"
     token = "${convex_access_token}"
     table_name = "items"

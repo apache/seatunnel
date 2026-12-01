@@ -32,7 +32,7 @@ import java.util.StringJoiner;
  *
  * <p>Validation fixes the target, key fields and bounded request budgets.
  */
-final class ConvexSinkConfig implements Serializable {
+final class ConvexSinkOptions implements Serializable {
     private static final long serialVersionUID = 1L;
     static final String EVENT_ID = "seatunnelEventId";
     static final String GENERATION = "fivetran";
@@ -112,7 +112,7 @@ final class ConvexSinkConfig implements Serializable {
     final int setupTimeout;
     final int validationPages;
 
-    ConvexSinkConfig(ReadonlyConfig config) {
+    ConvexSinkOptions(ReadonlyConfig config) {
         connection = new ConvexConnection(config);
         table = config.get(TABLE);
         if (!ConvexConnection.identifier(table)) {

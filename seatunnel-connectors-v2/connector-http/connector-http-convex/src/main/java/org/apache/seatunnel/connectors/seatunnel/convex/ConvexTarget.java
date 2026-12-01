@@ -42,10 +42,10 @@ final class ConvexTarget {
     private static final String INDEX_WORK = "check target indexes";
     private static final String OVERWRITE_WORK = "check overwrite scope";
 
-    private final ConvexSinkConfig options;
+    private final ConvexSinkOptions options;
     private final ConvexTransport transport;
 
-    ConvexTarget(ConvexSinkConfig options, ConvexTransport transport) {
+    ConvexTarget(ConvexSinkOptions options, ConvexTransport transport) {
         this.options = options;
         this.transport = transport;
     }
@@ -61,7 +61,7 @@ final class ConvexTarget {
         Map<String, List<String>> required = new LinkedHashMap<>();
         required.put(PRIMARY_INDEX, options.keys);
         if (options.epoch != null) {
-            required.put(SYNCED_INDEX, List.of(ConvexSinkConfig.SYNCED));
+            required.put(SYNCED_INDEX, List.of(ConvexSinkOptions.SYNCED));
         }
         Indexes current = indexes(required, deadline);
         if (options.epoch != null && current.tableExists) {
@@ -217,7 +217,7 @@ final class ConvexTarget {
                 throw error(OVERWRITE_WORK, "invalid or inconsistent target snapshot");
             }
             for (JsonNode row : rows) {
-                JsonNode synced = row.path(ConvexSinkConfig.GENERATION).path("synced");
+                JsonNode synced = row.path(ConvexSinkOptions.GENERATION).path("synced");
                 if (!options.table.equals(row.path("_table").textValue())
                         || !"".equals(row.path("_component").textValue())
                         || !synced.isNumber()

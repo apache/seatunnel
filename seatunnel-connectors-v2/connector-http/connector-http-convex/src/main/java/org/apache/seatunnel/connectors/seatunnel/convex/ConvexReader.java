@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
 final class ConvexReader implements SourceReader<SeaTunnelRow, ConvexSplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final ConvexSourceConfig options;
+    private final ConvexSourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -63,7 +63,7 @@ final class ConvexReader implements SourceReader<SeaTunnelRow, ConvexSplit> {
     // Maintains an interruptible idle period after a successful streaming catch-up.
     private long nextPoll = System.nanoTime();
 
-    ConvexReader(Context context, ConvexSourceConfig options, String tableId) {
+    ConvexReader(Context context, ConvexSourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -204,7 +204,7 @@ final class ConvexReader implements SourceReader<SeaTunnelRow, ConvexSplit> {
                 if (end == data.rows.size()) {
                     position = data.next;
                     acquisition = null;
-                    if (data.caughtUp && options.mode == ConvexSourceConfig.Mode.STREAMING) {
+                    if (data.caughtUp && options.mode == ConvexSourceOptions.Mode.STREAMING) {
                         nextPoll =
                                 System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(options.polling);
                     }

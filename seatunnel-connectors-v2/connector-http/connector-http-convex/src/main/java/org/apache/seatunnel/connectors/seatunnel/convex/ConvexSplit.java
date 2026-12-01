@@ -65,7 +65,7 @@ final class ConvexSplit implements SourceSplit {
         this.published = published;
     }
 
-    static ConvexSplit first(ConvexSourceConfig config) {
+    static ConvexSplit first(ConvexSourceOptions config) {
         return new ConvexSplit(
                 config.scope, Phase.DISCOVERY, List.of(), null, null, Set.of(), 0, null, 0);
     }
@@ -75,7 +75,7 @@ final class ConvexSplit implements SourceSplit {
         return "convex-export";
     }
 
-    ConvexSplit discovered(ConvexSourceConfig config, List<ConvexTable> selected) {
+    ConvexSplit discovered(ConvexSourceOptions config, List<ConvexTable> selected) {
         if (selected.isEmpty()) {
             return finished();
         }
@@ -117,10 +117,10 @@ final class ConvexSplit implements SourceSplit {
                 rows);
     }
 
-    ConvexSplit afterSnapshot(ConvexSourceConfig config, long watermark, String next, boolean more)
+    ConvexSplit afterSnapshot(ConvexSourceOptions config, long watermark, String next, boolean more)
             throws ConvexReadException {
         if (!more) {
-            if (config.mode == ConvexSourceConfig.Mode.SNAPSHOT) {
+            if (config.mode == ConvexSourceOptions.Mode.SNAPSHOT) {
                 return finished();
             }
             return new ConvexSplit(
@@ -143,8 +143,8 @@ final class ConvexSplit implements SourceSplit {
                 0);
     }
 
-    ConvexSplit afterDeltas(ConvexSourceConfig config, long next, boolean more) {
-        if (!more && config.mode == ConvexSourceConfig.Mode.SNAPSHOT_AND_DELTAS) {
+    ConvexSplit afterDeltas(ConvexSourceOptions config, long next, boolean more) {
+        if (!more && config.mode == ConvexSourceOptions.Mode.SNAPSHOT_AND_DELTAS) {
             return finished();
         }
         return new ConvexSplit(
@@ -160,7 +160,7 @@ final class ConvexSplit implements SourceSplit {
      *
      * <p>Malformed cursors and positions fail before a worker starts an HTTP call.
      */
-    void validate(ConvexSourceConfig config) {
+    void validate(ConvexSourceOptions config) {
         if (!config.scope.equals(scope)) {
             throw ConvexConnection.invalid("checkpoint", "read scope changed");
         }
@@ -192,7 +192,7 @@ final class ConvexSplit implements SourceSplit {
                 || tables.stream()
                         .anyMatch(
                                 table ->
-                                        !ConvexSourceConfig.component(table.component)
+                                        !ConvexSourceOptions.component(table.component)
                                                 || !ConvexConnection.identifier(table.table)
                                                 || !config.components.isEmpty()
                                                         && !config.components.contains(
@@ -202,7 +202,7 @@ final class ConvexSplit implements SourceSplit {
             throw ConvexConnection.invalid("checkpoint", "invalid selected Convex tables");
         }
         if (phase == Phase.DELTAS) {
-            if (config.mode == ConvexSourceConfig.Mode.SNAPSHOT
+            if (config.mode == ConvexSourceOptions.Mode.SNAPSHOT
                     || timestamp == null
                     || snapshotCursor != null
                     || !seenSnapshotCursors.isEmpty()) {

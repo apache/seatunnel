@@ -36,7 +36,7 @@ final class ConvexEnumerator
     // Final assignment is independent of whether the assigned split was restored or new.
     private boolean finalAssignmentSent;
 
-    ConvexEnumerator(Context<ConvexSplit> context, ConvexSourceConfig config, Snapshot saved) {
+    ConvexEnumerator(Context<ConvexSplit> context, ConvexSourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {

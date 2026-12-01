@@ -66,7 +66,7 @@ final class ConvexPage {
      */
     static ConvexPage read(
             ConvexTransport client,
-            ConvexSourceConfig config,
+            ConvexSourceOptions config,
             ConvexSplit state,
             String tableId,
             long deadline)
@@ -134,7 +134,7 @@ final class ConvexPage {
         return request;
     }
 
-    private static List<ConvexTable> tables(JsonNode root, ConvexSourceConfig config)
+    private static List<ConvexTable> tables(JsonNode root, ConvexSourceOptions config)
             throws ConvexReadException {
         Phase phase = Phase.DISCOVERY;
         List<ConvexTable> selected = new ArrayList<>();
@@ -147,7 +147,7 @@ final class ConvexPage {
                 components.hasNext(); ) {
             Map.Entry<String, JsonNode> entry = components.next();
             String component = entry.getKey();
-            if (!ConvexSourceConfig.component(component) || !entry.getValue().isObject()) {
+            if (!ConvexSourceOptions.component(component) || !entry.getValue().isObject()) {
                 throw phase.failure("invalid component schema mapping");
             }
             if (!config.components.isEmpty() && !config.components.contains(component)) {
@@ -178,7 +178,7 @@ final class ConvexPage {
     }
 
     private static ConvexPage values(
-            ConvexSourceConfig config,
+            ConvexSourceOptions config,
             ConvexSplit state,
             JsonNode root,
             String tableId,

@@ -32,7 +32,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
-import org.apache.seatunnel.connectors.seatunnel.convex.ConvexSinkConfig.Mode;
+import org.apache.seatunnel.connectors.seatunnel.convex.ConvexSinkOptions.Mode;
 
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
@@ -54,10 +54,10 @@ import java.util.UUID;
 final class ConvexDocument {
     private static final int MAX_WIRE_BYTES = 1024 * 1024;
 
-    private final ConvexSinkConfig options;
+    private final ConvexSinkOptions options;
     private final SeaTunnelRowType schema;
 
-    ConvexDocument(ConvexSinkConfig options, SeaTunnelRowType schema) {
+    ConvexDocument(ConvexSinkOptions options, SeaTunnelRowType schema) {
         this.options = options;
         this.schema = schema;
     }
@@ -67,12 +67,12 @@ final class ConvexDocument {
      *
      * <p>Key paths are checked against the input type before any provider request.
      */
-    static void validate(SeaTunnelRowType schema, ConvexSinkConfig options) {
+    static void validate(SeaTunnelRowType schema, ConvexSinkOptions options) {
         validateType(schema, 0);
         if (options.mode != Mode.APPEND_DEDUP
-                        && schema.indexOf(ConvexSinkConfig.EVENT_ID, false) >= 0
+                        && schema.indexOf(ConvexSinkOptions.EVENT_ID, false) >= 0
                 || options.mode == Mode.OVERWRITE
-                        && schema.indexOf(ConvexSinkConfig.GENERATION, false) >= 0) {
+                        && schema.indexOf(ConvexSinkOptions.GENERATION, false) >= 0) {
             throw ConvexConnection.invalid(
                     "schema", "input conflicts with a reserved writer field");
         }
@@ -187,9 +187,9 @@ final class ConvexDocument {
                         ConvexConnection.digest(
                                 (options.epoch == null ? "" : options.epoch + "\n") + identity);
             }
-            document.put(ConvexSinkConfig.EVENT_ID, eventId);
+            document.put(ConvexSinkOptions.EVENT_ID, eventId);
             if (options.epoch != null) {
-                document.putObject(ConvexSinkConfig.GENERATION)
+                document.putObject(ConvexSinkOptions.GENERATION)
                         .put("synced", options.epoch.doubleValue());
             }
         }
