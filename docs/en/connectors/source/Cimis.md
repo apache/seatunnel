@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-cimis.md';
+
 # Cimis
 
 ## Description
@@ -110,3 +112,5 @@ sink {
 ```
 
 See the [CIMIS Web API overview](https://cimis.water.ca.gov/web-api/overview) and [current REST reference](https://cimis.water.ca.gov/web-api/rest-api/latest).
+
+<ChangeLog />

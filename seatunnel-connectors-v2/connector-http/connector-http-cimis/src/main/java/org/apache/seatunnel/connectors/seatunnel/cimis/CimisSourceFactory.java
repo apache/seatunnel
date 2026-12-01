@@ -44,7 +44,7 @@ public final class CimisSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CimisConfig.rules();
+        return CimisSourceOptions.rules();
     }
 
     /**
