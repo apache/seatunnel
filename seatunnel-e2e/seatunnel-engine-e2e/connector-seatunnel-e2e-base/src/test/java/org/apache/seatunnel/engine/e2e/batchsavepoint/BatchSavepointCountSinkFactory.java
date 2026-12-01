@@ -42,16 +42,6 @@ public class BatchSavepointCountSinkFactory implements TableSinkFactory {
                     .noDefaultValue()
                     .withDescription("Directory that receives one line per written row");
 
-    /**
-     * Sleep applied after every row. The delay is the only reason this fixture keeps a BATCH job
-     * alive long enough for the test to inject a savepoint mid-split.
-     */
-    public static final Option<Long> WRITE_DELAY_MILLIS =
-            Options.key("write_delay_millis")
-                    .longType()
-                    .defaultValue(0L)
-                    .withDescription("Sleep applied after every written row");
-
     @Override
     public String factoryIdentifier() {
         return IDENTIFIER;
@@ -59,14 +49,12 @@ public class BatchSavepointCountSinkFactory implements TableSinkFactory {
 
     @Override
     public OptionRule optionRule() {
-        return OptionRule.builder().required(OUTPUT_PATH).optional(WRITE_DELAY_MILLIS).build();
+        return OptionRule.builder().required(OUTPUT_PATH).build();
     }
 
     @Override
     public TableSink createSink(TableSinkFactoryContext context) {
         ReadonlyConfig options = context.getOptions();
-        return () ->
-                new BatchSavepointCountSink(
-                        options.get(OUTPUT_PATH), options.get(WRITE_DELAY_MILLIS));
+        return () -> new BatchSavepointCountSink(options.get(OUTPUT_PATH));
     }
 }

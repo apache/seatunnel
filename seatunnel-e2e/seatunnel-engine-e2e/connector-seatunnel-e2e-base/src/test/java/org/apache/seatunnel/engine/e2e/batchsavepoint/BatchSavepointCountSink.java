@@ -26,25 +26,22 @@ import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
  * Test-only sink used by {@link BatchSavepointRestoreCheckpointDisabledIT}.
  *
  * <p>It has no committer and no writer state: every writer instance appends the rows it receives to
- * its own file in {@code output_path}, which lets the test count the rows written by each job
- * incarnation separately. A configurable per-row delay keeps a small BATCH job running long enough
- * for a stop-with-savepoint request to be injected mid-split, without adding any Transform, SQL or
- * connector behaviour of its own.
+ * its own file in {@code output_path}, which lets the test attribute the rows written by each job
+ * incarnation to that incarnation. It adds no Transform, SQL or connector behaviour of its own, and
+ * deliberately no delay, so the savepoint window is controlled by the source fixture instead of by
+ * how fast this sink happens to consume rows.
  */
 public class BatchSavepointCountSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
 
     private final String outputPath;
 
-    private final long writeDelayMillis;
-
-    public BatchSavepointCountSink(String outputPath, long writeDelayMillis) {
+    public BatchSavepointCountSink(String outputPath) {
         this.outputPath = outputPath;
-        this.writeDelayMillis = writeDelayMillis;
     }
 
     @Override
     public AbstractSinkWriter<SeaTunnelRow, Void> createWriter(SinkWriter.Context context) {
-        return new BatchSavepointCountSinkWriter(context, outputPath, writeDelayMillis);
+        return new BatchSavepointCountSinkWriter(context, outputPath);
     }
 
     @Override

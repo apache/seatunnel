@@ -36,22 +36,18 @@ import java.util.stream.Collectors;
 /**
  * Writer of {@link BatchSavepointCountSink}.
  *
- * <p>Every writer instance owns one file and flushes each row, so the test can count the rows
- * written by the original job and by the restored job separately, and can watch the original job
- * progress while it is still running. The configured delay is applied after every row to keep the
- * BATCH job alive across the stop-with-savepoint window.
+ * <p>Every writer instance owns one file and flushes each row, so the test can attribute the rows
+ * written by the original job and by the restored job to the incarnation that produced them, and
+ * can observe the progress of the original job while the source fixture holds it parked.
  */
 public class BatchSavepointCountSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
 
     /** Output file of this writer instance; opened lazily on the first row. */
     private final Path outputFile;
 
-    private final long writeDelayMillis;
-
     private BufferedWriter fileWriter;
 
-    public BatchSavepointCountSinkWriter(
-            SinkWriter.Context context, String outputPath, long writeDelayMillis) {
+    public BatchSavepointCountSinkWriter(SinkWriter.Context context, String outputPath) {
         this.outputFile =
                 Paths.get(
                         outputPath,
@@ -59,7 +55,6 @@ public class BatchSavepointCountSinkWriter extends AbstractSinkWriter<SeaTunnelR
                                 "savepoint-count-%d-%s.txt",
                                 context.getIndexOfSubtask(),
                                 UUID.randomUUID().toString().replace("-", "")));
-        this.writeDelayMillis = writeDelayMillis;
     }
 
     @Override
@@ -74,14 +69,6 @@ public class BatchSavepointCountSinkWriter extends AbstractSinkWriter<SeaTunnelR
                         .collect(Collectors.joining("\t")));
         fileWriter.newLine();
         fileWriter.flush();
-        if (writeDelayMillis > 0) {
-            try {
-                Thread.sleep(writeDelayMillis);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted while writing " + outputFile, e);
-            }
-        }
     }
 
     @Override
