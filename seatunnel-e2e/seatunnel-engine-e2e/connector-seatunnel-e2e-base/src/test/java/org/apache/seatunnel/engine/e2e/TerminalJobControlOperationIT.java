@@ -52,6 +52,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -198,7 +200,15 @@ public class TerminalJobControlOperationIT {
             // Master layer: a request that still holds the (now terminal) master must be a no-op.
             Throwable masterCancelOutcome = attempt(runningMaster::cancelJob);
             Throwable masterStopOutcome = attempt(runningMaster::stopJob);
-            Throwable masterSavepointOutcome = attempt(runningMaster::savePoint);
+            // JobMaster.savePoint() schedules the real work asynchronously: the returned future
+            // must be awaited with a deadline, otherwise the absence-of-savepoint assertion below
+            // could observe the persisted state while the operation is still about to run.
+            CompletableFuture<Boolean> masterSavepoint = runningMaster.savePoint();
+            Throwable masterSavepointOutcome =
+                    attempt(
+                            () ->
+                                    masterSavepoint.get(
+                                            CONTROL_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             log.info(
                     "Control operations on finished job {} returned: client(cancel={}, stop={},"
                             + " savepoint={}) master(cancel={}, stop={}, savepoint={})",
@@ -471,7 +481,7 @@ public class TerminalJobControlOperationIT {
             awaitJobStatus(restored, JobStatus.RUNNING);
 
             // Cancelling the restored job is legitimate, and the second cancel must be a no-op.
-            engineClient.cancelJob(jobId);
+            cancelJobBounded(engineClient, jobId);
             awaitJobStatus(restored, JobStatus.CANCELED);
             Long canceledTimestamp = stateTimestamp(node, jobId, JobStatus.CANCELED);
             Assertions.assertNotNull(
@@ -543,6 +553,36 @@ public class TerminalJobControlOperationIT {
                                     job.getJobStatus(),
                                     "Waiting for the savepoint of job " + jobId);
                         });
+    }
+
+    /**
+     * Cancels a running job on a test-owned daemon executor and waits at most {@link
+     * #CONTROL_OPERATION_TIMEOUT_SECONDS}.
+     *
+     * <p>The client cancel joins the coordinator response without any test-controlled timeout.
+     * Running it here keeps a stuck master from blocking the terminal-state observation and the
+     * teardown that follow; the daemon thread is abandoned after the bounded wait.
+     */
+    private static void cancelJobBounded(SeaTunnelClient engineClient, long jobId)
+            throws Exception {
+        ExecutorService cancelExecutor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "terminal-job-control-cancel");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            cancelExecutor
+                    .submit(
+                            () -> {
+                                engineClient.cancelJob(jobId);
+                                return null;
+                            })
+                    .get(CONTROL_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            cancelExecutor.shutdownNow();
+        }
     }
 
     /**
