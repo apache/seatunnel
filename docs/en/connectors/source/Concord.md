@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-concord.md';
+
 # Concord
 
 The Concord source reads agreements and organization records using HTTPS GET. Use bounded batch mode with source parallelism 1. Set `env` to `api` for production or `uat` for sandbox. The API key from `token` goes in the `X-API-KEY` header for that environment. Concord issues separate keys for production and sandbox. [Concord API reference](https://api.doc.concordnow.com/)
@@ -83,3 +85,7 @@ sink {
   Console {}
 }
 ```
+
+## Changelog
+
+<ChangeLog />

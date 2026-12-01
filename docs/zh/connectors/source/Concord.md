@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-concord.md';
+
 # Concord
 
 Concord Source 使用 HTTPS GET 读取合约和组织数据，以有界批模式运行，Source 并行度为 1。`env` 选 `api` 使用生产环境，选 `uat` 使用沙箱。连接器将 `token` 作为所选环境的 `X-API-KEY` 请求头。生产和沙箱使用分别签发的 API 密钥。 [Concord API 参考](https://api.doc.concordnow.com/)
@@ -83,3 +85,7 @@ sink {
   Console {}
 }
 ```
+
+## 变更日志
+
+<ChangeLog />
