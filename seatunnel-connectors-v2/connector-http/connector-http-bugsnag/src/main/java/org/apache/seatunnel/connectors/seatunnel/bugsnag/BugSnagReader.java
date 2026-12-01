@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 final class BugSnagReader implements SourceReader<SeaTunnelRow, BugSnagSplit> {
     private static final int CHUNK = 32;
     private final Context context;
-    private final BugSnagConfig options;
+    private final BugSnagSourceOptions options;
     private final String tableId;
     private final Object progressLock = new Object();
     private final Object clientLock = new Object();
@@ -60,7 +60,7 @@ final class BugSnagReader implements SourceReader<SeaTunnelRow, BugSnagSplit> {
     private long deadline;
     private boolean ended;
 
-    BugSnagReader(Context context, BugSnagConfig options, String tableId) {
+    BugSnagReader(Context context, BugSnagSourceOptions options, String tableId) {
         this.context = context;
         this.options = options;
         this.tableId = tableId;
@@ -230,11 +230,11 @@ final class BugSnagReader implements SourceReader<SeaTunnelRow, BugSnagSplit> {
                 return;
             }
             if (position != null || splits.size() != 1) {
-                throw BugSnagConfig.invalid("checkpoint", "expected one BugSnag split");
+                throw BugSnagSourceOptions.invalid("checkpoint", "expected one BugSnag split");
             }
             BugSnagSplit restored = splits.get(0);
             if (!options.scope.equals(restored.scope)) {
-                throw BugSnagConfig.invalid("checkpoint", "read scope changed");
+                throw BugSnagSourceOptions.invalid("checkpoint", "read scope changed");
             }
             position = restored;
         }

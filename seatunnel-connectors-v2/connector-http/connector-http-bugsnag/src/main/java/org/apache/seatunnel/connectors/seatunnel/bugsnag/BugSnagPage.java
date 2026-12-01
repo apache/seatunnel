@@ -78,7 +78,7 @@ final class BugSnagPage {
      */
     static BugSnagPage read(
             BugSnagTransport client,
-            BugSnagConfig config,
+            BugSnagSourceOptions config,
             BugSnagSplit state,
             String table,
             long deadline)
@@ -91,11 +91,11 @@ final class BugSnagPage {
         List<BugSnagWork> next = new ArrayList<>();
         List<String> identities = new ArrayList<>(records.size());
         Set<String> seen = new HashSet<>(work.previousIds);
-        MessageDigest digest = BugSnagConfig.sha256();
+        MessageDigest digest = BugSnagSourceOptions.sha256();
 
         for (JsonNode record : records) {
             String id = identity(record, work);
-            String identifier = BugSnagConfig.digest(id);
+            String identifier = BugSnagSourceOptions.digest(id);
             if (!seen.add(identifier)) {
                 throw work.failure("duplicate identifier within or across adjacent pages");
             }
@@ -205,7 +205,7 @@ final class BugSnagPage {
     }
 
     private static void descendants(
-            List<BugSnagWork> pending, BugSnagConfig config, BugSnagWork work, String id)
+            List<BugSnagWork> pending, BugSnagSourceOptions config, BugSnagWork work, String id)
             throws BugSnagReadException {
         switch (work.resource) {
             case ORGANIZATIONS:
@@ -268,7 +268,7 @@ final class BugSnagPage {
 
     private static void addSelected(
             List<BugSnagWork> pending,
-            BugSnagConfig config,
+            BugSnagSourceOptions config,
             BugSnagResource resource,
             String organization,
             String project,

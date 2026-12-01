@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-bugsnag.md';
+
 # BugSnag Source
 
 `BugSnag` reads the v2 Data Access API in a bounded scan at source parallelism 1. Install `connector-http-bugsnag` if the artifact is absent from your distribution.
@@ -103,3 +105,7 @@ The connector follows an advertised `Link` relation of `next` through short and 
 For the four dated resources, a row is emitted when its provider timestamp falls in `[start_date, end_date)`. The scan traverses available provider pages without using the output window to stop pagination or exclude parents. The available data depends on provider retention and permissions. BugSnag Data Access does not expose a point-in-time snapshot or a continuous CDC feed through these operations.
 
 State retains the frozen end, pending ancestry, validated offsets and issued row counts. Recovery compares the current page's records and continuation with its checkpoint fingerprint before publishing the remaining rows. A new token, resource set, date window, origin, certificate path or page size requires a fresh scan. The HTTPS client verifies certificates and hostnames, forbids redirects and bounds retries within the request deadline. HTTP 429 requires a usable `Retry-After`. [Rate limits](https://developer.smartbear.com/bugsnag/docs/data-access-rate-limiting)
+
+## Changelog
+
+<ChangeLog />

@@ -60,7 +60,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class BugSnagTransport implements AutoCloseable {
     private static final int MAX_PEM_BYTES = 65536;
-    private final BugSnagConfig options;
+    private final BugSnagSourceOptions options;
     private final HttpUrl origin;
     private final OkHttpClient client;
 
@@ -68,7 +68,7 @@ final class BugSnagTransport implements AutoCloseable {
     private Call running;
     private boolean closed;
 
-    BugSnagTransport(BugSnagConfig options) throws BugSnagReadException {
+    BugSnagTransport(BugSnagSourceOptions options) throws BugSnagReadException {
         this.options = options;
         origin = HttpUrl.get(options.origin);
         OkHttpClient.Builder builder =

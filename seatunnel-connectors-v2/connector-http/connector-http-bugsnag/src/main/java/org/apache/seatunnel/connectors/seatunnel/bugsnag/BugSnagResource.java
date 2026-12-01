@@ -60,7 +60,7 @@ enum BugSnagResource {
                 return resource;
             }
         }
-        throw BugSnagConfig.invalid("resources", "unknown resource name");
+        throw BugSnagSourceOptions.invalid("resources", "unknown resource name");
     }
 
     List<String> path(BugSnagWork work) {

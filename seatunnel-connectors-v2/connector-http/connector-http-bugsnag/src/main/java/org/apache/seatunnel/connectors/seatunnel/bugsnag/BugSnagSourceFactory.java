@@ -44,7 +44,7 @@ public final class BugSnagSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return BugSnagConfig.rules();
+        return BugSnagSourceOptions.rules();
     }
 
     /**
@@ -56,13 +56,13 @@ public final class BugSnagSourceFactory implements TableSourceFactory {
     @SuppressWarnings("unchecked")
     public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
             TableSourceFactoryContext context) {
-        BugSnagConfig config = new BugSnagConfig(context.getOptions());
+        BugSnagSourceOptions config = new BugSnagSourceOptions(context.getOptions());
         return () -> (SeaTunnelSource<T, S, C>) new BugSnagSource(config);
     }
 
     @Override
     public List<CatalogTable> discoverTableSchemas(TableSourceFactoryContext context) {
-        return new BugSnagSource(new BugSnagConfig(context.getOptions()))
+        return new BugSnagSource(new BugSnagSourceOptions(context.getOptions()))
                 .getProducedCatalogTables();
     }
 

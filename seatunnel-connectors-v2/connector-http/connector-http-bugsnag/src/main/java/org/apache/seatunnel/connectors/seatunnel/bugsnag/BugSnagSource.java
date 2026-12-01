@@ -40,10 +40,10 @@ public final class BugSnagSource
     private static final long serialVersionUID = 1L;
     static final String NAME = "BugSnag";
 
-    private final BugSnagConfig options;
+    private final BugSnagSourceOptions options;
     private final CatalogTable table;
 
-    BugSnagSource(BugSnagConfig options) {
+    BugSnagSource(BugSnagSourceOptions options) {
         this.options = options;
         TableSchema schema =
                 TableSchema.builder()

@@ -36,14 +36,15 @@ final class BugSnagEnumerator
     // Final assignment is independent of whether the assigned split was restored or new.
     private boolean finalAssignmentSent;
 
-    BugSnagEnumerator(Context<BugSnagSplit> context, BugSnagConfig config, Snapshot saved) {
+    BugSnagEnumerator(Context<BugSnagSplit> context, BugSnagSourceOptions config, Snapshot saved) {
         this.context = context;
         scope = config.scope;
         if (context.currentParallelism() != 1) {
-            throw BugSnagConfig.invalid("parallelism", "BugSnag requires source parallelism 1");
+            throw BugSnagSourceOptions.invalid(
+                    "parallelism", "BugSnag requires source parallelism 1");
         }
         if (saved != null && !scope.equals(saved.scope)) {
-            throw BugSnagConfig.invalid("checkpoint", "read scope changed");
+            throw BugSnagSourceOptions.invalid("checkpoint", "read scope changed");
         }
         pending = saved == null ? new BugSnagSplit(config) : saved.pending;
     }
@@ -93,7 +94,7 @@ final class BugSnagEnumerator
             return;
         }
         if (splits.size() != 1 || pending != null || !scope.equals(splits.get(0).scope)) {
-            throw BugSnagConfig.invalid("checkpoint", "could not return the BugSnag split");
+            throw BugSnagSourceOptions.invalid("checkpoint", "could not return the BugSnag split");
         }
         pending = splits.get(0);
         offer();

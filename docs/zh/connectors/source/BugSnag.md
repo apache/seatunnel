@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-bugsnag.md';
+
 # BugSnag Source
 
 `BugSnag` 从 v2 Data Access API 有界读取数据，源端并行度为 1。发行包中缺少此连接器时，请安装 `connector-http-bugsnag`。
@@ -103,3 +105,7 @@ sink {
 四种有时间字段的资源按 `[start_date, end_date)` 输出。读取所有可用页面并保留父级遍历，时间范围只影响输出。可见数据受供应商留存期限和权限约束。这些 Data Access 接口不提供按时点冻结的快照或持续 CDC。
 
 检查点保留扫描结束时刻、待遍历的父层级、已校验的偏移量与已发记录数。恢复时会校验当前页记录和续页位置，再发送剩余记录。令牌、资源、时间范围、源地址、证书路径或页大小变化后需要重新扫描。HTTPS 客户端校验证书和主机名、禁止重定向，并在请求期限内重试。HTTP 429 需要可用的 `Retry-After` 值。 [限流](https://developer.smartbear.com/bugsnag/docs/data-access-rate-limiting)
+
+## 变更日志
+
+<ChangeLog />

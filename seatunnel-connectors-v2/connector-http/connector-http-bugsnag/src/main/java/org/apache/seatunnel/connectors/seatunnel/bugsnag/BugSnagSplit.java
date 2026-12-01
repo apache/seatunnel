@@ -39,7 +39,7 @@ final class BugSnagSplit implements SourceSplit {
     final String fingerprint;
     final int published;
 
-    BugSnagSplit(BugSnagConfig config) {
+    BugSnagSplit(BugSnagSourceOptions config) {
         this(config.scope, config.scanEnd(), initial(config), 0, null, 0);
     }
 
@@ -73,7 +73,7 @@ final class BugSnagSplit implements SourceSplit {
         return new BugSnagSplit(scope, end, pending, requests + 1, null, 0);
     }
 
-    private static List<BugSnagWork> initial(BugSnagConfig config) {
+    private static List<BugSnagWork> initial(BugSnagSourceOptions config) {
         List<BugSnagWork> plan = new ArrayList<>(2);
         if (config.resources.stream()
                 .anyMatch(resource -> resource != BugSnagResource.SUPPORTED_INTEGRATIONS)) {

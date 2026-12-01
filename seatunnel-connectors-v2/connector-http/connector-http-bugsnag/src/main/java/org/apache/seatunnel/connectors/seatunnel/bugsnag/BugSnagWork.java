@@ -97,7 +97,7 @@ final class BugSnagWork implements Serializable {
         List<String> offsets =
                 addOrdered(
                         seenOffsets,
-                        BugSnagConfig.digest(nextOffset),
+                        BugSnagSourceOptions.digest(nextOffset),
                         "provider repeated a continuation offset");
         List<String> pages =
                 ids.isEmpty()
@@ -132,7 +132,7 @@ final class BugSnagWork implements Serializable {
     private static String pageIdentity(List<String> ids) {
         List<String> sorted = new ArrayList<>(ids);
         Collections.sort(sorted);
-        return BugSnagConfig.digest(String.join("", sorted));
+        return BugSnagSourceOptions.digest(String.join("", sorted));
     }
 
     BugSnagReadException failure(String detail) {

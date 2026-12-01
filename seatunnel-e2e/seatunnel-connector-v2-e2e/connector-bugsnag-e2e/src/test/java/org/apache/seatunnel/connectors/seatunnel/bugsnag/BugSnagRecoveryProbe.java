@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
  * test to stop precisely inside a decoded response or before registration.
  */
 public final class BugSnagRecoveryProbe {
-    private final BugSnagConfig config;
+    private final BugSnagSourceOptions config;
 
     public BugSnagRecoveryProbe(String endpoint, String cert, String key, List<String> resources) {
         Map<String, Object> options = new HashMap<>();
@@ -55,7 +55,7 @@ public final class BugSnagRecoveryProbe {
         options.put("start_date", "2025-01-01T00:00:00Z");
         options.put("end_date", "2025-02-01T00:00:00Z");
         options.put("resources", resources);
-        config = new BugSnagConfig(ReadonlyConfig.fromMap(options));
+        config = new BugSnagSourceOptions(ReadonlyConfig.fromMap(options));
     }
 
     /**

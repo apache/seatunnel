@@ -47,7 +47,7 @@ final class BugSnagLinks {
     static BugSnagWork next(
             BugSnagTransport.ResponsePage response,
             BugSnagWork work,
-            BugSnagConfig config,
+            BugSnagSourceOptions config,
             Instant scanEnd,
             List<String> ids)
             throws BugSnagReadException {
@@ -93,7 +93,11 @@ final class BugSnagLinks {
     }
 
     private static BugSnagWork query(
-            HttpUrl url, BugSnagWork work, BugSnagConfig config, Instant scanEnd, List<String> ids)
+            HttpUrl url,
+            BugSnagWork work,
+            BugSnagSourceOptions config,
+            Instant scanEnd,
+            List<String> ids)
             throws BugSnagReadException {
         BugSnagResource resource = work.resource;
         Set<String> names = new HashSet<>();
