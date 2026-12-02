@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 
+import org.junit.jupiter.api.Disabled;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.utility.DockerImageName;
@@ -39,6 +40,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Temporarily disabled: no publicly available Sybase ASE Docker image boots reliably in the CI
+ * environment (the earlier nguoianphu/docker-sybase image crashes with SIGSEGV on startup, and
+ * ifnazar/sybase_15_7 is an unpinned 2016 image), which stalls the shared connector-jdbc-e2e-part-3
+ * shard. See the discussion on apache/seatunnel#11012. Re-enable once a working, pinned image is
+ * available.
+ */
+@Disabled("No stable Sybase ASE Docker image in CI, see apache/seatunnel#11012")
 public class JdbcSybaseIT extends AbstractJdbcIT {
 
     private static final String SYBASE_IMAGE = "ifnazar/sybase_15_7";
@@ -191,9 +200,7 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
                         .withLogConsumer(
                                 new Slf4jLogConsumer(DockerLoggerFactory.getLogger(SYBASE_IMAGE)));
 
-        container.setPortBindings(
-                Lists.newArrayList(
-                        String.format("%s:%s", SYBASE_CONTAINER_PORT, SYBASE_CONTAINER_PORT)));
+        // No fixed host port binding: AbstractJdbcIT remaps the JDBC URL to the mapped port.
         container.withExposedPorts(SYBASE_CONTAINER_PORT);
         container.withPrivilegedMode(true);
 
@@ -206,15 +213,6 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
     @Override
     public String quoteIdentifier(String field) {
         return "\"" + field + "\"";
-    }
-
-    @Override
-    public void clearTable(String schema, String table) {
-        try {
-            connection.createStatement().execute("TRUNCATE TABLE " + quoteIdentifier(table));
-        } catch (Exception e) {
-            // Ignore
-        }
     }
 
     @Override

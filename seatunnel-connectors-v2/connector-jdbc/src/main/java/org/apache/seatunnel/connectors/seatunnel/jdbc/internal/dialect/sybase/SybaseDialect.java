@@ -28,13 +28,14 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.SQLUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dialectenum.FieldIdeEnum;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
 
-import lombok.extern.slf4j.Slf4j;
-
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Optional;
 
-@Slf4j
+/**
+ * JDBC dialect for Sybase ASE (jTDS driver). Source-only in V1: {@link #getUpsertStatement} returns
+ * empty because sink support is out of scope.
+ */
 public class SybaseDialect implements JdbcDialect {
 
     public final String fieldIde;

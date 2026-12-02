@@ -28,9 +28,11 @@ import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 
 import com.google.auto.service.AutoService;
-import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
+/**
+ * Maps Sybase ASE column types to SeaTunnel types. Source-only in V1, so {@link #reconvert} exists
+ * only to satisfy the {@link TypeConverter} contract and is not exercised by a sink.
+ */
 @AutoService(TypeConverter.class)
 public class SybaseTypeConverter implements TypeConverter<BasicTypeDefine> {
 

@@ -56,7 +56,7 @@ This dialect reads Sybase through the generic JDBC metadata fallback; it does no
 
 Only the types in the mapping table below are supported. BINARY, VARBINARY, IMAGE, UNICHAR, UNIVARCHAR, UNITEXT, unsigned integer types, BIGDATETIME, BIGTIME, and the binary rowversion TIMESTAMP type are not mapped. Select supported columns explicitly or cast unsupported columns to a supported type in `query`.
 
-The examples use plaintext TDS. For encrypted connections, configure a driver and database deployment that supports the required encryption and certificate validation; this connector does not configure TLS itself. The jTDS driver is supplied by the user, and its dependency in this PR is test-scoped. The driver does not implement JDBC 4 `Connection.isValid()`, so `connection_check_timeout_sec` does not make that operation compatible; connection validation compatibility still requires a runtime fix.
+The examples use plaintext TDS. For encrypted connections, configure a driver and database deployment that supports the required encryption and certificate validation; this connector does not configure TLS itself. The jTDS driver is supplied by the user (it is LGPL-licensed, so it is `provided` scope in `connector-jdbc` and `test` scope in the E2E module, and is not bundled). The driver does not implement JDBC 4 `Connection.isValid()`, so for jTDS connections SeaTunnel validates connections with a `SELECT 1` query instead, and `connection_check_timeout_sec` has no effect on this check.
 
 ## Data Type Mapping
 

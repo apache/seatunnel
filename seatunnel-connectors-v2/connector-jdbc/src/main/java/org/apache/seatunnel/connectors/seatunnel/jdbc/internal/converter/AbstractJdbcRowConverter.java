@@ -114,9 +114,7 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
                     fields[fieldIndex] = readTime(rs, resultSetIndex);
                     break;
                 case TIMESTAMP:
-                    // Use getLocalDateTime() which avoids JVM-default-timezone influence.
-                    // See JdbcFieldTypeUtils.getLocalDateTime() for full strategy details.
-                    fields[fieldIndex] = JdbcFieldTypeUtils.getLocalDateTime(rs, resultSetIndex);
+                    fields[fieldIndex] = readTimestamp(rs, resultSetIndex);
                     break;
                 case TIMESTAMP_TZ:
                     OffsetDateTime offsetDateTime =
@@ -141,6 +139,15 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             }
         }
         return new SeaTunnelRow(fields);
+    }
+
+    /**
+     * Reads a TIMESTAMP column. Uses getLocalDateTime() which avoids JVM-default-timezone
+     * influence; see {@link JdbcFieldTypeUtils#getLocalDateTime(ResultSet, int)} for the strategy.
+     * Dialects whose driver needs different handling can override this.
+     */
+    protected LocalDateTime readTimestamp(ResultSet rs, int resultSetIndex) throws SQLException {
+        return JdbcFieldTypeUtils.getLocalDateTime(rs, resultSetIndex);
     }
 
     protected LocalTime readTime(ResultSet rs, int resultSetIndex) throws SQLException {

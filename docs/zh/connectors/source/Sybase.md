@@ -56,7 +56,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 仅支持下方映射表列出的类型。BINARY、VARBINARY、IMAGE、UNICHAR、UNIVARCHAR、UNITEXT、无符号整数、BIGDATETIME、BIGTIME 和二进制 rowversion TIMESTAMP 尚未映射。请显式选择支持的列，或在 `query` 中将不支持的列转换为支持的类型。
 
-示例使用明文 TDS。需要加密连接时，必须配置支持所需加密和证书校验的驱动与数据库部署；连接器本身不配置 TLS。jTDS 驱动由用户提供，本 PR 中的依赖仅用于测试。该驱动未实现 JDBC 4 `Connection.isValid()`，因此 `connection_check_timeout_sec` 无法使此操作兼容；连接校验兼容性仍需运行时修复。
+示例使用明文 TDS。需要加密连接时，必须配置支持所需加密和证书校验的驱动与数据库部署；连接器本身不配置 TLS。jTDS 驱动由用户提供（其许可证为 LGPL，因此在 `connector-jdbc` 中为 `provided` 范围，在 E2E 模块中为 `test` 范围，不会被打包）。该驱动未实现 JDBC 4 `Connection.isValid()`，因此对 jTDS 连接，SeaTunnel 使用 `SELECT 1` 查询校验连接，`connection_check_timeout_sec` 对此校验不生效。
 
 ## 数据类型映射
 
