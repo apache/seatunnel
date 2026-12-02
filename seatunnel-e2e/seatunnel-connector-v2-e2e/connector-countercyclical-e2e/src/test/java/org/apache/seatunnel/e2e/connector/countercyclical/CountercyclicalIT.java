@@ -833,8 +833,9 @@ class CountercyclicalIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/countercyclical.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
@@ -845,7 +846,7 @@ class CountercyclicalIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*:/tmp/seatunnel/starter/seatunnel-starter.jar",
                     CountercyclicalRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
