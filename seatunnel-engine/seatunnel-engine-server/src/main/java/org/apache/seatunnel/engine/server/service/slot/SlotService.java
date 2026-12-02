@@ -30,9 +30,9 @@ public interface SlotService {
      *
      * <p>The service is rebuilt only while it has no assigned slots and no live slot contexts,
      * which gives it a new slot service sequence and a full set of unassigned slots. Otherwise it
-     * is a no-op that logs a warning, so running tasks keep their slots and contexts. Slots kept
-     * this way are not reconciled with the master; they are freed only by a normal {@link
-     * #releaseSlot} call.
+     * is a no-op that logs a warning, so running tasks keep their slots and contexts. When the
+     * worker registers, the master releases any kept slot whose owner job is no longer running; the
+     * rest are freed by their job's normal {@link #releaseSlot} call.
      */
     void reset();
 
