@@ -17,13 +17,10 @@
 
 package org.apache.seatunnel.api.sink;
 
-import org.apache.seatunnel.shade.com.typesafe.config.Config;
-
 import org.apache.seatunnel.api.common.metrics.AbstractMetricsContext;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.DefaultEventProcessor;
 import org.apache.seatunnel.api.event.EventListener;
-import org.apache.seatunnel.api.table.catalog.CatalogTable;
 
 /** The default {@link SinkWriter.Context} implement class. */
 public class DefaultSinkWriterContext implements SinkWriter.Context {
@@ -62,20 +59,6 @@ public class DefaultSinkWriterContext implements SinkWriter.Context {
                 dirtyRecordCollector != null
                         ? dirtyRecordCollector
                         : NoOpDirtyRecordCollector.INSTANCE;
-    }
-
-    public DefaultSinkWriterContext(
-            int subtask,
-            int numberOfParallelSubtasks,
-            EventListener eventListener,
-            Config envConfig,
-            Config sinkConfig,
-            CatalogTable catalogTable) {
-        this.subtask = subtask;
-        this.numberOfParallelSubtasks = numberOfParallelSubtasks;
-        this.eventListener = eventListener;
-        this.dirtyRecordCollector =
-                DirtyCollectorConfigProcessor.processConfig(envConfig, sinkConfig, catalogTable);
     }
 
     @Override

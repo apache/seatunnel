@@ -25,11 +25,20 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import java.io.Serializable;
 
 /**
- * Base interface for dirty records collector. This interface is used to collect and record all
- * dirty data content and exception information.
+ * Collects records explicitly rejected before write by a {@link DirtyDataValidator} or explicitly
+ * reported by a connector through {@link SinkWriter.Context#getDirtyRecordCollector()}.
+ *
+ * <p>Delegate {@link SinkWriter#write(Object)} exceptions are never routed here automatically.
+ * Policy instances are initialized once during job planning via {@link #init(Config)}, serialized
+ * to workers, and closed via {@link #close()} on both the planning instance (after planning/sink
+ * injection) and each worker instance (on normal close or abort).
  */
 public interface DirtyRecordCollector extends Serializable {
 
+    /**
+     * Records one dirty record attributed to {@code subTaskIndex}. Invoked on workers when a
+     * connector or validator reports an invalid record.
+     */
     void collect(
             final int subTaskIndex,
             final Object dirtyRecord,
@@ -63,14 +72,14 @@ public interface DirtyRecordCollector extends Serializable {
      *
      * <p>No worker-side initialization callback is invoked after policy serialization. Live
      * transient resources needed by a worker must be created lazily on that worker rather than
-     * retained from planning; close must release resources owned by this policy instance.
+     * retained from planning; {@link #close()} must release resources owned by this instance.
      */
     default void init(Config config) throws Exception {}
 
-    default void init(Config config, CatalogTable catalogTable) throws Exception {
-        init(config);
-    }
-
+    /**
+     * Records a record rejected by a user validation rule before sink write. Invoked on workers via
+     * {@link ValidatingDirtyRecordCollector}.
+     */
     default void collectFromUserRule(
             int subTaskIndex, Object record, String errorMessage, CatalogTable catalogTable) {
         collectFromUserRule(subTaskIndex, record, null, errorMessage, catalogTable);
@@ -85,16 +94,27 @@ public interface DirtyRecordCollector extends Serializable {
         collect(subTaskIndex, record, exception, errorMessage, catalogTable);
     }
 
+    /**
+     * Validates {@code record} before sink write and collects it when dirty. Returns {@code true}
+     * when the record was rejected and must not be written to the delegate writer.
+     */
     default boolean validateAndCollectIfDirty(
             int subTaskIndex, SeaTunnelRow record, CatalogTable catalogTable) {
         return false;
     }
 
+    /**
+     * Releases resources owned by this collector instance. Invoked on the planning instance after
+     * sink planning completes or fails, and on each worker instance when the writer closes or
+     * aborts.
+     */
     default void close() throws Exception {}
 
+    /**
+     * Returns the number of dirty records observed by this collector instance when tracked, or
+     * {@code 0L} by default. Not invoked by the framework to enforce thresholds.
+     */
     default long getDirtyRecordCount() {
         return 0L;
     }
-
-    default void checkThreshold() throws Exception {}
 }

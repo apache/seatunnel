@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.translation.spark.sink.write;
 
+import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -106,15 +107,62 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
 
     @Override
     public void abort() throws IOException {
-        sinkWriter.abortPrepare();
-        if (sinkCommitter != null) {
-            if (latestCommitInfoT == null) {
-                sinkCommitter.abort(Collections.emptyList());
+        if (!(sinkWriter instanceof DirtyDataAwareSinkWriter)) {
+            sinkWriter.abortPrepare();
+            if (sinkCommitter != null) {
+                if (latestCommitInfoT == null) {
+                    sinkCommitter.abort(Collections.emptyList());
+                } else {
+                    sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+                }
+            }
+            cleanCommitInfo();
+            return;
+        }
+        Throwable abortException = null;
+        try {
+            sinkWriter.abortPrepare();
+        } catch (Throwable e) {
+            abortException = e;
+        }
+        try {
+            if (sinkCommitter != null) {
+                if (latestCommitInfoT == null) {
+                    sinkCommitter.abort(Collections.emptyList());
+                } else {
+                    sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+                }
+            }
+        } catch (Throwable e) {
+            if (abortException != null) {
+                abortException.addSuppressed(e);
             } else {
-                sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+                abortException = e;
+            }
+        } finally {
+            cleanCommitInfo();
+            try {
+                ((DirtyDataAwareSinkWriter<?, ?, ?>) sinkWriter).closeCollector();
+            } catch (Throwable e) {
+                if (abortException != null) {
+                    abortException.addSuppressed(e);
+                } else {
+                    abortException = e;
+                }
             }
         }
-        cleanCommitInfo();
+        if (abortException != null) {
+            if (abortException instanceof IOException) {
+                throw (IOException) abortException;
+            }
+            if (abortException instanceof RuntimeException) {
+                throw (RuntimeException) abortException;
+            }
+            if (abortException instanceof Error) {
+                throw (Error) abortException;
+            }
+            throw new IOException("Failed to abort Spark data writer", abortException);
+        }
     }
 
     private void cleanCommitInfo() {
@@ -122,5 +170,9 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
     }
 
     @Override
-    public void close() throws IOException {}
+    public void close() throws IOException {
+        if (sinkWriter instanceof DirtyDataAwareSinkWriter) {
+            ((DirtyDataAwareSinkWriter<?, ?, ?>) sinkWriter).closeCollector();
+        }
+    }
 }
