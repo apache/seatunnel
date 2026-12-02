@@ -43,10 +43,15 @@ import io.restassured.response.Response;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -64,10 +69,17 @@ public class PendingJobsRestIT {
     private static final int HANDOFF_TASK_GROUPS = 2;
     private static final long REST_TIMEOUT_SECONDS = 120L;
 
+    /**
+     * Upper bound for a job lifecycle RPC. A hung cancellation RPC must fail the test instead of
+     * stranding the cluster until the wall clock runs out.
+     */
+    private static final long JOB_RPC_TIMEOUT_SECONDS = 120L;
+
     private HazelcastInstanceImpl node;
     private SeaTunnelClient engineClient;
     private SeaTunnelConfig seaTunnelConfig;
     private final List<ClientJobProxy> submittedJobs = new ArrayList<>();
+    private final ExecutorService jobRpcExecutor = Executors.newCachedThreadPool();
     private int httpPort;
 
     @BeforeEach
@@ -94,21 +106,29 @@ public class PendingJobsRestIT {
 
     @AfterEach
     void tearDown() {
-        submittedJobs.forEach(
-                job -> {
-                    try {
-                        job.cancelJob();
-                    } catch (Exception e) {
-                        log.warn("Failed to cancel job {}: {}", job.getJobId(), e.getMessage());
-                    }
-                });
+        for (ClientJobProxy job : submittedJobs) {
+            try {
+                callJobRpc(() -> job.cancelJob(), "cancel job " + job.getJobId() + " in teardown");
+            } catch (Throwable e) {
+                log.warn("Failed to cancel job {}: {}", job.getJobId(), e.getMessage());
+            }
+        }
         submittedJobs.clear();
-        if (engineClient != null) {
-            engineClient.close();
+        try {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+        } catch (Throwable e) {
+            log.warn("Failed to close the engine client", e);
         }
-        if (node != null) {
-            node.shutdown();
+        try {
+            if (node != null) {
+                node.shutdown();
+            }
+        } catch (Throwable e) {
+            log.warn("Failed to shut down the test node", e);
         }
+        jobRpcExecutor.shutdownNow();
     }
 
     @Test
@@ -175,29 +195,31 @@ public class PendingJobsRestIT {
                     List<Long> slotOwners = assertClusterSnapshot(pending);
                     List<Map<String, Object>> jobs = pending.getList("pendingJobs");
                     Assertions.assertEquals(2, jobs.size(), "both waiters must be listed: " + jobs);
-                    assertQueueSummary(pending, 2, sumLackingTaskGroups(jobs));
-                    Assertions.assertTrue(
-                            slotOwners.contains(holderId),
-                            "The running holder must own an assigned slot but the snapshot lists "
-                                    + slotOwners);
+                    // The holder owns both slots, so neither waiter can hold a partial grant: the
+                    // summary and every per-job entry must report all task groups lacking.
+                    Assertions.assertEquals(
+                            Collections.singletonList(holderId),
+                            slotOwners,
+                            "The running holder must own both assigned slots: " + slotOwners);
+                    assertQueueSummary(pending, 2, 2 * HANDOFF_TASK_GROUPS);
                     assertWaitingDiagnostic(
                             diagnosticOf(pending, firstId),
                             firstId,
                             "pending_diagnostics_first",
-                            slotOwners);
+                            slotOwners,
+                            HANDOFF_TASK_GROUPS);
                     assertWaitingDiagnostic(
                             diagnosticOf(pending, secondId),
                             secondId,
                             "pending_diagnostics_second",
-                            slotOwners);
+                            slotOwners,
+                            HANDOFF_TASK_GROUPS);
                     log.warn(
-                            "Queued jobs {} and {} while holder {} ran; slot owners {}, missing"
-                                    + " task groups {}",
+                            "Queued jobs {} and {} while holder {} ran; slot owners {}",
                             firstId,
                             secondId,
                             holderId,
-                            slotOwners,
-                            sumLackingTaskGroups(jobs));
+                            slotOwners);
                 });
 
         JsonPath filtered = fetchPendingJobs("?" + RestConstant.JOB_ID + "=" + firstId);
@@ -233,17 +255,21 @@ public class PendingJobsRestIT {
                     Assertions.assertEquals(
                             secondId, longValue(jobs.get(0).get(RestConstant.JOB_ID)));
                     Map<String, Object> remaining = jobs.get(0);
-                    assertQueueSummary(pending, 1, intValue(remaining.get("lackingTaskGroups")));
-                    Assertions.assertTrue(
-                            slotOwners.contains(firstId),
-                            "The admitted job must own an assigned slot but the snapshot lists "
-                                    + slotOwners);
+                    Assertions.assertEquals(
+                            Collections.singletonList(firstId),
+                            slotOwners,
+                            "The admitted job must own both assigned slots: " + slotOwners);
+                    assertQueueSummary(pending, 1, HANDOFF_TASK_GROUPS);
                     Assertions.assertFalse(
                             slotOwners.contains(holderId),
                             "The cancelled holder must not be reported as a slot owner: "
                                     + slotOwners);
                     assertWaitingDiagnostic(
-                            remaining, secondId, "pending_diagnostics_second", slotOwners);
+                            remaining,
+                            secondId,
+                            "pending_diagnostics_second",
+                            slotOwners,
+                            HANDOFF_TASK_GROUPS);
                     log.warn(
                             "After the hand-off job {} owns the slots; queued job {} reports it as"
                                     + " its blocker",
@@ -316,10 +342,47 @@ public class PendingJobsRestIT {
 
     private void cancel(ClientJobProxy jobProxy) {
         try {
-            jobProxy.cancelJob();
+            callJobRpc(jobProxy::cancelJob, "cancel job " + jobProxy.getJobId());
+        } catch (TimeoutException e) {
+            throw new AssertionError(
+                    "Cancelling job " + jobProxy.getJobId() + " did not return in time", e);
         } catch (Exception e) {
             throw new RuntimeException("Failed to cancel job " + jobProxy.getJobId(), e);
         }
+    }
+
+    /**
+     * Runs a job lifecycle RPC with a deadline on a test-owned executor, so a hung coordinator call
+     * fails the test instead of hanging the main thread and every later cleanup step.
+     */
+    private void callJobRpc(CheckedRunnable call, String description) throws Exception {
+        Future<?> future =
+                jobRpcExecutor.submit(
+                        () -> {
+                            call.run();
+                            return null;
+                        });
+        try {
+            future.get(JOB_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            TimeoutException timeout =
+                    new TimeoutException(description + " did not return in time");
+            timeout.initCause(e);
+            throw timeout;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw new RuntimeException(description + " failed", cause);
+        }
+    }
+
+    /** A job lifecycle call that may throw a checked exception. */
+    @FunctionalInterface
+    private interface CheckedRunnable {
+        void run() throws Exception;
     }
 
     private JsonPath fetchPendingJobs(String query) {
@@ -418,7 +481,8 @@ public class PendingJobsRestIT {
             Map<String, Object> diagnostic,
             long expectedJobId,
             String expectedJobName,
-            List<Long> slotOwners) {
+            List<Long> slotOwners,
+            int expectedLackingTaskGroups) {
         Assertions.assertEquals(expectedJobId, longValue(diagnostic.get(RestConstant.JOB_ID)));
         Assertions.assertEquals(expectedJobName, diagnostic.get(RestConstant.JOB_NAME));
         Assertions.assertEquals(
@@ -431,9 +495,16 @@ public class PendingJobsRestIT {
         int lackingTaskGroups = intValue(diagnostic.get("lackingTaskGroups"));
         Assertions.assertEquals(
                 HANDOFF_TASK_GROUPS, totalTaskGroups, "task group accounting: " + diagnostic);
-        Assertions.assertTrue(
-                lackingTaskGroups >= 1,
-                "A queued job always lacks at least one task group: " + diagnostic);
+        Assertions.assertEquals(
+                expectedLackingTaskGroups,
+                lackingTaskGroups,
+                "A queued job behind a full pool must report every task group lacking: "
+                        + diagnostic);
+        Assertions.assertEquals(
+                totalTaskGroups - expectedLackingTaskGroups,
+                allocatedTaskGroups,
+                "No task group can be allocated while another job owns the whole pool: "
+                        + diagnostic);
         Assertions.assertEquals(
                 totalTaskGroups,
                 allocatedTaskGroups + lackingTaskGroups,
@@ -463,12 +534,8 @@ public class PendingJobsRestIT {
         Assertions.assertTrue(
                 ((Map<?, ?>) diagnostic.get("tagFilter")).isEmpty(),
                 "No tag filter was configured for this job: " + diagnostic);
-        Assertions.assertFalse(
-                String.valueOf(diagnostic.get("failureReason")).isEmpty(),
-                "The diagnostic must explain why the job waits: " + diagnostic);
-        Assertions.assertFalse(
-                String.valueOf(diagnostic.get("failureMessage")).isEmpty(),
-                "The diagnostic must carry a failure message: " + diagnostic);
+        assertNonBlankString(diagnostic, "failureReason", "why the job waits");
+        assertNonBlankString(diagnostic, "failureMessage", "the failure message");
 
         List<Map<String, Object>> pipelines = asListOfMaps(diagnostic.get("pipelines"));
         Assertions.assertEquals(1, pipelines.size(), "pipeline entries: " + diagnostic);
@@ -498,12 +565,9 @@ public class PendingJobsRestIT {
                     Boolean.FALSE,
                     lackingGroup.get("allocated"),
                     "A lacking task group must not be marked allocated: " + lackingGroup);
-            Assertions.assertFalse(
-                    String.valueOf(lackingGroup.get("taskFullName")).isEmpty(),
-                    "A lacking task group must be identifiable: " + lackingGroup);
-            Assertions.assertFalse(
-                    String.valueOf(lackingGroup.get("failureReason")).isEmpty(),
-                    "A lacking task group must carry its own failure reason: " + lackingGroup);
+            assertNonBlankString(lackingGroup, "taskFullName", "the lacking task group name");
+            assertNonBlankString(
+                    lackingGroup, "failureReason", "the lacking task group failure reason");
         }
     }
 
@@ -522,8 +586,17 @@ public class PendingJobsRestIT {
                         + pending.prettify());
     }
 
-    private static int sumLackingTaskGroups(List<Map<String, Object>> jobs) {
-        return jobs.stream().mapToInt(job -> intValue(job.get("lackingTaskGroups"))).sum();
+    /**
+     * Asserts that a diagnostic field is present and not blank. {@code String.valueOf(null)} is the
+     * non-empty text "null", so a missing field would otherwise pass an {@code isEmpty} check.
+     */
+    private static void assertNonBlankString(
+            Map<String, Object> entry, String key, String description) {
+        Object value = entry.get(key);
+        Assertions.assertNotNull(value, "The diagnostic must expose " + description + ": " + entry);
+        Assertions.assertFalse(
+                String.valueOf(value).trim().isEmpty(),
+                "The diagnostic must expose " + description + ": " + entry);
     }
 
     private static int intValue(Object value) {
