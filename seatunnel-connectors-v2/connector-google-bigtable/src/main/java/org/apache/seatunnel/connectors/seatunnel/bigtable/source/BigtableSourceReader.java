@@ -121,7 +121,7 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
 
         String[] fieldNames = rowType.getFieldNames();
         this.rowKeyFieldFlags = new boolean[fieldNames.length];
-        Map<String, Map<ByteString, List<Integer>>> fieldsByCell = new HashMap<>();
+        Map<String, Map<String, List<Integer>>> fieldsByCell = new HashMap<>();
         for (int i = 0; i < fieldNames.length; i++) {
             String fieldName = fieldNames[i];
             if (rowKeyFieldNames.contains(fieldName)) {
@@ -137,19 +137,26 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
                     .computeIfAbsent(
                             fieldName.substring(0, separator), familyName -> new HashMap<>())
                     .computeIfAbsent(
-                            ByteString.copyFromUtf8(fieldName.substring(separator + 1)),
-                            qualifier -> new ArrayList<>())
+                            fieldName.substring(separator + 1), qualifier -> new ArrayList<>())
                     .add(i);
         }
         this.cellFieldsByFamily = new HashMap<>(fieldsByCell.size());
         this.legacyQualifierFieldsByFamily = new HashMap<>();
-        for (Map.Entry<String, Map<ByteString, List<Integer>>> family : fieldsByCell.entrySet()) {
+        for (Map.Entry<String, Map<String, List<Integer>>> family : fieldsByCell.entrySet()) {
             Map<ByteString, int[]> qualifierFields = new HashMap<>(family.getValue().size());
             Map<String, int[]> legacyQualifierFields = new HashMap<>();
-            for (Map.Entry<ByteString, List<Integer>> qualifier : family.getValue().entrySet()) {
+            for (Map.Entry<String, List<Integer>> qualifier : family.getValue().entrySet()) {
+                String configuredName = qualifier.getKey();
+                ByteString exactQualifier = ByteString.copyFromUtf8(configuredName);
+                if (!exactQualifier.toStringUtf8().equals(configuredName)) {
+                    // An unpaired surrogate has no UTF-8 encoding, so the encoded bytes describe a
+                    // different name. The previous decoded-name comparison could never match such
+                    // a name either, so keep the missing-cell behavior instead of aliasing a real
+                    // cell that holds the substituted replacement bytes.
+                    continue;
+                }
                 int[] indexes = qualifier.getValue().stream().mapToInt(Integer::intValue).toArray();
-                qualifierFields.put(qualifier.getKey(), indexes);
-                String configuredName = qualifier.getKey().toStringUtf8();
+                qualifierFields.put(exactQualifier, indexes);
                 if (configuredName.indexOf('\uFFFD') >= 0) {
                     // The configured name relies on replacement decoding, so record it under the
                     // decoded form it used to be compared with.

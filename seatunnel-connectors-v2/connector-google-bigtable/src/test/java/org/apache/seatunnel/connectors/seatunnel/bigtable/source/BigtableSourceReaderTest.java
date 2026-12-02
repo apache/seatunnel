@@ -578,6 +578,36 @@ class BigtableSourceReaderTest {
     }
 
     /**
+     * A configured qualifier that cannot round-trip through UTF-8 (an unpaired surrogate) is
+     * encoded as a different byte sequence. The reader must keep the previous missing-cell behavior
+     * for such a name instead of letting a real cell that holds the substituted bytes populate the
+     * field, as the old decoded-name comparison could never match the original Java string.
+     */
+    @Test
+    void testUnrepresentableDeclaredQualifierDoesNotAliasSubstitutedBytes() throws Exception {
+        String declaredQualifier = "na" + Character.MIN_HIGH_SURROGATE + "me";
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"rowkey", "cf:" + declaredQualifier},
+                        new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+
+        SeaTunnelRow row =
+                readSingleRow(
+                        type,
+                        Row.create(
+                                ByteString.copyFromUtf8("row-1"),
+                                Collections.singletonList(
+                                        RowCell.create(
+                                                "cf",
+                                                ByteString.copyFromUtf8("na?me"),
+                                                2_000L,
+                                                Collections.emptyList(),
+                                                ByteString.copyFromUtf8("leaked")))));
+
+        assertNull(row.getField(1));
+    }
+
+    /**
      * An exact UTF-8 qualifier and a malformed qualifier can both map to the same configured name.
      * The reader keeps the first cell it encounters in row order, whatever lookup matched it, so
      * with the exact cell first the exact value is the one the row carries.
