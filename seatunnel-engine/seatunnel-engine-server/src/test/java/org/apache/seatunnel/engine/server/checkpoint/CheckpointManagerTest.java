@@ -628,6 +628,58 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
+     * A BATCH job can take a manual savepoint without periodic checkpointing, so the restore base
+     * must be loaded even when {@code checkpointConfig.isCheckpointEnable()} is false. Otherwise
+     * the stored savepoint state is ignored, the finished sibling loses its completion marker and
+     * the restored job deploys it again.
+     */
+    @Test
+    public void testSavepointRestoreLoadsStateWithoutPeriodicCheckpoints() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        // Pipeline 1 finished cleanly before the savepoint and only left its durable marker.
+        storeCompletedCheckpoint(
+                checkpointStorage,
+                jobId,
+                1,
+                Barrier.PREPARE_CLOSE_BARRIER_ID,
+                CheckpointType.COMPLETED_POINT_TYPE);
+        Thread.sleep(5);
+        // Pipeline 2 kept running and its savepoint state is what the restore must resume.
+        storeCompletedCheckpoint(checkpointStorage, jobId, 2, 4L, CheckpointType.SAVEPOINT_TYPE);
+
+        CheckpointConfig config = new CheckpointConfig();
+        config.setCheckpointEnable(false);
+        Assertions.assertFalse(config.isCheckpointEnable());
+
+        CheckpointManager restored =
+                createCheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.SAVEPOINT,
+                        jobId,
+                        false,
+                        checkpointStorage,
+                        config,
+                        2);
+
+        Assertions.assertTrue(
+                restored.isCompletedBeforeRestore(1),
+                "the finished sibling must keep its skip decision when periodic checkpoints are off");
+        Assertions.assertFalse(
+                restored.isCompletedBeforeRestore(2),
+                "a pipeline with savepoint state must be restored and run again");
+        Assertions.assertEquals(
+                5L,
+                restored.getCheckpointCoordinator(2).getCheckpointIdCounter().get(),
+                "the stored savepoint must still advance the restored checkpoint counter");
+        Assertions.assertEquals(
+                1L,
+                restored.getCheckpointCoordinator(1).getCheckpointIdCounter().get(),
+                "a completion marker is not a counter position and must stay at the initial value");
+    }
+
+    /**
      * A restore may only accept a pipeline without savepoint state when the savepoint carries the
      * durable completion marker for it. A periodic checkpoint of a pipeline that never completed
      * cleanly does not explain the missing savepoint state, so the restore fails closed instead of
