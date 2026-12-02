@@ -32,15 +32,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Emits the terminal lineage event for a Flink job from the JobManager.
@@ -218,41 +219,79 @@ public final class LineageJobStatusHook implements JobStatusHook {
     }
 
     /**
+     * Held at the end of a terminal send, after the scheduler is shut down and before the callable
+     * returns. At that moment the {@link FutureTask} is not done yet. A test uses this to observe
+     * the registration window; production leaves both latches null.
+     */
+    static volatile CountDownLatch terminalCallableFinallyEntered;
+
+    static volatile CountDownLatch terminalCallableFinallyRelease;
+
+    /**
      * Queues the terminal event instead of sending it on the job's state-transition thread.
      *
      * <p>A send blocks for the configured timeout on every retry, so sending here would hold a
      * JobManager thread against an unreachable receiver and make a lineage failure visible as a
      * stalled job. Queueing keeps the terminal event behind any heartbeat that is already sending
      * on this job's thread. Another job has its own thread, so it does not wait behind this one.
+     *
+     * <p>The task is registered before it is executed. {@link FutureTask#done()} removes it only
+     * after the terminal state is published, so a send that has already left its {@code finally}
+     * block cannot be inserted afterwards and then forgotten.
      */
     private void submitTerminal(LineageEventType eventType, String flinkJobId) {
+        TerminalTask task = null;
         try {
-            // The worker can finish before submit() returns, so the Future is published here and
-            // removed from both sides: the worker if it is already visible, and the caller if the
-            // worker has already completed.
-            AtomicReference<Future<?>> registered = new AtomicReference<>();
-            Future<?> task =
-                    scheduler()
-                            .submit(
-                                    () -> {
-                                        try {
-                                            emit(eventType, flinkJobId);
-                                        } finally {
-                                            ScheduledExecutorService current = scheduler;
-                                            if (current != null) {
-                                                current.shutdown();
-                                                JobSenders.unregister(current);
-                                            }
-                                            JobSenders.releasePending(registered.get());
-                                        }
-                                    });
-            registered.set(task);
+            task = new TerminalTask(eventType, flinkJobId);
             JobSenders.PENDING.add(task);
-            if (task.isDone()) {
-                JobSenders.releasePending(task);
-            }
+            scheduler().execute(task);
         } catch (Throwable error) {
+            JobSenders.releasePending(task);
             LOGGER.warn("Failed to submit the terminal Flink lineage event", error);
+        }
+    }
+
+    /**
+     * One terminal send. Ownership is the task itself, released from {@link #done()} after {@code
+     * isDone()} becomes true.
+     */
+    private final class TerminalTask extends FutureTask<Void> {
+        private TerminalTask(LineageEventType eventType, String flinkJobId) {
+            super(
+                    () -> {
+                        try {
+                            emit(eventType, flinkJobId);
+                            return null;
+                        } finally {
+                            ScheduledExecutorService current = scheduler;
+                            if (current != null) {
+                                current.shutdown();
+                                JobSenders.unregister(current);
+                            }
+                            waitAtEndOfCallable();
+                        }
+                    });
+        }
+
+        @Override
+        protected void done() {
+            JobSenders.releasePending(this);
+        }
+    }
+
+    /** Test seam. Returns immediately when no latch is installed. */
+    private static void waitAtEndOfCallable() {
+        CountDownLatch entered = terminalCallableFinallyEntered;
+        CountDownLatch release = terminalCallableFinallyRelease;
+        if (entered != null) {
+            entered.countDown();
+        }
+        if (release != null) {
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -297,9 +336,9 @@ public final class LineageJobStatusHook implements JobStatusHook {
                 ConcurrentHashMap.newKeySet();
 
         /**
-         * Terminal tasks still in flight. A completed task removes only itself, so a long-lived
-         * JobManager does not retain finished sends. Waiting on the ones still here publishes the
-         * events they recorded.
+         * Terminal tasks registered before they run. {@link FutureTask#done()} removes a task after
+         * its terminal state is published, so a finished send does not stay here for the life of
+         * the JobManager. Waiting on the ones still here publishes the events they recorded.
          */
         private static final Set<Future<?>> PENDING = ConcurrentHashMap.newKeySet();
 
@@ -394,6 +433,23 @@ public final class LineageJobStatusHook implements JobStatusHook {
      */
     public static int pendingTerminalCount() {
         return JobSenders.pendingCount();
+    }
+
+    /**
+     * Returns whether a registered terminal send is still inside its callable.
+     *
+     * <p>A test seam. {@code false} when the set is empty or any registered task has already
+     * published its terminal state.
+     */
+    static boolean pendingTerminalStillRunning() {
+        boolean running = false;
+        for (Future<?> pending : new ArrayList<>(JobSenders.PENDING)) {
+            if (pending.isDone()) {
+                return false;
+            }
+            running = true;
+        }
+        return running;
     }
 
     /**

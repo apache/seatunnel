@@ -244,6 +244,38 @@ class LineageJobStatusHookTest {
     }
 
     /**
+     * Ownership is registered before the callable returns. While the worker is still inside {@code
+     * finally}, the future is not done and the pending count is already one above the baseline.
+     */
+    @Test
+    @Timeout(10)
+    void registersTheTerminalTaskBeforeItCanComplete() throws Throwable {
+        int baseline = LineageJobStatusHook.pendingTerminalCount();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        LineageJobStatusHook.terminalCallableFinallyEntered = entered;
+        LineageJobStatusHook.terminalCallableFinallyRelease = release;
+        LineageEvent sent = event();
+        try {
+            new LineageJobStatusHook(config(null, 0L), Collections.singletonList(sent))
+                    .onFinished(JOB_1);
+            Assertions.assertTrue(
+                    entered.await(5, TimeUnit.SECONDS),
+                    "the worker must reach the end of its callable before the future completes");
+            Assertions.assertEquals(baseline + 1, LineageJobStatusHook.pendingTerminalCount());
+            Assertions.assertTrue(
+                    LineageJobStatusHook.pendingTerminalStillRunning(),
+                    "the future must still be incomplete while the callable has not returned");
+        } finally {
+            release.countDown();
+            LineageJobStatusHook.terminalCallableFinallyEntered = null;
+            LineageJobStatusHook.terminalCallableFinallyRelease = null;
+        }
+        Assertions.assertNotNull(awaitEmission(sent.runId()));
+        waitUntilPendingReturnsTo(baseline);
+    }
+
+    /**
      * A send that never returns occupies only that job's thread. Another job's terminal event still
      * leaves inside a fixed budget.
      */
@@ -327,6 +359,108 @@ class LineageJobStatusHookTest {
         Assertions.assertEquals(
                 LineageEventType.COMPLETE, RecordingLineageBackend.EVENTS.get(0).eventType());
         Assertions.assertNull(RecordingLineageBackend.CONFIGS.get(0).authToken());
+    }
+
+    /**
+     * The deployed hook re-resolves from its non-sensitive job map, the JobManager cluster
+     * configuration, and the process environment. The serialized graph does not carry the token.
+     * Without a token, the job layer still supplies enablement and the URL.
+     */
+    @Test
+    void deployedHookReResolvesWithJobLayerOverClusterAndEnvironment() throws Throwable {
+        LineageConfig submitted = config("secret-token").withAuthToken(null);
+        Map<String, Object> jobLayer = submitted.toNonSensitiveMap();
+        Assertions.assertFalse(jobLayer.containsKey(LineageConfig.AUTH_TOKEN));
+        LineageConfig expected = null;
+        IllegalArgumentException rejected = null;
+        try {
+            expected = LineageConfig.resolve(jobLayer, FlinkClusterOptions.load(), System.getenv());
+        } catch (IllegalArgumentException error) {
+            rejected = error;
+        }
+        LineageJobStatusHook hook =
+                new LineageJobStatusHook(submitted, Collections.singletonList(event()));
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(hook);
+        }
+        Assertions.assertFalse(
+                new String(bytes.toByteArray(), "ISO-8859-1").contains("secret-token"));
+
+        LineageJobStatusHook restored;
+        try (ObjectInputStream in =
+                new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            restored = (LineageJobStatusHook) in.readObject();
+        }
+        restored.onFinished(JOB_1);
+        awaitEmissions();
+
+        if (rejected != null) {
+            Assertions.assertTrue(
+                    RecordingLineageBackend.CONFIGS.isEmpty(),
+                    "a trusted-receiver rejection must drop the JobManager send");
+            return;
+        }
+        Assertions.assertFalse(RecordingLineageBackend.CONFIGS.isEmpty());
+        LineageConfig actual = RecordingLineageBackend.CONFIGS.get(0);
+        Assertions.assertEquals(expected.enabled(), actual.enabled());
+        Assertions.assertEquals(expected.url(), actual.url());
+        Assertions.assertEquals(expected.transport(), actual.transport());
+        Assertions.assertEquals(expected.authToken(), actual.authToken());
+        if (expected.authToken() == null) {
+            Assertions.assertTrue(actual.enabled());
+            Assertions.assertEquals("http://127.0.0.1:1", actual.url());
+        }
+    }
+
+    /**
+     * Locks the shipped precedence. A job still overrides enablement and URL when no token exists.
+     */
+    @Test
+    void jobOverridesEnablementAndUrlWhenNoTokenIsConfigured() {
+        Map<String, Object> job = new LinkedHashMap<>();
+        job.put(LineageConfig.ENABLED, true);
+        job.put(LineageConfig.URL, "http://job.example/lineage");
+        job.put(LineageConfig.TRANSPORT, "http");
+        Map<String, Object> cluster = new LinkedHashMap<>();
+        cluster.put(LineageConfig.ENABLED, false);
+        cluster.put(LineageConfig.URL, "http://cluster.example/lineage");
+        Map<String, Object> environment = new LinkedHashMap<>();
+        environment.put("OPENLINEAGE_ENABLED", "false");
+        environment.put("OPENLINEAGE_URL", "http://env.example/lineage");
+
+        LineageConfig resolved = LineageConfig.resolve(job, cluster, environment);
+
+        Assertions.assertTrue(resolved.enabled());
+        Assertions.assertEquals("http://job.example/lineage", resolved.url());
+        Assertions.assertNull(resolved.authToken());
+
+        job.put(LineageConfig.ENABLED, false);
+        Assertions.assertFalse(LineageConfig.resolve(job, cluster, environment).enabled());
+    }
+
+    /** With a token, a job URL or transport that differs from the trusted receiver is rejected. */
+    @Test
+    void tokenRequiresTheJobReceiverToMatchTheTrustedValues() {
+        Map<String, Object> environment = new LinkedHashMap<>();
+        environment.put("OPENLINEAGE_AUTH_TOKEN", "cluster-token");
+        environment.put("OPENLINEAGE_URL", "http://trusted.example/lineage");
+        environment.put("OPENLINEAGE_TRANSPORT", "http");
+        Map<String, Object> job = new LinkedHashMap<>();
+        job.put(LineageConfig.ENABLED, true);
+        job.put(LineageConfig.URL, "http://job.example/lineage");
+        job.put(LineageConfig.TRANSPORT, "http");
+
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> LineageConfig.resolve(job, Collections.emptyMap(), environment));
+
+        job.put(LineageConfig.URL, "http://trusted.example/lineage");
+        LineageConfig resolved = LineageConfig.resolve(job, Collections.emptyMap(), environment);
+        Assertions.assertEquals("http://trusted.example/lineage", resolved.url());
+        Assertions.assertEquals("http", resolved.transport());
+        Assertions.assertEquals("cluster-token", resolved.authToken());
     }
 
     @Test
