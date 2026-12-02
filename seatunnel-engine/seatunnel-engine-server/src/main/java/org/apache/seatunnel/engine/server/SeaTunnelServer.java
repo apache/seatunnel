@@ -165,10 +165,7 @@ public class SeaTunnelServer
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type
 
-        EngineStateStores stateStores =
-                new HazelcastEngineStateStores(
-                        nodeEngine,
-                        seaTunnelConfig.getEngineConfig().getJobMetricsPartitionCount());
+        EngineStateStores stateStores = new HazelcastEngineStateStores(nodeEngine);
         this.engineContext = SeaTunnelEngineContext.builder(stateStores).build();
 
         classLoaderService =
@@ -440,6 +437,10 @@ public class SeaTunnelServer
         if (coordinatorService.isCoordinatorActive() && this.isMasterNode()) {
             coordinatorService.printJobDetailInfo();
         }
+    }
+
+    void refreshRunningJobMetricsStats() {
+        engineContext.getStateStores().metricsSnapshotStore().refreshStats();
     }
 
     public void updateMetrics(Map<TaskLocation, SeaTunnelMetricsContext> localMap) {

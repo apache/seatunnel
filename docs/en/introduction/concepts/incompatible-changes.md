@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: Running job metrics are partitioned by pipeline
+
+The `seatunnel.engine.job-metrics-partition-count` option is deprecated and ignored. SeaTunnel still accepts it in YAML and logs a warning at startup. Running job metrics in `engine_runningJobMetrics` are now partitioned by `PipelineLocation`. You can remove the option from existing YAML files.
+
+The `engine_state_store_running_job_metrics_active_partition_keys` gauge now counts non-empty `PipelineLocation` keys. Dashboards and alerts that used it as a fixed hash bucket count should interpret it as the number of pipelines with task snapshots.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

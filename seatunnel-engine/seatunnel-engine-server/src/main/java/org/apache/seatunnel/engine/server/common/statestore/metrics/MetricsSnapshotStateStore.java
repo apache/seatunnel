@@ -102,12 +102,16 @@ public interface MetricsSnapshotStateStore
     boolean containsPipeline(PipelineLocation pipelineLocation);
 
     /**
-     * Returns the number of active backend partition buckets currently holding task snapshots.
+     * Returns the number of non-empty top-level keys in the backend, such as {@code
+     * PipelineLocation} keys in Hazelcast.
      *
      * <p>This value is observability-oriented and may differ from {@link #size()}, which reports
      * logical task snapshot count.
      *
-     * @return active backend partition bucket count
+     * @return active top-level key count
      */
     int activePartitionKeyCount();
+
+    /** Refreshes local statistics from the backend when a coordinator takes over. */
+    default void refreshStats() {}
 }

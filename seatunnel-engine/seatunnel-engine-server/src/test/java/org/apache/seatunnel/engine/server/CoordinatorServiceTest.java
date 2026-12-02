@@ -479,6 +479,7 @@ public class CoordinatorServiceTest {
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertEquals(0L, runLatch.getCount()));
             Mockito.verify(pendingJob, Mockito.times(1)).run();
+            Mockito.verify(server).refreshRunningJobMetricsStats();
             Mockito.verify(pendingJob, Mockito.never()).interrupt();
             Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(80001L));
         } finally {
@@ -1265,6 +1266,7 @@ public class CoordinatorServiceTest {
     }
 
     @Test
+    @SuppressWarnings("deprecation")
     void testMetricsImapSizeWithPartitionConfig() throws Exception {
         setConfigFile("seatunnel_multiple_metrics_key.yaml");
 
@@ -1275,6 +1277,9 @@ public class CoordinatorServiceTest {
                 instance1.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
 
         try {
+            Assertions.assertEquals(
+                    10,
+                    server1.getSeaTunnelConfig().getEngineConfig().getJobMetricsPartitionCount());
             NodeEngineImpl nodeEngine = instance1.node.getNodeEngine();
             Map<TaskLocation, SeaTunnelMetricsContext> localMap = new HashMap<>();
             for (int i = 0; i < 100; i++) {

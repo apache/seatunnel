@@ -33,7 +33,7 @@ import java.util.Map;
 /** Removes a task snapshot and deletes its pipeline entry when it becomes empty. */
 public final class RemoveTaskMetricsEntryProcessor
         implements EntryProcessor<
-                        PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>, Void>,
+                        PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>, Integer>,
                 IdentifiedDataSerializable {
 
     private TaskLocation taskLocation;
@@ -45,14 +45,15 @@ public final class RemoveTaskMetricsEntryProcessor
     }
 
     @Override
-    public Void process(
+    public Integer process(
             Map.Entry<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> entry) {
         Map<TaskLocation, SeaTunnelMetricsContext> current = entry.getValue();
-        if (current != null && current.containsKey(taskLocation)) {
-            current.remove(taskLocation);
-            entry.setValue(current.isEmpty() ? null : current);
+        if (current == null || !current.containsKey(taskLocation)) {
+            return null;
         }
-        return null;
+        current.remove(taskLocation);
+        entry.setValue(current.isEmpty() ? null : current);
+        return current.size();
     }
 
     @Override

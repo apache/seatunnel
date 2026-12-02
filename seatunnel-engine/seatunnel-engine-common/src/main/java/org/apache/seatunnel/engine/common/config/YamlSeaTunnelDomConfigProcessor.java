@@ -194,6 +194,9 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                         .JOB_METRICS_PARTITION_COUNT
                                         .key(),
                                 getTextContent(node)));
+                LOGGER.warning(
+                        "job-metrics-partition-count is deprecated and ignored because running "
+                                + "job metrics are now partitioned by PipelineLocation.");
             } else if (ServerConfigOptions.WorkerServerConfigOptions
                     .TASK_EXECUTION_THREAD_SHARE_MODE
                     .key()

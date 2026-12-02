@@ -4,6 +4,12 @@
 
 ## dev
 
+### Zeta：运行中作业指标按流水线分区
+
+`seatunnel.engine.job-metrics-partition-count` 已弃用，不再生效。SeaTunnel 仍接受 YAML 中的该配置，并在启动时记录警告。`engine_runningJobMetrics` 中的运行中作业指标现在按 `PipelineLocation` 分区。可以从现有 YAML 中移除此配置。
+
+`engine_state_store_running_job_metrics_active_partition_keys` 现在统计非空的 `PipelineLocation` 键数量。原来按固定哈希桶数量解读该指标的仪表盘和告警，现在应按持有任务快照的流水线数量解读。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

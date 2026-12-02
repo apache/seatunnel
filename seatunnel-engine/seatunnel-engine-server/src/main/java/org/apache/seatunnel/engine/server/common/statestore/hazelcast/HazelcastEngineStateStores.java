@@ -50,11 +50,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     private volatile AuthoritativeStateStores authoritativeStateStores;
     private volatile AuxiliaryStateStores auxiliaryStateStores;
 
-    /**
-     * @param nodeEngine Hazelcast node engine used to access the state maps
-     * @param ignoredMetricsPartitionCount legacy setting retained for the existing bootstrap caller
-     */
-    public HazelcastEngineStateStores(NodeEngine nodeEngine, int ignoredMetricsPartitionCount) {
+    public HazelcastEngineStateStores(NodeEngine nodeEngine) {
         Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.nodeEngine = nodeEngine;
     }

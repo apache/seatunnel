@@ -34,7 +34,7 @@ import java.util.Map;
 /** Updates the reported task snapshots on the owner of a pipeline entry. */
 public final class MergeTaskMetricsEntryProcessor
         implements EntryProcessor<
-                        PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>, Void>,
+                        PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>, Integer>,
                 IdentifiedDataSerializable {
 
     private Map<TaskLocation, SeaTunnelMetricsContext> pipelineMetrics;
@@ -46,7 +46,7 @@ public final class MergeTaskMetricsEntryProcessor
     }
 
     @Override
-    public Void process(
+    public Integer process(
             Map.Entry<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> entry) {
         Map<TaskLocation, SeaTunnelMetricsContext> current = entry.getValue();
         if (current == null) {
@@ -54,7 +54,7 @@ public final class MergeTaskMetricsEntryProcessor
         }
         current.putAll(pipelineMetrics);
         entry.setValue(current);
-        return null;
+        return current.size();
     }
 
     @Override

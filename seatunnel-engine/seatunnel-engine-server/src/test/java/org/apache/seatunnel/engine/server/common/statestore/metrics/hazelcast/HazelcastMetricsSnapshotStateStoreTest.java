@@ -35,6 +35,7 @@ import com.hazelcast.core.ReadOnly;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.map.IMap;
+import com.hazelcast.map.listener.MapListener;
 
 import java.util.AbstractMap;
 import java.util.Collections;
@@ -189,6 +190,7 @@ class HazelcastMetricsSnapshotStateStoreTest {
                 new HazelcastMetricsSnapshotStateStore(iMap)) {
             store.merge(snapshot);
             assertStats(store, 3, 2);
+            verify(iMap, never()).addEntryListener(any(MapListener.class), eq(true));
             clearInvocations(iMap);
 
             store.removePipeline(pipelineToRemove);
@@ -283,7 +285,7 @@ class HazelcastMetricsSnapshotStateStoreTest {
     }
 
     @Test
-    void statsShouldStopCountingPipelineWhenItsEntryBecomesEmpty() {
+    void statsShouldStopCountingPipelineWhenItsLastTaskIsRemoved() {
         IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
                 hazelcast().getMap("metrics-snapshot-entry-becomes-empty");
         TaskLocation task = taskLocation(4L, 40, 400L, 0L, 0);
@@ -294,10 +296,42 @@ class HazelcastMetricsSnapshotStateStoreTest {
                 new HazelcastMetricsSnapshotStateStore(iMap)) {
             assertStats(store, 1, 1);
 
-            iMap.set(pipeline, Collections.emptyMap());
+            store.remove(task);
 
             assertStats(store, 0, 0);
-            assertTrue(iMap.containsKey(pipeline));
+            assertFalse(iMap.containsKey(pipeline));
+        }
+    }
+
+    @Test
+    void statsShouldRefreshFromPipelineEntriesWhenCoordinatorTakesOver() {
+        String mapName = "metrics-snapshot-coordinator-takeover";
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap(mapName);
+        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> legacyMap =
+                hazelcast().getMap(mapName);
+        TaskLocation oldTask = taskLocation(4L, 40, 400L, 0L, 0);
+        TaskLocation newTask = taskLocation(4L, 41, 410L, 0L, 0);
+        TaskLocation sibling = taskLocation(4L, 41, 411L, 0L, 0);
+        legacyMap.set(0L, snapshot(oldTask, 1));
+
+        try (HazelcastMetricsSnapshotStateStore previousCoordinator =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            assertStats(previousCoordinator, 0, 0);
+            previousCoordinator.merge(snapshot(oldTask, 1));
+            try (HazelcastMetricsSnapshotStateStore nextCoordinator =
+                    new HazelcastMetricsSnapshotStateStore(iMap)) {
+                assertStats(nextCoordinator, 1, 1);
+                previousCoordinator.removePipeline(
+                        oldTask.getTaskGroupLocation().getPipelineLocation());
+                Map<TaskLocation, SeaTunnelMetricsContext> updated = snapshot(newTask, 2);
+                updated.putAll(snapshot(sibling, 3));
+                previousCoordinator.merge(updated);
+
+                nextCoordinator.refreshStats();
+
+                assertStats(nextCoordinator, 2, 1);
+            }
         }
     }
 
@@ -321,12 +355,12 @@ class HazelcastMetricsSnapshotStateStoreTest {
             RemoveTaskMetricsEntryProcessor remove =
                     roundTrip(serializationService, new RemoveTaskMetricsEntryProcessor(target));
 
-            assertNull(merge.process(entry));
+            assertEquals(2, merge.process(entry));
             assertSame(existing, entry.getValue());
             assertTrue(get instanceof ReadOnly);
             assertNull(get.getBackupProcessor());
             assertCounterValue(1, get.process(entry));
-            assertNull(remove.process(entry));
+            assertEquals(1, remove.process(entry));
             assertNull(get.process(entry));
             assertCounterValue(2, entry.getValue().get(kept));
         } finally {
