@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -32,41 +31,60 @@ import org.junit.jupiter.params.provider.EnumSource;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.core.ReadOnly;
+import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.map.IMap;
 
+import java.util.AbstractMap;
+import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiFunction;
-import java.util.function.LongConsumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
-/**
- * Covers metrics snapshot persistence and bounded mutation retries against real Hazelcast buckets.
- */
 class HazelcastMetricsSnapshotStateStoreTest {
 
-    private static HazelcastInstance hazelcastInstance;
     private static final String METRIC_NAME = "test.metric";
+    private static HazelcastInstance hazelcastInstance;
 
-    @BeforeAll
-    static void beforeAll() {
-        Config config = new Config();
-        config.setClusterName("HazelcastMetricsSnapshotStateStoreTest-" + System.nanoTime());
-        hazelcastInstance = Hazelcast.newHazelcastInstance(config);
+    private static synchronized HazelcastInstance hazelcast() {
+        if (hazelcastInstance == null) {
+            Config config = new Config();
+            config.setClusterName("HazelcastMetricsSnapshotStateStoreTest-" + System.nanoTime());
+            hazelcastInstance = Hazelcast.newHazelcastInstance(config);
+        }
+        return hazelcastInstance;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> observedMap(
+            String name) {
+        return mock(IMap.class, delegatesTo(hazelcast().getMap(name)));
     }
 
     @AfterAll
@@ -78,342 +96,407 @@ class HazelcastMetricsSnapshotStateStoreTest {
 
     @Test
     void mergeShouldStoreAndOverwriteSnapshots() {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-merge");
-        iMap.clear();
-        HazelcastMetricsSnapshotStateStore store = new HazelcastMetricsSnapshotStateStore(iMap, 8);
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-merge");
+        TaskLocation first = taskLocation(1L, 10, 100L, 0L, 0);
+        TaskLocation samePipeline = taskLocation(1L, 10, 101L, 0L, 0);
+        TaskLocation differentJob = taskLocation(2L, 10, 100L, 0L, 0);
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = snapshot(first, 1);
+        snapshot.put(samePipeline, metricsContextWithCounterValue(2));
+        snapshot.put(differentJob, metricsContextWithCounterValue(3));
 
-        TaskLocation taskOne = taskLocation(1L, 10, 100L, 0L, 0);
-        TaskLocation taskTwo = taskLocation(1L, 11, 101L, 0L, 0);
-        SeaTunnelMetricsContext metricsOne = metricsContextWithCounterValue(1);
-        SeaTunnelMetricsContext metricsTwo = metricsContextWithCounterValue(2);
-        SeaTunnelMetricsContext updatedMetricsOne = metricsContextWithCounterValue(3);
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.merge(snapshot);
 
-        Map<TaskLocation, SeaTunnelMetricsContext> initialSnapshot = new LinkedHashMap<>();
-        initialSnapshot.put(taskOne, metricsOne);
-        initialSnapshot.put(taskTwo, metricsTwo);
-        store.merge(initialSnapshot);
+            assertCounterValue(1, store.get(first));
+            assertCounterValue(2, store.get(samePipeline));
+            assertCounterValue(3, store.get(differentJob));
+            assertStats(store, 3, 2);
 
-        assertCounterValue(1, store.get(taskOne));
-        assertCounterValue(2, store.get(taskTwo));
-        awaitSize(store, 2);
+            store.merge(snapshot(first, 4));
 
-        store.merge(singletonSnapshot(taskOne, updatedMetricsOne));
-
-        assertCounterValue(3, store.get(taskOne));
-        assertCounterValue(2, store.get(taskTwo));
-        awaitSize(store, 2);
+            assertCounterValue(4, store.get(first));
+            assertCounterValue(2, store.get(samePipeline));
+            assertCounterValue(3, store.get(differentJob));
+            assertStats(store, 3, 2);
+        }
     }
 
     @Test
     void removeShouldDeleteSingleTaskSnapshot() {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-remove");
-        iMap.clear();
-        HazelcastMetricsSnapshotStateStore store = new HazelcastMetricsSnapshotStateStore(iMap, 8);
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-remove");
+        TaskLocation first = taskLocation(2L, 20, 200L, 0L, 0);
+        TaskLocation second = taskLocation(2L, 20, 201L, 0L, 0);
+        PipelineLocation pipeline = first.getTaskGroupLocation().getPipelineLocation();
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = snapshot(first, 10);
+        snapshot.put(second, metricsContextWithCounterValue(20));
 
-        TaskLocation taskOne = taskLocation(2L, 20, 200L, 0L, 0);
-        TaskLocation taskTwo = taskLocation(2L, 21, 201L, 0L, 0);
-        SeaTunnelMetricsContext metricsOne = metricsContextWithCounterValue(10);
-        SeaTunnelMetricsContext metricsTwo = metricsContextWithCounterValue(20);
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.merge(snapshot);
+            store.remove(first);
 
-        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new LinkedHashMap<>();
-        snapshot.put(taskOne, metricsOne);
-        snapshot.put(taskTwo, metricsTwo);
-        store.merge(snapshot);
+            assertNull(store.get(first));
+            assertCounterValue(20, store.get(second));
+            assertTrue(store.containsPipeline(pipeline));
+            assertStats(store, 1, 1);
 
-        store.remove(taskOne);
+            store.remove(second);
 
-        assertNull(store.get(taskOne));
-        assertCounterValue(20, store.get(taskTwo));
-        awaitSize(store, 1);
+            assertNull(store.get(second));
+            assertFalse(iMap.containsKey(pipeline));
+            assertStats(store, 0, 0);
+        }
+    }
 
-        store.remove(taskTwo);
+    @Test
+    void removeShouldNotWriteBackForMissingTaskOrPipeline() {
+        TaskLocation kept = taskLocation(2L, 20, 200L, 0L, 0);
+        TaskLocation missing = taskLocation(2L, 20, 201L, 0L, 0);
+        PipelineLocation pipeline = kept.getTaskGroupLocation().getPipelineLocation();
+        Map<TaskLocation, SeaTunnelMetricsContext> immutable =
+                Collections.unmodifiableMap(snapshot(kept, 10));
+        Map.Entry<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> existing =
+                spy(new AbstractMap.SimpleEntry<>(pipeline, immutable));
+        Map.Entry<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> absent =
+                spy(new AbstractMap.SimpleEntry<>(pipeline, null));
+        RemoveTaskMetricsEntryProcessor processor = new RemoveTaskMetricsEntryProcessor(missing);
 
-        assertNull(store.get(taskTwo));
-        awaitSize(store, 0);
+        assertNull(processor.process(existing));
+        assertNull(processor.process(absent));
+
+        verify(existing, never()).setValue(any());
+        verify(absent, never()).setValue(any());
+        assertCounterValue(10, existing.getValue().get(kept));
     }
 
     @Test
     void removePipelineShouldDeleteOnlyMatchingPipelineSnapshots() {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-remove-pipeline");
-        iMap.clear();
-        HazelcastMetricsSnapshotStateStore store = new HazelcastMetricsSnapshotStateStore(iMap, 8);
-
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                observedMap("metrics-snapshot-remove-pipeline");
         PipelineLocation pipelineToRemove = new PipelineLocation(3L, 30);
         PipelineLocation pipelineToKeep = new PipelineLocation(3L, 31);
         TaskLocation removedOne = taskLocation(3L, 30, 300L, 0L, 0);
         TaskLocation removedTwo = taskLocation(3L, 30, 301L, 0L, 0);
         TaskLocation kept = taskLocation(3L, 31, 302L, 0L, 0);
-        SeaTunnelMetricsContext removedOneMetrics = metricsContextWithCounterValue(100);
-        SeaTunnelMetricsContext removedTwoMetrics = metricsContextWithCounterValue(200);
-        SeaTunnelMetricsContext keptMetrics = metricsContextWithCounterValue(300);
-
-        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new LinkedHashMap<>();
-        snapshot.put(removedOne, removedOneMetrics);
-        snapshot.put(removedTwo, removedTwoMetrics);
-        snapshot.put(kept, keptMetrics);
-        store.merge(snapshot);
-
-        store.removePipeline(pipelineToRemove);
-
-        assertNull(store.get(removedOne));
-        assertNull(store.get(removedTwo));
-        assertCounterValue(300, store.get(kept));
-        awaitSize(store, 1);
-        assertEquals(pipelineToKeep, kept.getTaskGroupLocation().getPipelineLocation());
-    }
-
-    @Test
-    void sizeShouldCountTaskSnapshotsInsteadOfPartitionBuckets() {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-size");
-        iMap.clear();
-        HazelcastMetricsSnapshotStateStore store = new HazelcastMetricsSnapshotStateStore(iMap, 1);
-
-        TaskLocation taskOne = taskLocation(4L, 40, 400L, 0L, 0);
-        TaskLocation taskTwo = taskLocation(4L, 40, 401L, 0L, 1);
-
-        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new LinkedHashMap<>();
-        snapshot.put(taskOne, metricsContextWithCounterValue(1));
-        snapshot.put(taskTwo, metricsContextWithCounterValue(2));
-        store.merge(snapshot);
-
-        assertEquals(1, iMap.size());
-        awaitSize(store, 2);
-    }
-
-    /**
-     * A concurrent initial report must survive a put-if-absent conflict without losing either
-     * writer's task snapshot.
-     */
-    @Test
-    void mergeShouldPreserveConcurrentBucketCreation() {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-concurrent-create");
-        TaskLocation reported = taskLocation(5L, 50, 500L, 0L, 0);
-        TaskLocation concurrent = taskLocation(6L, 60, 600L, 0L, 0);
-        AtomicInteger attempts = new AtomicInteger();
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted =
-                withConcurrentWrites(
-                        iMap,
-                        partition -> {
-                            if (attempts.getAndIncrement() == 0) {
-                                iMap.set(
-                                        partition,
-                                        singletonSnapshot(
-                                                concurrent, metricsContextWithCounterValue(2)));
-                            }
-                        });
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = snapshot(removedOne, 100);
+        snapshot.put(removedTwo, metricsContextWithCounterValue(200));
+        snapshot.put(kept, metricsContextWithCounterValue(300));
 
         try (HazelcastMetricsSnapshotStateStore store =
-                new HazelcastMetricsSnapshotStateStore(intercepted, 1)) {
-            store.merge(singletonSnapshot(reported, metricsContextWithCounterValue(1)));
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.merge(snapshot);
+            assertStats(store, 3, 2);
+            clearInvocations(iMap);
 
-            assertCounterValue(1, store.get(reported));
-            assertCounterValue(2, store.get(concurrent));
-            assertEquals(2, attempts.get());
-            awaitSize(store, 2);
+            store.removePipeline(pipelineToRemove);
+            assertFalse(store.containsPipeline(pipelineToRemove));
+            assertTrue(store.containsPipeline(pipelineToKeep));
+
+            verify(iMap).delete(pipelineToRemove);
+            verify(iMap).containsKey(pipelineToRemove);
+            verify(iMap).containsKey(pipelineToKeep);
+            verifyNoMoreInteractions(iMap);
+
+            assertNull(store.get(removedOne));
+            assertNull(store.get(removedTwo));
+            assertCounterValue(300, store.get(kept));
+            assertStats(store, 1, 1);
         }
     }
 
-    /**
-     * A retry must reread the bucket and retain another pipeline's snapshots even when the first
-     * attempt would have removed the entire bucket.
-     */
+    @Test
+    void getShouldReturnOnlyRequestedTaskAndHandleMissingEntries() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                observedMap("metrics-snapshot-get");
+        TaskLocation requested = taskLocation(3L, 30, 300L, 0L, 0);
+        TaskLocation samePipeline = taskLocation(3L, 30, 301L, 0L, 0);
+        TaskLocation missingTask = taskLocation(3L, 30, 302L, 0L, 0);
+        TaskLocation missingPipeline = taskLocation(3L, 31, 300L, 0L, 0);
+        PipelineLocation pipeline = requested.getTaskGroupLocation().getPipelineLocation();
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = snapshot(requested, 1);
+        snapshot.put(samePipeline, metricsContextWithCounterValue(2));
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.merge(snapshot);
+            clearInvocations(iMap);
+
+            assertCounterValue(1, store.get(requested));
+            assertNull(store.get(missingTask));
+            assertNull(store.get(missingPipeline));
+
+            verify(iMap, times(2))
+                    .executeOnKey(eq(pipeline), isA(GetTaskMetricsEntryProcessor.class));
+            verify(iMap)
+                    .executeOnKey(
+                            eq(missingPipeline.getTaskGroupLocation().getPipelineLocation()),
+                            isA(GetTaskMetricsEntryProcessor.class));
+            verifyNoMoreInteractions(iMap);
+        }
+    }
+
+    @Test
+    void getShouldRejectTaskWithoutTaskGroupLocation() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-missing-task-group");
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            NullPointerException exception =
+                    assertThrows(NullPointerException.class, () -> store.get(new TaskLocation()));
+            assertEquals("Task location must have a task group location", exception.getMessage());
+        }
+    }
+
+    @Test
+    void sizeShouldCountPreexistingTaskSnapshotsInsteadOfPipelineKeys() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-size");
+        TaskLocation first = taskLocation(4L, 40, 400L, 0L, 0);
+        TaskLocation second = taskLocation(4L, 40, 401L, 0L, 1);
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = snapshot(first, 1);
+        snapshot.put(second, metricsContextWithCounterValue(2));
+        iMap.set(first.getTaskGroupLocation().getPipelineLocation(), snapshot);
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            assertEquals(1, iMap.size());
+            assertStats(store, 2, 1);
+        }
+    }
+
+    @Test
+    void statsShouldIgnorePreexistingEmptyEntry() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-empty-entry");
+        iMap.set(new PipelineLocation(4L, 40), Collections.emptyMap());
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            assertEquals(0, store.size());
+            assertEquals(0, store.activePartitionKeyCount());
+            assertTrue(store.isEmpty());
+        }
+    }
+
+    @Test
+    void statsShouldStopCountingPipelineWhenItsEntryBecomesEmpty() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-entry-becomes-empty");
+        TaskLocation task = taskLocation(4L, 40, 400L, 0L, 0);
+        PipelineLocation pipeline = task.getTaskGroupLocation().getPipelineLocation();
+        iMap.set(pipeline, snapshot(task, 1));
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            assertStats(store, 1, 1);
+
+            iMap.set(pipeline, Collections.emptyMap());
+
+            assertStats(store, 0, 0);
+            assertTrue(iMap.containsKey(pipeline));
+        }
+    }
+
+    @Test
+    void entryProcessorsShouldRoundTripThroughTaskDataSerializerHook() {
+        InternalSerializationService serializationService =
+                new DefaultSerializationServiceBuilder().build();
+        TaskLocation target = taskLocation(5L, 50, 500L, 0L, 0);
+        TaskLocation kept = taskLocation(5L, 50, 501L, 0L, 1);
+        Map<TaskLocation, SeaTunnelMetricsContext> existing = snapshot(kept, 2);
+        Map.Entry<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> entry =
+                new AbstractMap.SimpleEntry<>(
+                        target.getTaskGroupLocation().getPipelineLocation(), existing);
+        try {
+            MergeTaskMetricsEntryProcessor merge =
+                    roundTrip(
+                            serializationService,
+                            new MergeTaskMetricsEntryProcessor(snapshot(target, 1)));
+            GetTaskMetricsEntryProcessor get =
+                    roundTrip(serializationService, new GetTaskMetricsEntryProcessor(target));
+            RemoveTaskMetricsEntryProcessor remove =
+                    roundTrip(serializationService, new RemoveTaskMetricsEntryProcessor(target));
+
+            assertNull(merge.process(entry));
+            assertSame(existing, entry.getValue());
+            assertTrue(get instanceof ReadOnly);
+            assertNull(get.getBackupProcessor());
+            assertCounterValue(1, get.process(entry));
+            assertNull(remove.process(entry));
+            assertNull(get.process(entry));
+            assertCounterValue(2, entry.getValue().get(kept));
+        } finally {
+            serializationService.dispose();
+        }
+    }
+
+    @Test
+    void mergeShouldPreserveConcurrentPipelineCreation() throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-concurrent-create");
+        TaskLocation first = taskLocation(5L, 50, 500L, 0L, 0);
+        TaskLocation second = taskLocation(5L, 50, 501L, 0L, 0);
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            runConcurrently(
+                    () -> store.merge(snapshot(first, 1)), () -> store.merge(snapshot(second, 2)));
+
+            assertCounterValue(1, store.get(first));
+            assertCounterValue(2, store.get(second));
+            assertStats(store, 2, 1);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Mutation.class)
-    void mutationShouldPreserveConcurrentPipelineSnapshots(Mutation mutation) {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-concurrent-update-" + mutation);
+    void mutationShouldPreserveConcurrentSnapshots(Mutation mutation) throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-concurrent-update-" + mutation);
         TaskLocation target = taskLocation(7L, 70, 700L, 0L, 0);
-        TaskLocation concurrent = taskLocation(8L, 80, 800L, 0L, 0);
-        iMap.put(0L, singletonSnapshot(target, metricsContextWithCounterValue(1)));
-        AtomicInteger attempts = new AtomicInteger();
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted =
-                withConcurrentWrites(
-                        iMap,
-                        partition -> {
-                            if (attempts.getAndIncrement() == 0) {
-                                Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
-                                        iMap.get(partition);
-                                snapshot.put(concurrent, metricsContextWithCounterValue(2));
-                                iMap.set(partition, snapshot);
-                            }
-                        });
+        int pipelineId = mutation == Mutation.REMOVE_PIPELINE ? 71 : 70;
 
         try (HazelcastMetricsSnapshotStateStore store =
-                new HazelcastMetricsSnapshotStateStore(intercepted, 1)) {
-            applyMutation(store, target, mutation);
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.merge(snapshot(target, 1));
+            int updates = 32;
+            runConcurrently(
+                    () -> applyMutation(store, target, mutation),
+                    () -> {
+                        for (int i = 0; i < updates; i++) {
+                            TaskLocation concurrent = taskLocation(7L, pipelineId, 701L, i, 0);
+                            store.merge(snapshot(concurrent, i));
+                        }
+                    });
 
-            assertCounterValue(2, store.get(concurrent));
-            assertEquals(2, attempts.get());
+            for (int i = 0; i < updates; i++) {
+                assertCounterValue(i, store.get(taskLocation(7L, pipelineId, 701L, i, 0)));
+            }
             if (mutation == Mutation.MERGE) {
                 assertCounterValue(100, store.get(target));
-                awaitSize(store, 2);
+                assertStats(store, updates + 1, 1);
             } else {
                 assertNull(store.get(target));
-                awaitSize(store, 1);
+                assertStats(store, updates, 1);
             }
         }
     }
 
-    /**
-     * The last allowed attempt may still succeed; exhausting earlier conflicts must not reject a
-     * successful update or delete at the retry boundary.
-     */
     @ParameterizedTest
     @EnumSource(Mutation.class)
-    void mutationShouldSucceedOnLastAllowedAttempt(Mutation mutation) {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-last-attempt-" + mutation);
-        TaskLocation target = taskLocation(12L, 120, 1200L, 0L, 0);
-        iMap.put(0L, singletonSnapshot(target, metricsContextWithCounterValue(0)));
-        AtomicInteger attempts = new AtomicInteger();
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted =
-                withConcurrentWrites(
-                        iMap,
-                        partition -> {
-                            int attempt = attempts.incrementAndGet();
-                            if (attempt < 10) {
-                                iMap.set(
-                                        partition,
-                                        singletonSnapshot(
-                                                target, metricsContextWithCounterValue(attempt)));
-                            }
-                        });
-
-        try (HazelcastMetricsSnapshotStateStore store =
-                new HazelcastMetricsSnapshotStateStore(intercepted, 1)) {
-            applyMutation(store, target, mutation);
-
-            assertEquals(10, attempts.get());
-            if (mutation == Mutation.MERGE) {
-                assertCounterValue(100, store.get(target));
-            } else {
-                assertNull(store.get(target));
-            }
-        }
-    }
-
-    /**
-     * Sustained conflicts must surface a failure while preserving the winning writer's snapshot.
-     * The conflict injector also has a cap so the unfixed implementation fails instead of hanging.
-     */
-    @ParameterizedTest
-    @EnumSource(Mutation.class)
-    void mutationShouldFailAfterRepeatedConflicts(Mutation mutation) {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-conflict-limit-" + mutation);
+    void mutationShouldUseOneMapOperation(Mutation mutation) {
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap = mock(IMap.class);
         TaskLocation target = taskLocation(9L, 90, 900L, 0L, 0);
-        iMap.put(0L, singletonSnapshot(target, metricsContextWithCounterValue(0)));
-        AtomicInteger conflicts = new AtomicInteger();
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted =
-                withConcurrentWrites(
-                        iMap,
-                        partition -> {
-                            int conflict = conflicts.incrementAndGet();
-                            assertTrue(conflict <= 20, "Metrics mutation kept retrying conflicts");
-                            iMap.set(
-                                    partition,
-                                    singletonSnapshot(
-                                            target, metricsContextWithCounterValue(conflict)));
-                        });
+        PipelineLocation pipeline = target.getTaskGroupLocation().getPipelineLocation();
 
         try (HazelcastMetricsSnapshotStateStore store =
-                new HazelcastMetricsSnapshotStateStore(intercepted, 1)) {
-            SeaTunnelEngineException failure =
-                    assertThrows(
-                            SeaTunnelEngineException.class,
-                            () -> applyMutation(store, target, mutation));
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            clearInvocations(iMap);
+            applyMutation(store, target, mutation);
 
-            assertTrue(failure.getMessage().contains("metrics partition 0"));
-            assertEquals(10, conflicts.get());
-            assertCounterValue(conflicts.get(), store.get(target));
-            awaitSize(store, 1);
+            switch (mutation) {
+                case MERGE:
+                    verify(iMap)
+                            .executeOnKey(eq(pipeline), isA(MergeTaskMetricsEntryProcessor.class));
+                    break;
+                case REMOVE_TASK:
+                    verify(iMap)
+                            .executeOnKey(eq(pipeline), isA(RemoveTaskMetricsEntryProcessor.class));
+                    break;
+                case REMOVE_PIPELINE:
+                    verify(iMap).delete(pipeline);
+                    break;
+            }
+            verifyNoMoreInteractions(iMap);
         }
     }
 
-    /**
-     * Interruption between the bucket read and mutation must stop the retry and retain the flag.
-     */
     @ParameterizedTest
     @EnumSource(Mutation.class)
     void mutationShouldPreserveInterruption(Mutation mutation) {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-interrupted-" + mutation);
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-interrupted-" + mutation);
         TaskLocation target = taskLocation(10L, 100, 1000L, 0L, 0);
-        iMap.put(0L, singletonSnapshot(target, metricsContextWithCounterValue(1)));
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted = spy(iMap);
-        doAnswer(
-                        invocation -> {
-                            Long partition = invocation.getArgument(0);
-                            BiFunction<
-                                            Long,
-                                            Map<TaskLocation, SeaTunnelMetricsContext>,
-                                            Map<TaskLocation, SeaTunnelMetricsContext>>
-                                    remapping = invocation.getArgument(1);
-                            return iMap.compute(
-                                    partition,
-                                    (key, current) -> {
-                                        Thread.currentThread().interrupt();
-                                        return remapping.apply(key, current);
-                                    });
-                        })
-                .when(intercepted)
-                .compute(anyLong(), any());
+        iMap.set(target.getTaskGroupLocation().getPipelineLocation(), snapshot(target, 1));
 
         try (HazelcastMetricsSnapshotStateStore store =
-                new HazelcastMetricsSnapshotStateStore(intercepted, 1)) {
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            Thread.currentThread().interrupt();
             try {
                 assertThrows(
                         SeaTunnelEngineException.class,
                         () -> applyMutation(store, target, mutation));
                 assertTrue(Thread.currentThread().isInterrupted());
             } finally {
-                // Do not leak the deliberately injected interrupt into other tests or shutdown.
                 Thread.interrupted();
             }
             assertCounterValue(1, store.get(target));
         }
     }
 
-    /**
-     * Backend failures must reach the existing caller failure paths while leaving the previously
-     * stored snapshot available for recovery.
-     */
     @ParameterizedTest
     @EnumSource(Mutation.class)
     void mutationShouldPropagateBackendFailure(Mutation mutation) {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
-                hazelcastInstance.getMap("metrics-snapshot-backend-failure-" + mutation);
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                observedMap("metrics-snapshot-backend-failure-" + mutation);
         TaskLocation target = taskLocation(11L, 110, 1100L, 0L, 0);
-        iMap.put(0L, singletonSnapshot(target, metricsContextWithCounterValue(1)));
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted = spy(iMap);
+        PipelineLocation pipeline = target.getTaskGroupLocation().getPipelineLocation();
+        iMap.set(pipeline, snapshot(target, 1));
         IllegalStateException failure = new IllegalStateException("test backend failure");
-        doThrow(failure).when(intercepted).compute(anyLong(), any());
+        doThrow(failure).when(iMap).delete(pipeline);
+        doThrow(failure)
+                .when(iMap)
+                .executeOnKey(eq(pipeline), argThat(processor -> !(processor instanceof ReadOnly)));
 
         try (HazelcastMetricsSnapshotStateStore store =
-                new HazelcastMetricsSnapshotStateStore(intercepted, 1)) {
-            assertSame(
-                    failure,
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            Throwable thrown =
                     assertThrows(
                             IllegalStateException.class,
-                            () -> applyMutation(store, target, mutation)));
+                            () -> applyMutation(store, target, mutation));
+            assertSame(failure, thrown);
             assertCounterValue(1, store.get(target));
         }
     }
 
-    /**
-     * Routes each injected conflict through the public merge, task-removal or pipeline-removal
-     * entry point, using the same target snapshot.
-     */
+    private static <T> T roundTrip(InternalSerializationService serializationService, T value) {
+        return serializationService.toObject(serializationService.toData(value));
+    }
+
+    private static void runConcurrently(Runnable first, Runnable second) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        try {
+            Future<?> firstFuture = submitConcurrent(executor, ready, first);
+            Future<?> secondFuture = submitConcurrent(executor, ready, second);
+            firstFuture.get(10, TimeUnit.SECONDS);
+            secondFuture.get(10, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static Future<?> submitConcurrent(
+            ExecutorService executor, CountDownLatch ready, Runnable task) {
+        return executor.submit(
+                () -> {
+                    ready.countDown();
+                    assertTrue(ready.await(10, TimeUnit.SECONDS));
+                    task.run();
+                    return null;
+                });
+    }
+
     private static void applyMutation(
             HazelcastMetricsSnapshotStateStore store, TaskLocation target, Mutation mutation) {
         switch (mutation) {
             case MERGE:
-                store.merge(singletonSnapshot(target, metricsContextWithCounterValue(100)));
+                store.merge(snapshot(target, 100));
                 break;
             case REMOVE_TASK:
                 store.remove(target);
@@ -421,61 +504,30 @@ class HazelcastMetricsSnapshotStateStoreTest {
             case REMOVE_PIPELINE:
                 store.removePipeline(target.getTaskGroupLocation().getPipelineLocation());
                 break;
-            default:
-                throw new AssertionError("Unexpected mutation: " + mutation);
         }
     }
 
-    /**
-     * Injects an actual map write between remapping and Hazelcast's conditional write. The real
-     * compute loop, binary comparisons and serialization remain responsible for detecting
-     * conflicts.
-     */
-    private static IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> withConcurrentWrites(
-            IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap,
-            LongConsumer concurrentWrite) {
-        IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> intercepted = spy(iMap);
-        doAnswer(
-                        invocation -> {
-                            Long partition = invocation.getArgument(0);
-                            BiFunction<
-                                            Long,
-                                            Map<TaskLocation, SeaTunnelMetricsContext>,
-                                            Map<TaskLocation, SeaTunnelMetricsContext>>
-                                    remapping = invocation.getArgument(1);
-                            return iMap.compute(
-                                    partition,
-                                    (key, current) -> {
-                                        Map<TaskLocation, SeaTunnelMetricsContext> updated =
-                                                remapping.apply(key, current);
-                                        concurrentWrite.accept(key);
-                                        return updated;
-                                    });
-                        })
-                .when(intercepted)
-                .compute(anyLong(), any());
-        return intercepted;
-    }
-
-    /**
-     * Mutation entry points that share the retry limit and must preserve the same interruption and
-     * backend failure behavior.
-     */
     private enum Mutation {
         MERGE,
         REMOVE_TASK,
         REMOVE_PIPELINE
     }
 
-    private static void awaitSize(HazelcastMetricsSnapshotStateStore store, int expectedSize) {
+    private static void assertStats(
+            HazelcastMetricsSnapshotStateStore store, int expectedSize, int expectedPipelines) {
         await().atMost(10, TimeUnit.SECONDS)
-                .untilAsserted(() -> assertEquals(expectedSize, store.size()));
+                .untilAsserted(
+                        () -> {
+                            assertEquals(expectedSize, store.size());
+                            assertEquals(expectedPipelines, store.activePartitionKeyCount());
+                            assertEquals(expectedSize == 0, store.isEmpty());
+                        });
     }
 
-    private static Map<TaskLocation, SeaTunnelMetricsContext> singletonSnapshot(
-            TaskLocation taskLocation, SeaTunnelMetricsContext metricsContext) {
+    private static Map<TaskLocation, SeaTunnelMetricsContext> snapshot(
+            TaskLocation taskLocation, long value) {
         Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
-        snapshot.put(taskLocation, metricsContext);
+        snapshot.put(taskLocation, metricsContextWithCounterValue(value));
         return snapshot;
     }
 

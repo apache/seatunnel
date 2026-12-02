@@ -47,14 +47,16 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
 public class HazelcastEngineStateStores implements EngineStateStores {
 
     private final NodeEngine nodeEngine;
-    private final int metricsPartitionCount;
     private volatile AuthoritativeStateStores authoritativeStateStores;
     private volatile AuxiliaryStateStores auxiliaryStateStores;
 
-    public HazelcastEngineStateStores(NodeEngine nodeEngine, int metricsPartitionCount) {
+    /**
+     * @param nodeEngine Hazelcast node engine used to access the state maps
+     * @param ignoredMetricsPartitionCount legacy setting retained for the existing bootstrap caller
+     */
+    public HazelcastEngineStateStores(NodeEngine nodeEngine, int ignoredMetricsPartitionCount) {
         Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.nodeEngine = nodeEngine;
-        this.metricsPartitionCount = metricsPartitionCount;
     }
 
     private void ensureInitialized() {
@@ -68,8 +70,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
 
             MetricsSnapshotStateStore metricsSnapshotStore =
                     new HazelcastMetricsSnapshotStateStore(
-                            nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_METRICS),
-                            metricsPartitionCount);
+                            nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_METRICS));
             CounterStateStore<String> checkpointCounterStore =
                     new HazelcastCounterStateStore<>(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_ID));

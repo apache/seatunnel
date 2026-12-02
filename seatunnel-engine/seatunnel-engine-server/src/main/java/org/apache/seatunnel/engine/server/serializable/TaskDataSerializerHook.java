@@ -18,6 +18,9 @@
 package org.apache.seatunnel.engine.server.serializable;
 
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.GetTaskMetricsEntryProcessor;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.MergeTaskMetricsEntryProcessor;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.RemoveTaskMetricsEntryProcessor;
 import org.apache.seatunnel.engine.server.event.JobEventReportOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.Progress;
@@ -113,6 +116,12 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int SOURCE_ENUMERATOR_EVENT_TYPE = 29;
 
+    public static final int MERGE_TASK_METRICS_ENTRY_PROCESSOR = 30;
+
+    public static final int GET_TASK_METRICS_ENTRY_PROCESSOR = 31;
+
+    public static final int REMOVE_TASK_METRICS_ENTRY_PROCESSOR = 32;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY,
@@ -191,6 +200,12 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new CleanLogOperation();
                 case REPORT_METRICS_OPERATION:
                     return new ReportMetricsOperation();
+                case MERGE_TASK_METRICS_ENTRY_PROCESSOR:
+                    return new MergeTaskMetricsEntryProcessor();
+                case GET_TASK_METRICS_ENTRY_PROCESSOR:
+                    return new GetTaskMetricsEntryProcessor();
+                case REMOVE_TASK_METRICS_ENTRY_PROCESSOR:
+                    return new RemoveTaskMetricsEntryProcessor();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }

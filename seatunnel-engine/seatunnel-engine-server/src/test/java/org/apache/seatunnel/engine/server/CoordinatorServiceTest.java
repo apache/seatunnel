@@ -1265,7 +1265,7 @@ public class CoordinatorServiceTest {
     }
 
     @Test
-    void testMetricsImapSizeWithPartitionConfig() {
+    void testMetricsImapSizeWithPartitionConfig() throws Exception {
         setConfigFile("seatunnel_multiple_metrics_key.yaml");
 
         String clusterName = TestUtils.getClusterName("testMetricsImapSizeWithPartitionConfig");
@@ -1278,36 +1278,27 @@ public class CoordinatorServiceTest {
             NodeEngineImpl nodeEngine = instance1.node.getNodeEngine();
             Map<TaskLocation, SeaTunnelMetricsContext> localMap = new HashMap<>();
             for (int i = 0; i < 100; i++) {
-                TaskLocation taskLocation = new TaskLocation();
-                taskLocation.setTaskID(i);
+                TaskLocation taskLocation =
+                        new TaskLocation(new TaskGroupLocation(1L, i % 4, i), 0, 0);
                 localMap.put(taskLocation, new SeaTunnelMetricsContext());
             }
             MetricsSnapshotStateStore metricsSnapshotStateStore =
                     server1.getCoordinatorService().getMetricsSnapshotStateStore();
-            CompletableFuture.runAsync(
-                    () -> {
-                        try {
-                            nodeEngine
-                                    .getOperationService()
-                                    .createInvocationBuilder(
-                                            SeaTunnelServer.SERVICE_NAME,
-                                            new ReportMetricsOperation(localMap),
-                                            nodeEngine.getMasterAddress())
-                                    .invoke()
-                                    .get();
-                        } catch (Exception e) {
-                            throw new CompletionException(e);
-                        }
-                    });
+            nodeEngine
+                    .getOperationService()
+                    .createInvocationBuilder(
+                            SeaTunnelServer.SERVICE_NAME,
+                            new ReportMetricsOperation(localMap),
+                            nodeEngine.getMasterAddress())
+                    .invoke()
+                    .get(10, TimeUnit.SECONDS);
             await().atMost(10000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            10,
-                                            metricsSnapshotStateStore.activePartitionKeyCount()));
-            await().atMost(10000, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () -> Assertions.assertEquals(100, metricsSnapshotStateStore.size()));
+                            () -> {
+                                Assertions.assertEquals(
+                                        4, metricsSnapshotStateStore.activePartitionKeyCount());
+                                Assertions.assertEquals(100, metricsSnapshotStateStore.size());
+                            });
         } finally {
             instance1.shutdown();
             setDefaultConfigFile();
@@ -2099,8 +2090,8 @@ public class CoordinatorServiceTest {
             NodeEngineImpl nodeEngine = instance2.node.getNodeEngine();
             Map<TaskLocation, SeaTunnelMetricsContext> localMap = new HashMap<>();
             for (int i = 0; i < 20000; i++) {
-                TaskLocation taskLocation = new TaskLocation();
-                taskLocation.setTaskID(i);
+                TaskLocation taskLocation =
+                        new TaskLocation(new TaskGroupLocation(1L, i % 10, i), 0, 0);
                 localMap.put(taskLocation, new SeaTunnelMetricsContext());
             }
 
