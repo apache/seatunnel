@@ -38,6 +38,7 @@ import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -53,7 +54,13 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 /**
@@ -116,13 +123,34 @@ public class TerminalStateCleanupWindowIT {
     /** Safety margin after a deadline before the state must be gone. */
     private static final long CLEANUP_MARGIN_MS = TimeUnit.SECONDS.toMillis(2);
 
+    /**
+     * Tolerance added to the configured retention window when the removal is asserted. It must stay
+     * well below the {@link #DEFAULT_STATE_CLEANUP_DELAY_MS default window}, so a scheduler that
+     * ignores {@code state-cleanup-delay-ms} and keeps the default cannot pass by removing the
+     * state inside this tolerance.
+     */
+    private static final long CLEANUP_TOLERANCE_MS = TimeUnit.SECONDS.toMillis(6);
+
+    /** The engine default the shortened window must be told apart from. */
+    private static final long DEFAULT_STATE_CLEANUP_DELAY_MS = TimeUnit.SECONDS.toMillis(60);
+
     private static final long CLUSTER_FORMATION_TIMEOUT_SECONDS = 60L;
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120L;
     private static final long CHECKPOINT_TIMEOUT_SECONDS = 120L;
-    private static final long CLEANUP_TIMEOUT_SECONDS = 120L;
 
     /** Bound for the distributed state entry to follow a terminal status observed in memory. */
     private static final long TOMBSTONE_PROPAGATION_TIMEOUT_SECONDS = 10L;
+
+    /**
+     * Deadline for one client RPC. {@code JobClient#savePointJob} and {@code JobClient#cancelJob}
+     * join a master-bound future, and {@code ClientJobProxy#getJobStatus} invokes the master
+     * synchronously, so without a bound a wedged master would strand the test thread before
+     * teardown can run.
+     */
+    private static final long CLIENT_CALL_TIMEOUT_SECONDS = 30L;
+
+    /** Deadline for a savepoint or cancellation, which waits for a full terminal transition. */
+    private static final long JOB_CONTROL_TIMEOUT_SECONDS = 60L;
 
     @Test
     public void testTerminalTombstoneWindowAndRestoreInsideIt() throws Exception {
@@ -146,6 +174,10 @@ public class TerminalStateCleanupWindowIT {
         SeaTunnelClient engineClient = null;
         ClientJobProxy sourceProxy = null;
         ClientJobProxy restoredProxy = null;
+        // Savepoint, cancellation and status calls join master-bound futures. Run them on a
+        // test-owned daemon executor and await each with a deadline, so a wedged master fails the
+        // test instead of stranding it before teardown.
+        ExecutorService clientCalls = boundedClientCallExecutor();
         try {
             masterNode =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
@@ -172,16 +204,17 @@ public class TerminalStateCleanupWindowIT {
                                     getSeaTunnelConfig(testClusterName))
                             .execute();
             long jobId = sourceProxy.getJobId();
-            awaitJobStatus(sourceProxy, JobStatus.RUNNING);
-            awaitCompletedCheckpoint(jobClient, jobId, 0L);
+            awaitJobStatus(clientCalls, sourceProxy, JobStatus.RUNNING);
+            awaitCompletedCheckpoint(clientCalls, jobClient, jobId, 0L);
 
             // Terminal transition #1: stop with a real savepoint, which leaves the same terminal
             // tombstone a FINISHED or CANCELED job would leave.
-            jobClient.savePointJob(jobId);
-            awaitJobStatus(sourceProxy, JobStatus.SAVEPOINT_DONE);
+            savePointWithinDeadline(clientCalls, jobClient, jobId);
+            awaitJobStatus(clientCalls, sourceProxy, JobStatus.SAVEPOINT_DONE);
             awaitJobState(masterNode, jobId, JobStatus.SAVEPOINT_DONE, "after the savepoint");
             long savepointCheckpointId =
-                    latestCheckpointId(jobClient, jobId, RestoreMode.SAVEPOINT);
+                    latestCheckpointIdWithinDeadline(
+                            clientCalls, jobClient, jobId, RestoreMode.SAVEPOINT);
 
             JobCleanupRecord sourceRecord = awaitCleanupRecord(masterNode, jobId);
             long sourceDeadline = sourceRecord.getCreateTimeMillis() + STATE_CLEANUP_DELAY_MS;
@@ -206,6 +239,10 @@ public class TerminalStateCleanupWindowIT {
             // tombstone is still pending. The restore is the documented exception to the "waiting
             // for terminal state cleanup" admission check and must consume the stale tombstone.
             Assertions.assertTrue(
+                    pendingJobCleanup(masterNode).containsKey(jobId),
+                    "The previous attempt's tombstone must still be live when the restore is"
+                            + " submitted, otherwise consuming it proves nothing");
+            Assertions.assertTrue(
                     System.currentTimeMillis() < sourceDeadline,
                     "The restore must be submitted inside the previous attempt's retention window");
             restoredProxy =
@@ -218,8 +255,21 @@ public class TerminalStateCleanupWindowIT {
                             .execute();
             Assertions.assertEquals(
                     jobId, restoredProxy.getJobId(), "A savepoint restore must keep the job id");
-            awaitJobStatus(restoredProxy, JobStatus.RUNNING);
-            awaitCleanupRecordRemoved(masterNode, jobId);
+            // Admission is what consumes the tombstone, so observe the removal right after the
+            // submission returns: waiting for RUNNING first could hide an expiry at the deadline.
+            long restoreAdmissionObservedAt = System.currentTimeMillis();
+            long tombstoneConsumedAt = awaitCleanupRecordRemoved(masterNode, jobId);
+            Assertions.assertTrue(
+                    tombstoneConsumedAt < sourceDeadline,
+                    "The restore must consume the live tombstone inside the previous attempt's"
+                            + " window: the record was live at submission, the submission returned"
+                            + " at "
+                            + restoreAdmissionObservedAt
+                            + " and the record was gone at "
+                            + tombstoneConsumedAt
+                            + ", which is not before the old deadline "
+                            + sourceDeadline);
+            awaitJobStatus(clientCalls, restoredProxy, JobStatus.RUNNING);
             JobInfo restoredInfo = runningJobInfo(masterNode).get(jobId);
             Assertions.assertNotNull(
                     restoredInfo, "The restore must leave its own job info entry behind");
@@ -239,11 +289,10 @@ public class TerminalStateCleanupWindowIT {
             // The previous attempt's deadline passes while the restored attempt is running. Its
             // state must be untouched: the consumed tombstone must not be re-armed, and the live
             // attempt must keep its job info, status and checkpoint progress.
-            long checkpointBeforeDeadline = latestCheckpointId(jobClient, jobId, RestoreMode.NONE);
             sleepUntil(sourceDeadline + CLEANUP_MARGIN_MS);
             Assertions.assertEquals(
                     JobStatus.RUNNING,
-                    restoredProxy.getJobStatus(),
+                    jobStatusWithinDeadline(clientCalls, restoredProxy),
                     "The restored attempt must still be RUNNING after the previous attempt's"
                             + " cleanup deadline");
             JobInfo infoAfterOldDeadline = runningJobInfo(masterNode).get(jobId);
@@ -264,8 +313,15 @@ public class TerminalStateCleanupWindowIT {
             Assertions.assertFalse(
                     pendingJobCleanup(masterNode).containsKey(jobId),
                     "The consumed tombstone must not be re-armed by its old timer");
+            // The baseline is sampled after the old deadline, so a checkpoint that completed before
+            // the deadline cannot satisfy the wait: the restored attempt must keep checkpointing
+            // while the previous attempt's cleanup is due.
+            long checkpointBaselineAfterOldDeadline =
+                    latestCheckpointIdWithinDeadline(
+                            clientCalls, jobClient, jobId, RestoreMode.NONE);
             long checkpointAfterOldDeadline =
-                    awaitCompletedCheckpoint(jobClient, jobId, checkpointBeforeDeadline);
+                    awaitCompletedCheckpoint(
+                            clientCalls, jobClient, jobId, checkpointBaselineAfterOldDeadline);
             Assertions.assertTrue(
                     checkpointAfterOldDeadline > savepointCheckpointId,
                     "The restored attempt must checkpoint above the savepoint it was restored from");
@@ -278,8 +334,8 @@ public class TerminalStateCleanupWindowIT {
 
             // Terminal transition #3: cancel the restored attempt and prove its own tombstone is
             // kept for its own full window and removed exactly once afterwards.
-            jobClient.cancelJob(jobId);
-            awaitJobStatus(restoredProxy, JobStatus.CANCELED);
+            cancelWithinDeadline(clientCalls, jobClient, jobId);
+            awaitJobStatus(clientCalls, restoredProxy, JobStatus.CANCELED);
             awaitJobState(masterNode, jobId, JobStatus.CANCELED, "after the cancel");
             JobCleanupRecord restoredRecord = awaitCleanupRecord(masterNode, jobId);
             Assertions.assertEquals(
@@ -291,6 +347,10 @@ public class TerminalStateCleanupWindowIT {
                     restoredRecord.getOwnerInitializationTimestamp(),
                     "The restored attempt's tombstone must be owned by the restored attempt");
             long restoredDeadline = restoredRecord.getCreateTimeMillis() + STATE_CLEANUP_DELAY_MS;
+            Assertions.assertTrue(
+                    STATE_CLEANUP_DELAY_MS + CLEANUP_TOLERANCE_MS < DEFAULT_STATE_CLEANUP_DELAY_MS,
+                    "The cleanup tolerance must stay below the default retention window, otherwise"
+                            + " a scheduler that ignores the configured window would pass");
             Assertions.assertTrue(
                     restoredDeadline > System.currentTimeMillis() + WINDOW_MARGIN_MS,
                     "The restored attempt's retention window must still be open, but the deadline"
@@ -309,8 +369,9 @@ public class TerminalStateCleanupWindowIT {
                     restoredRecord,
                     "just before the retention window expires");
 
+            long cleanupDeadline = restoredDeadline + CLEANUP_TOLERANCE_MS;
             sleepUntil(restoredDeadline + CLEANUP_MARGIN_MS);
-            awaitTombstoneCleaned(masterNode, jobId, restoredRecord);
+            awaitTombstoneCleaned(masterNode, jobId, restoredRecord, cleanupDeadline);
             log.info(
                     "Tombstone of job {} was cleaned after its own {} ms retention window",
                     jobId,
@@ -324,19 +385,63 @@ public class TerminalStateCleanupWindowIT {
                     "The finished-job history must still report the terminal status after the live"
                             + " tombstone was cleaned");
         } finally {
-            cancelQuietly(restoredProxy);
-            cancelQuietly(sourceProxy);
-            if (engineClient != null) {
-                engineClient.close();
-            }
-            if (workerNode != null) {
-                workerNode.shutdown();
-            }
-            if (masterNode != null) {
-                masterNode.shutdown();
-            }
-            deleteQuietly(confFile);
-            deleteQuietly(sinkDir);
+            // Every teardown step is attempted independently: a client close or a member shutdown
+            // that waits on the wedged master must not skip the remaining steps, and every
+            // master-bound call is bounded so the members are always closed.
+            final ClientJobProxy restoredToCancel = restoredProxy;
+            cleanupQuietly(
+                    "cancel the restored job", () -> cancelQuietly(clientCalls, restoredToCancel));
+            final ClientJobProxy sourceToCancel = sourceProxy;
+            cleanupQuietly(
+                    "cancel the source job", () -> cancelQuietly(clientCalls, sourceToCancel));
+            final SeaTunnelClient clientToClose = engineClient;
+            cleanupQuietly(
+                    "close the engine client",
+                    () -> {
+                        if (clientToClose != null) {
+                            callWithinDeadline(
+                                    clientCalls,
+                                    "close of the engine client",
+                                    CLIENT_CALL_TIMEOUT_SECONDS,
+                                    () -> {
+                                        clientToClose.close();
+                                        return null;
+                                    });
+                        }
+                    });
+            final HazelcastInstanceImpl workerToStop = workerNode;
+            cleanupQuietly(
+                    "shut down the worker",
+                    () -> {
+                        if (workerToStop != null) {
+                            callWithinDeadline(
+                                    clientCalls,
+                                    "shutdown of the worker",
+                                    CLIENT_CALL_TIMEOUT_SECONDS,
+                                    () -> {
+                                        workerToStop.shutdown();
+                                        return null;
+                                    });
+                        }
+                    });
+            final HazelcastInstanceImpl masterToStop = masterNode;
+            cleanupQuietly(
+                    "shut down the master",
+                    () -> {
+                        if (masterToStop != null) {
+                            callWithinDeadline(
+                                    clientCalls,
+                                    "shutdown of the master",
+                                    CLIENT_CALL_TIMEOUT_SECONDS,
+                                    () -> {
+                                        masterToStop.shutdown();
+                                        return null;
+                                    });
+                        }
+                    });
+            cleanupQuietly("shut down the bounded client-call executor", clientCalls::shutdownNow);
+            cleanupQuietly("delete the generated config file", () -> deleteQuietly(confFile));
+            cleanupQuietly("delete the sink directory", () -> deleteQuietly(sinkDir));
         }
     }
 
@@ -411,39 +516,55 @@ public class TerminalStateCleanupWindowIT {
         return key instanceof Long && ((Long) key) == jobId;
     }
 
+    /**
+     * Waits for the removal only until the record's own absolute cleanup deadline plus tolerance.
+     * The budget is derived from the record, not restarted when the test gets here late, so a
+     * scheduler that ignores {@code state-cleanup-delay-ms} and keeps the 60 s default cannot pass
+     * by removing the state after this deadline.
+     */
     private static void awaitTombstoneCleaned(
-            HazelcastInstanceImpl masterNode, long jobId, JobCleanupRecord record) {
+            HazelcastInstanceImpl masterNode,
+            long jobId,
+            JobCleanupRecord record,
+            long cleanupDeadlineMillis) {
+        long budgetMillis = Math.max(1L, cleanupDeadlineMillis - System.currentTimeMillis());
         Awaitility.await()
-                .atMost(CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .atMost(budgetMillis, TimeUnit.MILLISECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
                             Assertions.assertFalse(
                                     pendingJobCleanup(masterNode).containsKey(jobId),
                                     "The pending cleanup record of job "
                                             + jobId
-                                            + " must be removed after its deadline");
+                                            + " must be removed by the configured cleanup deadline "
+                                            + cleanupDeadlineMillis);
                             Assertions.assertFalse(
                                     runningJobInfo(masterNode).containsKey(jobId),
                                     "The terminal job info of job "
                                             + jobId
-                                            + " must be removed after its deadline");
+                                            + " must be removed by the configured cleanup deadline "
+                                            + cleanupDeadlineMillis);
                             Assertions.assertFalse(
                                     runningJobState(masterNode).containsKey(jobId),
                                     "The terminal job status of job "
                                             + jobId
-                                            + " must be removed after its deadline");
+                                            + " must be removed by the configured cleanup deadline "
+                                            + cleanupDeadlineMillis);
                             Assertions.assertFalse(
                                     stateTimestamps(masterNode).containsKey(jobId),
                                     "The terminal job status timestamps of job "
                                             + jobId
-                                            + " must be removed after its deadline");
+                                            + " must be removed by the configured cleanup deadline "
+                                            + cleanupDeadlineMillis);
                             for (Object key : record.getStateKeys()) {
                                 Assertions.assertFalse(
                                         runningJobState(masterNode).containsKey(key),
                                         "The state entry "
                                                 + key
-                                                + " must be removed after the cleanup deadline");
+                                                + " must be removed by the configured cleanup"
+                                                + " deadline "
+                                                + cleanupDeadlineMillis);
                             }
                         });
     }
@@ -461,17 +582,27 @@ public class TerminalStateCleanupWindowIT {
         return pendingJobCleanup(masterNode).get(jobId);
     }
 
-    private static void awaitCleanupRecordRemoved(HazelcastInstanceImpl masterNode, long jobId) {
+    /**
+     * Waits for the previous attempt's pending cleanup record to disappear and returns when the
+     * absence was observed. The caller compares that instant with the record's deadline, so an
+     * ordinary expiry (which happens at the deadline) cannot be mistaken for a restore consuming a
+     * live record.
+     */
+    private static long awaitCleanupRecordRemoved(HazelcastInstanceImpl masterNode, long jobId) {
+        long[] removedAt = new long[1];
         Awaitility.await()
                 .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
                 .untilAsserted(
-                        () ->
-                                Assertions.assertFalse(
-                                        pendingJobCleanup(masterNode).containsKey(jobId),
-                                        "A savepoint restore must consume the previous attempt's"
-                                                + " pending cleanup record of job "
-                                                + jobId));
+                        () -> {
+                            Assertions.assertFalse(
+                                    pendingJobCleanup(masterNode).containsKey(jobId),
+                                    "A savepoint restore must consume the previous attempt's"
+                                            + " pending cleanup record of job "
+                                            + jobId);
+                            removedAt[0] = System.currentTimeMillis();
+                        });
+        return removedAt[0];
     }
 
     /**
@@ -496,13 +627,19 @@ public class TerminalStateCleanupWindowIT {
     }
 
     private static long awaitCompletedCheckpoint(
-            JobClient jobClient, long jobId, long minimumExclusiveCheckpointId) {
+            ExecutorService clientCalls,
+            JobClient jobClient,
+            long jobId,
+            long minimumExclusiveCheckpointId)
+            throws Exception {
         Awaitility.await()
                 .atMost(CHECKPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
-                            long latest = latestCheckpointId(jobClient, jobId, RestoreMode.NONE);
+                            long latest =
+                                    latestCheckpointIdWithinDeadline(
+                                            clientCalls, jobClient, jobId, RestoreMode.NONE);
                             Assertions.assertTrue(
                                     latest > minimumExclusiveCheckpointId,
                                     "Waiting for a completed checkpoint above "
@@ -512,13 +649,22 @@ public class TerminalStateCleanupWindowIT {
                                             + ", latest is "
                                             + latest);
                         });
-        return latestCheckpointId(jobClient, jobId, RestoreMode.NONE);
+        return latestCheckpointIdWithinDeadline(clientCalls, jobClient, jobId, RestoreMode.NONE);
     }
 
-    private static long latestCheckpointId(
-            JobClient jobClient, long jobId, RestoreMode restoreMode) {
+    /**
+     * Reads the completed checkpoints with a deadline. {@code JobClient#getCheckpointData} invokes
+     * the master synchronously, so a wedged master would otherwise block the poll loop.
+     */
+    private static long latestCheckpointIdWithinDeadline(
+            ExecutorService clientCalls, JobClient jobClient, long jobId, RestoreMode restoreMode)
+            throws Exception {
         List<JobPipelineCheckpointData> checkpoints =
-                jobClient.getCheckpointData(jobId, restoreMode);
+                callWithinDeadline(
+                        clientCalls,
+                        "checkpoint data of job " + jobId,
+                        CLIENT_CALL_TIMEOUT_SECONDS,
+                        () -> jobClient.getCheckpointData(jobId, restoreMode));
         return checkpoints == null
                 ? 0L
                 : checkpoints.stream()
@@ -527,7 +673,8 @@ public class TerminalStateCleanupWindowIT {
                         .orElse(0L);
     }
 
-    private static void awaitJobStatus(ClientJobProxy jobProxy, JobStatus expected) {
+    private static void awaitJobStatus(
+            ExecutorService clientCalls, ClientJobProxy jobProxy, JobStatus expected) {
         Awaitility.await()
                 .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
@@ -535,8 +682,41 @@ public class TerminalStateCleanupWindowIT {
                         () ->
                                 Assertions.assertEquals(
                                         expected,
-                                        jobProxy.getJobStatus(),
+                                        jobStatusWithinDeadline(clientCalls, jobProxy),
                                         "Waiting for job status " + expected));
+    }
+
+    private static JobStatus jobStatusWithinDeadline(
+            ExecutorService clientCalls, ClientJobProxy jobProxy) throws Exception {
+        return callWithinDeadline(
+                clientCalls,
+                "status of job " + jobProxy.getJobId(),
+                CLIENT_CALL_TIMEOUT_SECONDS,
+                jobProxy::getJobStatus);
+    }
+
+    private static void savePointWithinDeadline(
+            ExecutorService clientCalls, JobClient jobClient, long jobId) throws Exception {
+        callWithinDeadline(
+                clientCalls,
+                "savepoint of job " + jobId,
+                JOB_CONTROL_TIMEOUT_SECONDS,
+                () -> {
+                    jobClient.savePointJob(jobId);
+                    return null;
+                });
+    }
+
+    private static void cancelWithinDeadline(
+            ExecutorService clientCalls, JobClient jobClient, long jobId) throws Exception {
+        callWithinDeadline(
+                clientCalls,
+                "cancellation of job " + jobId,
+                JOB_CONTROL_TIMEOUT_SECONDS,
+                () -> {
+                    jobClient.cancelJob(jobId);
+                    return null;
+                });
     }
 
     private static void sleepUntil(long timestampMillis) throws InterruptedException {
@@ -546,13 +726,20 @@ public class TerminalStateCleanupWindowIT {
         }
     }
 
-    private static void cancelQuietly(ClientJobProxy proxy) {
+    private static void cancelQuietly(ExecutorService clientCalls, ClientJobProxy proxy) {
         if (proxy == null) {
             return;
         }
         try {
-            if (!proxy.getJobStatus().isEndState()) {
-                proxy.cancelJob();
+            if (!jobStatusWithinDeadline(clientCalls, proxy).isEndState()) {
+                callWithinDeadline(
+                        clientCalls,
+                        "cancellation of job " + proxy.getJobId(),
+                        JOB_CONTROL_TIMEOUT_SECONDS,
+                        () -> {
+                            proxy.cancelJob();
+                            return null;
+                        });
             }
         } catch (Exception e) {
             log.warn("Failed to cancel job {}: {}", proxy.getJobId(), e.getMessage());
@@ -618,6 +805,65 @@ public class TerminalStateCleanupWindowIT {
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         seaTunnelConfig.getEngineConfig().setStateCleanupDelayMillis(STATE_CLEANUP_DELAY_MS);
         return seaTunnelConfig;
+    }
+
+    /**
+     * Creates the daemon executor used to bound master-bound client calls. Daemon threads cannot
+     * keep the JVM alive if an invocation ignores interruption, and teardown always calls {@link
+     * ExecutorService#shutdownNow()}.
+     */
+    private static ExecutorService boundedClientCallExecutor() {
+        return Executors.newCachedThreadPool(
+                runnable -> {
+                    Thread thread =
+                            new Thread(runnable, "TerminalStateCleanupWindowIT-client-call");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
+
+    /**
+     * Runs one client RPC on the bounded executor and fails once {@code timeoutSeconds} elapse.
+     * {@code JobClient#savePointJob}, {@code JobClient#cancelJob} and {@code
+     * ClientJobProxy#getJobStatus} join master-bound futures, so without this bound a wedged master
+     * would keep the test thread from ever reaching teardown.
+     */
+    private static <T> T callWithinDeadline(
+            ExecutorService executor, String description, long timeoutSeconds, Callable<T> call)
+            throws Exception {
+        Future<T> future = executor.submit(call);
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new AssertionError(
+                    "Timed out after " + timeoutSeconds + "s waiting for " + description, e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+            throw new IllegalStateException(description + " failed", cause);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while waiting for " + description, e);
+        }
+    }
+
+    /**
+     * Runs one teardown step. Failures are logged instead of thrown, so the remaining steps still
+     * run and an assertion failure that is already propagating is preserved.
+     */
+    private static void cleanupQuietly(String description, Executable cleanup) {
+        try {
+            cleanup.execute();
+        } catch (Throwable e) {
+            log.warn("Teardown step '{}' failed; continuing with teardown", description, e);
+        }
     }
 
     private static void deleteQuietly(Path path) {
