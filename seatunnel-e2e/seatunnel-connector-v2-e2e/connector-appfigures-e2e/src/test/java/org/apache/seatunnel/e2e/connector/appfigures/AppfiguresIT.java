@@ -24,6 +24,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.JsonNodeFa
 
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
+import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
@@ -757,7 +758,24 @@ class AppfiguresIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(String config, Settings options) throws Exception {
-        return engine.executeJob(config, jobId(), options.variables());
+        if (!GROUPED.equals(config)) {
+            return engine.executeJob(config, jobId(), options.variables());
+        }
+        // The CLI uses commas to separate -i assignments; the group list belongs in HOCON.
+        Path template = ContainerUtil.getResourcesFile(config).toPath();
+        String document = Files.readString(template);
+        String marker = "\"${app.group_by}\"";
+        if (!document.contains(marker)) {
+            throw new IOException("Missing group_by in the grouped fixture template");
+        }
+        Path job = Files.createTempFile(template.getParent(), "appfigures-grouped-", ".conf");
+        try {
+            Files.writeString(
+                    job, document.replace(marker, JSON.writeValueAsString(options.group)));
+            return engine.executeJob("/" + job.getFileName(), jobId(), options.variables());
+        } finally {
+            Files.deleteIfExists(job);
+        }
     }
 
     private void program(String name, List<String> lines) throws Exception {
@@ -1050,9 +1068,6 @@ class AppfiguresIT extends TestSuiteBase {
                                     "app.max_bytes=" + bytes,
                                     "app.attempts=" + attempts,
                                     "app.timeout=" + timeout));
-            if (!group.isEmpty()) {
-                values.add("app.group_by=" + group);
-            }
             return values.toArray(new String[0]);
         }
 
