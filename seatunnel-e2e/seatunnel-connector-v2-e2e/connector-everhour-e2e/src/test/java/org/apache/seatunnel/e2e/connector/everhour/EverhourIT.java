@@ -604,8 +604,7 @@ class EverhourIT extends TestSuiteBase {
         Settings s = new Settings("cancel");
         program(s.name, List.of(array("clients", null).put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -653,7 +652,7 @@ class EverhourIT extends TestSuiteBase {
                                 page("projects", null, 1, 100, text("p1", "")),
                                 page("tasks", "p1", 1, 100, task).put("mode", "partial")));
         program("discovery-restored", List.of(page("tasks", "p1", 1, 100, task)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.restoreJob(engine, id));
         consumed("discovery-restored", 1);
         assertRows(s.name, List.of(expected("tasks", "p1", "t1", task)));
     }
@@ -671,7 +670,7 @@ class EverhourIT extends TestSuiteBase {
                                 page("tasks", "p1", 1, 100, a),
                                 page("tasks", "p2", 1, 100, b).put("mode", "partial")));
         program("parent-restored", List.of(page("tasks", "p2", 1, 100, b)));
-        success(engine.restoreJob(parent.file(), parentId, parent.variables()));
+        success(parent.restoreJob(engine, parentId));
         consumed("parent-restored", 1);
         assertRows(
                 parent.name,
@@ -689,7 +688,7 @@ class EverhourIT extends TestSuiteBase {
         program(
                 "page-restored",
                 List.of(page("projects", null, 2, 1, p2), page("projects", null, 3, 1)));
-        success(engine.restoreJob(pages.file(), pageId, pages.variables()));
+        success(pages.restoreJob(engine, pageId));
         consumed("page-restored", 2);
         assertRows(
                 pages.name,
@@ -705,8 +704,7 @@ class EverhourIT extends TestSuiteBase {
         String raw = numeric("1", EXTRA);
         program(s.name, List.of(array("clients", null, raw)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -723,8 +721,7 @@ class EverhourIT extends TestSuiteBase {
             }
         }
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> restored = tasks.submit(() -> s.restoreJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -891,8 +888,7 @@ class EverhourIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -965,7 +961,7 @@ class EverhourIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.executeJob(engine, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1036,8 +1032,7 @@ class EverhourIT extends TestSuiteBase {
     /**
      * Supplies native resources, explicit inclusive dates and finite project/page budgets.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic credentials are written as JSON in the temporary job configuration.
      */
     private static final class Settings {
         final String name;
@@ -1063,11 +1058,34 @@ class EverhourIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        Container.ExecResult executeJob(Engine engine, String id) throws Exception {
+            return runJob(engine, id, false);
         }
 
-        String[] variables() {
+        Container.ExecResult restoreJob(Engine engine, String id) throws Exception {
+            return runJob(engine, id, true);
+        }
+
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugin names in the resource before it passes CLI variables.
+            Path resources = Path.of("src", "test", "resources");
+            String template = Files.readString(resources.resolve(config.substring(1)));
+            Path jobConfig = Files.createTempFile(resources, "everhour-job-", ".conf");
+            try {
+                Files.writeString(
+                        jobConfig, template.replace("${api.source}", source().toString()));
+                String resource = "/" + jobConfig.getFileName();
+                String output = "api.output=" + name;
+                return restore
+                        ? engine.restoreJob(resource, id, output)
+                        : engine.executeJob(resource, id, output);
+            } finally {
+                Files.deleteIfExists(jobConfig);
+            }
+        }
+
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "Everhour")
@@ -1095,7 +1113,7 @@ class EverhourIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1113,11 +1131,7 @@ class EverhourIT extends TestSuiteBase {
             this.fixtures = fixtures;
         }
 
-        /**
-         * Passes entry-point variables as argv rather than a logged shell command.
-         *
-         * <p>This also preserves reserved characters in test credentials and timestamp options.
-         */
+        /** Passes the job arguments directly to the container without shell interpolation. */
         @Override
         protected Container.ExecResult executeCommand(
                 GenericContainer<?> container, List<String> command)
