@@ -206,6 +206,61 @@ class HudiRecordConverterTest {
     }
 
     @Test
+    void shouldReuseTheCachedPlanForRepeatedRows() throws IOException {
+        HudiRecordConverter converter = new HudiRecordConverter();
+        Schema schema = avroSchema(FIELD_NAMES);
+
+        // Both conversions pass the same Schema and SeaTunnelRowType instances, so the second one
+        // takes the cached plan; the values must still land on the right fields.
+        HoodieRecord<HoodieAvroPayload> first =
+                converter.convertRow(
+                        schema,
+                        ROW_TYPE,
+                        row("id-1", "alice", 30, "2024-01-01"),
+                        config("id", "dt"));
+        HoodieRecord<HoodieAvroPayload> second =
+                converter.convertRow(
+                        schema, ROW_TYPE, row("id-2", "bob", 40, "2024-02-02"), config("id", "dt"));
+
+        GenericRecord firstPayload = insertValue(first, schema);
+        Assertions.assertEquals("id-1", firstPayload.get("id").toString());
+        Assertions.assertEquals("alice", firstPayload.get("name").toString());
+        Assertions.assertEquals(30, ((Number) firstPayload.get("age")).intValue());
+        Assertions.assertEquals("2024-01-01", firstPayload.get("dt").toString());
+        Assertions.assertEquals("id:id-1", first.getKey().getRecordKey());
+
+        GenericRecord secondPayload = insertValue(second, schema);
+        Assertions.assertEquals("id-2", secondPayload.get("id").toString());
+        Assertions.assertEquals("bob", secondPayload.get("name").toString());
+        Assertions.assertEquals(40, ((Number) secondPayload.get("age")).intValue());
+        Assertions.assertEquals("2024-02-02", secondPayload.get("dt").toString());
+        Assertions.assertEquals("id:id-2", second.getKey().getRecordKey());
+        Assertions.assertNotSame(firstPayload, secondPayload);
+    }
+
+    @Test
+    void shouldRejectARecordKeyRequestWithoutRecordKeyFields() {
+        HudiRecordConverter converter = new HudiRecordConverter();
+        HudiTableConfig upsertWithoutKey =
+                HudiTableConfig.builder()
+                        .partitionFields("dt")
+                        .opType(WriteOperationType.UPSERT)
+                        .build();
+
+        HoodieKeyException failure =
+                Assertions.assertThrows(
+                        HoodieKeyException.class,
+                        () ->
+                                converter.getHoodieKey(
+                                        row("id-1", "alice", 30, "2024-01-01"),
+                                        ROW_TYPE,
+                                        upsertWithoutKey));
+        Assertions.assertTrue(
+                failure.getMessage().startsWith("record_key_fields is required"),
+                failure.getMessage());
+    }
+
+    @Test
     void shouldFailWhenTheAvroSchemaHasNoMatchingField() {
         HudiRecordConverter converter = new HudiRecordConverter();
         Schema missingColumn = avroSchema("id", "name");

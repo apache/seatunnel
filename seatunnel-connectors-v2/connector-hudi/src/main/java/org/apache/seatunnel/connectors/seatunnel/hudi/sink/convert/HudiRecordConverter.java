@@ -57,6 +57,9 @@ public class HudiRecordConverter implements Serializable {
     // resolved once here instead of once per written row, which is the sink hot path.
     private transient RowPlan rowPlan;
     private transient Schema rowPlanSchema;
+    // The cached plans below are lazily initialized and assume this converter is confined to one
+    // writer thread (HudiRecordWriter is). Do not share an instance between concurrent writers; the
+    // unsynchronized caches would race and could serve a plan built for another schema or config.
     private transient SeaTunnelRowType rowPlanRowType;
     private transient KeyPlan keyPlan;
     private transient HudiTableConfig keyPlanConfig;
@@ -128,6 +131,13 @@ public class HudiRecordConverter implements Serializable {
                 recordKey.append(recordKeyField).append(":").append(recordKeyValue).append(",");
                 keyIsNullEmpty = false;
             }
+        }
+        if (plan.recordKeyFields.length == 0) {
+            // Reached for any op_type other than INSERT when record_key_fields is absent; a
+            // meaningful failure beats the previous null pointer or StringIndexOutOfBounds.
+            throw new HoodieKeyException(
+                    "record_key_fields is required to build a record key for op_type "
+                            + hudiTableConfig.getOpType());
         }
         recordKey.deleteCharAt(recordKey.length() - 1);
         if (keyIsNullEmpty) {
