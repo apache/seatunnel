@@ -38,6 +38,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.UUID;
 
 class HudiRecordConverterTest {
 
@@ -228,6 +229,25 @@ class HudiRecordConverterTest {
                         row("id-1", "alice", 30, "2024-01-01"), ROW_TYPE, config("id,name", "dt"));
 
         Assertions.assertEquals("id:id-1,name:alice", key.getRecordKey());
+        Assertions.assertEquals("dt=2024-01-01", key.getPartitionPath());
+    }
+
+    @Test
+    void shouldGenerateAKeyForAPartitionedInsertWithoutRecordKeyFields() {
+        HudiRecordConverter converter = new HudiRecordConverter();
+        // record_key_fields is optional for an INSERT: the key is generated as a UUID and the
+        // partition path still has to resolve the configured partition column.
+        HudiTableConfig insertConfig =
+                HudiTableConfig.builder()
+                        .partitionFields("dt")
+                        .opType(WriteOperationType.INSERT)
+                        .build();
+
+        HoodieKey key =
+                converter.getHoodieKey(
+                        row("id-1", "alice", 30, "2024-01-01"), ROW_TYPE, insertConfig);
+
+        Assertions.assertNotNull(UUID.fromString(key.getRecordKey()));
         Assertions.assertEquals("dt=2024-01-01", key.getPartitionPath());
     }
 }

@@ -96,6 +96,11 @@ public class HudiRecordConverter implements Serializable {
         return new HoodieKey(rowKey, partitionPath);
     }
 
+    /**
+     * Builds the record key layout once per table config. The comparison is by identity because the
+     * writer keeps one config instance for its lifetime; a caller that mutates or replaces the
+     * config has to pass the new instance in, which rebuilds the plan.
+     */
     public String getRecordKey(
             SeaTunnelRow element,
             SeaTunnelRowType seaTunnelRowType,
@@ -250,7 +255,10 @@ public class HudiRecordConverter implements Serializable {
         private final String[] partitionFields;
 
         private KeyPlan(HudiTableConfig hudiTableConfig) {
-            this.recordKeyFields = hudiTableConfig.getRecordKeyFields().split(",");
+            // record_key_fields is optional for an INSERT, and a partitioned INSERT without one
+            // resolves its partition path through this plan before it generates a key. Parse the
+            // two layouts independently so the absent key does not fail the partition lookup.
+            this.recordKeyFields = splitFieldNames(hudiTableConfig.getRecordKeyFields());
             this.recordKeyFieldsLowerCase = new String[recordKeyFields.length];
             for (int i = 0; i < recordKeyFields.length; i++) {
                 this.recordKeyFieldsLowerCase[i] = recordKeyFields[i].toLowerCase();
