@@ -27,6 +27,8 @@ more.
 | custom_request_headers     | map    | no                                    |               |
 | custom_request_body        | map    | no                                    |               |
 
+> Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
+
 ### model_provider
 
 The model provider to use. The available options are:
