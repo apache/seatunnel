@@ -52,6 +52,9 @@ import java.net.ServerSocket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -119,6 +122,9 @@ public class OverviewCountersRestIT {
 
     /** A fixed slot pool of this size is exactly the footprint of one fixture pipeline. */
     private static final int FIXED_SLOT_NUM = 2;
+
+    /** Bound for a cancel RPC so a stalled reply cannot hold the test before the status wait. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 60;
 
     /**
      * The shared test {@code seatunnel.yaml} keeps finished-job records for one minute only. This
@@ -244,7 +250,7 @@ public class OverviewCountersRestIT {
             // ---------------------------------------------------------------------------------
             // 3. Releasing the pool hands it to the queued job and counts the first cancellation.
             // ---------------------------------------------------------------------------------
-            holder.cancelJob();
+            cancelJobWithDeadline(holder);
             awaitJobStatus(holder, JobStatus.CANCELED);
             awaitJobStatus(queued, JobStatus.RUNNING);
             awaitCounters(
@@ -256,7 +262,7 @@ public class OverviewCountersRestIT {
                             .pending(0)
                             .terminal(0, 0, 1));
 
-            queued.cancelJob();
+            cancelJobWithDeadline(queued);
             awaitJobStatus(queued, JobStatus.CANCELED);
             awaitCounters(
                     activeHttpPort,
@@ -294,6 +300,16 @@ public class OverviewCountersRestIT {
             ClientJobProxy failed =
                     submitJob(engineClient, masterNode1Config, failConfig, FAIL_CONF);
             awaitJobStatus(failed, JobStatus.FAILED);
+            // A startup or connector failure would also leave the job FAILED, so require the
+            // failure the fixture injected: the arm set here must be consumed by exactly one write
+            // instead of staying armed for whatever runs next.
+            Assertions.assertEquals(
+                    1,
+                    FailOnceSinkWriter.injectedFailureCount(),
+                    "the failed job must end on the failure injected by the fixture, but the fixture"
+                            + " recorded "
+                            + FailOnceSinkWriter.injectedFailureCount()
+                            + " injected failures");
             awaitCounters(
                     activeHttpPort,
                     "job failed",
@@ -351,7 +367,19 @@ public class OverviewCountersRestIT {
                             .pending(0)
                             .terminal(1, 1, 2));
 
-            afterSwitch.cancelJob();
+            // The worker must forward the counters the post-switch job just changed, not a cached
+            // view of the pre-switch snapshot: the pre-switch state had the pool free and no job
+            // running, while this state has both slots owned by the running job.
+            awaitCounters(
+                    workerHttpPort,
+                    "worker forwards the counters changed by the post-switch job",
+                    new Counters(1)
+                            .slots(FIXED_SLOT_NUM, 0)
+                            .running(1)
+                            .pending(0)
+                            .terminal(1, 1, 2));
+
+            cancelJobWithDeadline(afterSwitch);
             awaitJobStatus(afterSwitch, JobStatus.CANCELED);
             awaitCounters(
                     standbyHttpPort,
@@ -362,18 +390,49 @@ public class OverviewCountersRestIT {
                             .pending(0)
                             .terminal(1, 1, 3));
         } finally {
+            // Every started resource gets its own cleanup attempt: a failure while closing the
+            // client or one member must not skip the remaining shutdowns.
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable t) {
+                    log.warn("Engine client did not close cleanly", t);
+                }
             }
             shutdown(workerNode);
             shutdown(masterNode1);
             shutdown(masterNode2);
+            // The fail-once fixture is shared with the other engine ITs of this module, so an arm
+            // left behind here would make the next test fail for the wrong reason.
+            FailOnceSinkWriter.reset();
+        }
+    }
+
+    /**
+     * Cancels a job with a fixture-owned deadline. {@link ClientJobProxy#cancelJob()} joins the
+     * coordinator RPC, so a stalled reply would otherwise hold the test before the bounded status
+     * wait even starts.
+     */
+    private static void cancelJobWithDeadline(ClientJobProxy job) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> cancel = executor.submit(job::cancelJob);
+            cancel.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
         }
     }
 
     private static void shutdown(HazelcastInstanceImpl node) {
-        if (node != null && node.getLifecycleService().isRunning()) {
-            node.shutdown();
+        if (node == null) {
+            return;
+        }
+        try {
+            if (node.getLifecycleService().isRunning()) {
+                node.shutdown();
+            }
+        } catch (Throwable t) {
+            log.warn("Member did not shut down cleanly", t);
         }
     }
 
