@@ -152,7 +152,7 @@ public abstract class AbstractSinkExecuteProcessor
                                     ? null
                                     : stream.getCatalogTables().get(0),
                             stream.getCatalogTables().size());
-            boolean dirtyCollectorClosed = false;
+            Throwable planningFailure = null;
             try {
                 Map<TablePath, SeaTunnelSink> sinks = new HashMap<>();
                 List<MultiTableFailedTable> currentSkippedTables = new ArrayList<>();
@@ -202,8 +202,6 @@ public abstract class AbstractSinkExecuteProcessor
                 }
 
                 if (sinks.isEmpty()) {
-                    dirtyCollectorClosed = true;
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(dirtyCollector, null);
                     continue;
                 }
 
@@ -234,12 +232,26 @@ public abstract class AbstractSinkExecuteProcessor
                 if (sinkParallelism || envParallelism) {
                     dataStreamSink.setParallelism(parallelism);
                 }
-            } catch (RuntimeException | Error failure) {
-                if (!dirtyCollectorClosed) {
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                            dirtyCollector, failure);
+            } catch (Throwable failure) {
+                if (failure instanceof Error) {
+                    planningFailure = failure;
+                    throw (Error) failure;
                 }
-                throw failure;
+                if (failure instanceof RuntimeException) {
+                    planningFailure = failure;
+                    throw (RuntimeException) failure;
+                }
+                if (failure instanceof TaskExecuteException) {
+                    planningFailure = failure;
+                    throw (TaskExecuteException) failure;
+                }
+                TaskExecuteException wrapped =
+                        new TaskExecuteException("Execute Flink sink failed", failure);
+                planningFailure = wrapped;
+                throw wrapped;
+            } finally {
+                DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
+                        dirtyCollector, planningFailure);
             }
         }
         if (!createdAnySink && !skippedTables.isEmpty()) {

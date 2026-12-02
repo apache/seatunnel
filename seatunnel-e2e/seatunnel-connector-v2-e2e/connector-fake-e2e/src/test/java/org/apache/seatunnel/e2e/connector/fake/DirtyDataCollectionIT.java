@@ -22,6 +22,7 @@ import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
@@ -29,6 +30,7 @@ import org.testcontainers.containers.Container;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -50,16 +52,21 @@ public class DirtyDataCollectionIT extends TestSuiteBase {
             throws IOException, InterruptedException {
         DirtyDataTestExtensions.installExtensionJar(container);
         String previousServerLogs = container.getServerLogs();
-        Container.ExecResult result =
-                container.executeJob("/fake_to_console_dirty_collection_only.conf");
+        Container.ExecResult result = container.executeJob("/fake_to_test_sink_dirty_logging.conf");
 
         String stderr = result.getStderr();
-        String allLogs =
-                currentExecutionLogs(result, previousServerLogs, container.getServerLogs());
-
         Assertions.assertEquals(0, result.getExitCode(), "Job should complete: stderr=" + stderr);
 
-        assertCollectedRows(allLogs, 50);
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () ->
+                                assertCollectedRows(
+                                        currentExecutionLogs(
+                                                result,
+                                                previousServerLogs,
+                                                container.getServerLogs()),
+                                        50));
 
         log.info("Dirty data collection (logging only) test completed!");
     }
@@ -75,12 +82,22 @@ public class DirtyDataCollectionIT extends TestSuiteBase {
         Assertions.assertNotEquals(
                 0, failResult.getExitCode(), "Job should fail when dirty threshold is exceeded");
 
-        String combinedOutput =
-                currentExecutionLogs(failResult, previousServerLogs, container.getServerLogs());
-        assertCollectedRows(combinedOutput, 10);
-        Assertions.assertTrue(
-                combinedOutput.contains("Dirty record threshold exceeded: 10 >= 10"),
-                "Expected exact threshold failure from this execution: " + combinedOutput);
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> {
+                            String combinedOutput =
+                                    currentExecutionLogs(
+                                            failResult,
+                                            previousServerLogs,
+                                            container.getServerLogs());
+                            assertCollectedRows(combinedOutput, 10);
+                            Assertions.assertTrue(
+                                    combinedOutput.contains(
+                                            "Dirty record threshold exceeded: 10 >= 10"),
+                                    "Expected exact threshold failure from this execution: "
+                                            + combinedOutput);
+                        });
 
         log.info("Dirty data threshold failure test completed!");
     }

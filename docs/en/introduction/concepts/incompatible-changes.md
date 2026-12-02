@@ -5,13 +5,22 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Dirty-data collector configuration and extension SPI
+
+These changes apply to the development dirty-data API introduced by #10502.
+
+- The `log` collector rejects unknown keys, null values, unsupported `log_level` or `log_payload` values, and `fail_on_threshold = true` without a positive `threshold`. Remove unknown keys and null overrides, use `ERROR`, `WARN`, `INFO` or `DEBUG` for `log_level`, and `false`, `fields` or `full` for `log_payload`. Set `threshold = 1` to fail on the first collected record; a collector alone does not validate rows.
+- `include_stack_trace` now defaults to `false`. Enable it explicitly when exception diagnostics are needed. With non-empty `mask_fields`, free-text diagnostics are redacted and only exception class names are logged, even when stack traces are enabled.
+- A fatal threshold now throws `DirtyRecordThresholdExceededException` directly instead of a nested `RuntimeException`. Flink wraps it in `SuppressRestartsException` to stop restart loops; Spark retries still follow `spark.task.maxFailures`. Update custom exception handling accordingly.
+- `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
+- The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
 - **Impact**: Existing sinks with a non-UTC `zone_id` can write different epoch milliseconds for the same `LocalDateTime`. For example, `1970-01-01T08:00:00` with `zone_id = "Asia/Shanghai"` now writes `0` instead of `28800000`. If `zone_id` is omitted, conversion still uses UTC and the client keeps its existing default time zone. `BIGINT` source values, `BIGINT` and numeric `STRING` timestamp keys, and rows already stored in IoTDB are unchanged.
 - **Daylight-saving safety**: Source conversion to `TIMESTAMP` now fails if the resulting local time has multiple valid offsets. Sink conversion fails for local times with multiple valid offsets (an overlap) or no valid offset (a gap), rather than choosing an offset or shifting the time silently. This affects both connectors and IoTDBv2 table-model TIME and TIMESTAMP FIELD columns. For example, `America/New_York` maps both `2024-11-03T05:30:00Z` and `2024-11-03T06:30:00Z` to `2024-11-03T01:30:00`; converting through `LocalDateTime` cannot preserve which instant was read. Existing jobs that encounter these values now fail with an error instead of potentially writing the wrong instant.
 - **Migration Guide**: For unambiguous local timestamps, configure the same `zone_id` on the source and sink. To preserve every instant across daylight-saving transitions, keep tree-model time or table-model TIME keys as `BIGINT` epoch milliseconds throughout the job, or use `zone_id = "UTC"` on both sides. Use UTC on both sides to preserve table-model TIMESTAMP FIELD values and their target type; numeric timestamp-key support does not apply to these FIELD columns. To retain previous sink timestamp conversion results, set the sink `zone_id = "UTC"`; this also changes a previously non-UTC client session, so review session/query behavior. When switching to the intended local time zone, remove any timestamp adjustments previously used to compensate for UTC conversion, such as subtracting eight hours for `Asia/Shanghai`. This change does not rewrite existing rows; correct previously shifted data separately if needed.
-
 
 ### Paimon source: stable split identifiers
 
@@ -22,7 +31,6 @@ serialized split fields are unchanged, but split IDs and hashed reader ownership
 Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
 validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
 This change still requires independently enumerated plans to have a consistent split order.
-
 
 ### HTTP Source pagination with empty and multiline responses
 
