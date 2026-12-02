@@ -108,10 +108,10 @@ import java.util.stream.Stream;
  *
  * <p><b>Why the existing coverage does not reach it.</b> {@code
  * CheckpointStorageRetentionPruneTest} observes on-disk pruning while checkpoints are healthy, and
- * {@code CheckpointStorageWriteFailureIT} covers the failure/restore path itself, but neither
- * injects a storage failure and then follows retention across the restore boundary. The
- * coordinator's unit tests build a mocked storage that never rejects a write. No test compares
- * retention delete requests with the set of ids that were durably written.
+ * {@code FailedJobCheckpointRestoreIT} covers the failure/restore path itself, but neither injects
+ * a storage failure and then follows retention across the restore boundary. The coordinator's unit
+ * tests build a mocked storage that never rejects a write. No test compares retention delete
+ * requests with the set of ids that were durably written.
  *
  * <p>FakeSource is unbounded in STREAMING mode and the Console sink discards the rows, so this test
  * exercises only the engine's checkpoint scheduler, persistence and retention bookkeeping; no

@@ -49,6 +49,15 @@ import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants.STORAGE_NAME_SPACE;
 
+/**
+ * Checkpoint storage backed by the local filesystem. A checkpoint is written to a uniquely owned
+ * temporary file and published with a no-overwrite move, so readers only ever see complete
+ * checkpoints. Two side effects of the temporary file are accepted: if the process dies between
+ * creating it and the move, the orphan {@code .tmp} file stays in the job directory until the whole
+ * namespace is deleted on job cancellation or finish, because retention only matches the checkpoint
+ * extension; and on POSIX filesystems the published file keeps the temporary file's owner-only
+ * (0600) permissions instead of the umask default.
+ */
 @Slf4j
 public class LocalFileStorage extends AbstractCheckpointStorage {
 
