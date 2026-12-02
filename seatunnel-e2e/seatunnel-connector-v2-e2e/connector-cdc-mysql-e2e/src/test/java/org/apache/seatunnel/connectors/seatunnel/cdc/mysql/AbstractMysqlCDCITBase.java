@@ -1140,10 +1140,13 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                     }
                     return null;
                 });
-        // A further change of the same existing table, written while the restored job snapshots
-        // the added table. The restored split starts from the saved offset and its phase is empty
-        // again, so the rows above and these rows have to be replayed exactly once: dropping them
-        // loses changes and replaying them twice appends a duplicate row to the append sink.
+        // A further change of the same existing table, written right after the restore has been
+        // submitted without waiting for the new snapshot to start. The restored split starts from
+        // the saved offset and its phase is empty again, so the rows above and these rows have to
+        // be replayed exactly once: dropping them loses changes and replaying them twice appends a
+        // duplicate row to the append sink. This insert proves the replay across the restore
+        // sequence; it does not pin the exact interleaving of this row with the added table's
+        // snapshot.
         insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 300, 310);
 
         awaitSinksMatchSource(tables);
