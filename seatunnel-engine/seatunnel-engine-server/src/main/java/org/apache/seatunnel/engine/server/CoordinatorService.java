@@ -230,6 +230,7 @@ public class CoordinatorService {
 
     private ExecutorService executorService;
     private final ExecutorService metricsFetchExecutor;
+    private final ExecutorService metricsStatsRefreshExecutor;
 
     private final SeaTunnelServer seaTunnelServer;
 
@@ -286,6 +287,15 @@ public class CoordinatorService {
                         metricsFetchThreads,
                         new ThreadFactoryBuilder()
                                 .setNameFormat("seatunnel-metrics-fetch-%d")
+                                .setDaemon(true)
+                                .build());
+        // Dedicated single-thread executor for the post-activation stats refresh, so a slow
+        // value-carrying scan never competes with the budgeted realtime metrics-fetch workload
+        // (which matters on single-core nodes where metricsFetchExecutor has only one thread).
+        this.metricsStatsRefreshExecutor =
+                Executors.newSingleThreadExecutor(
+                        new ThreadFactoryBuilder()
+                                .setNameFormat("seatunnel-metrics-stats-refresh-%d")
                                 .setDaemon(true)
                                 .build());
 
@@ -1284,7 +1294,7 @@ public class CoordinatorService {
                 // master promotion, step-down or shutdown. Counters self-correct on the next
                 // per-pipeline mutation.
                 try {
-                    metricsFetchExecutor.submit(
+                    metricsStatsRefreshExecutor.submit(
                             () -> {
                                 try {
                                     seaTunnelServer.refreshRunningJobMetricsStats();
@@ -2153,6 +2163,9 @@ public class CoordinatorService {
         }
         if (metricsFetchExecutor != null) {
             metricsFetchExecutor.shutdownNow();
+        }
+        if (metricsStatsRefreshExecutor != null) {
+            metricsStatsRefreshExecutor.shutdownNow();
         }
         if (pipelineCleanupScheduler != null) {
             pipelineCleanupScheduler.shutdown();
