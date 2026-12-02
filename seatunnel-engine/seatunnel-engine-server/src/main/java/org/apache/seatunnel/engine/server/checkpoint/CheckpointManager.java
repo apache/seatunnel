@@ -93,9 +93,6 @@ public class CheckpointManager {
 
     private final Serializer serializer = new ProtoStuffSerializer();
 
-    /** Whether this manager is rebuilt after a master switch, i.e. the run itself continues. */
-    private final boolean masterFailoverRestore;
-
     public CheckpointManager(
             long jobId,
             boolean isRestoreJob,
@@ -149,7 +146,6 @@ public class CheckpointManager {
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
         this.jobId = jobId;
-        this.masterFailoverRestore = masterFailoverRestore;
         this.nodeEngine = nodeEngine;
         this.jobMaster = jobMaster;
         this.checkpointStorage = checkpointStorage;
