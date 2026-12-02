@@ -60,6 +60,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -131,6 +134,9 @@ public class CheckpointMonitorFailoverRestIT {
 
     /** Bound for the terminal cleanup of the monitor entry after the job reaches CANCELED. */
     private static final long MONITOR_CLEANUP_TIMEOUT_SECONDS = 60;
+
+    /** Bound for the cancel RPC itself so a stalled reply cannot outlive the status wait. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 60;
 
     /** Checkpoints that must have completed per pipeline before the master switch. */
     private static final long MIN_COMPLETED_BEFORE_SWITCH = 4L;
@@ -309,13 +315,28 @@ public class CheckpointMonitorFailoverRestIT {
             }
 
             // The history endpoint filters by pipeline, status and limit, and returns the newest
-            // checkpoint first. A healthy run has no failed entries to filter out.
+            // checkpoint first. A healthy run has no failed entries to filter out. Both pipelines
+            // keep checkpointing between the overview read above and this history read, so the
+            // history may legitimately contain newer entries; every baseline entry must still be
+            // retained and the response must stay scoped to this job's pipelines.
             JsonArray allHistory = fetchHistory(activeHttpPort, jobId, "?limit=1000");
+            Map<Integer, Set<Long>> historyIdByPipeline = groupHistoryByPipeline(allHistory);
             Assertions.assertEquals(
-                    beforeSwitch.get(PIPELINE_IDS[0]).historyIds.size()
-                            + beforeSwitch.get(PIPELINE_IDS[1]).historyIds.size(),
-                    allHistory.size(),
-                    "the history endpoint must return every retained entry of every pipeline");
+                    new LinkedHashSet<>(asList(PIPELINE_IDS)),
+                    historyIdByPipeline.keySet(),
+                    "the history endpoint must only report this job's pipelines: " + allHistory);
+            for (int pipelineId : PIPELINE_IDS) {
+                Assertions.assertTrue(
+                        historyIdByPipeline
+                                .get(pipelineId)
+                                .containsAll(beforeSwitch.get(pipelineId).historyIds),
+                        "the history endpoint must keep every baseline entry of pipeline "
+                                + pipelineId
+                                + ", but reported "
+                                + historyIdByPipeline.get(pipelineId)
+                                + " for "
+                                + beforeSwitch.get(pipelineId).historyIds);
+            }
             assertHistoryOrdering(allHistory);
             for (int pipelineId : PIPELINE_IDS) {
                 JsonArray byPipeline =
@@ -445,14 +466,16 @@ public class CheckpointMonitorFailoverRestIT {
                             + updatedAt);
             JsonArray restoredHistory = fetchHistory(standbyHttpPort, jobId, "?limit=1000");
             assertHistoryOrdering(restoredHistory);
-            Set<Long> restoredIds = new TreeSet<>();
-            restoredHistory.forEach(value -> restoredIds.add(checkpointId(value.asObject())));
+            Map<Integer, Set<Long>> restoredIdByPipeline = groupHistoryByPipeline(restoredHistory);
             for (int pipelineId : PIPELINE_IDS) {
                 Assertions.assertTrue(
-                        restoredIds.containsAll(beforeSwitch.get(pipelineId).historyIds),
+                        restoredIdByPipeline
+                                .getOrDefault(pipelineId, Collections.emptySet())
+                                .containsAll(beforeSwitch.get(pipelineId).historyIds),
                         "the history endpoint must serve the pre-switch entries of pipeline "
                                 + pipelineId
-                                + " after the switch");
+                                + " after the switch, but reported "
+                                + restoredIdByPipeline.get(pipelineId));
             }
 
             // The safety valve on the probe: it must have served a meaningful number of reads, and
@@ -480,7 +503,15 @@ public class CheckpointMonitorFailoverRestIT {
             //    a long-lived cluster does not retain checkpoint state for jobs that no longer
             //    exist. This is the memory-bound half of the same contract.
             // ---------------------------------------------------------------------------------
-            job.cancelJob();
+            // Bound the cancel RPC itself: a stalled reply must not hold the test past the
+            // bounded status wait that follows it.
+            ExecutorService cancelExecutor = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> cancel = cancelExecutor.submit(job::cancelJob);
+                cancel.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } finally {
+                cancelExecutor.shutdownNow();
+            }
             awaitJobStatus(job, JobStatus.CANCELED);
             Awaitility.await()
                     .atMost(MONITOR_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -500,11 +531,21 @@ public class CheckpointMonitorFailoverRestIT {
                                         "a cancelled job must release its retained history");
                             });
         } finally {
+            // Every started member gets its own shutdown attempt: a failure in the probe or the
+            // client must not leave the test cluster running.
             if (probe != null) {
-                probe.stop();
+                try {
+                    probe.stop();
+                } catch (Throwable t) {
+                    log.warn("Failover probe did not stop cleanly", t);
+                }
             }
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable t) {
+                    log.warn("Engine client did not close cleanly", t);
+                }
             }
             shutdown(workerNode);
             shutdown(masterNode1);
@@ -617,8 +658,15 @@ public class CheckpointMonitorFailoverRestIT {
     }
 
     private static void shutdown(HazelcastInstanceImpl node) {
-        if (node != null && node.getLifecycleService().isRunning()) {
-            node.shutdown();
+        if (node == null) {
+            return;
+        }
+        try {
+            if (node.getLifecycleService().isRunning()) {
+                node.shutdown();
+            }
+        } catch (Throwable t) {
+            log.warn("Member did not shut down cleanly", t);
         }
     }
 
@@ -868,6 +916,22 @@ public class CheckpointMonitorFailoverRestIT {
     private static long checkpointId(JsonObject historyEntry) {
         JsonObject checkpoint = historyEntry.get("checkpoint").asObject();
         return checkpoint.getLong("checkpointId", -1L);
+    }
+
+    /**
+     * Groups history entries by the {@code pipelineId} of the response. Every pipeline owns its own
+     * checkpoint sequence starting at one, so a checkpoint id from one pipeline must never satisfy
+     * a retention check for another pipeline.
+     */
+    private static Map<Integer, Set<Long>> groupHistoryByPipeline(JsonArray history) {
+        Map<Integer, Set<Long>> idByPipeline = new LinkedHashMap<>();
+        for (JsonValue value : history.values()) {
+            JsonObject entry = value.asObject();
+            idByPipeline
+                    .computeIfAbsent(entry.getInt("pipelineId", -1), pipelineId -> new TreeSet<>())
+                    .add(checkpointId(entry));
+        }
+        return idByPipeline;
     }
 
     private static void assertHistoryOrdering(JsonArray history) {
