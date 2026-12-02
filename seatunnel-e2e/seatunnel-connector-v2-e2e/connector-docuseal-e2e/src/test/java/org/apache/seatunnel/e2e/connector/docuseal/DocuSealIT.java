@@ -727,7 +727,7 @@ class DocuSealIT extends TestSuiteBase {
                                 .put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -764,7 +764,7 @@ class DocuSealIT extends TestSuiteBase {
                 List.of(
                         page("submissions", "9007199254740995", "9007199254740993", 10, b),
                         page("submissions", "9007199254740993", null, 10)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("page-restored", 2);
         assertRows(s.name, List.of(expected("submissions", a), expected("submissions", b)));
     }
@@ -782,7 +782,7 @@ class DocuSealIT extends TestSuiteBase {
                                 page("templates", null, null, 10, b).put("mode", "partial")));
         assertRows(s.name, List.of(expected("submissions", a)));
         program("resource-restored", List.of(page("templates", null, null, 10, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("resource-restored", 1);
         assertRows(s.name, List.of(expected("submissions", a), expected("templates", b)));
     }
@@ -796,7 +796,7 @@ class DocuSealIT extends TestSuiteBase {
         program(s.name, List.of(page("submissions", null, null, 10, row)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -812,7 +812,7 @@ class DocuSealIT extends TestSuiteBase {
         consumed(s.name, 1);
         program("terminal-restored", List.of());
         Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -931,7 +931,7 @@ class DocuSealIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1004,7 +1004,7 @@ class DocuSealIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1100,14 +1100,9 @@ class DocuSealIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "DocuSeal")
                             .put("parallelism", 1)
                             .put("plugin_output", "docuseal_rows")
                             .put("token", DocuSealPeer.SECRET)
@@ -1131,7 +1126,7 @@ class DocuSealIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1147,6 +1142,29 @@ class DocuSealIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Materialize the typed job before plugin discovery, then keep the standard
+            // E2E entry point (including its thread cleanup checks).
+            Path template = ContainerUtil.getResourcesFile(settings.config).toPath();
+            String document = Files.readString(template);
+            String sourceMarker = "DocuSeal { parallelism = 1 }";
+            if (!document.contains(sourceMarker)) {
+                throw new IOException("Missing DocuSeal source in the fixture template");
+            }
+            document = document.replace(sourceMarker, "DocuSeal " + settings.source());
+            Path config = Files.createTempFile(template.getParent(), "docuseal-job-", ".conf");
+            try {
+                Files.writeString(config, document);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore ? restoreJob(file, jobId, output) : executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
         }
 
         /**
