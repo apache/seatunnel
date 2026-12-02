@@ -188,6 +188,10 @@ public class DirtyCollectorConfigProcessor {
                         "dirty.validator requires an active dirty.collector.");
             }
             validator = createValidator(mergedConfig, catalogTable);
+            if (validator == null && !(collector instanceof NoOpDirtyRecordCollector)) {
+                log.warn(
+                        "dirty.collector is configured without dirty.validator; no records will be collected unless the sink explicitly invokes SinkWriter.Context.getDirtyRecordCollector().");
+            }
             return validator == null
                     ? collector
                     : new ValidatingDirtyRecordCollector(collector, validator);
@@ -238,11 +242,12 @@ public class DirtyCollectorConfigProcessor {
     }
 
     /**
-     * Releases a prepared policy when sink planning fails or skips every output. Cleanup preserves
-     * the primary planning failure so a secondary close error cannot hide its actionable cause.
+     * Releases a planning-side policy instance once sink planning completes, skips every output, or
+     * fails. Cleanup preserves any primary planning failure so a secondary close error cannot hide
+     * its actionable cause.
      *
      * @param collector the prepared policy, or null when preparation has not completed
-     * @param failure the primary planning failure, or null when no output was planned
+     * @param failure the primary planning failure, or null when planning completed or skipped
      */
     public static void closeAfterPlanningFailure(
             DirtyRecordCollector collector, Throwable failure) {

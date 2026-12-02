@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.translation.flink.serialization.CommitWrapperSerializer;
 import org.apache.seatunnel.translation.flink.serialization.FlinkSimpleVersionedSerializer;
 import org.apache.seatunnel.translation.flink.serialization.FlinkWriterStateSerializer;
@@ -74,7 +75,7 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
 
     private final int parallelism;
 
-    private final DirtyRecordCollector dirtyRecordCollector;
+    private final byte[] serializedDirtyRecordCollector;
 
     public FlinkSink(
             SeaTunnelSink<SeaTunnelRow, WriterStateT, CommT, GlobalCommT> sink,
@@ -91,43 +92,70 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
         this.sink = sink;
         this.catalogTables = catalogTables;
         this.parallelism = parallelism;
-        this.dirtyRecordCollector =
+        this.serializedDirtyRecordCollector =
                 dirtyRecordCollector != null
-                        ? dirtyRecordCollector
-                        : NoOpDirtyRecordCollector.INSTANCE;
+                                && !(dirtyRecordCollector instanceof NoOpDirtyRecordCollector)
+                        ? SerializationUtils.serialize(dirtyRecordCollector)
+                        : null;
     }
 
     @Override
     public SinkWriter<InputT, CommitWrapper<CommT>, FlinkWriterState<WriterStateT>> createWriter(
             Sink.InitContext context, List<FlinkWriterState<WriterStateT>> states)
             throws IOException {
+        DirtyRecordCollector collector =
+                serializedDirtyRecordCollector == null
+                        ? NoOpDirtyRecordCollector.INSTANCE
+                        : SerializationUtils.deserialize(serializedDirtyRecordCollector);
         org.apache.seatunnel.api.sink.SinkWriter.Context stContext =
-                new FlinkSinkWriterContext(context, parallelism, dirtyRecordCollector);
+                new FlinkSinkWriterContext(context, parallelism, collector);
         CatalogTable catalogTable = catalogTables.size() == 1 ? catalogTables.get(0) : null;
-        if (states == null || states.isEmpty()) {
-            org.apache.seatunnel.api.sink.SinkWriter<SeaTunnelRow, CommT, WriterStateT> writer =
-                    DirtyDataAwareSinkWriter.wrap(
-                            sink.createWriter(stContext),
-                            dirtyRecordCollector,
-                            stContext.getIndexOfSubtask(),
-                            catalogTable,
-                            stContext);
-            return new FlinkSinkWriter<>(writer, 1, stContext, resolveSinkSupportedTypes());
-        } else {
-            List<WriterStateT> restoredState =
-                    states.stream().map(FlinkWriterState::getState).collect(Collectors.toList());
-            org.apache.seatunnel.api.sink.SinkWriter<SeaTunnelRow, CommT, WriterStateT> writer =
-                    DirtyDataAwareSinkWriter.wrap(
-                            sink.restoreWriter(stContext, restoredState),
-                            dirtyRecordCollector,
-                            stContext.getIndexOfSubtask(),
-                            catalogTable,
-                            stContext);
+        org.apache.seatunnel.api.sink.SinkWriter<SeaTunnelRow, CommT, WriterStateT> rawWriter;
+        try {
+            if (states == null || states.isEmpty()) {
+                rawWriter = sink.createWriter(stContext);
+            } else {
+                List<WriterStateT> restoredState =
+                        states.stream()
+                                .map(FlinkWriterState::getState)
+                                .collect(Collectors.toList());
+                rawWriter = sink.restoreWriter(stContext, restoredState);
+            }
+        } catch (Throwable failure) {
+            if (!(collector instanceof NoOpDirtyRecordCollector)) {
+                try {
+                    collector.close();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != failure) {
+                        failure.addSuppressed(closeFailure);
+                    }
+                }
+            }
+            throw failure;
+        }
+        org.apache.seatunnel.api.sink.SinkWriter<SeaTunnelRow, CommT, WriterStateT> writer =
+                DirtyDataAwareSinkWriter.wrap(
+                        rawWriter,
+                        collector,
+                        stContext.getIndexOfSubtask(),
+                        catalogTable,
+                        stContext);
+        long initialCheckpointId =
+                (states == null || states.isEmpty()) ? 1 : states.get(0).getCheckpointId() + 1;
+        try {
             return new FlinkSinkWriter<>(
-                    writer,
-                    states.get(0).getCheckpointId() + 1,
-                    stContext,
-                    resolveSinkSupportedTypes());
+                    writer, initialCheckpointId, stContext, resolveSinkSupportedTypes());
+        } catch (Throwable failure) {
+            if (writer instanceof DirtyDataAwareSinkWriter) {
+                try {
+                    writer.close();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != failure) {
+                        failure.addSuppressed(closeFailure);
+                    }
+                }
+            }
+            throw failure;
         }
     }
 
