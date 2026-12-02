@@ -384,28 +384,33 @@ public class SubPlan {
 
     private void subPlanDone(PipelineStatus pipelineStatus) {
         try {
-            RetryUtils.retryWithException(
+            // Keep the durable cleanup record ahead of history, including across retry delays.
+            jobMaster.runWithTerminalHistoryLock(
                     () -> {
-                        jobMaster.enqueuePipelineCleanupIfNeeded(
-                                getPipelineLocation(), pipelineStatus);
-                        jobMaster.savePipelineMetricsToHistory(getPipelineLocation());
-                        try {
-                            jobMaster.removeMetricsContext(getPipelineLocation(), pipelineStatus);
-                        } catch (Throwable e) {
-                            log.error(
-                                    "Remove metrics context for pipeline {} failed, with exception: {}",
-                                    pipelineFullName,
-                                    ExceptionUtils.getMessage(e));
-                        }
-                        notifyCheckpointManagerPipelineEnd(pipelineStatus);
-                        jobMaster.releasePipelineResource(this);
-                        return null;
-                    },
-                    new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
-                            true,
-                            exception -> ExceptionUtil.isOperationNeedRetryException(exception),
-                            Constant.OPERATION_RETRY_SLEEP));
+                        RetryUtils.retryWithException(
+                                () -> {
+                                    jobMaster.enqueuePipelineCleanupIfNeeded(
+                                            getPipelineLocation(), pipelineStatus);
+                                    jobMaster.savePipelineMetricsToHistory(getPipelineLocation());
+                                    try {
+                                        jobMaster.removeMetricsContext(
+                                                getPipelineLocation(), pipelineStatus);
+                                    } catch (Throwable e) {
+                                        log.error(
+                                                "Remove metrics context for pipeline {} failed, with exception: {}",
+                                                pipelineFullName,
+                                                ExceptionUtils.getMessage(e));
+                                    }
+                                    notifyCheckpointManagerPipelineEnd(pipelineStatus);
+                                    jobMaster.releasePipelineResource(this);
+                                    return null;
+                                },
+                                new RetryUtils.RetryMaterial(
+                                        Constant.OPERATION_RETRY_TIME,
+                                        true,
+                                        ExceptionUtil::isOperationNeedRetryException,
+                                        Constant.OPERATION_RETRY_SLEEP));
+                    });
         } catch (Exception e) {
             log.warn(
                     "The cleaning operation before pipeline {} completion is not completed, with exception: {} ",

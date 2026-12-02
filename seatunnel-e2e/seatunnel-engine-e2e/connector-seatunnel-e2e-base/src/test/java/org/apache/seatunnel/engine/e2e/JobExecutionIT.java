@@ -22,6 +22,7 @@ import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -261,16 +262,20 @@ public class JobExecutionIT {
             // when this pipeline actually failed.
             await().atMost(120, TimeUnit.SECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertFalse(
-                                            seaTunnelServer
-                                                    .getEngineContext()
-                                                    .getStateStores()
-                                                    .metricsSnapshotStore()
-                                                    .containsPipeline(pipelineLocation),
-                                            "Metrics for a FAILED pipeline must eventually be "
-                                                    + "removed from the coordinator's metrics "
-                                                    + "IMap, not retained forever"));
+                            () -> {
+                                Assertions.assertFalse(
+                                        seaTunnelServer
+                                                .getEngineContext()
+                                                .getStateStores()
+                                                .metricsSnapshotStore()
+                                                .containsPipeline(pipelineLocation),
+                                        "A FAILED pipeline must release its running metrics");
+                                Assertions.assertFalse(
+                                        hazelcastInstance
+                                                .getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP)
+                                                .containsKey(pipelineLocation),
+                                        "The pending cleanup record must converge");
+                            });
         }
     }
 
