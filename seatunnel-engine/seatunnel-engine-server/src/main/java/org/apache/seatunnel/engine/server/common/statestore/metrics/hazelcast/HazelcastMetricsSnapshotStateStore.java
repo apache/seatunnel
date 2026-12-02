@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import com.hazelcast.map.IMap;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -37,7 +38,17 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
-/** Implementation backed by a partitioned Hazelcast metrics {@link IMap}. */
+/**
+ * Implementation backed by a partitioned Hazelcast metrics {@link IMap}.
+ *
+ * <p>The local counters ({@link #size()}, {@link #activePartitionKeyCount()}) are owned by the
+ * member that performs each mutation: they are derived from the authoritative entry size returned
+ * by the server-side entry processors. They are observability-only. After a master switch a report
+ * already in flight to the previous master can update the IMap without updating the successor's
+ * counters, so the gauges may under-report until the next per-pipeline mutation or {@link
+ * #refreshStats()} corrects them. No cleanup, recovery or scheduling decision depends on them.
+ */
+@Slf4j
 public class HazelcastMetricsSnapshotStateStore
         implements MetricsSnapshotStateStore, AutoCloseable {
 
@@ -50,7 +61,14 @@ public class HazelcastMetricsSnapshotStateStore
     public HazelcastMetricsSnapshotStateStore(
             IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> metricsImap) {
         this.metricsImap = metricsImap;
-        refreshStats();
+        try {
+            refreshStats();
+        } catch (Exception e) {
+            // Counters are observability-only; start empty rather than failing store creation.
+            log.warn(
+                    "Failed to initialize running job metrics stats; starting with empty counters.",
+                    e);
+        }
     }
 
     @Override
@@ -159,23 +177,27 @@ public class HazelcastMetricsSnapshotStateStore
 
     @Override
     public void refreshStats() {
+        // Scan outside the write lock so concurrent merge/remove on this member are not blocked
+        // for the duration of a distributed value-carrying scan; only the counter swap below is
+        // serialized against mutations. A mutation racing the scan may be briefly overwritten by
+        // the snapshot and self-corrects on its next reply.
+        Map<PipelineLocation, Integer> snapshotCounts = new HashMap<>();
+        // Legacy numeric keys may still share this map after an upgrade. They are intentionally
+        // ignored here (not deleted) and disappear on the next full-cluster restart, because the
+        // metrics map is not persisted.
+        BiConsumer<Object, Map<TaskLocation, SeaTunnelMetricsContext>> recordCount =
+                (key, metrics) -> {
+                    if (key instanceof PipelineLocation && metrics != null && !metrics.isEmpty()) {
+                        snapshotCounts.put((PipelineLocation) key, metrics.size());
+                    }
+                };
+        metricsImap.forEach(recordCount);
+        long total = snapshotCounts.values().stream().mapToLong(Integer::longValue).sum();
         statsLock.writeLock().lock();
         try {
-            Map<PipelineLocation, Integer> snapshotCounts = new HashMap<>();
-            // The map may still contain entries with legacy numeric keys.
-            BiConsumer<Object, Map<TaskLocation, SeaTunnelMetricsContext>> recordCount =
-                    (key, metrics) -> {
-                        if (key instanceof PipelineLocation
-                                && metrics != null
-                                && !metrics.isEmpty()) {
-                            snapshotCounts.put((PipelineLocation) key, metrics.size());
-                        }
-                    };
-            metricsImap.forEach(recordCount);
             taskCountsByPartitionKey.clear();
             taskCountsByPartitionKey.putAll(snapshotCounts);
-            taskSnapshotCount.set(
-                    snapshotCounts.values().stream().mapToLong(Integer::longValue).sum());
+            taskSnapshotCount.set(total);
         } finally {
             statsLock.writeLock().unlock();
         }

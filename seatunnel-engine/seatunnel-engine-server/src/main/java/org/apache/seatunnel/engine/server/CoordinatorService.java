@@ -1274,12 +1274,22 @@ public class CoordinatorService {
                 if (this.executorService.isShutdown() || this.executorService.isTerminated()) {
                     this.executorService = createCoordinatorExecutor();
                 }
-                seaTunnelServer.refreshRunningJobMetricsStats();
                 initCoordinatorService();
                 pendingJobScheduleEpoch.incrementAndGet();
                 isActive = true;
                 startPendingJobScheduleThread();
                 seaTunnelServer.startRealtimeMetricsService(this);
+                // Refresh the observability counters only after activation has completed, and
+                // fail open: a slow or failing metrics-map scan must never block or veto master
+                // promotion. Counters self-correct on the next per-pipeline mutation.
+                try {
+                    seaTunnelServer.refreshRunningJobMetricsStats();
+                } catch (Exception e) {
+                    logger.warning(
+                            "Failed to refresh running job metrics stats after master activation; "
+                                    + "counters may be stale until the next metrics mutation.",
+                            e);
+                }
             } else if (isActive && !this.seaTunnelServer.isMasterNode()) {
                 isActive = false;
                 logger.info(

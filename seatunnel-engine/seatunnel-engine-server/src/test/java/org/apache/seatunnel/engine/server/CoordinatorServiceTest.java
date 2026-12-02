@@ -488,6 +488,44 @@ public class CoordinatorServiceTest {
         }
     }
 
+    /**
+     * A failing running-job-metrics refresh must not prevent master activation.
+     *
+     * <p>Regression test for the control-plane dependency in which {@code checkNewActiveMaster()}
+     * refreshed the observability counters before {@code isActive = true}, so a metrics-map scan
+     * failure fell into the shared activation catch, set {@code isActive = false} and left the node
+     * unable to schedule pending jobs or restore running jobs. The refresh now runs after
+     * activation and fails open, so the coordinator still becomes active and runs the pending job.
+     */
+    @Test
+    void testActivationSucceedsWhenMetricsStatsRefreshFails() throws Exception {
+        AtomicBoolean masterFlag = new AtomicBoolean(false);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(server.isMasterNode()).thenAnswer(invocation -> masterFlag.get());
+        Mockito.doThrow(new RuntimeException("metrics map scan failed"))
+                .when(server)
+                .refreshRunningJobMetricsStats();
+        CoordinatorService coordinatorService = newMockCoordinatorService(server);
+        try {
+            CountDownLatch runLatch = new CountDownLatch(1);
+            JobMaster pendingJob = enqueueMockPendingJob(coordinatorService, 90001L, runLatch);
+
+            masterFlag.set(true);
+            invokeCheckNewActiveMaster(coordinatorService);
+
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertEquals(0L, runLatch.getCount()));
+            Mockito.verify(pendingJob, Mockito.times(1)).run();
+            Mockito.verify(server).refreshRunningJobMetricsStats();
+            Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(90001L));
+        } finally {
+            shutdownCoordinatorIfRunning(coordinatorService);
+        }
+    }
+
     private AtomicLong getPendingJobScheduleEpoch(CoordinatorService coordinatorService) {
         return ReflectionUtils.getField(coordinatorService, "pendingJobScheduleEpoch")
                 .map(AtomicLong.class::cast)

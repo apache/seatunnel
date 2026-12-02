@@ -336,6 +336,33 @@ class HazelcastMetricsSnapshotStateStoreTest {
     }
 
     @Test
+    void statsMayBeStaleAfterInFlightReportToPreviousMaster() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                hazelcast().getMap("metrics-snapshot-in-flight-report");
+        TaskLocation task = taskLocation(6L, 60, 600L, 0L, 0);
+
+        try (HazelcastMetricsSnapshotStateStore previousMaster =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            try (HazelcastMetricsSnapshotStateStore successor =
+                    new HazelcastMetricsSnapshotStateStore(iMap)) {
+                successor.refreshStats();
+                assertStats(successor, 0, 0);
+
+                // A report already in flight to the previous master mutates the shared IMap but
+                // only updates the previous master's local counters.
+                previousMaster.merge(snapshot(task, 1));
+                assertStats(previousMaster, 1, 1);
+
+                // The successor's observability gauges stay stale until its next refresh or
+                // mutation; no control-plane decision depends on them.
+                assertStats(successor, 0, 0);
+                successor.refreshStats();
+                assertStats(successor, 1, 1);
+            }
+        }
+    }
+
+    @Test
     void entryProcessorsShouldRoundTripThroughTaskDataSerializerHook() {
         InternalSerializationService serializationService =
                 new DefaultSerializationServiceBuilder().build();
