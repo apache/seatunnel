@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
@@ -220,6 +221,11 @@ public class CsvDeserializationSchema implements Serializable {
                 continue;
             }
             if (StringUtils.isBlank(fieldValue)) {
+                // A whitespace-only STRING is data, not a null marker.
+                if (!fieldValue.isEmpty()
+                        && seaTunnelRowType.getFieldType(i).getSqlType() == SqlType.STRING) {
+                    objects[i] = fieldValue;
+                }
                 continue;
             }
             objects[i] =
