@@ -479,7 +479,7 @@ public class CoordinatorServiceTest {
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertEquals(0L, runLatch.getCount()));
             Mockito.verify(pendingJob, Mockito.times(1)).run();
-            Mockito.verify(server).refreshRunningJobMetricsStats();
+            Mockito.verify(server, Mockito.timeout(10000)).refreshRunningJobMetricsStats();
             Mockito.verify(pendingJob, Mockito.never()).interrupt();
             Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(80001L));
         } finally {
@@ -494,8 +494,10 @@ public class CoordinatorServiceTest {
      * <p>Regression test for the control-plane dependency in which {@code checkNewActiveMaster()}
      * refreshed the observability counters before {@code isActive = true}, so a metrics-map scan
      * failure fell into the shared activation catch, set {@code isActive = false} and left the node
-     * unable to schedule pending jobs or restore running jobs. The refresh now runs after
-     * activation and fails open, so the coordinator still becomes active and runs the pending job.
+     * unable to schedule pending jobs or restore running jobs. The refresh is now submitted to the
+     * metrics executor after activation and fails open, so the coordinator still becomes active and
+     * runs the pending job. This covers a <em>failing</em> refresh; a <em>slow</em> refresh is kept
+     * off the coordinator monitor by the same asynchronous submission.
      */
     @Test
     void testActivationSucceedsWhenMetricsStatsRefreshFails() throws Exception {
@@ -519,7 +521,9 @@ public class CoordinatorServiceTest {
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertEquals(0L, runLatch.getCount()));
             Mockito.verify(pendingJob, Mockito.times(1)).run();
-            Mockito.verify(server).refreshRunningJobMetricsStats();
+            Mockito.verify(server, Mockito.timeout(10000)).refreshRunningJobMetricsStats();
+            // The refresh has now run and thrown on the metrics executor; activation must survive.
+            Assertions.assertTrue(coordinatorService.isCoordinatorActive());
             Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(90001L));
         } finally {
             shutdownCoordinatorIfRunning(coordinatorService);

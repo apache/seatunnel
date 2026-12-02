@@ -1279,16 +1279,24 @@ public class CoordinatorService {
                 isActive = true;
                 startPendingJobScheduleThread();
                 seaTunnelServer.startRealtimeMetricsService(this);
-                // Refresh the observability counters only after activation has completed, and
-                // fail open: a slow or failing metrics-map scan must never block or veto master
-                // promotion. Counters self-correct on the next per-pipeline mutation.
+                // Refresh the observability counters after activation, off the coordinator
+                // monitor: neither a failing nor a slow metrics-map scan may block or veto
+                // master promotion, step-down or shutdown. Counters self-correct on the next
+                // per-pipeline mutation.
                 try {
-                    seaTunnelServer.refreshRunningJobMetricsStats();
+                    metricsFetchExecutor.submit(
+                            () -> {
+                                try {
+                                    seaTunnelServer.refreshRunningJobMetricsStats();
+                                } catch (Exception e) {
+                                    logger.warning(
+                                            "Failed to refresh running job metrics stats after master activation; "
+                                                    + "counters may be stale until the next metrics mutation.",
+                                            e);
+                                }
+                            });
                 } catch (Exception e) {
-                    logger.warning(
-                            "Failed to refresh running job metrics stats after master activation; "
-                                    + "counters may be stale until the next metrics mutation.",
-                            e);
+                    logger.warning("Failed to submit running job metrics stats refresh.", e);
                 }
             } else if (isActive && !this.seaTunnelServer.isMasterNode()) {
                 isActive = false;
