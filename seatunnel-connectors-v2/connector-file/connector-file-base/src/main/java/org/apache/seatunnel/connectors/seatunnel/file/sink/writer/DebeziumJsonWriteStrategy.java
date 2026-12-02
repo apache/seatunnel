@@ -77,6 +77,13 @@ public class DebeziumJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutpu
     }
 
     @Override
+    protected boolean retainsRowsAcrossWrites() {
+        // With merge_update_event the serializer keeps the UPDATE_BEFORE row until the paired
+        // UPDATE_AFTER row, so the caller's row must not be retained by reference.
+        return mergeUpdateEventFlag;
+    }
+
+    @Override
     public synchronized void write(@NonNull SeaTunnelRow seaTunnelRow) {
         super.write(seaTunnelRow);
         String filePath = getOrCreateFilePathBeingWritten(seaTunnelRow);

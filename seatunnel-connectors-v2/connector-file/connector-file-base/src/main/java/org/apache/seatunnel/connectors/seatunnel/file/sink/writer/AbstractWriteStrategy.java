@@ -353,7 +353,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         Projection current = projection();
         int[] indexMapping = current.indices;
         int arity = row.getArity();
-        if (current.identity && indexMapping.length == arity) {
+        if (current.identity && indexMapping.length == arity && !retainsRowsAcrossWrites()) {
             return row;
         }
         Object[] newFields = new Object[indexMapping.length];
@@ -366,6 +366,20 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         newRow.setTableId(row.getTableId());
         newRow.setOptions(row.getOptions());
         return newRow;
+    }
+
+    /**
+     * Whether the serializer of this strategy keeps a reference to a written row and reads it again
+     * after {@code write} returned. The changelog formats do that when {@code merge_update_event}
+     * is enabled: they hold the {@code UPDATE_BEFORE} row until the matching {@code UPDATE_AFTER}
+     * arrives. Such a strategy must not hand the caller's row to the serializer, because a caller
+     * that reuses or mutates the row would change the retained before-image, so the projection
+     * copies an identity mapping as well.
+     *
+     * @return true when a written row outlives the {@code write} call
+     */
+    protected boolean retainsRowsAcrossWrites() {
+        return false;
     }
 
     /**

@@ -356,6 +356,32 @@ class AbstractWriteStrategyTest {
     }
 
     @Test
+    void shouldCopyARowThatTheChangelogSerializerRetains() {
+        // With merge_update_event the serializer keeps the UPDATE_BEFORE row until the paired
+        // UPDATE_AFTER row, so the strategy must not retain the caller's row by reference.
+        CanalJsonWriteStrategy merging =
+                new CanalJsonWriteStrategy(newJsonFileSinkConfig(PROJECTION_ROW_TYPE, true));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "seatunnel"});
+
+        SeaTunnelRow written = merging.safeProjectedRow(row);
+
+        Assertions.assertNotSame(row, written);
+        Assertions.assertEquals(1, written.getField(0));
+        Assertions.assertEquals("seatunnel", written.getField(1));
+        row.setField(1, "mutated");
+        Assertions.assertEquals(
+                "seatunnel",
+                written.getField(1),
+                "mutating the caller's row must not change the retained before-image");
+
+        // Without the merge the serializer only reads the row during write, so the copy is not
+        // needed and the fast path stays.
+        CanalJsonWriteStrategy plain =
+                new CanalJsonWriteStrategy(newJsonFileSinkConfig(PROJECTION_ROW_TYPE, false));
+        Assertions.assertSame(row, plain.safeProjectedRow(row));
+    }
+
+    @Test
     void shouldRebuildTheProjectionAfterASchemaChange() throws IOException {
         TestWriteStrategy writeStrategy = new TestWriteStrategy(newSchemaEvolutionFileSinkConfig());
         writeStrategy.setCatalogTable(
@@ -436,6 +462,17 @@ class AbstractWriteStrategyTest {
         writeConfig.put("path", "/tmp/seatunnel-target");
         writeConfig.put("file_format_type", FileFormat.TEXT.name());
         writeConfig.put("sink_columns", sinkColumns);
+        return new FileSinkConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
+    }
+
+    private static FileSinkConfig newJsonFileSinkConfig(
+            SeaTunnelRowType rowType, boolean mergeUpdateEvent) {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH);
+        writeConfig.put("path", "/tmp/seatunnel-target");
+        writeConfig.put("file_format_type", FileFormat.CANAL_JSON.name());
+        writeConfig.put("merge_update_event", mergeUpdateEvent);
         return new FileSinkConfig(
                 ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
     }
