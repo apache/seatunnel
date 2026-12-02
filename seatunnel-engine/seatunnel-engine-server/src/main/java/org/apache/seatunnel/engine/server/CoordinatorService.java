@@ -73,9 +73,11 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.ResourceMatcher;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -138,6 +140,9 @@ public class CoordinatorService {
     private final ILogger logger;
 
     private volatile ResourceManager resourceManager;
+
+    /** Declarative slot matcher for waiting fixed-slot pipelines. */
+    private final ResourceMatcher resourceMatcher = new ResourceMatcher();
 
     /**
      * The current history view, returned by the Lombok getter including after coordinator teardown.
@@ -1398,10 +1403,25 @@ public class CoordinatorService {
                             resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
                     manager.init();
                     resourceManager = manager;
+                    // Every worker-truth update (heartbeat, slot request response, slot release
+                    // acknowledgment) triggers a matcher round for waiting fixed-slot pipelines.
+                    if (manager instanceof AbstractResourceManager) {
+                        ((AbstractResourceManager) manager)
+                                .setResourceTruthListener(
+                                        () -> resourceMatcher.onResourceTruthChanged());
+                    }
                 }
             }
         }
         return resourceManager;
+    }
+
+    /**
+     * The declarative slot matcher for pipelines waiting in SCHEDULED (fixed-slot mode). Always
+     * present; it stays a no-op in dynamic-slot mode because nothing registers into it there.
+     */
+    public ResourceMatcher getResourceMatcher() {
+        return resourceMatcher;
     }
 
     /**
@@ -2138,6 +2158,7 @@ public class CoordinatorService {
         if (pipelineCleanupScheduler != null) {
             pipelineCleanupScheduler.shutdown();
         }
+        resourceMatcher.shutdown();
         clearCoordinatorService();
         awaitSchedulerTermination("master active listener", masterActiveListener);
         awaitSchedulerTermination("pipeline cleanup scheduler", pipelineCleanupScheduler);
