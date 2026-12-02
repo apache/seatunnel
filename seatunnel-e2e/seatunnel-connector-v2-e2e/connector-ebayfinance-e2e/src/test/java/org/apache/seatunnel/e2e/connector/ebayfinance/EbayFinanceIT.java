@@ -785,8 +785,7 @@ class EbayFinanceIT extends TestSuiteBase {
                             : page("transactions", 0, null, 200).put("mode", "trickle"));
             program(s.name, steps);
             String id = jobId();
-            Future<Container.ExecResult> running =
-                    tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+            Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
             try {
                 Awaitility.await()
                         .atMost(30, TimeUnit.SECONDS)
@@ -826,7 +825,7 @@ class EbayFinanceIT extends TestSuiteBase {
                 List.of(
                         grant(EbayFinancePeer.TOKEN, 7200).put("secret", s.secret),
                         page("transactions", 200, null, 200, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.restoreJob(engine, id));
         consumed("offset-restored", 2);
         assertRows(s.name, List.of(expected("transactions", a), expected("transactions", b)));
     }
@@ -851,7 +850,7 @@ class EbayFinanceIT extends TestSuiteBase {
                 List.of(
                         grant(EbayFinancePeer.TOKEN, 7200),
                         slice("transactions", LAST, s.end, 0, null, 200, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.restoreJob(engine, id));
         consumed("slice-restored", 2);
         assertRows(s.name, List.of(expected("transactions", a), expected("transactions", b)));
     }
@@ -1055,8 +1054,7 @@ class EbayFinanceIT extends TestSuiteBase {
                         grant(EbayFinancePeer.TOKEN, 3600),
                         page("transactions", 0, null, 200, row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -1072,8 +1070,7 @@ class EbayFinanceIT extends TestSuiteBase {
         }
         consumed(s.name, 2);
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> s.restoreJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1093,8 +1090,7 @@ class EbayFinanceIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1167,7 +1163,7 @@ class EbayFinanceIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.executeJob(engine, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1278,11 +1274,43 @@ class EbayFinanceIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        Container.ExecResult executeJob(Engine engine, String id) throws Exception {
+            return runJob(engine, id, false);
         }
 
-        String[] variables() {
+        Container.ExecResult restoreJob(Engine engine, String id) throws Exception {
+            return runJob(engine, id, true);
+        }
+
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugin names in the resource before it passes CLI variables.
+            Path resources = Path.of("src", "test", "resources");
+            String template = Files.readString(resources.resolve(config.substring(1)));
+            Path jobConfig = Files.createTempFile(resources, "ebayfinance-job-", ".conf");
+            try {
+                ObjectNode sourceConfig = source();
+                JsonNode signingKey = sourceConfig.get("signing_private_key");
+                String output = "api.output=" + name;
+                String[] variables = {output};
+                if (signingKey != null) {
+                    // The discovery loader logs the template, so supply the test key only at
+                    // launch.
+                    sourceConfig.put("signing_private_key", "${api.signing_key}");
+                    variables = new String[] {output, "api.signing_key=" + signingKey.asText()};
+                }
+                Files.writeString(
+                        jobConfig, template.replace("${api.source}", sourceConfig.toString()));
+                String resource = "/" + jobConfig.getFileName();
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(jobConfig);
+            }
+        }
+
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "EbayFinance")
@@ -1316,7 +1344,7 @@ class EbayFinanceIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1334,11 +1362,7 @@ class EbayFinanceIT extends TestSuiteBase {
             this.fixtures = fixtures;
         }
 
-        /**
-         * Passes entry-point variables as argv rather than a logged shell command.
-         *
-         * <p>This also preserves reserved characters in test credentials and timestamp options.
-         */
+        /** Passes the job arguments directly to the container without shell interpolation. */
         @Override
         protected Container.ExecResult executeCommand(
                 GenericContainer<?> container, List<String> command)
