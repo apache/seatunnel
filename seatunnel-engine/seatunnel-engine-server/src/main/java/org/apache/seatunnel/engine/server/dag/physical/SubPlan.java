@@ -651,6 +651,38 @@ public class SubPlan {
     }
 
     /**
+     * Waits the configured restore interval before the next capacity-rejected admission round.
+     *
+     * <p>The first restore round already reset this run to {@code CREATED} through {@link
+     * #prepareRestorePipeline()}. A capacity-rejected round keeps that state and its retained
+     * replacement slots, so the next round must not call {@link #prepareRestorePipeline()} again:
+     * its reset only accepts an end state, would throw on {@code CREATED}, and the catch would
+     * return without waiting, exhausting the remaining budget back-to-back. This round still
+     * consumes one of {@code job.retry.times} and waits {@code job.retry.interval.seconds}, so a
+     * capacity shortfall rides out the configured restore budget at its configured pace.
+     *
+     * @return true if another admission round may run, false if the wait was interrupted
+     */
+    private boolean awaitNextCapacityRestoreRound() {
+        synchronized (restoreLock) {
+            pipelineRestoreNum.getAndIncrement();
+            retainRestoreCause(pipelineRestoreNum.get(), errorByPhysicalVertex.get());
+            log.info(
+                    "Wait {}s and then retry the replacement admission of pipeline {} (restore time {})",
+                    pipelineRestoreIntervalSeconds,
+                    getPipelineFullName(),
+                    pipelineRestoreNum);
+            try {
+                Thread.sleep(pipelineRestoreIntervalSeconds * 1000);
+                return true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /**
      * Applies the resources a restoring pipeline needs and reports why the replacement allocation
      * was not admitted.
      *
@@ -1001,7 +1033,7 @@ public class SubPlan {
                         }
                         if (admission == JobMaster.PreApplyResult.CAPACITY_REJECTED
                                 && checkNeedRestore(state)
-                                && prepareRestorePipeline()) {
+                                && awaitNextCapacityRestoreRound()) {
                             // The replacement capacity is not free yet. Return to the configured
                             // restore lifecycle instead of ending the pipeline: the next round
                             // waits job.retry.interval.seconds and consumes one of

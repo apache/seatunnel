@@ -38,6 +38,7 @@ import com.hazelcast.map.IMap;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -438,6 +439,38 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
     }
 
     /**
+     * A capacity-rejected restore must actually wait {@code job.retry.interval.seconds} between
+     * admission rounds, not merely count them. The first round resets the run to {@code CREATED}; a
+     * later round that re-entered the reset would throw on the non-end state and skip the wait,
+     * exhausting the remaining budget back-to-back. With a nonzero interval the gap between
+     * consecutive admission attempts must therefore be at least the configured interval.
+     */
+    @Test
+    void shouldWaitTheConfiguredIntervalBetweenCapacityRejectedRestoreRounds() throws Exception {
+        List<Long> admissionAttemptNanos = new ArrayList<>();
+        assertJobWithRejectedRestoreAdmission(
+                false,
+                JobMaster.PreApplyResult.CAPACITY_REJECTED,
+                JobStatus.FAILED,
+                1,
+                admissionAttemptNanos);
+        Assertions.assertEquals(
+                MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION,
+                admissionAttemptNanos.size(),
+                "a capacity rejection must be retried once per configured restore round");
+        long minGapNanos = TimeUnit.MILLISECONDS.toNanos(900);
+        for (int i = 1; i < admissionAttemptNanos.size(); i++) {
+            long gapNanos = admissionAttemptNanos.get(i) - admissionAttemptNanos.get(i - 1);
+            Assertions.assertTrue(
+                    gapNanos >= minGapNanos,
+                    "a capacity-rejected restore round must wait job.retry.interval.seconds before"
+                            + " the next admission, gap was "
+                            + TimeUnit.NANOSECONDS.toMillis(gapNanos)
+                            + "ms");
+        }
+    }
+
+    /**
      * A cancellation that arrives while the replacement admission is pending must win over the
      * failure, exactly as it does for a worker failure: the job was asked to stop, so the rejected
      * run ends {@code CANCELED} instead of {@code FAILED}.
@@ -493,6 +526,17 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             JobMaster.PreApplyResult rejection,
             JobStatus expectedJobStatus)
             throws Exception {
+        assertJobWithRejectedRestoreAdmission(
+                cancelDuringAdmission, rejection, expectedJobStatus, 0, null);
+    }
+
+    private void assertJobWithRejectedRestoreAdmission(
+            boolean cancelDuringAdmission,
+            JobMaster.PreApplyResult rejection,
+            JobStatus expectedJobStatus,
+            int retryIntervalSeconds,
+            List<Long> admissionAttemptNanos)
+            throws Exception {
         CheckpointManager checkpointManager = mock(CheckpointManager.class);
         CompletableFuture<Void> pipelineEndListen = new CompletableFuture<>();
         pipelineEndListen.complete(null);
@@ -511,6 +555,9 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                 .thenAnswer(
                         invocation -> {
                             admissionAttempts.incrementAndGet();
+                            if (admissionAttemptNanos != null) {
+                                admissionAttemptNanos.add(System.nanoTime());
+                            }
                             if (cancelDuringAdmission) {
                                 // PhysicalPlan marks every pipeline cancel-requested before it
                                 // starts the cancel, which can happen while this admission runs.
@@ -524,7 +571,8 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         try {
             when(jobMaster.getExecutorService()).thenReturn(planExecutor);
 
-            JobImmutableInformation jobImmutableInformation = newJobImmutableInformation();
+            JobImmutableInformation jobImmutableInformation =
+                    newJobImmutableInformation(retryIntervalSeconds);
             PhysicalVertex vertex = mockPhysicalVertex(ExecutionState.FAILED);
             when(vertex.initStateFuture())
                     .thenReturn(new PassiveCompletableFuture<>(new CompletableFuture<>()));
@@ -590,9 +638,15 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
     }
 
     private JobImmutableInformation newJobImmutableInformation() {
+        return newJobImmutableInformation(0);
+    }
+
+    private JobImmutableInformation newJobImmutableInformation(int retryIntervalSeconds) {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("test");
-        jobConfig.getEnvOptions().put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), 0);
+        jobConfig
+                .getEnvOptions()
+                .put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), retryIntervalSeconds);
 
         JobImmutableInformation jobImmutableInformation = mock(JobImmutableInformation.class);
         when(jobImmutableInformation.getJobId()).thenReturn(1L);
