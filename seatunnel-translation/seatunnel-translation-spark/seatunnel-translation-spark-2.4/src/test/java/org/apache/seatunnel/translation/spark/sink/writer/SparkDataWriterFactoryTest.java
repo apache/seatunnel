@@ -20,6 +20,7 @@ package org.apache.seatunnel.translation.spark.sink.writer;
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -44,6 +45,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -136,8 +138,10 @@ public class SparkDataWriterFactoryTest {
                         new String[] {"value"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
         CatalogTable catalogTable =
                 CatalogTableUtil.getCatalogTable("test", "test", "test", "test", rowType);
+        DirtyRecordCollector dirtyRecordCollector = new TestDirtyRecordCollector();
         SparkDataWriterFactory<Object, Object> factory =
-                new SparkDataWriterFactory<>(sink, new CatalogTable[] {catalogTable}, "job-id", 4);
+                new SparkDataWriterFactory<>(
+                        sink, new CatalogTable[] {catalogTable}, "job-id", 4, dirtyRecordCollector);
 
         factory.createDataWriter(2, 99L, 0L);
         factory.createDataWriter(2, 100L, 0L);
@@ -151,10 +155,23 @@ public class SparkDataWriterFactoryTest {
         DefaultSerializer<SinkWriter.Context> serializer = new DefaultSerializer<>();
         for (int i = 0; i < 5; i++) {
             SinkWriter.Context context = contextCaptor.getAllValues().get(i);
+            assertSame(dirtyRecordCollector, context.getDirtyRecordCollector());
             context = serializer.deserialize(serializer.serialize(context));
             assertEquals(99 + i, context.getIndexOfSubtask());
             assertEquals(i == 4 ? 3 : 2, context.getStableSubtaskIndex());
             assertEquals(4, context.getNumberOfParallelSubtasks());
         }
+    }
+
+    private static class TestDirtyRecordCollector implements DirtyRecordCollector {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public void collect(
+                int subTaskIndex,
+                Object dirtyRecord,
+                Throwable exception,
+                String errorMessage,
+                CatalogTable catalogTable) {}
     }
 }
