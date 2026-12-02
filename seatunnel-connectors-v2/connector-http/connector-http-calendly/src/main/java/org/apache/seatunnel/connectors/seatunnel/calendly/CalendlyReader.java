@@ -340,6 +340,11 @@ final class CalendlyReader implements SourceReader<SeaTunnelRow, Split> {
         pages = 0;
     }
 
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        // The HTTP cursor is captured in snapshotState; the provider has no checkpoint ACK.
+    }
+
     /**
      * Captures both cursor frames, the fixed window and the authenticated subject digest.
      *

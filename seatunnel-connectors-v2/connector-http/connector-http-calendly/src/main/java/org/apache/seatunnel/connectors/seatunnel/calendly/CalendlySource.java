@@ -280,6 +280,11 @@ public final class CalendlySource
             assign();
         }
 
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {
+            // Split assignment is snapshotted; Calendly does not require an external ACK.
+        }
+
         /**
          * Captures an unassigned traversal while assignment is serialized on the same monitor.
          *
