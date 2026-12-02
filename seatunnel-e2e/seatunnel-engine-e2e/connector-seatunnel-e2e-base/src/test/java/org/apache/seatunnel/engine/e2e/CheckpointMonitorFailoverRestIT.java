@@ -412,21 +412,30 @@ public class CheckpointMonitorFailoverRestIT {
             //    window is still there, both pipelines advance past their baseline, and the
             //    checkpoint that was in flight during the switch leaves no phantom behind.
             // ---------------------------------------------------------------------------------
+            // The old master keeps checkpointing until it is gone, so the pre-switch baseline is
+            // not
+            // a threshold for the promoted master: the restored history can already be ahead of it
+            // without the new master scheduling anything. Sample the promoted master itself and
+            // require a checkpoint that completed after that sample.
+            Map<Integer, PipelineSnapshot> afterPromotion =
+                    awaitIdleSnapshot(standbyHttpPort, jobId, 0L);
             Map<Integer, Long> requiredAfterSwitch = new LinkedHashMap<>();
             for (int pipelineId : PIPELINE_IDS) {
-                requiredAfterSwitch.put(pipelineId, beforeSwitch.get(pipelineId).completed + 1L);
+                requiredAfterSwitch.put(pipelineId, afterPromotion.get(pipelineId).completed + 1L);
             }
             Map<Integer, PipelineSnapshot> afterSwitch =
                     awaitIdleSnapshot(standbyHttpPort, jobId, requiredAfterSwitch);
             for (int pipelineId : PIPELINE_IDS) {
                 PipelineSnapshot before = beforeSwitch.get(pipelineId);
+                PipelineSnapshot promoted = afterPromotion.get(pipelineId);
                 PipelineSnapshot after = afterSwitch.get(pipelineId);
                 Assertions.assertTrue(
-                        after.completed > before.completed,
+                        after.completed > promoted.completed,
                         "pipeline "
                                 + pipelineId
-                                + " must complete new checkpoints on the new master: "
-                                + before
+                                + " must complete new checkpoints on the new master instead of"
+                                + " only restoring the ones the old master finished: "
+                                + promoted
                                 + " -> "
                                 + after);
                 Assertions.assertTrue(
@@ -441,21 +450,33 @@ public class CheckpointMonitorFailoverRestIT {
                         0L,
                         after.inProgress,
                         "a checkpoint abandoned by the switch must not stay in progress: " + after);
+                // The retained window is a contiguous suffix of the pipeline's own 1..N sequence.
+                // A run long enough to fill the window evicts its oldest entries, so the window is
+                // compared with the eligible range instead of with the lifetime totals.
+                Set<Long> expectedRetained = expectedRetainedIds(after.latestCompletedId);
                 Assertions.assertEquals(
-                        after.completed + after.failed,
-                        after.historyIds.size(),
-                        "the new master must keep counting into the same retained window: "
+                        expectedRetained,
+                        new TreeSet<>(after.historyIds),
+                        "the new master must expose the newest checkpoints of the retained window"
+                                + " for pipeline "
+                                + pipelineId
+                                + ": "
                                 + after);
                 Assertions.assertEquals(
                         after.latestCompletedId,
                         after.historyIds.get(0),
                         "the latest completed checkpoint of the new master must be retained: "
                                 + after);
+                Set<Long> expectedPreSwitch = new TreeSet<>(before.historyIds);
+                expectedPreSwitch.retainAll(expectedRetained);
                 Assertions.assertTrue(
-                        after.historyIds.containsAll(before.historyIds),
-                        "the new master must not forget the checkpoints completed before the"
-                                + " switch for pipeline "
-                                + pipelineId);
+                        after.historyIds.containsAll(expectedPreSwitch),
+                        "the new master must not forget the pre-switch checkpoints of pipeline "
+                                + pipelineId
+                                + " that are still inside the retained window, but reported "
+                                + after.historyIds
+                                + " for "
+                                + expectedPreSwitch);
             }
 
             JsonObject restoredOverview = fetchOverview(standbyHttpPort, jobId);
@@ -468,14 +489,26 @@ public class CheckpointMonitorFailoverRestIT {
             assertHistoryOrdering(restoredHistory);
             Map<Integer, Set<Long>> restoredIdByPipeline = groupHistoryByPipeline(restoredHistory);
             for (int pipelineId : PIPELINE_IDS) {
+                Set<Long> reported =
+                        restoredIdByPipeline.getOrDefault(pipelineId, Collections.emptySet());
+                Assertions.assertFalse(
+                        reported.isEmpty(),
+                        "the history endpoint must serve the retained entries of pipeline "
+                                + pipelineId
+                                + " after the switch");
+                // The response is one consistent read, so the newest entry of the answer defines
+                // the window it covers; only pre-switch entries inside that window must survive.
+                Set<Long> expectedPreSwitch =
+                        new TreeSet<>(beforeSwitch.get(pipelineId).historyIds);
+                expectedPreSwitch.retainAll(expectedRetainedIds(Collections.max(reported)));
                 Assertions.assertTrue(
-                        restoredIdByPipeline
-                                .getOrDefault(pipelineId, Collections.emptySet())
-                                .containsAll(beforeSwitch.get(pipelineId).historyIds),
+                        reported.containsAll(expectedPreSwitch),
                         "the history endpoint must serve the pre-switch entries of pipeline "
                                 + pipelineId
-                                + " after the switch, but reported "
-                                + restoredIdByPipeline.get(pipelineId));
+                                + " that are still inside the retained window, but reported "
+                                + reported
+                                + " for "
+                                + expectedPreSwitch);
             }
 
             // The safety valve on the probe: it must have served a meaningful number of reads, and
@@ -681,6 +714,21 @@ public class CheckpointMonitorFailoverRestIT {
     // --------------------------------------------------------------------------------------------
     // Monitor snapshot assertions
     // --------------------------------------------------------------------------------------------
+
+    /**
+     * Returns the checkpoint ids the retained window must hold for a pipeline whose newest
+     * completed checkpoint is {@code latestCompletedId}. The window is a count, not a duration, so
+     * a pipeline that completed more checkpoints than the window keeps only its newest entries and
+     * an evicted id is a covered-by-the-window question instead of a lost-history bug.
+     */
+    private static Set<Long> expectedRetainedIds(long latestCompletedId) {
+        Set<Long> ids = new TreeSet<>();
+        long oldestRetained = Math.max(1L, latestCompletedId - MONITOR_HISTORY_SIZE + 1L);
+        for (long id = oldestRetained; id <= latestCompletedId; id++) {
+            ids.add(id);
+        }
+        return ids;
+    }
 
     /**
      * Polls the overview until every pipeline has completed at least {@code minCompleted}
