@@ -161,9 +161,10 @@ public class DefaultSlotService implements SlotService {
                                         && heartbeatNegotiator.useCompactPayload(
                                                 master, masterUuid);
                         Object heartbeatResponse =
-                                sendToMaster(
+                                sendHeartbeatToMaster(
                                                 new WorkerHeartbeatOperation(
-                                                        workerProfile, compactFixedSlots))
+                                                        workerProfile, compactFixedSlots),
+                                                master)
                                         .join();
                         // An older master answers nothing, which keeps the legacy payload.
                         Integer codecVersion =
@@ -351,6 +352,24 @@ public class DefaultSlotService implements SlotService {
 
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+    }
+
+    /**
+     * Sends a heartbeat to the exact master its codec was negotiated for.
+     *
+     * <p>{@link #sendToMaster} re-reads the active master address when it builds the invocation,
+     * which can switch to an older member between the codec check and the send. Binding the
+     * invocation to the captured address keeps the compact payload on the member that advertised
+     * it, so a destination that never advertised the codec only ever receives the legacy payload.
+     * An unknown master still uses the master-node send so the first heartbeat is delivered once a
+     * master is elected.
+     */
+    private InvocationFuture<Object> sendHeartbeatToMaster(
+            WorkerHeartbeatOperation operation, Address master) {
+        if (master == null) {
+            return sendToMaster(operation);
+        }
+        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, master);
     }
 
     /**
