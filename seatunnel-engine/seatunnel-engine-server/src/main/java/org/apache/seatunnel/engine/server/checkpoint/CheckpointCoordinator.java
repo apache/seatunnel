@@ -757,10 +757,13 @@ public class CheckpointCoordinator {
      * Keeping the terminal status lets the pipeline end as soon as its remaining tasks close.
      *
      * @param alreadyStarted whether the pipeline was already running before the restore
-     * @param masterFailoverRestore whether the coordinator is recreated after a master switch
+     * @param masterFailoverTakeover whether this restore takes over the current run after a master
+     *     switch. A terminal status is only kept for that takeover: an ordinary retry of the same
+     *     pipeline has to reset the coordinator to RUNNING, otherwise it would complete the new
+     *     attempt with the previous attempt's terminal result.
      */
-    protected void restoreCoordinator(boolean alreadyStarted, boolean masterFailoverRestore) {
-        if (masterFailoverRestore
+    protected void restoreCoordinator(boolean alreadyStarted, boolean masterFailoverTakeover) {
+        if (masterFailoverTakeover
                 && statusBeforeRestore != null
                 && statusBeforeRestore.isEndState()) {
             checkpointCoordinatorFuture = new CompletableFuture<>();

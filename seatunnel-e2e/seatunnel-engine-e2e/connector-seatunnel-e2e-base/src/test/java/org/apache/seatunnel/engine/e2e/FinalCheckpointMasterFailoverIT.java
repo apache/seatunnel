@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.e2e.workerrestart.FinalCheckpointCloseHoldGat
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -51,9 +52,17 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -91,6 +100,16 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
  * active master after the final checkpoint completed and before the tasks finished, which is the
  * only case where the new master has to rebuild that fact from storage.
  *
+ * <p><b>What survives the failover.</b> Three different records have to be kept apart: checkpoint
+ * storage holds the periodic checkpoints, the checkpoint overview (monitor service) reports the
+ * latest completed checkpoint for the user, and the running-job state map holds the coordinator's
+ * terminal status. A {@code COMPLETED_POINT_TYPE} checkpoint is not written to checkpoint storage,
+ * so a replacing master can only rebuild that completion from the overview and, above all, from the
+ * persisted terminal status. This test therefore waits for that persisted status before it loses
+ * the active master, and it does not cover the shorter interval between the delivered worker
+ * notifications and the status write, which would need a resumable finalization state and safe
+ * notification replay at the coordinator/worker boundary.
+ *
  * <p><b>How the contract is pinned.</b> The job writes into {@link
  * org.apache.seatunnel.engine.e2e.workerrestart.FinalCheckpointCloseHoldSink}, whose writer parks
  * inside {@code close()} on {@link FinalCheckpointCloseHoldGate}; a task only closes its writer
@@ -99,7 +118,9 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
  * the coordinator reports a completed final checkpoint and that the held task is the only task
  * still RUNNING, then shuts that master down. The surviving master must recover the job, and after
  * the writer is released the job must reach FINISHED with every source row written exactly once: no
- * replayed batch, no duplicated row, no stuck RUNNING job.
+ * replayed batch, no duplicated row, no stuck RUNNING job. Exactly-once is asserted on the identity
+ * of the committed rows, not on their count, because a lost row and a replayed row would cancel out
+ * in a count.
  */
 @Slf4j
 public class FinalCheckpointMasterFailoverIT {
@@ -249,6 +270,28 @@ public class FinalCheckpointMasterFailoverIT {
                                     pipelineOverview ->
                                             pipelineOverview.getLatestCompleted() != null),
                     "The checkpoint overview must report the completed final checkpoint");
+            // The coordinator first records the completion in memory and notifies the tasks, and
+            // only then persists the terminal status in the running-job state map. The takeover
+            // branch reads that persisted entry, so the window the failover test claims to cover
+            // only starts once the entry exists. The interval between the delivered notifications
+            // and the persisted status is not covered here: closing it needs a resumable
+            // finalization state and safe notification replay at the coordinator/worker boundary.
+            String checkpointStateKey =
+                    "checkpoint_state_" + jobId + "_" + pipeline.getPipelineId();
+            Awaitility.await()
+                    .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            CheckpointCoordinatorStatus.FINISHED,
+                                            jobMaster
+                                                    .getRunningJobStateIMap()
+                                                    .get(checkpointStateKey),
+                                            "The terminal checkpoint status has to be persisted"
+                                                    + " before the master can be lost, because"
+                                                    + " the takeover branch reads it back"));
+
             // WARN on purpose: the module's test logging keeps the root logger at WARN.
             log.warn(
                     "Window open for job {}: the final checkpoint completed, sink writer held on {},"
@@ -318,16 +361,18 @@ public class FinalCheckpointMasterFailoverIT {
                                                     .getJobMaster(jobId),
                                             "The finished job's master must be released"));
 
-            Assertions.assertEquals(
-                    expectedRows,
-                    FileUtils.getFileLineNumberFromDir(testResources.getLeft()),
-                    "Every source row must be written exactly once: a replay after the failover"
-                            + " would duplicate the batch, a lost final checkpoint would drop it");
+            assertEveryRowIdWrittenExactlyOnce(testResources.getLeft(), expectedRows);
         } finally {
             FinalCheckpointCloseHoldGate.clear(holdKey);
 
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable e) {
+                    // The cluster members still have to be torn down even when the client close
+                    // fails, otherwise a hung close leaks the whole test cluster.
+                    log.warn("Closing the engine client failed", e);
+                }
             }
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
@@ -342,6 +387,48 @@ public class FinalCheckpointMasterFailoverIT {
                 .setClusterName(TestUtils.getClusterName(testClusterName));
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         return seaTunnelConfig;
+    }
+
+    /**
+     * Asserts that every source row reached the sink exactly once.
+     *
+     * <p>A line count alone cannot prove it: a lost row and a replayed row cancel out. The fake
+     * source generates its {@code id} values randomly per split, so the assertion uses the identity
+     * of the committed rows instead - the same split replayed by a recovered job writes the same
+     * ids again, which makes a duplicate visible as a repeated id even when the total line count
+     * still matches.
+     */
+    private static void assertEveryRowIdWrittenExactlyOnce(String outputDir, long expectedRows)
+            throws IOException {
+        List<String> ids = readCommittedIds(outputDir);
+        Assertions.assertEquals(
+                expectedRows,
+                ids.size(),
+                "Every source row must be written exactly once: a replayed batch adds rows, a lost"
+                        + " final checkpoint drops them");
+        Set<String> distinctIds = new HashSet<>(ids);
+        Assertions.assertEquals(
+                expectedRows,
+                distinctIds.size(),
+                "A repeated row id means a replayed split wrote the same row twice, which a line"
+                        + " count cannot detect when another row was lost");
+    }
+
+    /** Reads the first column of every committed sink line. */
+    private static List<String> readCommittedIds(String outputDir) throws IOException {
+        List<String> ids = new ArrayList<>();
+        try (Stream<Path> files = Files.list(Paths.get(outputDir))) {
+            for (Path file : files.filter(Files::isRegularFile).collect(Collectors.toList())) {
+                for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                    if (!line.isEmpty()) {
+                        ids.add(line.split("\t", 2)[0]);
+                    }
+                }
+            }
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
+        return ids;
     }
 
     /**

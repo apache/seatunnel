@@ -130,7 +130,7 @@ public class CheckpointCoordinatorTest
                                 false,
                                 null));
         Mockito.when(manager.getCheckpointCoordinator(1)).thenReturn(coordinator);
-        Mockito.doCallRealMethod().when(manager).reportedPipelineRunning(1, true);
+        Mockito.doCallRealMethod().when(manager).reportedPipelineRunning(1, true, false);
         CompletableFuture<CheckpointBarrier> triggered = new CompletableFuture<>();
         // Stub only worker transport; readiness, pending checkpoint and acknowledgement logic run.
         Mockito.doAnswer(
@@ -156,7 +156,7 @@ public class CheckpointCoordinatorTest
                 .when(coordinator)
                 .completePendingCheckpoint(Mockito.any(CompletedCheckpoint.class));
         try {
-            manager.reportedPipelineRunning(1, true);
+            manager.reportedPipelineRunning(1, true, false);
             CheckpointBarrier barrier = triggered.get(10, TimeUnit.SECONDS);
             Assertions.assertEquals(
                     new HashSet<>(Arrays.asList(idleReader, idleSink)), barrier.closedTasks());
@@ -1140,9 +1140,18 @@ public class CheckpointCoordinatorTest
                     CheckpointCoordinatorStatus.FINISHED,
                     coordinator
                             .waitCheckpointCoordinatorComplete()
-                            .get()
+                            .get(10, TimeUnit.SECONDS)
                             .getCheckpointCoordinatorStatus(),
                     "A master-failover restore must keep the terminal status of the finished run");
+
+            // The same coordinator is also offered every ordinary pipeline retry. That retry is a
+            // new attempt and must not inherit the terminal result of the run it follows.
+            coordinator.restoreCoordinator(false, false);
+            Mockito.verify(runningJobStateIMap, Mockito.atLeastOnce())
+                    .set("checkpoint_state_1_1", CheckpointCoordinatorStatus.RUNNING);
+            Assertions.assertFalse(
+                    coordinator.waitCheckpointCoordinatorComplete().isDone(),
+                    "An ordinary retry must not complete the new attempt with the old result");
         } finally {
             executorService.shutdownNow();
         }

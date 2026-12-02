@@ -271,11 +271,25 @@ public class CheckpointManager {
     }
 
     public void reportedPipelineRunning(int pipelineId, boolean alreadyStarted) {
+        reportedPipelineRunning(pipelineId, alreadyStarted, false);
+    }
+
+    /**
+     * Reports that a pipeline is running again.
+     *
+     * @param pipelineId the restored pipeline
+     * @param alreadyStarted whether the pipeline was already running before the restore
+     * @param masterFailoverTakeover whether this call takes over the run after a master switch,
+     *     which is the only case where a terminal checkpoint status of the current run may be
+     *     preserved. An ordinary pipeline retry has to reset the coordinator to RUNNING.
+     */
+    public void reportedPipelineRunning(
+            int pipelineId, boolean alreadyStarted, boolean masterFailoverTakeover) {
         log.debug(
                 "reported pipeline running stack: {}",
                 Arrays.toString(Thread.currentThread().getStackTrace()));
         getCheckpointCoordinator(pipelineId)
-                .restoreCoordinator(alreadyStarted, masterFailoverRestore);
+                .restoreCoordinator(alreadyStarted, masterFailoverTakeover);
         if (!alreadyStarted && checkpointMonitorService != null) {
             checkpointMonitorService.onPipelineRestored(jobId, pipelineId);
         }
