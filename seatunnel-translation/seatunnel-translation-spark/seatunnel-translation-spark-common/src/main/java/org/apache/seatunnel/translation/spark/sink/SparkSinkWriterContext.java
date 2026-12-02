@@ -17,14 +17,21 @@
 
 package org.apache.seatunnel.translation.spark.sink;
 
+import org.apache.seatunnel.api.event.DefaultEventProcessor;
 import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 
 /** Keeps Spark's historical task index separate from the retry-stable partition index. */
 public class SparkSinkWriterContext extends DefaultSinkWriterContext {
     private final int partitionId;
 
-    public SparkSinkWriterContext(String jobId, int partitionId, long taskId, int parallelism) {
-        super(jobId, (int) taskId, parallelism);
+    public SparkSinkWriterContext(
+            String jobId,
+            int partitionId,
+            long taskId,
+            int parallelism,
+            DirtyRecordCollector dirtyRecordCollector) {
+        super((int) taskId, parallelism, new DefaultEventProcessor(jobId), dirtyRecordCollector);
         this.partitionId = partitionId;
     }
 
