@@ -67,6 +67,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     private static final String SOURCE_TABLE = "mysql_cdc_e2e_source_table_no_primary_key";
     private static final String SINK_TABLE = "mysql_cdc_e2e_sink_table_checkpoint_restore";
     private static final String CONF_FILE = "/mysqlcdc_to_mysql_with_checkpoint_restore.conf";
+    private static final String PARALLEL_BINLOG_CONF_FILE =
+            "/mysqlcdc_to_mysql_with_parallel_binlog_checkpoint_restore.conf";
 
     private static final String SOURCE_SQL_TEMPLATE =
             "select id, cast(f_binary as char) as f_binary, cast(f_blob as char) as f_blob, cast(f_long_varbinary as char) as f_long_varbinary,"
@@ -169,8 +171,9 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
+                                // Restore a checkpoint written by the synchronous binlog reader.
                                 return container.restoreJobWithCheckpoint(
-                                        CONF_FILE,
+                                        PARALLEL_BINLOG_CONF_FILE,
                                         String.valueOf(sourceJobId),
                                         String.valueOf(restoreJobId));
                             } catch (Exception e) {
