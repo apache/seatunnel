@@ -143,6 +143,14 @@ public class HeterogeneousFixedSlotCapacityIT {
      */
     private static final long CLIENT_CALL_TIMEOUT_SECONDS = 30;
 
+    /**
+     * Deadline for one job submission. {@code ClientJobExecutionEnvironment#execute} builds a
+     * {@code ClientJobProxy} whose constructor submits the job through a master-bound future and
+     * waits for the reply, so a stalled master would hold the test thread before the first status
+     * poll and before teardown.
+     */
+    private static final long SUBMIT_TIMEOUT_SECONDS = 120;
+
     @Test
     public void testPerWorkerCapacityAcrossAdmissionSaturationAndRelease() throws Exception {
         String testClusterName = "HeterogeneousFixedSlotCapacityIT_" + System.currentTimeMillis();
@@ -154,6 +162,10 @@ public class HeterogeneousFixedSlotCapacityIT {
         SeaTunnelClient engineClient = null;
         ClientJobProxy holderJob = null;
         ClientJobProxy queuedJob = null;
+        Long holderJobIdForCleanup = null;
+        Long queuedJobIdForCleanup = null;
+        boolean holderSubmitReturned = false;
+        boolean queuedSubmitReturned = false;
         // Status and cancellation calls join master-bound futures. Run them on a test-owned daemon
         // executor and await each with a deadline, so a wedged master fails the test instead of
         // stranding it before teardown.
@@ -190,15 +202,28 @@ public class HeterogeneousFixedSlotCapacityIT {
 
             // (1) A five-slot job on a 1+4 fixed pool. The pool is exactly large enough, so the job
             // can only run if the master spreads its slot requests by per-worker capacity.
+            final SeaTunnelClient client = engineClient;
             JobConfig holderConfig = new JobConfig();
             holderConfig.setName("heterogeneous-slot-holder");
+            // The id is reserved before the submission so that teardown can cancel the job on the
+            // master even when the submit itself never returns a proxy.
+            holderJobIdForCleanup = client.getJobClient().getNewJobId();
+            final long holderJobId = holderJobIdForCleanup;
             holderJob =
-                    engineClient
-                            .createExecutionContext(
-                                    TestUtils.getResource(CONF_FILE), holderConfig, masterConfig)
-                            .execute();
+                    submitWithinDeadline(
+                            clientCalls,
+                            "the slot holder",
+                            holderJobId,
+                            () ->
+                                    client.createExecutionContext(
+                                                    TestUtils.getResource(CONF_FILE),
+                                                    null,
+                                                    holderConfig,
+                                                    masterConfig,
+                                                    holderJobId)
+                                            .execute());
+            holderSubmitReturned = true;
             final ClientJobProxy submittedHolder = holderJob;
-            final long holderJobId = submittedHolder.getJobId();
             awaitJobStatus(clientCalls, submittedHolder, JobStatus.RUNNING);
             awaitSlotsOwnedBy(masterNode, holderJobId, EXPECTED_SLOTS);
             assertFullPoolIsTakenBy(
@@ -222,13 +247,23 @@ public class HeterogeneousFixedSlotCapacityIT {
             // without probing the saturated workers and without moving the first job's slots.
             JobConfig queuedConfig = new JobConfig();
             queuedConfig.setName("heterogeneous-slot-queued");
+            queuedJobIdForCleanup = client.getJobClient().getNewJobId();
+            final long queuedJobId = queuedJobIdForCleanup;
             queuedJob =
-                    engineClient
-                            .createExecutionContext(
-                                    TestUtils.getResource(CONF_FILE), queuedConfig, masterConfig)
-                            .execute();
+                    submitWithinDeadline(
+                            clientCalls,
+                            "the queued job",
+                            queuedJobId,
+                            () ->
+                                    client.createExecutionContext(
+                                                    TestUtils.getResource(CONF_FILE),
+                                                    null,
+                                                    queuedConfig,
+                                                    masterConfig,
+                                                    queuedJobId)
+                                            .execute());
+            queuedSubmitReturned = true;
             final ClientJobProxy submittedQueued = queuedJob;
-            final long queuedJobId = submittedQueued.getJobId();
             awaitJobStatus(clientCalls, submittedQueued, JobStatus.PENDING);
             Awaitility.await()
                     .atMost(JOB_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -366,6 +401,18 @@ public class HeterogeneousFixedSlotCapacityIT {
                                     clientCalls, queuedToCancel, "teardown of the queued job");
                         }
                     });
+            // A submit that never returned a proxy still reserved its job id on the master. Cancel
+            // that id directly, so a stalled submission cannot keep a job alive until the members
+            // are stopped, and the two cluster members are torn down either way.
+            final HazelcastInstanceImpl masterForCleanup = master;
+            final Long holderIdWithoutProxy = holderSubmitReturned ? null : holderJobIdForCleanup;
+            cleanupQuietly(
+                    "cancel the holder job by id",
+                    () -> cancelJobOnMaster(masterForCleanup, holderIdWithoutProxy));
+            final Long queuedIdWithoutProxy = queuedSubmitReturned ? null : queuedJobIdForCleanup;
+            cleanupQuietly(
+                    "cancel the queued job by id",
+                    () -> cancelJobOnMaster(masterForCleanup, queuedIdWithoutProxy));
             final SeaTunnelClient clientToClose = engineClient;
             cleanupQuietly(
                     "close engine client",
@@ -546,6 +593,41 @@ public class HeterogeneousFixedSlotCapacityIT {
                 "status of job " + job.getJobId(),
                 CLIENT_CALL_TIMEOUT_SECONDS,
                 job::getJobStatus);
+    }
+
+    /**
+     * Submits one job on the bounded executor and fails once {@link #SUBMIT_TIMEOUT_SECONDS}
+     * elapse. {@code ClientJobExecutionEnvironment#execute} builds a {@link ClientJobProxy} whose
+     * constructor submits the job through a master-bound future and waits for the reply, so an
+     * unresponsive master would otherwise hold the test thread past every later deadline.
+     */
+    private static ClientJobProxy submitWithinDeadline(
+            ExecutorService clientCalls,
+            String description,
+            long jobId,
+            Callable<ClientJobProxy> submit)
+            throws Exception {
+        return callWithinDeadline(
+                clientCalls,
+                "submission of " + description + " (job " + jobId + ")",
+                SUBMIT_TIMEOUT_SECONDS,
+                submit);
+    }
+
+    /**
+     * Cancels a job by id directly on the master. Used only when a submission never returned a
+     * proxy, so there is no client-side handle to cancel through.
+     */
+    private static void cancelJobOnMaster(HazelcastInstanceImpl master, Long jobId)
+            throws Exception {
+        if (master == null || jobId == null) {
+            return;
+        }
+        SeaTunnelServer server =
+                master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        server.getCoordinatorService()
+                .cancelJob(jobId)
+                .get(CLIENT_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     private static void cancelWithinDeadline(
