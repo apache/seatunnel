@@ -39,7 +39,6 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.json.JsonValue;
 import lombok.extern.slf4j.Slf4j;
@@ -129,6 +128,12 @@ public class WorkerResourceSnapshotRestIT {
 
     /** Bound for a cancel RPC so a stalled reply cannot outlive the bounded status wait. */
     private static final long CANCEL_TIMEOUT_SECONDS = 60;
+
+    /**
+     * Connect and read deadline of one degraded read. It stays well below the transition budget so
+     * a read against the leaving master cannot swallow the interval the probe is sampling.
+     */
+    private static final int DEGRADED_PROBE_TIMEOUT_MILLIS = 2000;
 
     @Test
     public void testWorkerResourceSnapshotFollowsSlotsAndMasterSwitch() throws Exception {
@@ -308,12 +313,25 @@ public class WorkerResourceSnapshotRestIT {
             probe = failoverProbe;
             failoverProbe.start();
 
-            activeMaster.shutdown();
-            // While the standby has no coordinator to read from, the endpoint must degrade to an
-            // HTTP 200 snapshot with available = false and no workers. The periodic probe below is
-            // only supplemental evidence: this bounded read is what proves the unreadable interval
-            // was actually observed instead of every response coming from before or after it.
-            assertDegradedSnapshotWhileNoCoordinator(standbyMaster, standbyHttpPort);
+            // The degraded reads start while the old master is still leaving instead of after
+            // shutdown() returned: by then the survivor can already be promoted, so a read loop
+            // that only starts afterwards can legitimately see nothing but recovered snapshots.
+            // The shutdown therefore runs on its own thread while the test thread keeps reading.
+            ExecutorService shutdownExecutor = Executors.newSingleThreadExecutor();
+            Future<?> masterShutdown = shutdownExecutor.submit((Runnable) activeMaster::shutdown);
+            try {
+                // The worker never becomes the coordinator, so its forwarded read is the one that
+                // spans the whole interval in which the promoted standby has no active coordinator
+                // yet. The standby itself answers from its own member as soon as it is elected,
+                // which is a much shorter window.
+                assertDegradedSnapshotWhileNoCoordinator(standbyMaster, workerHttpPort);
+            } finally {
+                try {
+                    masterShutdown.get(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                } finally {
+                    shutdownExecutor.shutdownNow();
+                }
+            }
             awaitCoordinatorActive(standbyMaster);
             Awaitility.await()
                     .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -335,18 +353,10 @@ public class WorkerResourceSnapshotRestIT {
                     0,
                     Collections.emptyList());
 
-            failoverProbe.stop();
-            Assertions.assertTrue(
-                    failoverProbe.getResponses() > 0,
-                    "the failover probe must have observed at least one response");
-            Assertions.assertTrue(
-                    failoverProbe.getAnomalies().isEmpty(),
-                    () ->
-                            "every completed /resource/workers request served during the master"
-                                    + " switch must stay well formed and must not misreport an"
-                                    + " unreadable master snapshot as an available empty cluster,"
-                                    + " but observed: "
-                                    + failoverProbe.getAnomalies());
+            // From here on the rebuilt pool is the truth: an available snapshot that silently drops
+            // the registered worker is exactly the misreport this scenario is about, so the probe
+            // rejects it for the rest of the switch scenario.
+            failoverProbe.requireRegisteredWorker();
 
             // ---------------------------------------------------------------------------------
             // 5. The resource manager rebuilt on the new master tracks new assignments: a job
@@ -382,6 +392,19 @@ public class WorkerResourceSnapshotRestIT {
                     fetchView(workerHttpPort),
                     fetchView(standbyHttpPort),
                     "the worker must forward the read to the new master after the switch");
+
+            failoverProbe.stop();
+            Assertions.assertTrue(
+                    failoverProbe.getResponses() > 0,
+                    "the failover probe must have observed at least one response");
+            Assertions.assertTrue(
+                    failoverProbe.getAnomalies().isEmpty(),
+                    () ->
+                            "every completed /resource/workers request served during the master"
+                                    + " switch must stay well formed and must not misreport an"
+                                    + " unreadable master snapshot as an available empty cluster,"
+                                    + " but observed: "
+                                    + failoverProbe.getAnomalies());
         } finally {
             // Every started member gets its own shutdown attempt: a failure in the probe or the
             // client must not leave the test cluster running.
@@ -419,19 +442,27 @@ public class WorkerResourceSnapshotRestIT {
     }
 
     /**
-     * Waits, bounded, until the endpoint answers with a degraded snapshot while the given member
-     * has no coordinator to read from. The response must be an HTTP 200 payload with {@code
-     * available = false} and an empty worker list, never an error and never an available answer
-     * that silently lost the registered worker.
+     * Waits, bounded, until a member that never serves the snapshot locally reports the degraded
+     * snapshot while the promoted standby has no active coordinator. The response must be an HTTP
+     * 200 payload with a complete body, {@code available = false} and an empty worker list, and it
+     * must be observed before {@code standby} reports itself as the active coordinator, otherwise
+     * the read is no longer about the interval this assertion claims to test.
      */
     private static void assertDegradedSnapshotWhileNoCoordinator(
-            HazelcastInstanceImpl standby, int httpPort) throws Exception {
+            HazelcastInstanceImpl standby, int probeHttpPort) throws Exception {
         long deadline =
                 System.nanoTime() + TimeUnit.SECONDS.toNanos(DEGRADED_SNAPSHOT_TIMEOUT_SECONDS);
         HttpResult lastResult = null;
         while (System.nanoTime() < deadline) {
+            boolean standbyActive = isCoordinatorActive(standby);
             try {
-                lastResult = httpGet(httpPort, RestConstant.REST_URL_WORKER_RESOURCES);
+                // A short deadline keeps a read that waits for the leaving master from swallowing
+                // the whole activation window, so the loop always samples the interval it tests.
+                lastResult =
+                        httpGet(
+                                probeHttpPort,
+                                RestConstant.REST_URL_WORKER_RESOURCES,
+                                DEGRADED_PROBE_TIMEOUT_MILLIS);
             } catch (IOException e) {
                 // Connection churn during the election is not the payload contract; keep reading.
                 sleepQuietly(FAILOVER_PROBE_INTERVAL_MILLIS);
@@ -444,24 +475,49 @@ public class WorkerResourceSnapshotRestIT {
                             + lastResult.status
                             + " and body "
                             + lastResult.body);
-            WorkerResourceView view = WorkerResourceView.parse(lastResult.body);
+            WorkerResourceView view;
+            try {
+                view = WorkerResourceView.parse(lastResult.body);
+            } catch (RuntimeException e) {
+                throw new AssertionError(
+                        "a read that races the master transition must keep the documented payload"
+                                + " shape, but body "
+                                + lastResult.body
+                                + " was rejected: "
+                                + e.getMessage(),
+                        e);
+            }
             if (!view.available) {
                 Assertions.assertTrue(
                         view.workers.isEmpty(),
                         "available = false must come with an empty worker list, but got "
                                 + view.workers);
+                Assertions.assertFalse(
+                        standbyActive,
+                        "the degraded snapshot must be observed before the standby finishes its"
+                                + " promotion, but the standby was already the active coordinator"
+                                + " when the request was issued");
                 log.info(
                         "Observed the degraded worker resource snapshot on port {} while the"
                                 + " coordinator was still inactive",
-                        httpPort);
+                        probeHttpPort);
                 return;
+            }
+            if (standbyActive) {
+                Assertions.fail(
+                        "the standby finished its promotion before the degraded snapshot was"
+                                + " observed, so the interval under test was missed; the last read"
+                                + " on port "
+                                + probeHttpPort
+                                + " returned "
+                                + lastResult.body);
             }
             sleepQuietly(FAILOVER_PROBE_INTERVAL_MILLIS);
         }
         Assertions.fail(
-                "the test must observe the degraded worker resource snapshot while the standby"
-                        + " has no coordinator, but every read reported available = true; last"
-                        + " response: "
+                "the test must observe the degraded worker resource snapshot while the promoted"
+                        + " standby has no active coordinator, but every read reported available ="
+                        + " true; last response: "
                         + (lastResult == null ? "<none>" : lastResult.body));
     }
 
@@ -718,14 +774,28 @@ public class WorkerResourceSnapshotRestIT {
     }
 
     private static HttpResult httpGet(int httpPort, String path) throws IOException {
+        return httpGet(httpPort, path, null);
+    }
+
+    /**
+     * Reads one endpoint with an optional deadline for both connect and read. A null deadline keeps
+     * the default timeouts used by the steady-state assertions.
+     */
+    private static HttpResult httpGet(int httpPort, String path, Integer timeoutMillis)
+            throws IOException {
         HttpURLConnection connection = null;
         try {
             connection =
                     (HttpURLConnection)
                             new URL("http://localhost:" + httpPort + path).openConnection();
             connection.setRequestMethod("GET");
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(10000);
+            if (timeoutMillis == null) {
+                connection.setConnectTimeout(5000);
+                connection.setReadTimeout(10000);
+            } else {
+                connection.setConnectTimeout(timeoutMillis);
+                connection.setReadTimeout(timeoutMillis);
+            }
             int status = connection.getResponseCode();
             InputStream stream =
                     status >= 400 ? connection.getErrorStream() : connection.getInputStream();
@@ -774,21 +844,41 @@ public class WorkerResourceSnapshotRestIT {
             this.workers = workers;
         }
 
+        /**
+         * Parses one snapshot strictly: the documented payload always carries the boolean {@code
+         * available} flag and the {@code workers} array, so a body that omits either field is a
+         * contract violation rather than a degraded answer. Treating a missing flag as {@code
+         * false} would let a bare {@code {}} pass as proof of the degraded contract.
+         */
         private static WorkerResourceView parse(String body) {
             JsonObject root = Json.parse(body).asObject();
-            List<WorkerView> workers = new ArrayList<>();
-            JsonValue workersValue = root.get("workers");
-            if (workersValue != null && !workersValue.isNull()) {
-                JsonArray array = workersValue.asArray();
-                for (JsonValue value : array.values()) {
-                    workers.add(WorkerView.parse(value.asObject()));
-                }
-            }
             JsonValue availableValue = root.get("available");
+            if (availableValue == null || !availableValue.isBoolean()) {
+                throw new IllegalArgumentException(
+                        "the snapshot must carry a boolean 'available' field, but the body was "
+                                + body);
+            }
+            JsonValue workersValue = root.get("workers");
+            if (workersValue == null || !workersValue.isArray()) {
+                throw new IllegalArgumentException(
+                        "the snapshot must carry a 'workers' array, but the body was " + body);
+            }
+            List<WorkerView> workers = new ArrayList<>();
+            for (JsonValue value : workersValue.asArray().values()) {
+                workers.add(WorkerView.parse(value.asObject()));
+            }
             JsonValue collectedAtValue = root.get("collectedAt");
+            if (collectedAtValue != null
+                    && !collectedAtValue.isNull()
+                    && !collectedAtValue.isNumber()) {
+                throw new IllegalArgumentException(
+                        "collectedAt must be a millisecond timestamp, but the body was " + body);
+            }
             return new WorkerResourceView(
-                    availableValue != null && availableValue.asBoolean(),
-                    collectedAtValue == null ? -1L : collectedAtValue.asLong(),
+                    availableValue.asBoolean(),
+                    collectedAtValue == null || collectedAtValue.isNull()
+                            ? -1L
+                            : collectedAtValue.asLong(),
                     workers);
         }
     }
@@ -821,6 +911,12 @@ public class WorkerResourceSnapshotRestIT {
         }
 
         private static WorkerView parse(JsonObject json) {
+            requireField(json, "address", "a string");
+            requireField(json, "totalSlots", "a number");
+            requireField(json, "freeSlots", "a number");
+            requireField(json, "usedSlots", "a number");
+            requireField(json, "dynamicSlot", "a boolean");
+            requireField(json, "runningJobIds", "an array");
             Map<String, String> tags = new LinkedHashMap<>();
             JsonValue tagsValue = json.get("tags");
             if (tagsValue != null && !tagsValue.isNull()) {
@@ -845,6 +941,20 @@ public class WorkerResourceSnapshotRestIT {
                     json.get("dynamicSlot").asBoolean(),
                     runningJobIds);
         }
+
+        /** Rejects a worker entry that omits one of the fields the snapshot contract defines. */
+        private static void requireField(JsonObject json, String name, String expected) {
+            JsonValue value = json.get(name);
+            if (value == null || value.isNull()) {
+                throw new IllegalArgumentException(
+                        "the worker entry must carry '"
+                                + name
+                                + "' as "
+                                + expected
+                                + ", but was "
+                                + json);
+            }
+        }
     }
 
     /**
@@ -856,6 +966,7 @@ public class WorkerResourceSnapshotRestIT {
         private final int httpPort;
         private final List<String> anomalies = new CopyOnWriteArrayList<>();
         private final AtomicBoolean running = new AtomicBoolean(false);
+        private volatile boolean requireRegisteredWorker;
         private Thread thread;
         private int responses;
 
@@ -883,6 +994,16 @@ public class WorkerResourceSnapshotRestIT {
             thread.start();
         }
 
+        /**
+         * Turns on the check that an available snapshot must describe the registered worker. It
+         * only holds once the rebuilt pool has converged: between the promotion and the first
+         * worker profile the promoted master legitimately reports an empty pool, so the check is
+         * restricted to the phase the test controls instead of the whole switch.
+         */
+        private void requireRegisteredWorker() {
+            requireRegisteredWorker = true;
+        }
+
         private void probeOnce() {
             HttpResult result;
             try {
@@ -907,6 +1028,12 @@ public class WorkerResourceSnapshotRestIT {
                             "available = false must come with an empty worker list, but got "
                                     + view.workers.size()
                                     + " entries");
+                }
+                if (requireRegisteredWorker && view.available && view.workers.isEmpty()) {
+                    anomalies.add(
+                            "available = true must describe the registered worker pool, but the"
+                                    + " snapshot reported no worker while the fixture worker is"
+                                    + " still registered");
                 }
             } catch (RuntimeException e) {
                 anomalies.add("unparsable body " + result.body + " (" + e.getMessage() + ")");
