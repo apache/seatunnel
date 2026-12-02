@@ -47,6 +47,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +68,18 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
     private final List<SeaTunnelRow> seatunnelRowBatch = new ArrayList<>();
     private static final List<Converter> converters = new ArrayList<>();
     private final DefaultConverter defaultConverter = new DefaultConverter();
+    /**
+     * Converter resolved for each vector type. The SPI lookup only depends on the vector type, so
+     * it is done once instead of once per value.
+     */
+    private final Map<Types.MinorType, Converter> converterCache =
+            new EnumMap<>(Types.MinorType.class);
+    /**
+     * Generic conversion plan of each column, keyed by field index. It only depends on the column
+     * type, so a map, array or struct column reuses one plan for every value of every batch.
+     */
+    private final Map<Integer, Map<String, Function>> genericsConvertersCache = new HashMap<>();
+
     private final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
     private final DateTimeFormatter DATETIME_FORMATTER =
@@ -167,22 +180,50 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
      */
     private void convertSeatunnelRow(int batchRowCount, int rowOffset) {
         for (FieldVector fieldVector : fieldVectors) {
-            String name = fieldVector.getField().getName();
-            Integer fieldIndex = fieldIndexMap.get(name);
+            // arrow field not in the Seatunnel Schema field, skip it
+            Integer fieldIndex = fieldIndexMap.get(fieldVector.getField().getName());
+            if (fieldIndex == null) {
+                continue;
+            }
             Types.MinorType minorType = fieldVector.getMinorType();
+            SeaTunnelDataType<?> seaTunnelDataType = seaTunnelDataTypes[fieldIndex];
+            SqlType sqlType = seaTunnelDataType.getSqlType();
+            // The converter and the generic conversion plan of a column only depend on its
+            // type, so they are resolved once per column and reused for every value.
+            Converter converter = converterFor(minorType);
+            Map<String, Function> genericsConverters =
+                    genericsConverters(fieldIndex, seaTunnelDataType);
             for (int i = 0; i < batchRowCount; i++) {
-                // arrow field not in the Seatunnel Schema field, skip it
-                if (fieldIndex != null) {
-                    SeaTunnelDataType<?> seaTunnelDataType = seaTunnelDataTypes[fieldIndex];
-                    Object fieldValue =
-                            convertArrowData(i, minorType, fieldVector, seaTunnelDataType);
-                    fieldValue =
-                            convertSeatunnelRowValue(
-                                    seaTunnelDataType.getSqlType(), minorType, fieldValue);
-                    seatunnelRowBatch.get(rowOffset + i).setField(fieldIndex, fieldValue);
-                }
+                Object fieldValue =
+                        convertArrowData(
+                                i, converter, fieldVector, seaTunnelDataType, genericsConverters);
+                fieldValue = convertSeatunnelRowValue(sqlType, minorType, fieldValue);
+                seatunnelRowBatch.get(rowOffset + i).setField(fieldIndex, fieldValue);
             }
         }
+    }
+
+    /**
+     * Resolves the converter of a vector type, caching the SPI lookup because every value of the
+     * same column would otherwise repeat the same scan of {@link #converters}.
+     *
+     * @param minorType Arrow type of the field vector
+     * @return the supporting converter, or {@link #defaultConverter} when none supports the type
+     */
+    private Converter converterFor(Types.MinorType minorType) {
+        Converter cached = converterCache.get(minorType);
+        if (cached != null) {
+            return cached;
+        }
+        Converter resolved = defaultConverter;
+        for (Converter converter : converters) {
+            if (converter.support(minorType)) {
+                resolved = converter;
+                break;
+            }
+        }
+        converterCache.put(minorType, resolved);
+        return resolved;
     }
 
     public int getReadRowCount() {
@@ -269,53 +310,96 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
 
     private Object convertArrowData(
             int rowIndex,
-            Types.MinorType minorType,
+            Converter converter,
             FieldVector fieldVector,
-            SeaTunnelDataType<?> seaTunnelDataType) {
+            SeaTunnelDataType<?> seaTunnelDataType,
+            Map<String, Function> genericsConverters) {
         if (seaTunnelDataType == null) {
             throw new IllegalArgumentException("seaTunnelDataType cannot be null");
         }
-
-        for (Converter converter : converters) {
-            if (converter.support(minorType)) {
-                SqlType sqlType = seaTunnelDataType.getSqlType();
-                switch (sqlType) {
-                    case MAP:
-                        return convertMap(
-                                rowIndex, converter, fieldVector, (MapType) seaTunnelDataType);
-                    case ARRAY:
-                        return convertArray(
-                                rowIndex, converter, fieldVector, (ArrayType) seaTunnelDataType);
-                    case ROW:
-                        return convertRow(
-                                rowIndex,
-                                converter,
-                                fieldVector,
-                                (SeaTunnelRowType) seaTunnelDataType);
-                    default:
-                        return converter.convert(rowIndex, fieldVector);
-                }
-            }
+        if (converter == defaultConverter) {
+            // no converter supports this vector type, keep the generic object read
+            return defaultConverter.convert(rowIndex, fieldVector);
         }
-        return defaultConverter.convert(rowIndex, fieldVector);
+        switch (seaTunnelDataType.getSqlType()) {
+            case MAP:
+            case ROW:
+                return converter.convert(rowIndex, fieldVector, genericsConverters);
+            case ARRAY:
+                return convertArray(
+                        rowIndex,
+                        converter,
+                        fieldVector,
+                        (ArrayType) seaTunnelDataType,
+                        genericsConverters);
+            default:
+                return converter.convert(rowIndex, fieldVector);
+        }
     }
 
-    private Object convertMap(
-            int rowIndex, Converter converter, FieldVector fieldVector, MapType mapType) {
-        SeaTunnelDataType keyType = mapType.getKeyType();
-        SeaTunnelDataType valueType = mapType.getValueType();
+    /**
+     * Returns the generic conversion plan of a column, building it on first use. The plan only
+     * depends on the column type, so a complex column does not rebuild one map of functions for
+     * every value it converts.
+     *
+     * @param fieldIndex index of the column in the SeaTunnel row type
+     * @param seaTunnelDataType type of the column
+     * @return the cached plan, or null when the column is not a map, array or row
+     */
+    private Map<String, Function> genericsConverters(
+            int fieldIndex, SeaTunnelDataType<?> seaTunnelDataType) {
+        switch (seaTunnelDataType.getSqlType()) {
+            case MAP:
+            case ARRAY:
+            case ROW:
+                break;
+            default:
+                return null;
+        }
+        Map<String, Function> cached = genericsConvertersCache.get(fieldIndex);
+        if (cached == null) {
+            cached = buildGenericsConverters(seaTunnelDataType);
+            genericsConvertersCache.put(fieldIndex, cached);
+        }
+        return cached;
+    }
+
+    private Map<String, Function> buildGenericsConverters(SeaTunnelDataType<?> seaTunnelDataType) {
         Map<String, Function> fieldConverters = new HashMap<>();
-        fieldConverters.put(Converter.MAP_KEY, genericsConvert(keyType));
-        fieldConverters.put(Converter.MAP_VALUE, genericsConvert(valueType));
-        return converter.convert(rowIndex, fieldVector, fieldConverters);
+        switch (seaTunnelDataType.getSqlType()) {
+            case MAP:
+                MapType mapType = (MapType) seaTunnelDataType;
+                fieldConverters.put(Converter.MAP_KEY, genericsConvert(mapType.getKeyType()));
+                fieldConverters.put(Converter.MAP_VALUE, genericsConvert(mapType.getValueType()));
+                return fieldConverters;
+            case ARRAY:
+                ArrayType arrayType = (ArrayType) seaTunnelDataType;
+                fieldConverters.put(
+                        Converter.ARRAY_KEY, genericsConvert(arrayType.getElementType()));
+                return fieldConverters;
+            case ROW:
+                SeaTunnelRowType rowType = (SeaTunnelRowType) seaTunnelDataType;
+                String[] fieldNames = rowType.getFieldNames();
+                List<SeaTunnelDataType<?>> fieldTypes = rowType.getChildren();
+                for (int i = 0; i < fieldTypes.size(); i++) {
+                    fieldConverters.put(fieldNames[i], genericsConvert(fieldTypes.get(i)));
+                }
+                return fieldConverters;
+            default:
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Column type %s has no generic conversion plan",
+                                seaTunnelDataType.getSqlType()));
+        }
     }
 
     private Object convertArray(
-            int rowIndex, Converter converter, FieldVector fieldVector, ArrayType arrayType) {
-        SeaTunnelDataType elementType = arrayType.getElementType();
-        Map<String, Function> fieldConverters = new HashMap<>();
-        fieldConverters.put(Converter.ARRAY_KEY, genericsConvert(elementType));
-        Object convertedValue = converter.convert(rowIndex, fieldVector, fieldConverters);
+            int rowIndex,
+            Converter converter,
+            FieldVector fieldVector,
+            ArrayType arrayType,
+            Map<String, Function> genericsConverters) {
+        Object convertedValue = converter.convert(rowIndex, fieldVector, genericsConverters);
         if (convertedValue instanceof List) {
             List<?> list = (List<?>) convertedValue;
             Class<?> componentType = arrayType.getElementType().getTypeClass();
@@ -326,17 +410,6 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
             return array;
         }
         return convertedValue;
-    }
-
-    private Object convertRow(
-            int rowIndex, Converter converter, FieldVector fieldVector, SeaTunnelRowType rowType) {
-        String[] fieldNames = rowType.getFieldNames();
-        List<SeaTunnelDataType<?>> fieldTypes = rowType.getChildren();
-        Map<String, Function> fieldConverters = new HashMap<>();
-        for (int i = 0; i < fieldTypes.size(); i++) {
-            fieldConverters.put(fieldNames[i], genericsConvert(fieldTypes.get(i)));
-        }
-        return converter.convert(rowIndex, fieldVector, fieldConverters);
     }
 
     private Function<Object, Object> genericsConvert(SeaTunnelDataType dataType) {
