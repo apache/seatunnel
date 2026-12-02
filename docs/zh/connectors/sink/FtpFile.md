@@ -48,16 +48,17 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | user                                  | string  | 是    | -                                          |                                                                           |
 | password                              | string  | 是    | -                                          |                                                                           |
 | path                                  | string  | 是    | -                                          |                                                                           |
-| tmp_path                              | string  | 是    | /tmp/seatunnel                             | 结果文件将首先写入一个临时路径，然后使用 `mv` 命令将临时目录提交到目标目录。需要是一个FTP目录。                      |
+| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入一个临时路径，然后使用 `mv` 命令将临时目录提交到目标目录。需要是一个FTP目录。                      |
 | connection_mode                       | string  | 否    | active_local                               | 目标FTP连接模式                                                                 |
 | remote_verification_enabled           | boolean | 否    | true                                       | 是否启用FTP数据通道的远程主机验证                                                        |
 | control_encoding                      | string  | 否    | UTF-8                                      | FTP 控制连接的字符编码，路径包含空格或非 ASCII 字符时很有用                                      |
+| control_timeout                       | int     | 否    | 60000                                      | 读取 FTP 服务端控制连接应答的超时时间（毫秒），0 表示无限等待                                            |
 | custom_filename                       | boolean | 否    | false                                      | 是否需要自定义文件名                                                                |
 | file_name_expression                  | string  | 否    | "${transactionId}"                         | 仅在 `custom_filename` 为 `true` 时使用                                         |
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在 `custom_filename` 为 `true` 时使用                                         |
 | file_format_type                      | string  | 否    | "csv"                                      |                                                                           |
 | filename_extension                    | string  | 否    | -                                          | 用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype`                |
-| field_delimiter                       | string  | 否    | '\001'                                     | 仅在 `file_format_type` 为 `text` 时使用                                        |
+| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅在 `file_format_type` 为 `text` 和 `csv` 时使用                                    |
 | row_delimiter                         | string  | 否    | "\n"                                       | 仅在 `file_format_type` 为 `text`、`csv`、`json` 时使用                           |
 | have_partition                        | boolean | 否    | false                                      | 是否需要处理分区。                                                                 |
 | partition_by                          | array   | 否    | -                                          | 仅在 `have_partition` 为 `true` 时使用                                          |
@@ -69,7 +70,8 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | compress_codec                        | string  | 否    | none                                       |                                                                           |
 | common-options                        | object  | 否    | -                                          |                                                                           |
 | max_rows_in_memory                    | int     | 否    | -                                          | 仅在 `file_format_type` 为 `excel` 时使用。                                      |
-| sheet_name                            | string  | 否    | Sheet${随机数}                                | 仅在 `file_format_type` 为 `excel` 时使用。                                      |
+| sheet_max_rows                         | int     | 否    | 1048576                                    | 仅在 `file_format_type` 为 `excel` 时使用；每个工作表允许写入的最大行数。 |
+| sheet_name                            | string  | 否    | Sheet0                                | 仅在 `file_format_type` 为 `excel` 时使用。                                      |
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅在 `file_format` 为 `csv` 时使用。                                             |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅在 `file_format` 为 `xml` 时使用。                                             |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅在 `file_format` 为 `xml` 时使用。                                             |
@@ -84,6 +86,10 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | schema_save_mode                      | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方法                                                                  |
 | data_save_mode                        | string  | 否    | APPEND_DATA                                | 现有数据处理方法                                                                  |
 | multi_table_sink_replica              | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数。                                      |
+| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
+| merge_update_event                    | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据 |
 
 ### host [string]
 
@@ -223,7 +229,7 @@ FTP 控制连接的字符编码。默认值为 `UTF-8`。
 
 - csv：`lzo`  `none` 
 
-- orc：`lzo`  `snappy`  `lz4`  `zlib`  `none`  
+- orc：`lzo`  `snappy`  `lz4`  `zlib`  `zstd` `none`
 
 - parquet：`lzo`  `snappy`  `lz4`  `gzip`  `brotli`  `zstd`  `none` ` 
 
@@ -237,11 +243,15 @@ Sink 插件的通用参数，请参考[Sink通用选项](../common-options/sink-
 
 当文件格式为Excel时，可在内存中缓存的数据项的最大数量。 
 
+### sheet_max_rows [int]
+
+仅在 `file_format_type` 为 `excel` 时使用。该选项限制每个工作表可以写入的最大行数，默认值为 `1048576`。
+
 ### sheet_name [string]
 
 写入工作簿的工作表。
 
-### csv_string_quote_mode [string]
+### csv_string_quote_mode [enum]
 
 当文件格式为CSV时，CSV的字符串引号模式： 
 
@@ -292,7 +302,13 @@ Sink 插件的通用参数，请参考[Sink通用选项](../common-options/sink-
 
 现有数据处理方法：
 - DROP_DATA（删除数据）：保留目录，删除数据文件。
-- APPEND_DATA（追加数据）：保留目录和数据文件。
+- APPEND_DATA（追加数据）：保留目录和数据文件。对于 FTP Sink，只有在作业配置中显式写出
+  `data_save_mode = "APPEND_DATA"` 时，才会把新数据追加到已有目标文件；如果省略该配置、
+  仅使用默认值，FTP Sink 会保持历史提交路径，不启用 FTP 字节级追加。字节级追加还要求目标
+  文件名在多次提交间保持稳定，即设置 `custom_filename = true` 且 `file_name_expression`
+  不随事务变化；使用默认表达式时每个检查点都会写出新文件，没有可追加的目标。FTP 追加为至少
+  一次语义：如果检查点在提交只完成一部分时被中止，该提交的数据行可能在目标文件中出现两次，
+  启用该模式前请确认这对目标场景可接受。
 - ERROR_WHEN_DATA_EXISTS（数据存在时报错）：当存在数据文件时，报告错误。
 
 ### schema_evolution_enabled [boolean]
@@ -402,6 +418,10 @@ FtpFile {
 }
 
 ```
+
+### 写入 SFTP 服务器
+
+`FtpFile` Sink 仅支持标准 FTP 协议——连接始终由 `host`/`port` 选项拼接为 `ftp://<host>:<port>`，不支持 `fs.defaultFS`、`ftp_properties`、`known_hosts` 等选项。如需通过 SFTP（SSH 文件传输协议）写入文件，请改用 [SftpFile](SftpFile.md) Sink。
 
 
 ## 变更日志

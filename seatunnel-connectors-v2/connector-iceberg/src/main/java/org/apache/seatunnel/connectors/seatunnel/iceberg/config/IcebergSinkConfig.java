@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTestin
 import org.apache.seatunnel.shade.com.google.common.collect.ImmutableList;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.sink.DataSaveMode;
 import org.apache.seatunnel.api.sink.SchemaSaveMode;
 
@@ -61,6 +62,8 @@ public class IcebergSinkConfig extends IcebergCommonConfig {
     private SchemaSaveMode schemaSaveMode;
     private DataSaveMode dataSaveMode;
     private String dataSaveModeSQL;
+    /** Rotate the task writer after this many rows; null keeps it open until the checkpoint. */
+    private Long flushRowSize;
 
     public IcebergSinkConfig(ReadonlyConfig readonlyConfig) {
         super(readonlyConfig);
@@ -81,20 +84,11 @@ public class IcebergSinkConfig extends IcebergCommonConfig {
         this.dataSaveMode = readonlyConfig.get(IcebergSinkOptions.DATA_SAVE_MODE);
         this.dataSaveModeSQL = readonlyConfig.get(IcebergSinkOptions.DATA_SAVE_MODE_CUSTOM_SQL);
         this.commitBranch = readonlyConfig.get(IcebergSinkOptions.TABLES_DEFAULT_COMMIT_BRANCH);
-        if (this.upsertModeEnabled
-                && readonlyConfig
-                        .getOptional(IcebergSinkOptions.TABLE_PRIMARY_KEYS)
-                        .map(String::trim)
-                        .map(String::isEmpty)
-                        .orElse(true)) {
-            throw new IllegalArgumentException(
-                    String.format(
-                            "'%s' is enabled but '%s' is not explicitly configured. "
-                                    + "Upsert mode requires an explicit primary-key list. "
-                                    + "The source table primary key is no longer inherited "
-                                    + "automatically (see: apache/seatunnel#10747).",
-                            IcebergSinkOptions.TABLE_UPSERT_MODE_ENABLED_PROP.key(),
-                            IcebergSinkOptions.TABLE_PRIMARY_KEYS.key()));
+        this.flushRowSize = readonlyConfig.get(IcebergSinkOptions.FLUSH_ROW_SIZE);
+        if (flushRowSize != null && flushRowSize <= 0) {
+            throw new OptionValidationException(
+                    "The option '%s' must be greater than 0, but was %d.",
+                    IcebergSinkOptions.FLUSH_ROW_SIZE.key(), flushRowSize);
         }
     }
 

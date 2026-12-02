@@ -43,6 +43,8 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestore
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
@@ -69,7 +71,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -111,6 +113,18 @@ public class CheckpointCoordinator {
      * value: the parallelism of the task;
      */
     private final Map<Long, Integer> pipelineTasks;
+
+    /**
+     * Current parallelism of every action in this pipeline, keyed by {@link ActionStateKey}.
+     *
+     * <p>Used exclusively by the checkpoint-state remap in {@link #restoreTaskState(TaskLocation)}.
+     * It is intentionally kept separate from {@link #pipelineTasks}: that map is keyed by {@link
+     * TaskLocation#getTaskVertexId()}, which encodes the subtask's own parallelism index and is
+     * therefore unique per subtask (see the {@link TaskLocation} constructor), so grouping by it
+     * can never recover how many subtasks currently run a given action. See {@link
+     * #getActionParallelism(Map)} for how this is derived instead.
+     */
+    private final Map<ActionStateKey, Integer> actionParallelism;
 
     private final Map<Long, SeaTunnelTaskState> pipelineTaskStatus;
 
@@ -224,20 +238,10 @@ public class CheckpointCoordinator {
         this.pendingCheckpoints = new ConcurrentHashMap<>();
         this.completedCheckpointIds =
                 new ArrayDeque<>(coordinatorConfig.getStorage().getMaxRetainedCheckpoints() + 1);
-        this.scheduler =
-                Executors.newScheduledThreadPool(
-                        2,
-                        runnable -> {
-                            Thread thread = new Thread(runnable);
-                            thread.setName(
-                                    String.format(
-                                            "checkpoint-coordinator-%s/%s", pipelineId, jobId));
-                            return thread;
-                        });
-        ((ScheduledThreadPoolExecutor) this.scheduler).setRemoveOnCancelPolicy(true);
-        this.scheduler = MDCTracer.tracing(scheduler);
+        this.scheduler = createScheduler();
         this.serializer = new ProtoStuffSerializer();
         this.pipelineTasks = getPipelineTasks(plan.getPipelineSubtasks());
+        this.actionParallelism = getActionParallelism(plan.getSubtaskActions());
         this.pipelineTaskStatus = new ConcurrentHashMap<>();
         this.checkpointIdCounter = checkpointIdCounter;
         this.readyToCloseStartingTask = new CopyOnWriteArraySet<>();
@@ -282,6 +286,28 @@ public class CheckpointCoordinator {
                 updateStatus(CheckpointCoordinatorStatus.RUNNING);
             }
         }
+    }
+
+    /**
+     * Builds a scheduler with capacity for two workers, started lazily when tasks are scheduled.
+     *
+     * <p>Only called from the constructor and from a {@code CHECKPOINT_COORDINATOR_RESET} cleanup.
+     * Non-reset cleanup leaves the scheduler shut down until {@link #restoreCoordinator(boolean)}
+     * revives it for pipeline restore or master failover.
+     */
+    private ScheduledExecutorService createScheduler() {
+        ScheduledThreadPoolExecutor executor =
+                new ScheduledThreadPoolExecutor(
+                        2,
+                        runnable -> {
+                            Thread thread = new Thread(runnable);
+                            thread.setName(
+                                    String.format(
+                                            "checkpoint-coordinator-%s/%s", pipelineId, jobId));
+                            return thread;
+                        });
+        executor.setRemoveOnCancelPolicy(true);
+        return MDCTracer.tracing(executor);
     }
 
     public int getPipelineId() {
@@ -378,7 +404,6 @@ public class CheckpointCoordinator {
             if (!latestCompletedCheckpoint.isRestored()) {
                 latestCompletedCheckpoint.setRestored(true);
             }
-            final Integer currentParallelism = pipelineTasks.get(taskLocation.getTaskVertexId());
             plan.getSubtaskActions()
                     .get(taskLocation)
                     .forEach(
@@ -396,6 +421,12 @@ public class CheckpointCoordinator {
                                     states.add(actionState.getCoordinatorState());
                                     return;
                                 }
+                                // The remap step must be the CURRENT parallelism of this
+                                // specific action, not of the task/vertex: a single subtask can
+                                // carry several chained actions, and pipelineTasks is keyed by
+                                // TaskLocation#getTaskVertexId(), which is unique per subtask (see
+                                // actionParallelism's javadoc), so it can never be reused here.
+                                final int currentParallelism = actionParallelism.get(tuple.f0());
                                 for (int i = tuple.f1();
                                         i < actionState.getParallelism();
                                         i += currentParallelism) {
@@ -529,10 +560,32 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     protected void scheduleTriggerPendingCheckpoint(
             CheckpointType checkpointType, long delayMills) {
-        scheduler.schedule(
-                () -> tryTriggerPendingCheckpoint(checkpointType),
-                delayMills,
-                TimeUnit.MILLISECONDS);
+        try {
+            scheduler.schedule(
+                    () -> {
+                        try {
+                            tryTriggerPendingCheckpoint(checkpointType);
+                        } catch (Throwable e) {
+                            // A thrown trigger would otherwise drop the scheduled checkpoint chain
+                            // silently; fail the coordinator so the job can handle the error.
+                            handleCoordinatorError(
+                                    String.format(
+                                            "Failed to trigger %s for job id: %s, pipeline id: %s",
+                                            checkpointType, jobId, pipelineId),
+                                    e,
+                                    CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                        }
+                    },
+                    delayMills,
+                    TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            // Terminal cleanup keeps the scheduler shut down; a concurrent trigger may arrive late.
+            LOG.info(
+                    "Job {} pipeline {} scheduler is already shut down, skip scheduling a {} checkpoint.",
+                    jobId,
+                    pipelineId,
+                    checkpointType);
+        }
     }
 
     /**
@@ -693,7 +746,28 @@ public class CheckpointCoordinator {
         }
 
         if (alreadyStarted) {
+            // SubPlan accepts FINISHED physical groups only for unbounded readers while every
+            // coordinator is RUNNING. Rebuild their idle-close bookkeeping before triggering a
+            // checkpoint: those groups no longer run and cannot acknowledge another barrier.
+            // This is a second read of the execution state after SubPlan's decision. A group that
+            // turns FINISHED between the two reads is treated as closed as well; a running
+            // pipeline only finishes an unbounded reader group through the idle-close handshake.
+            Set<TaskGroupLocation> finishedGroups =
+                    plan.getPipelineSubtasks().stream()
+                            .map(TaskLocation::getTaskGroupLocation)
+                            .distinct()
+                            .filter(
+                                    group ->
+                                            ExecutionState.FINISHED.equals(
+                                                    runningJobStateIMap.get(group)))
+                            .collect(Collectors.toSet());
+            plan.getPipelineSubtasks().stream()
+                    .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
+                    .forEach(closedIdleTask::add);
             isAllTaskReady.set(true);
+            // Finished groups still receive CheckpointFinishedOperation here: the hosting worker
+            // resolves them through its finishedExecutionContexts fallback. If that worker is
+            // gone, the send fails and the error path restarts the pipeline as before.
             if (!notifyCompleted(latestCompletedCheckpoint)) {
                 return;
             }
@@ -829,6 +903,35 @@ public class CheckpointCoordinator {
                 .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().size()));
     }
 
+    /**
+     * Derives the current parallelism of every action from the subtask-to-action mapping of the
+     * checkpoint plan.
+     *
+     * <p>{@code
+     * org.apache.seatunnel.engine.server.dag.physical.PhysicalPlanGenerator#fillCheckpointPlan}
+     * (and the enumerator/committer task wiring around it) records, for every subtask, one {@code
+     * (ActionStateKey, index)} tuple per action that subtask participates in, where {@code index}
+     * is that subtask's own parallelism index (or {@link CheckpointPlan#COORDINATOR_INDEX} for
+     * coordinator-only tasks such as the split enumerator). Counting, per action, how many tuples
+     * carry a real (non-coordinator) index therefore yields exactly the number of subtasks
+     * currently running that action, i.e. its current parallelism.
+     *
+     * <p>This must NOT be approximated via {@link #getPipelineTasks(Set)}: that map is keyed by
+     * {@link TaskLocation#getTaskVertexId()}, which folds in the subtask's own parallelism index
+     * and is therefore unique per subtask (see the {@link TaskLocation} constructor), so grouping
+     * by it always yields a group size of 1 regardless of the action's real parallelism.
+     *
+     * @param subtaskActions the subtask-to-action mapping of the checkpoint plan
+     * @return the current parallelism of every action key found in {@code subtaskActions}
+     */
+    public static Map<ActionStateKey, Integer> getActionParallelism(
+            Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions) {
+        return subtaskActions.values().stream()
+                .flatMap(Set::stream)
+                .filter(tuple -> !COORDINATOR_INDEX.equals(tuple.f1()))
+                .collect(Collectors.groupingBy(Tuple2::f0, Collectors.summingInt(tuple -> 1)));
+    }
+
     @SneakyThrows
     public PassiveCompletableFuture<CompletedCheckpoint> startSavepoint() {
         LOG.info("start save point for job id: {}.", jobId);
@@ -863,6 +966,41 @@ public class CheckpointCoordinator {
                 pipelineId,
                 savepointPendingCheckpoint.getCheckpointId());
         return savepointPendingCheckpoint.getCompletableFuture();
+    }
+
+    public PassiveCompletableFuture<CheckpointCoordinatorState> startSavepointAndWaitComplete() {
+        CompletableFuture<CheckpointCoordinatorState> result = new CompletableFuture<>();
+        PassiveCompletableFuture<CompletedCheckpoint> savepointFuture;
+        try {
+            savepointFuture = startSavepoint();
+        } catch (Throwable e) {
+            result.completeExceptionally(e);
+            return new PassiveCompletableFuture<>(result);
+        }
+
+        savepointFuture.whenCompleteAsync(
+                (completedCheckpoint, error) -> {
+                    if (error != null) {
+                        result.completeExceptionally(error);
+                        return;
+                    }
+                    if (completedCheckpoint == null) {
+                        result.completeExceptionally(
+                                new CheckpointException(CheckpointCloseReason.PIPELINE_END));
+                        return;
+                    }
+                    waitCheckpointCoordinatorComplete()
+                            .whenComplete(
+                                    (state, stateError) -> {
+                                        if (stateError != null) {
+                                            result.completeExceptionally(stateError);
+                                        } else {
+                                            result.complete(state);
+                                        }
+                                    });
+                },
+                executorService);
+        return new PassiveCompletableFuture<>(result);
     }
 
     private PassiveCompletableFuture<CompletedCheckpoint> completableFutureWithError(
@@ -943,26 +1081,38 @@ public class CheckpointCoordinator {
                             checkpointTimeout =
                                     coordinatorConfig.getSchemaChangeCheckpointTimeout();
                         }
-                        pendingCheckpoint.setCheckpointTimeOutFuture(
-                                scheduler.schedule(
-                                        () -> {
-                                            // If any task is not acked within the checkpoint
-                                            // timeout
-                                            if (pendingCheckpoints.get(
-                                                                    pendingCheckpoint
-                                                                            .getCheckpointId())
-                                                            != null
-                                                    && !pendingCheckpoint.isFullyAcknowledged()) {
-                                                LOG.info(
-                                                        "timeout checkpoint: {}",
-                                                        pendingCheckpoint.getInfo());
-                                                handleCoordinatorError(
-                                                        CheckpointCloseReason.CHECKPOINT_EXPIRED,
-                                                        null);
-                                            }
-                                        },
-                                        checkpointTimeout,
-                                        TimeUnit.MILLISECONDS));
+                        try {
+                            pendingCheckpoint.setCheckpointTimeOutFuture(
+                                    scheduler.schedule(
+                                            () -> {
+                                                // If any task is not acked within the checkpoint
+                                                // timeout
+                                                if (pendingCheckpoints.get(
+                                                                        pendingCheckpoint
+                                                                                .getCheckpointId())
+                                                                != null
+                                                        && !pendingCheckpoint
+                                                                .isFullyAcknowledged()) {
+                                                    LOG.info(
+                                                            "timeout checkpoint: {}",
+                                                            pendingCheckpoint.getInfo());
+                                                    handleCoordinatorError(
+                                                            CheckpointCloseReason
+                                                                    .CHECKPOINT_EXPIRED,
+                                                            null);
+                                                }
+                                            },
+                                            checkpointTimeout,
+                                            TimeUnit.MILLISECONDS));
+                        } catch (RejectedExecutionException e) {
+                            // Terminal cleanup may finish while the asynchronous barrier RPC is in
+                            // flight.
+                            LOG.info(
+                                    "Job {} pipeline {} scheduler is already shut down, skip arming timeout for checkpoint {}.",
+                                    jobId,
+                                    pipelineId,
+                                    pendingCheckpoint.getCheckpointId());
+                        }
                     }
                 });
         pendingCounter.incrementAndGet();
@@ -1113,14 +1263,15 @@ public class CheckpointCoordinator {
      *       caused by a coordinator reset)
      *   <li>Clearing all internal tracking structures
      *   <li>Resetting counters and schema change flags
-     *   <li>Stopping and recreating the scheduler thread pool
+     *   <li>Stopping the scheduler thread pool; recreating it only for {@code
+     *       CHECKPOINT_COORDINATOR_RESET}
      * </ul>
      *
      * <p>If the close reason is {@code CHECKPOINT_COORDINATOR_RESET}, the monitor service will
      * clear all in-progress checkpoint metadata without reporting them as failures.
      *
-     * <p>This method ensures that no residual checkpoint state remains in memory and that the
-     * coordinator is ready for a clean restart if necessary.
+     * <p>This method clears residual checkpoint state. Only reset cleanup prepares the scheduler
+     * for a restart; other close reasons leave it shut down until {@code restoreCoordinator} runs.
      *
      * @param closedReason the reason why pending checkpoints are being closed; determines how
      *     monitoring and cleanup are handled
@@ -1160,22 +1311,18 @@ public class CheckpointCoordinator {
             pendingCounter.set(0);
             schemaChanging.set(false);
             // Only remove the persisted ready-to-close state when the coordinator truly ends
-            // (completed/failed/cancelled). During a reset (master failover), the IMap entry
-            // must be preserved so restoreCoordinator() can recover from it.
+            // (completed/failed/cancelled). During pipeline restore or master failover, RESET
+            // preserves the IMap entry so restoreCoordinator() can recover from it.
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
                 runningJobStateIMap.remove(readyToCloseImapKey);
             }
             scheduler.shutdownNow();
-            scheduler =
-                    Executors.newScheduledThreadPool(
-                            2,
-                            runnable -> {
-                                Thread thread = new Thread(runnable);
-                                thread.setName(
-                                        String.format(
-                                                "checkpoint-coordinator-%s/%s", pipelineId, jobId));
-                                return thread;
-                            });
+            // Non-reset cleanup leaves the scheduler shut down, so late callbacks cannot start
+            // workers on a replacement after the pipeline ends. restoreCoordinator() revives it
+            // through RESET for either pipeline restore or master failover.
+            if (closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
+                scheduler = createScheduler();
+            }
         }
         if (checkpointMonitorService != null
                 && closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
@@ -1530,11 +1677,15 @@ public class CheckpointCoordinator {
                     checkpoint.getCheckpointId());
             scheduleTriggerPendingCheckpoint(coordinatorConfig.getCheckpointInterval());
         } else {
-            throw new IllegalStateException(
-                    String.format(
-                            "schema-change-after checkpoint is already completed, "
-                                    + "job id: %s, pipeline id: %s, checkpoint id: %s.",
-                            jobId, pipelineId, checkpoint.getCheckpointId()));
+            // A restored pipeline may re-notify the schema-change-after checkpoint that completed
+            // before the failure. The schema change has already been finalized, so there is
+            // nothing left to schedule and the duplicate notification must not fail the pipeline.
+            LOG.info(
+                    "ignore already completed schema-change-after checkpoint, job id: {}, "
+                            + "pipeline id: {}, checkpoint id: {}.",
+                    jobId,
+                    pipelineId,
+                    checkpoint.getCheckpointId());
         }
     }
 

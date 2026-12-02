@@ -40,8 +40,10 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 |                                                        MySQL 数据类型                                                        |                                                                 SeaTunnel 数据类型                                                                 |
 |-----------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-| BIT(1)<br/>INT UNSIGNED                                                                                                           | BOOLEAN                                                                                                                                             |
-| TINYINT<br/>TINYINT UNSIGNED<br/>SMALLINT<br/>SMALLINT UNSIGNED<br/>MEDIUMINT<br/>MEDIUMINT UNSIGNED<br/>INT<br/>INTEGER<br/>YEAR | INT                                                                                                                                                 |
+| BIT(1)<br/>TINYINT(1)                                                                                                             | BOOLEAN                                                                                                                                             |
+| TINYINT                                                                                                                           | TINYINT                                                                                                                                             |
+| TINYINT UNSIGNED<br/>SMALLINT                                                                                                     | SMALLINT                                                                                                                                            |
+| SMALLINT UNSIGNED<br/>MEDIUMINT<br/>MEDIUMINT UNSIGNED<br/>INT<br/>INTEGER<br/>YEAR                                               | INT                                                                                                                                                 |
 | INT UNSIGNED<br/>INTEGER UNSIGNED<br/>BIGINT                                                                                      | BIGINT                                                                                                                                              |
 | BIGINT UNSIGNED                                                                                                                   | DECIMAL(20,0)                                                                                                                                       |
 | DECIMAL(x,y)(获取指定列的指定列大小<38)                                                                                               | DECIMAL(x,y)                                                                                                                                        |
@@ -49,27 +51,34 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | DECIMAL UNSIGNED                                                                                                                  | DECIMAL((获取指定列的指定列大小)+1,<br/>(获取指定列小数点右侧的位数。)))                                                                                     |
 | FLOAT<br/>FLOAT UNSIGNED                                                                                                          | FLOAT                                                                                                                                               |
 | DOUBLE<br/>DOUBLE UNSIGNED                                                                                                        | DOUBLE                                                                                                                                              |
-| CHAR<br/>VARCHAR<br/>TINYTEXT<br/>MEDIUMTEXT<br/>TEXT<br/>LONGTEXT<br/>JSON                                                       | STRING                                                                                                                                              |
+| CHAR<br/>VARCHAR<br/>TINYTEXT<br/>MEDIUMTEXT<br/>TEXT<br/>LONGTEXT<br/>JSON<br/>ENUM                                              | STRING                                                                                                                                              |
 | DATE                                                                                                                              | DATE                                                                                                                                                |
 | TIME                                                                                                                              | TIME                                                                                                                                                |
-| DATETIME<br/>TIMESTAMP                                                                                                            | TIMESTAMP                                                                                                                                           |
-| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINAR<br/>BIT(n)                                                  | BYTES                                                                                                                                               |
-| GEOMETRY<br/>UNKNOWN                                                                                                              | 暂不支持                                                                                                                                             |
+| DATETIME                                                                                                                          | TIMESTAMP                                                                                                                                           |
+| TIMESTAMP                                                                                                                         | TIMESTAMP_TZ                                                                                                                                        |
+| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINARY<br/>BIT(n)<br/>GEOMETRY                                    | BYTES                                                                                                                                               |
+| UNKNOWN                                                                                                                           | 暂不支持                                                                                                                                             |
 
 ### Oracle 模式
 
-|                     Oracle 数据类型                      | SeaTunnel 数据类型 |
-|-----------------------------------------------------------|---------------------|
-| Number(p), p <= 9                                         | INT                 |
-| Number(p), p <= 18                                        | BIGINT              |
-| Number(p), p > 18                                         | DECIMAL(38,18)      |
-| REAL<br/> BINARY_FLOAT                                    | FLOAT               |
-| BINARY_DOUBLE                                             | DOUBLE              |
-| CHAR<br/>NCHAR<br/>NVARCHAR2<br/>NCLOB<br/>CLOB<br/>ROWID | STRING              |
-| DATE                                                      | DATE                |
-| TIMESTAMP<br/>TIMESTAMP WITH LOCAL TIME ZONE              | TIMESTAMP           |
-| BLOB<br/>RAW<br/>LONG RAW<br/>BFILE                       | BYTES               |
-| UNKNOWN                                                   | 暂不支持             |
+| Oracle 数据类型 | SeaTunnel 数据类型 |
+|---------------|------------------|
+| Integer | DECIMAL(38,0) |
+| Number(p), p <= 9 | INT |
+| Number(p), p <= 18 | BIGINT |
+| Number(p), 18 < p < 38 | DECIMAL(p,0) |
+| Number(p), p >= 38 | DECIMAL(38,0) |
+| Number(p,s), s > 0 | DECIMAL(p, min(s, 18)) |
+| Number(p,s), s < 0 | 规范化为 `DECIMAL(p - s, 0)`（启用 decimal narrowing 时为收窄类型）。 |
+| Float | DECIMAL(38,18) |
+| REAL<br/> BINARY_FLOAT | FLOAT |
+| BINARY_DOUBLE | DOUBLE |
+| CHAR<br/>NCHAR<br/>VARCHAR<br/>VARCHAR2<br/>NVARCHAR2<br/>NCLOB<br/>CLOB<br/>LONG<br/>XML<br/>ROWID | STRING |
+| DATE | TIMESTAMP |
+| TIMESTAMP | TIMESTAMP |
+| TIMESTAMP WITH TIME ZONE<br/>TIMESTAMP WITH LOCAL TIME ZONE | TIMESTAMP_TZ |
+| BLOB<br/>RAW<br/>LONG RAW<br/>BFILE | BYTES |
+| UNKNOWN | 暂不支持 |
 
 ## Sink 选项
 
@@ -255,6 +264,58 @@ sink {
     table = "${table_name}_sink"
     primary_keys = ["id"]
     multi_table_sink_replica = 2
+  }
+}
+```
+
+### 基于 XA 事务的精确一次
+
+启用 XA 精确一次语义需要把 `is_exactly_once = true`，并提供 OceanBase JDBC 驱动中的 `xa_data_source_class_name`，同时把 `max_retries = 0`。写入器会把每个 checkpoint 批次包装在 XA 事务里，要么与源 checkpoint 一起提交，要么失败回滚。
+
+```hocon
+env {
+  parallelism = 2
+  job.mode = "STREAMING"
+  checkpoint.interval = 10000
+}
+
+sink {
+  Jdbc {
+    url = "jdbc:oceanbase://localhost:2883/test"
+    driver = "com.oceanbase.jdbc.Driver"
+    username = "root"
+    password = "123456"
+    compatible_mode = "mysql"
+    generate_sink_sql = true
+    database = "test"
+    table = "sink_table"
+    primary_keys = ["id"]
+    is_exactly_once = true
+    xa_data_source_class_name = "com.oceanbase.jdbc.OceanBaseDataSource"
+    max_retries = 0
+    batch_size = 1000
+  }
+}
+```
+
+### 批量 + 定时刷新组合
+
+流式作业可以同时设置 `batch_size` 与 `batch_interval_ms`，基于距离上次刷新的耗时来刷新缓冲行。刷新是**写入触发的**：每条记录进入写入路径时都会检查耗时，达到间隔才会同步刷新，并没有后台调度线程。因此在空闲（没有新记录）的时段，缓冲行会一直保留到下一条记录到达或下一个 checkpoint 完成——`batch_interval_ms` 自身并不能保证低吞吐量流上的精确 wall-clock 时延边界。配合 `batch_size` 使用可以兼顾吞吐与单条记录时延，但请不要把它当作严格的实时定时器。
+
+```hocon
+sink {
+  Jdbc {
+    url = "jdbc:oceanbase://localhost:2883/test"
+    driver = "com.oceanbase.jdbc.Driver"
+    username = "root"
+    password = "123456"
+    compatible_mode = "mysql"
+    generate_sink_sql = true
+    database = "test"
+    table = "sink_table"
+    primary_keys = ["id"]
+    batch_size = 2000
+    batch_interval_ms = 5000
   }
 }
 ```

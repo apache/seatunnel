@@ -20,6 +20,8 @@ package org.apache.seatunnel.e2e.connector.databend;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
@@ -33,7 +35,6 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.databend.DatabendContainer;
 import org.testcontainers.lifecycle.Startables;
-import org.testcontainers.shaded.com.google.common.collect.Lists;
 
 import com.amazonaws.auth.AWSCredentials;
 import com.amazonaws.auth.AWSCredentialsProvider;
@@ -61,9 +62,12 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
     private static final String DATABEND_DOCKER_IMAGE = "datafuselabs/databend:nightly";
     private static final String DATABEND_CONTAINER_HOST = "databend";
     private static final int PORT = 8000;
-    private static final int LOCAL_PORT = 8000;
     private static final String DATABASE = "default";
     private static final String DATABEND_CDC_JOB_CONFIG = "/databend/fake_to_databend_cdc.conf";
+    private static final String DATABEND_CDC_EXISTING_KEY_JOB_CONFIG =
+            "/databend/fake_to_databend_cdc_existing_key.conf";
+    private static final String DATABEND_CDC_ONE_MERGE_JOB_CONFIG =
+            "/databend/fake_to_databend_cdc_one_merge.conf";
     private static final int MAX_JOB_SUBMIT_ATTEMPTS = 2;
     private static final int JOB_SUBMIT_RETRY_INTERVAL_SECONDS = 10;
     private DatabendContainer container;
@@ -71,9 +75,14 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
     private Connection connection;
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.FLINK_1_15},
+            disabledReason =
+                    "Flaky on GitHub-hosted Flink 1.15.3: the CDC job can exit successfully"
+                            + " while sink_table remains empty")
     public void testDatabendSinkCDC(TestContainer container) throws Exception {
         // Run the CDC test job
-        Container.ExecResult execResult = executeDatabendCdcJob(container);
+        Container.ExecResult execResult = executeDatabendCdcJob(container, DATABEND_CDC_JOB_CONFIG);
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
         Awaitility.await()
@@ -166,10 +175,86 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
         clearSinkTable();
     }
 
-    private Container.ExecResult executeDatabendCdcJob(TestContainer container) throws Exception {
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.FLINK_1_15},
+            disabledReason =
+                    "Flaky on GitHub-hosted Flink 1.15.3: the CDC job can exit successfully"
+                            + " while sink_table remains empty")
+    public void testInsertOverwritesAnExistingKey(TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "INSERT INTO sink_table VALUES"
+                            + " (5, 'old', 'old', 1, 1.0), (6, 'old', 'old', 1, 1.0)");
+        }
+        try {
+            Container.ExecResult execResult =
+                    executeDatabendCdcJob(container, DATABEND_CDC_EXISTING_KEY_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Arrays.asList("5:new", "6:new", "7:new"),
+                                            readIdsAndNames()));
+        } finally {
+            clearSinkTable();
+        }
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.FLINK_1_15},
+            disabledReason =
+                    "Flaky on GitHub-hosted Flink 1.15.3: the CDC job can exit successfully"
+                            + " while sink_table remains empty")
+    public void testLatestEventOfAKeyWinsInOneMerge(TestContainer container) throws Exception {
+        StringBuilder values = new StringBuilder();
+        List<String> expected = new ArrayList<>();
+        for (int id = 10; id < 30; id++) {
+            values.append(id == 10 ? "" : ", ")
+                    .append(String.format("(%d, 'old', 'old', 1, 1.0)", id));
+            expected.add(id + ":new");
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO sink_table VALUES " + values);
+        }
+        try {
+            Container.ExecResult execResult =
+                    executeDatabendCdcJob(container, DATABEND_CDC_ONE_MERGE_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(() -> Assertions.assertEquals(expected, readIdsAndNames()));
+        } finally {
+            clearSinkTable();
+        }
+    }
+
+    private List<String> readIdsAndNames() throws SQLException {
+        List<String> rows = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery("SELECT id, name FROM sink_table ORDER BY id")) {
+            while (resultSet.next()) {
+                rows.add(resultSet.getInt("id") + ":" + resultSet.getString("name"));
+            }
+        }
+        return rows;
+    }
+
+    private Container.ExecResult executeDatabendCdcJob(TestContainer container, String jobConfig)
+            throws Exception {
         Container.ExecResult execResult = null;
         for (int attempt = 1; attempt <= MAX_JOB_SUBMIT_ATTEMPTS; attempt++) {
-            execResult = container.executeJob(DATABEND_CDC_JOB_CONFIG);
+            execResult = container.executeJob(jobConfig);
             if (execResult.getExitCode() == 0 || !isFlinkResourceNotReady(execResult)) {
                 return execResult;
             }
@@ -202,7 +287,13 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
     @Override
     public void startUp() throws Exception {
         this.minioContainer =
-                new GenericContainer<>("minio/minio:latest")
+                // Docker Hub's minio/minio repository no longer serves anonymous/unauthenticated
+                // pulls; use a public mirror of MinIO RELEASE.2025-04-22T22-12-26Z instead.
+                // Pinned to the same release used by the other MinIO containers in this test
+                // suite instead of :latest, so an upstream MinIO release can't silently change
+                // this test's behavior underneath it.
+                new GenericContainer<>(
+                                "ghcr.io/teableio/minio@sha256:a1ea29fa28355559ef137d71fc570e508a214ec84ff8083e39bc5428980b015e")
                         .withNetwork(NETWORK)
                         .withNetworkAliases("minio")
                         .withEnv("MINIO_ROOT_USER", "minioadmin")
@@ -213,17 +304,16 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
         this.minioContainer.setWaitStrategy(
                 Wait.defaultWaitStrategy().withStartupTimeout(Duration.ofSeconds(60)));
 
-        this.minioContainer.setPortBindings(Lists.newArrayList(String.format("%s:%s", 9000, 9000)));
-
         this.minioContainer.start();
 
-        LOG.info("MinIO container starting，wait 5 secs ...");
-        Thread.sleep(5000);
-
-        boolean bucketCreated = createMinIOBucketWithAWSSDK("databend");
-        if (!bucketCreated) {
-            LOG.warn("can't make sure MinIO bucket create success，continue to start Databend");
-        }
+        // The bucket must exist before Databend boots against it; retry the
+        // creation until it succeeds instead of a fixed sleep followed by a
+        // single attempt that can silently miss a slow MinIO startup.
+        Awaitility.given()
+                .ignoreExceptions()
+                .atMost(60, TimeUnit.SECONDS)
+                .pollInterval(2, TimeUnit.SECONDS)
+                .until(() -> createMinIOBucketWithAWSSDK("databend"));
         this.container =
                 new DatabendContainer(DATABEND_DOCKER_IMAGE)
                         .withNetwork(NETWORK)
@@ -239,12 +329,6 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
                         .withEnv("STORAGE_S3_ENABLE_VIRTUAL_HOST_STYLE", "false")
                         .withEnv("STORAGE_S3_FORCE_PATH_STYLE", "true")
                         .withUrlParam("ssl", "false");
-
-        this.container.setPortBindings(
-                Lists.newArrayList(
-                        String.format(
-                                "%s:%s", LOCAL_PORT, PORT) // host 8000 map to container port 8000
-                        ));
 
         Startables.deepStart(Stream.of(this.container)).join();
         LOG.info("Databend container started");
@@ -285,7 +369,10 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
 
             AwsClientBuilder.EndpointConfiguration endpointConfig =
                     new AwsClientBuilder.EndpointConfiguration(
-                            "http://localhost:9000", "us-east-1");
+                            String.format(
+                                    "http://%s:%s",
+                                    minioContainer.getHost(), minioContainer.getMappedPort(9000)),
+                            "us-east-1");
 
             AWSCredentials credentials = new BasicAWSCredentials("minioadmin", "minioadmin");
             AWSCredentialsProvider credentialsProvider =

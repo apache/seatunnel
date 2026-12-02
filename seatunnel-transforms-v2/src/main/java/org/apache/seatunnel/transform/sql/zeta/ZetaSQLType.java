@@ -66,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 public class ZetaSQLType {
@@ -320,13 +321,14 @@ public class ZetaSQLType {
     }
 
     private SeaTunnelDataType<?> getFunctionType(Function function) {
-        switch (function.getName().toUpperCase()) {
+        switch (function.getName().toUpperCase(Locale.ROOT)) {
             case ZetaSQLFunction.CHAR:
             case ZetaSQLFunction.CHR:
             case ZetaSQLFunction.CONCAT:
             case ZetaSQLFunction.CONCAT_WS:
             case ZetaSQLFunction.HEXTORAW:
             case ZetaSQLFunction.RAWTOHEX:
+            case ZetaSQLFunction.MD5:
             case ZetaSQLFunction.TO_BASE64:
             case ZetaSQLFunction.FROM_BASE64:
             case ZetaSQLFunction.INSERT:
@@ -357,14 +359,14 @@ public class ZetaSQLType {
             case ZetaSQLFunction.FROM_UNIXTIME:
             case ZetaSQLFunction.UUID:
             case ZetaSQLFunction.TRIM_SCALE:
+            case ZetaSQLFunction.AES_ENCRYPT:
+            case ZetaSQLFunction.AES_DECRYPT:
+            case ZetaSQLFunction.GET_JSON_OBJECT:
                 return BasicType.STRING_TYPE;
             case ZetaSQLFunction.ASCII:
             case ZetaSQLFunction.LOCATE:
             case ZetaSQLFunction.INSTR:
             case ZetaSQLFunction.POSITION:
-            case ZetaSQLFunction.CEIL:
-            case ZetaSQLFunction.CEILING:
-            case ZetaSQLFunction.FLOOR:
             case ZetaSQLFunction.DAY_OF_MONTH:
             case ZetaSQLFunction.DAY_OF_WEEK:
             case ZetaSQLFunction.DAY_OF_YEAR:
@@ -385,6 +387,7 @@ public class ZetaSQLType {
             case ZetaSQLFunction.OCTET_LENGTH:
             case ZetaSQLFunction.DATEDIFF:
             case ZetaSQLFunction.MURMUR64:
+            case ZetaSQLFunction.UNIX_TIMESTAMP:
                 return BasicType.LONG_TYPE;
             case ZetaSQLFunction.REGEXP_LIKE:
             case ZetaSQLFunction.IS_DATE:
@@ -410,8 +413,6 @@ public class ZetaSQLType {
             case ZetaSQLFunction.POWER:
             case ZetaSQLFunction.RAND:
             case ZetaSQLFunction.RANDOM:
-            case ZetaSQLFunction.TRUNC:
-            case ZetaSQLFunction.TRUNCATE:
             case ZetaSQLFunction.COSINE_DISTANCE:
             case ZetaSQLFunction.L1_DISTANCE:
             case ZetaSQLFunction.L2_DISTANCE:
@@ -462,10 +463,18 @@ public class ZetaSQLType {
                                     "unsupported datetime format type");
                     }
                 }
+                // These functions all return the type of their first argument. CEIL/FLOOR/TRUNC are
+                // documented that way as well; declaring INT/DOUBLE for them would truncate BIGINT
+                // and DECIMAL results.
             case ZetaSQLFunction.ABS:
             case ZetaSQLFunction.DATEADD:
             case ZetaSQLFunction.TIMESTAMPADD:
             case ZetaSQLFunction.ROUND:
+            case ZetaSQLFunction.CEIL:
+            case ZetaSQLFunction.CEILING:
+            case ZetaSQLFunction.FLOOR:
+            case ZetaSQLFunction.TRUNC:
+            case ZetaSQLFunction.TRUNCATE:
             case ZetaSQLFunction.NULLIF:
                 return getExpressionType(function.getParameters().getExpressions().get(0));
             case ZetaSQLFunction.IFNULL:
@@ -564,7 +573,7 @@ public class ZetaSQLType {
     }
 
     private SeaTunnelDataType<?> getTimeKeyExprType(TimeKeyExpression timeKeyExpression) {
-        switch (timeKeyExpression.getStringValue().toUpperCase()) {
+        switch (timeKeyExpression.getStringValue().toUpperCase(Locale.ROOT)) {
             case ZetaSQLFunction.CURRENT_DATE:
             case ZetaSQLFunction.CURRENT_DATE_P:
                 return LocalTimeType.LOCAL_DATE_TYPE;

@@ -20,7 +20,6 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -28,11 +27,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
-@RequiredArgsConstructor
 public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecutor<SeaTunnelRow> {
     @NonNull private final JdbcBatchStatementExecutor<SeaTunnelRow> statementExecutor;
     @NonNull private final Function<SeaTunnelRow, SeaTunnelRow> valueTransform;
     @NonNull private final List<SeaTunnelRow> buffer = new ArrayList<>();
+    private boolean flushFailed;
+
+    public BufferedBatchStatementExecutor(
+            @NonNull JdbcBatchStatementExecutor<SeaTunnelRow> statementExecutor,
+            @NonNull Function<SeaTunnelRow, SeaTunnelRow> valueTransform) {
+        this.statementExecutor = statementExecutor;
+        this.valueTransform = valueTransform;
+    }
 
     @Override
     public void prepareStatements(Connection connection) throws SQLException {
@@ -47,19 +53,48 @@ public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecuto
     @Override
     public void executeBatch() throws SQLException {
         if (!buffer.isEmpty()) {
-            for (SeaTunnelRow row : buffer) {
-                statementExecutor.addToBatch(row);
+            flushFailed = false;
+            try {
+                for (SeaTunnelRow row : buffer) {
+                    statementExecutor.addToBatch(row);
+                }
+                statementExecutor.executeBatch();
+                buffer.clear();
+                flushFailed = false;
+            } catch (SQLException | RuntimeException e) {
+                // Keep the buffered rows. closeStatements runs during reconnect and must not
+                // bind them again onto the statement this attempt just failed against.
+                flushFailed = true;
+                throw e;
             }
-            statementExecutor.executeBatch();
-            buffer.clear();
         }
+    }
+
+    @Override
+    public void clearBatch() throws SQLException {
+        buffer.clear();
+        statementExecutor.clearBatch();
+    }
+
+    @Override
+    public boolean supportsTransactionConflictRetry() {
+        return true;
+    }
+
+    @Override
+    public void resetForTransactionConflictRetry() throws SQLException {
+        statementExecutor.clearBatch();
     }
 
     @Override
     public void closeStatements() throws SQLException {
         try {
-            if (!buffer.isEmpty()) {
+            if (!buffer.isEmpty() && !flushFailed) {
                 executeBatch();
+            } else if (flushFailed) {
+                // A child executor may still contain a partially submitted JDBC batch. Never let
+                // its close method execute that batch after the transaction has failed.
+                statementExecutor.clearBatch();
             }
         } finally {
             statementExecutor.closeStatements();

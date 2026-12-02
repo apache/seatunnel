@@ -90,6 +90,19 @@ public class MultiTableSink
         this.sinks = context.getSinks();
         this.replicaNum =
                 context.getOptions().get(SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA);
+        // replicaNum is the writer count per subtask and becomes the queue count and the
+        // thread-pool size in MultiTableSinkWriter. Below 1 there is no writer to route a row
+        // to, and Executors.newFixedThreadPool rejects the size with a message-less
+        // IllegalArgumentException that names neither this option nor its value. Fail here
+        // instead, with both.
+        if (replicaNum < 1) {
+            throw new IllegalArgumentException(
+                    String.format(
+                            "Option '%s' must be at least 1, but was %d. Each replica is one "
+                                    + "sink writer per subtask, so a value below 1 leaves the "
+                                    + "multi-table sink with no writers.",
+                            SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key(), replicaNum));
+        }
         this.failurePolicy =
                 context.getOptions().get(MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY);
         this.tableRetryTimes = context.getOptions().get(EnvCommonOptions.JOB_RETRY_TIMES);
@@ -129,6 +142,9 @@ public class MultiTableSink
         Map<SinkIdentifier, SinkContextProxy> proxyContexts = new HashMap<>();
         for (int i = 0; i < replicaNum; i++) {
             for (TablePath tablePath : sinks.keySet()) {
+                if (shouldSkipFailedTable(initialFailedTables, tablePath)) {
+                    continue;
+                }
                 SeaTunnelSink sink = sinks.get(tablePath);
                 int index = context.getIndexOfSubtask() * replicaNum + i;
                 SinkIdentifier id = SinkIdentifier.of(tablePath.toString(), index);
@@ -147,7 +163,8 @@ public class MultiTableSink
                         getJobMode(),
                         initialFailedTables,
                         tableRetryTimes,
-                        tableRetryIntervalSeconds);
+                        tableRetryIntervalSeconds,
+                        getSupportedSchemaChangeTypesByTable());
         registerAggregatedFlushIfNeeded(context, writer, proxyContexts);
         return writer;
     }
@@ -171,9 +188,20 @@ public class MultiTableSink
         Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new HashMap<>();
         Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext = new HashMap<>();
         Map<SinkIdentifier, SinkContextProxy> proxyContexts = new HashMap<>();
+        List<MultiTableFailedTable> restoredFailedTables =
+                states.stream()
+                        .map(MultiTableState::getFailedTables)
+                        .filter(Objects::nonNull)
+                        .flatMap(Collection::stream)
+                        .collect(Collectors.toList());
+        List<MultiTableFailedTable> effectiveFailedTables = new ArrayList<>(initialFailedTables);
+        effectiveFailedTables.addAll(restoredFailedTables);
 
         for (int i = 0; i < replicaNum; i++) {
             for (TablePath tablePath : sinks.keySet()) {
+                if (shouldSkipFailedTable(effectiveFailedTables, tablePath)) {
+                    continue;
+                }
                 SeaTunnelSink sink = sinks.get(tablePath);
                 int index = context.getIndexOfSubtask() * replicaNum + i;
                 SinkIdentifier sinkIdentifier = SinkIdentifier.of(tablePath.toString(), index);
@@ -202,20 +230,40 @@ public class MultiTableSink
                         sinkWritersContext,
                         failurePolicy,
                         getJobMode(),
-                        initialFailedTables,
+                        effectiveFailedTables,
                         tableRetryTimes,
-                        tableRetryIntervalSeconds);
+                        tableRetryIntervalSeconds,
+                        getSupportedSchemaChangeTypesByTable());
 
         registerAggregatedFlushIfNeeded(context, writer, proxyContexts);
         return writer;
+    }
+
+    private boolean shouldSkipFailedTable(
+            Collection<MultiTableFailedTable> failedTables, TablePath tablePath) {
+        if (!failurePolicy.continueOtherTables()
+                || failedTables == null
+                || failedTables.isEmpty()
+                || tablePath == null) {
+            return false;
+        }
+        String tablePathText = tablePath.toString();
+        String fullName = tablePath.getFullName();
+        return failedTables.stream()
+                .map(MultiTableFailedTable::getTablePath)
+                .filter(Objects::nonNull)
+                .anyMatch(
+                        failedTable ->
+                                failedTable.equals(tablePathText) || failedTable.equals(fullName));
     }
 
     /**
      * Registers an aggregated flush action on the parent context if any sub-writer registered a
      * flush action via its {@link SinkContextProxy}.
      *
-     * <p>The registered action drains all blocking queues and then calls each sub-writer's flush
-     * action under the corresponding lock, ensuring safe execution from the engine timer thread.
+     * <p>The sink task invokes the action when it consumes a flush signal. The action drains
+     * pending writes and flushes independent queues in parallel, with child writers serialized
+     * under their queue lock.
      */
     private void registerAggregatedFlushIfNeeded(
             SinkWriter.Context context,
@@ -389,6 +437,24 @@ public class MultiTableSink
             return ((SupportSchemaEvolutionSink) firstSink).supports();
         }
         return Collections.emptyList();
+    }
+
+    private Map<String, List<SchemaChangeType>> getSupportedSchemaChangeTypesByTable() {
+        Map<String, List<SchemaChangeType>> supportedTypesByTable = new HashMap<>();
+        sinks.forEach(
+                (tablePath, sink) -> {
+                    List<SchemaChangeType> supportedTypes = null;
+                    if (sink instanceof SupportSchemaEvolutionSink) {
+                        supportedTypes = ((SupportSchemaEvolutionSink) sink).supports();
+                        if (supportedTypes == null) {
+                            supportedTypes = Collections.emptyList();
+                        }
+                    }
+                    // Null preserves only unadvertised legacy writers; an empty modern list is
+                    // strict.
+                    supportedTypesByTable.put(tablePath.toString(), supportedTypes);
+                });
+        return supportedTypesByTable;
     }
 
     private JobMode getJobMode() {

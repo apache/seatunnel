@@ -67,12 +67,9 @@ public class XaGroupOpsImpl implements XaGroupOps {
             }
         }
         result.getForRetry().addAll(xids);
-        // TODO At present, it is impossible to distinguish whether
-        // the repeated Commit failure caused by restore (exception should not be thrown) or
-        // the failure of normal process Commit (exception should be thrown).
-        // So currently the exception is not thrown.
-
-        // result.throwIfAnyFailed("commit");
+        // A permanent or unknown commit failure must fail the checkpoint instead of being reported
+        // as a successful commit.
+        result.throwIfAnyFailed("commit");
         throwIfAnyReachedMaxAttempts(result, maxCommitAttempts);
         result.getTransientFailure()
                 .ifPresent(
@@ -140,11 +137,14 @@ public class XaGroupOpsImpl implements XaGroupOps {
         }
         LOG.warn("rollback {} recovered transactions", recovered.size());
         for (Xid xid : recovered) {
-            if (xidGenerator.belongsToSubtask(xid, context, sinkContext)) {
+            if (xidGenerator.canRollback(xid, context, sinkContext)) {
                 try {
                     xaFacade.rollback(xid);
                 } catch (Exception e) {
-                    LOG.info("unable to rollback recovered transaction, xid={}", xid, e);
+                    throw new JdbcConnectorException(
+                            JdbcConnectorErrorCode.XA_OPERATION_FAILED,
+                            "Unable to roll back recovered writer transaction " + xid,
+                            e);
                 }
             }
         }

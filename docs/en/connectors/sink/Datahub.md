@@ -4,12 +4,18 @@ import ChangeLog from '../changelog/connector-datahub.md';
 
 > DataHub sink connector
 
+## Support Those Engines
+
+> Spark<br/>
+> Flink<br/>
+> SeaTunnel Zeta<br/>
+
 ## Description
 
 The DataHub sink writes SeaTunnel rows to Alibaba Cloud DataHub.
 
 The connector supports single-table writes and multi-table writes. In multi-table
-jobs, use placeholders such as `${table}` in `topic` to route records from
+jobs, use placeholders such as `${table_name}` in `topic` to route records from
 different input tables to different DataHub topics.
 
 ## Key features
@@ -25,7 +31,7 @@ Create the DataHub project and topic before running the SeaTunnel job. The
 DataHub topic schema must contain fields with the same names as the upstream
 SeaTunnel schema fields, because the sink writes values by field name.
 
-## Options
+## Sink Options
 
 | name           | type   | required | default value | description |
 |----------------|--------|----------|---------------|-------------|
@@ -33,10 +39,11 @@ SeaTunnel schema fields, because the sink writes values by field name.
 | accessId       | string | yes      | -             | Alibaba Cloud access ID used to access DataHub. |
 | accessKey      | string | yes      | -             | Alibaba Cloud access key used to access DataHub. |
 | project        | string | yes      | -             | DataHub project name. |
-| topic          | string | yes      | -             | DataHub topic name. Supports placeholders in multi-table jobs. |
+| topic          | string | yes      | -             | DataHub topic name. Supports placeholders such as `${table_name}` in multi-table jobs. |
 | timeout        | int    | no       | 3000          | Maximum client connection timeout in milliseconds. |
 | retryTimes     | int    | no       | 3             | Maximum retry count when writing a record fails. |
-| common-options | config | no       | -             | Sink plugin common options. |
+| multi_table_sink_replica | int | no    | 1             | The replica number of multi table sink writer. Must be at least 1. |
+| common-options | config | no       | -             | Sink plugin common options. See [Sink Common Options](../common-options/sink-common-options.md). |
 
 ### endpoint [string]
 
@@ -57,8 +64,10 @@ The DataHub project name.
 ### topic [string]
 
 The DataHub topic name. For multi-table writes, this value can contain
-placeholders, for example `${table}`. `${table_name}` is only kept as a
-deprecated compatibility alias; use `${table}` for new jobs.
+placeholders such as `${table_name}`, `${database_name}` and `${schema_name}`
+(supported placeholders follow the SeaTunnel `TablePlaceholder` definitions,
+for example `topic = "${table_name}"`). Note that `${table}` is **not** a valid
+placeholder — the topic would be created with the literal string `${table}`.
 
 The SeaTunnel field names must match the DataHub topic fields, because the sink
 writes fields by name according to the topic schema.
@@ -78,9 +87,11 @@ Sink plugin common parameters, please refer to
 For multi-table writes, `multi_table_sink_replica` can be used with the common
 sink options.
 
-## Examples
+## Task Example
 
-### Write one table to one topic
+### Write One Table to One Topic
+
+A simple batch job that writes records from a fake source to a single DataHub topic.
 
 ```hocon
 env {
@@ -113,7 +124,10 @@ sink {
 }
 ```
 
-### Write multiple input tables to matching topics
+### Write Multiple Input Tables to Matching Topics
+
+When the upstream source provides multiple tables, configure `topic` with the
+`${table_name}` placeholder so each input table is routed to a topic with the same name.
 
 ```hocon
 env {
@@ -156,13 +170,28 @@ sink {
     accessId = "your-access-id"
     accessKey = "your-access-key"
     project = "demo_project"
-    topic = "${table}"
+    topic = "${table_name}"
     timeout = 3000
     retryTimes = 3
   }
 }
 ```
 
+## FAQ
+
+### Does DataHub sink support exactly-once delivery?
+
+No. The connector performs best-effort writes with bounded retries (`retryTimes`, default `3`). A record that still fails after the retry budget is only logged and then dropped — the error is never rethrown, so the job keeps running and the engine is not notified. Enabling checkpointing therefore does not provide at-least-once replay for lost records.
+
+### How does multi-table routing work?
+
+When the upstream source emits more than one table, set `topic` to a value containing the `${table_name}` placeholder (for example `topic = "${table_name}"`). Each input table is then routed to a DataHub topic that shares its name. The connector does not automatically create the target topic; create it in the DataHub project beforehand and ensure its schema field names match the upstream SeaTunnel schema.
+
+### Why is `topic` a required field even for single-table jobs?
+
+DataHub writes are schema-bound: the sink serializes each row against the field names declared on the target topic. A missing or empty `topic` leaves the connector with nowhere to write, so it is validated at job start rather than guessed from the project.
+
 ## Changelog
 
 <ChangeLog />
+

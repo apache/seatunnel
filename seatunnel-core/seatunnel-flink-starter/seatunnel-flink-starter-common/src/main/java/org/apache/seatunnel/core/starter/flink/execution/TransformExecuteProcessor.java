@@ -35,13 +35,19 @@ import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.core.starter.exception.TaskExecuteException;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelFactoryDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelTransformPluginDiscovery;
+import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
 
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.flink.api.common.functions.AbstractRichFunction;
 import org.apache.flink.api.common.functions.FlatMapFunction;
+import org.apache.flink.api.common.functions.MapFunction;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.operators.StreamMap;
 import org.apache.flink.util.Collector;
+
+import lombok.extern.slf4j.Slf4j;
 
 import java.net.URL;
 import java.util.ArrayList;
@@ -50,12 +56,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.PLUGIN_NAME;
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.PLUGIN_OUTPUT;
 
 @SuppressWarnings("unchecked,rawtypes")
+@Slf4j
 public class TransformExecuteProcessor
         extends FlinkAbstractPluginExecuteProcessor<TableTransformFactory> {
 
@@ -142,7 +150,8 @@ public class TransformExecuteProcessor
                         new DataStreamTableInfo(
                                 inputStream,
                                 transform.getProducedCatalogTables(),
-                                pluginOutputIdentifier));
+                                pluginOutputIdentifier,
+                                stream.isSchemaEvolutionEnabled()));
             } catch (Exception e) {
                 throw new TaskExecuteException(
                         String.format(
@@ -167,29 +176,108 @@ public class TransformExecuteProcessor
                         new StreamMap<>(
                                 flinkRuntimeEnvironment
                                         .getStreamExecutionEnvironment()
-                                        .clean(
-                                                row ->
-                                                        ((SeaTunnelMapTransform<SeaTunnelRow>)
-                                                                        transform)
-                                                                .map(row))))
+                                        .clean(new TransformMapFunction(transform))))
                 // null value shouldn't be passed to downstream
                 .filter(Objects::nonNull);
     }
 
-    public static class ArrayFlatMap implements FlatMapFunction<SeaTunnelRow, SeaTunnelRow> {
+    /**
+     * Bridges Flink's rich-function lifecycle to a {@link SeaTunnelTransform} instance.
+     *
+     * <p>Opening and record processing run on the operator task thread, so {@code opened} does not
+     * require synchronization. The atomic close guard also makes cleanup safe when Flink invokes
+     * more than one cleanup path.
+     */
+    private abstract static class LifecycleAwareTransformFunction extends AbstractRichFunction {
 
-        private SeaTunnelTransform transform;
+        protected final SeaTunnelTransform<SeaTunnelRow> transform;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private transient boolean opened;
 
-        public ArrayFlatMap(SeaTunnelTransform transform) {
+        private LifecycleAwareTransformFunction(SeaTunnelTransform<SeaTunnelRow> transform) {
             this.transform = transform;
         }
 
         @Override
+        public void open(Configuration parameters) {
+            if (!opened) {
+                transform.open();
+                opened = true;
+            }
+        }
+
+        @Override
+        public void close() {
+            // Close at most once and never let a cleanup failure mask the task's original outcome.
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                transform.close();
+            } catch (RuntimeException e) {
+                log.warn("Failed to close SeaTunnel transform {}", transform.getPluginName(), e);
+            }
+        }
+    }
+
+    static SeaTunnelRow mapRow(SeaTunnelTransform transform, SeaTunnelRow row) {
+        if (SchemaEvolutionControlMessage.isSchemaBroadcast(row)) {
+            if (SchemaEvolutionControlMessage.isFilteredSchemaChange(row)) {
+                return row;
+            }
+            return SchemaEvolutionControlMessage.transformedSchemaChangeRow(
+                    row,
+                    transform.mapSchemaChangeEvent(
+                            SchemaEvolutionControlMessage.schemaChangeEvent(row)));
+        }
+
+        SeaTunnelRow mappedRow = ((SeaTunnelMapTransform<SeaTunnelRow>) transform).map(row);
+        SchemaEvolutionControlMessage.copyRequiredSchemaChange(row, mappedRow);
+        return mappedRow;
+    }
+
+    /** Lifecycle-aware adapter for map transforms. */
+    static class TransformMapFunction extends LifecycleAwareTransformFunction
+            implements MapFunction<SeaTunnelRow, SeaTunnelRow> {
+
+        TransformMapFunction(SeaTunnelTransform<SeaTunnelRow> transform) {
+            super(transform);
+        }
+
+        @Override
+        public SeaTunnelRow map(SeaTunnelRow row) {
+            return mapRow(transform, row);
+        }
+    }
+
+    /** Lifecycle-aware adapter for flat-map transforms. */
+    static class ArrayFlatMap extends LifecycleAwareTransformFunction
+            implements FlatMapFunction<SeaTunnelRow, SeaTunnelRow> {
+
+        ArrayFlatMap(SeaTunnelTransform<SeaTunnelRow> transform) {
+            super(transform);
+        }
+
+        @Override
         public void flatMap(SeaTunnelRow row, Collector<SeaTunnelRow> collector) {
+            if (SchemaEvolutionControlMessage.isSchemaBroadcast(row)) {
+                if (SchemaEvolutionControlMessage.isFilteredSchemaChange(row)) {
+                    collector.collect(row);
+                } else {
+                    collector.collect(
+                            SchemaEvolutionControlMessage.transformedSchemaChangeRow(
+                                    row,
+                                    transform.mapSchemaChangeEvent(
+                                            SchemaEvolutionControlMessage.schemaChangeEvent(row))));
+                }
+                return;
+            }
+
             List<SeaTunnelRow> rows =
                     ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flatMap(row);
             if (CollectionUtils.isNotEmpty(rows)) {
                 for (SeaTunnelRow rowResult : rows) {
+                    SchemaEvolutionControlMessage.copyRequiredSchemaChange(row, rowResult);
                     collector.collect(rowResult);
                 }
             }

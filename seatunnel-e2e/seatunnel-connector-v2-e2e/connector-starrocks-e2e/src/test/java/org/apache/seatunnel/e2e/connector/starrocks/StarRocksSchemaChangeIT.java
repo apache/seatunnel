@@ -17,11 +17,20 @@
 
 package org.apache.seatunnel.e2e.connector.starrocks;
 
-import org.apache.seatunnel.shade.com.google.common.collect.Lists;
-
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlContainer;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.UniqueDatabase;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.sink.StarRocksSinkWriter;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -29,25 +38,22 @@ import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
+import org.apache.seatunnel.e2e.common.util.DependencyJar;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
-import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.DockerLoggerFactory;
-import org.testcontainers.utility.MountableFile;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -58,13 +64,17 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.awaitility.Awaitility.given;
+import static org.mockito.Mockito.mock;
 
 @Slf4j
 @DisabledOnContainer(
@@ -90,8 +100,6 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
     private static final String PASSWORD = "";
     private static final String SINK_TABLE = "products";
     private static final String CREATE_DATABASE = "CREATE DATABASE IF NOT EXISTS " + DATABASE;
-    private static final String SR_DRIVER_CONTAINER_PATH =
-            "/tmp/seatunnel/plugins/Jdbc/lib/mysql-connector-java.jar";
 
     private Connection starRocksConnection;
     private Connection mysqlConnection;
@@ -113,37 +121,12 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
 
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
-            container -> {
-                Path driverJarPath = driverJarPath();
-                Assertions.assertTrue(
-                        Files.isRegularFile(driverJarPath),
-                        "MySQL JDBC driver should be resolved from the test classpath before E2E runs: "
-                                + driverJarPath);
-                Container.ExecResult extraCommands =
-                        container.execInContainer(
-                                "bash", "-c", "mkdir -p /tmp/seatunnel/plugins/Jdbc/lib");
-                Assertions.assertEquals(0, extraCommands.getExitCode(), extraCommands.getStderr());
-                container.copyFileToContainer(
-                        MountableFile.forHostPath(driverJarPath), SR_DRIVER_CONTAINER_PATH);
-            };
-
-    /**
-     * Resolve the MySQL JDBC test dependency from the active test classpath instead of downloading
-     * it inside the container.
-     */
-    private Path driverJarPath() {
-        try {
-            return Paths.get(
-                    com.mysql.cj.jdbc.Driver.class
-                            .getProtectionDomain()
-                            .getCodeSource()
-                            .getLocation()
-                            .toURI());
-        } catch (Exception e) {
-            throw new RuntimeException(
-                    "Failed to resolve MySQL JDBC driver jar from the test classpath", e);
-        }
-    }
+            container ->
+                    DependencyJar.of(com.mysql.cj.jdbc.Driver.class)
+                            .copyTo(
+                                    container,
+                                    "/tmp/seatunnel/plugins/Jdbc/lib",
+                                    "mysql-connector-java.jar");
 
     private static MySqlContainer createMySqlContainer(MySqlVersion version) {
         return new MySqlContainer(version)
@@ -162,7 +145,10 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
         Class.forName(DRIVER_CLASS);
         starRocksConnection =
                 DriverManager.getConnection(
-                        String.format("jdbc:mysql://%s:%s", starRocksServer.getHost(), QUERY_PORT),
+                        String.format(
+                                "jdbc:mysql://%s:%s",
+                                starRocksServer.getHost(),
+                                starRocksServer.getMappedPort(QUERY_PORT)),
                         USERNAME,
                         PASSWORD);
     }
@@ -172,13 +158,9 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                 new GenericContainer<>(DOCKER_IMAGE)
                         .withNetwork(NETWORK)
                         .withNetworkAliases(HOST)
+                        .withExposedPorts(QUERY_PORT, HTTP_PORT, BE_HTTP_PORT)
                         .withLogConsumer(
                                 new Slf4jLogConsumer(DockerLoggerFactory.getLogger(DOCKER_IMAGE)));
-        starRocksServer.setPortBindings(
-                Lists.newArrayList(
-                        String.format("%s:%s", QUERY_PORT, QUERY_PORT),
-                        String.format("%s:%s", HTTP_PORT, HTTP_PORT),
-                        String.format("%s:%s", BE_HTTP_PORT, BE_HTTP_PORT)));
         Startables.deepStart(Stream.of(starRocksServer)).join();
         log.info("StarRocks container started");
         // wait for starrocks fully start
@@ -186,6 +168,104 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                 .await()
                 .atMost(360, TimeUnit.SECONDS)
                 .untilAsserted(this::initializeJdbcConnection);
+    }
+
+    @Test
+    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange() throws Exception {
+        String table = "schema_change_buffered_rows";
+        String qualifiedTable = DATABASE + "." + table;
+        try (Statement statement = starRocksConnection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + qualifiedTable
+                            + " (id INT NOT NULL, quantity INT NOT NULL)"
+                            + " DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1"
+                            + " PROPERTIES (\"replication_num\" = \"1\")");
+        }
+
+        TablePath tablePath = TablePath.of(DATABASE, table);
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.INT_TYPE, (Long) null, false, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "quantity",
+                                        BasicType.INT_TYPE,
+                                        (Long) null,
+                                        false,
+                                        null,
+                                        null))
+                        .build();
+        SinkConfig config =
+                SinkConfig.of(
+                        ReadonlyConfig.fromMap(
+                                Map.of(
+                                        "nodeUrls",
+                                        Collections.singletonList(
+                                                starRocksServer.getHost()
+                                                        + ":"
+                                                        + starRocksServer.getMappedPort(
+                                                                BE_HTTP_PORT)),
+                                        "base-url",
+                                        "jdbc:mysql://"
+                                                + starRocksServer.getHost()
+                                                + ":"
+                                                + starRocksServer.getMappedPort(QUERY_PORT),
+                                        "database",
+                                        DATABASE,
+                                        "table",
+                                        table,
+                                        "username",
+                                        USERNAME,
+                                        "password",
+                                        PASSWORD,
+                                        "batch_max_rows",
+                                        10,
+                                        "batch_max_bytes",
+                                        1048576L,
+                                        "starrocks.config.format",
+                                        "JSON")));
+        String select = "SELECT id, quantity, note FROM " + qualifiedTable + " ORDER BY id";
+        List<List<Object>> beforeChange =
+                Arrays.asList(Arrays.asList(1, 10, null), Arrays.asList(2, 20, null));
+
+        // No engine callback runs between these writes and the DDL. The real writer must flush
+        // them.
+        StarRocksSinkWriter writer =
+                new StarRocksSinkWriter(mock(SinkWriter.Context.class), config, schema, tablePath);
+        try (AutoCloseable closeWriter = writer::close) {
+            writer.write(new SeaTunnelRow(new Object[] {1, 10}));
+            writer.write(new SeaTunnelRow(new Object[] {2, 20}));
+            Assertions.assertTrue(
+                    query("SELECT id FROM " + qualifiedTable, starRocksConnection).isEmpty(),
+                    "The old rows must still be buffered when the schema changes");
+
+            writer.applySchemaChange(
+                    AlterTableAddColumnEvent.add(
+                            TableIdentifier.of("starrocks", tablePath),
+                            PhysicalColumn.of(
+                                    "note", BasicType.STRING_TYPE, 64L, true, null, null)));
+            await().ignoreExceptions()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            beforeChange, query(select, starRocksConnection)));
+
+            writer.write(new SeaTunnelRow(new Object[] {3, 30, "new schema"}));
+            writer.prepareCommit();
+        }
+
+        List<List<Object>> expected = new ArrayList<>(beforeChange);
+        expected.add(Arrays.asList(3, 30, "new schema"));
+        await().ignoreExceptions()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        expected, query(select, starRocksConnection)));
     }
 
     @TestTemplate
@@ -452,8 +532,8 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
     }
 
     private List<List<Object>> query(String sql, Connection connection) {
-        try {
-            ResultSet resultSet = connection.createStatement().executeQuery(sql);
+        try (Statement statement = connection.createStatement();
+                ResultSet resultSet = statement.executeQuery(sql)) {
             List<List<Object>> result = new ArrayList<>();
             int columnCount = resultSet.getMetaData().getColumnCount();
             while (resultSet.next()) {

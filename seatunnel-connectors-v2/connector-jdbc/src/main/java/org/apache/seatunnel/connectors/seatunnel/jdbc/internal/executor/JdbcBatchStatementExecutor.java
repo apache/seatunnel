@@ -31,6 +31,31 @@ public interface JdbcBatchStatementExecutor<T> {
     /** Submits a batch of commands to the database for execution. */
     void executeBatch() throws SQLException;
 
+    /**
+     * Clears pending batched statements without executing them. Override if maintaining custom
+     * buffers.
+     */
+    default void clearBatch() throws SQLException {
+        // no-op by default
+    }
+
+    /**
+     * Returns whether this executor can retry the current transaction after a database conflict.
+     * Implementations must retain their logical input buffer while discarding only the JDBC
+     * driver's partially submitted batch.
+     */
+    default boolean supportsTransactionConflictRetry() {
+        return false;
+    }
+
+    /**
+     * Discards a partially submitted JDBC batch while retaining the logical records for replay.
+     * Implementations must keep the failed state until the next execute attempt starts.
+     */
+    default void resetForTransactionConflictRetry() throws SQLException {
+        throw new SQLException("Transaction conflict retry is not supported by this executor");
+    }
+
     /** Close JDBC related statements. */
     void closeStatements() throws SQLException;
 }

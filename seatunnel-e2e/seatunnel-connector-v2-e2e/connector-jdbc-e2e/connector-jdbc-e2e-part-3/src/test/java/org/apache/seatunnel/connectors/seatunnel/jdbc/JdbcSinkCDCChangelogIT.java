@@ -24,6 +24,7 @@ import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
+import org.apache.seatunnel.e2e.common.util.DependencyJar;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -61,21 +62,13 @@ import static org.awaitility.Awaitility.given;
 @Slf4j
 public class JdbcSinkCDCChangelogIT extends TestSuiteBase implements TestResource {
     private static final String PG_IMAGE = "postgres:14-alpine";
-    private static final String PG_DRIVER_JAR =
-            "https://repo1.maven.org/maven2/org/postgresql/postgresql/42.3.3/postgresql-42.3.3.jar";
     private PostgreSQLContainer<?> postgreSQLContainer;
 
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
-            container -> {
-                Container.ExecResult extraCommands =
-                        container.execInContainer(
-                                "bash",
-                                "-c",
-                                "mkdir -p /tmp/seatunnel/plugins/Jdbc/lib && cd /tmp/seatunnel/plugins/Jdbc/lib && curl -O "
-                                        + PG_DRIVER_JAR);
-                Assertions.assertEquals(0, extraCommands.getExitCode());
-            };
+            container ->
+                    DependencyJar.ofClassName("org.postgresql.Driver")
+                            .copyTo(container, "/tmp/seatunnel/plugins/Jdbc/lib");
 
     @BeforeAll
     @Override
@@ -140,6 +133,58 @@ public class JdbcSinkCDCChangelogIT extends TestSuiteBase implements TestResourc
         }
     }
 
+    /**
+     * A table with only a UNIQUE key: the sink upserts by that key without {@code primary_keys},
+     * and with {@code multi_table_sink_replica = 2} the changes of one key must stay in order, so
+     * the table ends with the last version of each key and without the deleted keys.
+     */
+    @TestTemplate
+    public void testUniqueKeyTableKeepsTheLastChangeOfEachKeyWithReplicas(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        // Each engine runs this against the same table, so a failed run must not leave rows for
+        // the next one: empty it before the job and again when the test ends either way.
+        truncateSinkUnique();
+        try {
+            Container.ExecResult execResult =
+                    container.executeJob("/jdbc_sink_cdc_changelog_unique_key_replicas.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Set<List<Object>> actual = new HashSet<>();
+            try (Connection connection =
+                            DriverManager.getConnection(
+                                    postgreSQLContainer.getJdbcUrl(),
+                                    postgreSQLContainer.getUsername(),
+                                    postgreSQLContainer.getPassword());
+                    Statement statement = connection.createStatement();
+                    ResultSet resultSet =
+                            statement.executeQuery("select code, val from sink_unique")) {
+                while (resultSet.next()) {
+                    actual.add(
+                            Arrays.asList(resultSet.getLong("code"), resultSet.getString("val")));
+                }
+            }
+            // Every key is inserted as v1 and updated to v2; every even key is then deleted.
+            Set<List<Object>> expected = new HashSet<>();
+            for (long code = 1; code <= 100; code += 2) {
+                expected.add(Arrays.asList(code, "v2"));
+            }
+            Assertions.assertEquals(expected, actual);
+        } finally {
+            truncateSinkUnique();
+        }
+    }
+
+    private void truncateSinkUnique() throws SQLException {
+        try (Connection connection =
+                        DriverManager.getConnection(
+                                postgreSQLContainer.getJdbcUrl(),
+                                postgreSQLContainer.getUsername(),
+                                postgreSQLContainer.getPassword());
+                Statement statement = connection.createStatement()) {
+            statement.execute("truncate table sink_unique");
+        }
+    }
+
     private void initializeJdbcTable() {
         try (Connection connection =
                 DriverManager.getConnection(
@@ -154,6 +199,11 @@ public class JdbcSinkCDCChangelogIT extends TestSuiteBase implements TestResourc
                             + "score INT\n"
                             + ")";
             statement.execute(sink);
+            statement.execute(
+                    "create table sink_unique(\n"
+                            + "code BIGINT NOT NULL UNIQUE,\n"
+                            + "val varchar(255)\n"
+                            + ")");
         } catch (SQLException e) {
             throw new RuntimeException("Initializing PostgreSql table failed!", e);
         }

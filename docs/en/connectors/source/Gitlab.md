@@ -17,7 +17,7 @@ The Gitlab source connector reads data from the GitLab REST API. It is built on 
 - [ ] [parallelism](../../introduction/concepts/connector-v2-features.md)
 - [ ] [support user-defined split](../../introduction/concepts/connector-v2-features.md)
 
-## Options
+## Source Options
 
 | name                        | type    | required | default value |
 |-----------------------------|---------|----------|---------------|
@@ -33,10 +33,22 @@ The Gitlab source connector reads data from the GitLab REST API. It is built on 
 | json_field                  | Config  | No       | -             |
 | content_field               | String  | No       | -             |
 | pageing                     | Config  | No       | -             |
+| pageing.page_type           | String  | No       | PageNumber    |
+| pageing.cursor_field        | String  | No       | -             |
+| pageing.cursor_response_field | String | No      | -             |
 | poll_interval_millis        | int     | No       | -             |
 | retry                       | int     | No       | -             |
 | retry_backoff_multiplier_ms | int     | No       | 100           |
 | retry_backoff_max_ms        | int     | No       | 10000         |
+| enable_multi_lines          | boolean | No       | false         |
+| keep_params_as_form         | boolean | No       | false         |
+| keep_page_param_as_http_param | boolean | No    | false         |
+| pageing.batch_size          | int     | No       | 100           |
+| pageing.start_page_number   | long    | No       | 1             |
+| pageing.total_page_size     | long    | No       | 0             |
+| pageing.use_placeholder_replacement | boolean | No | false         |
+| connect_timeout_ms          | int     | No       | 12000         |
+| socket_timeout_ms           | int     | No       | 60000         |
 | json_filed_missed_return_null | boolean | No     | false         |
 | common-options              | config  | No       | -             |
 
@@ -82,7 +94,19 @@ JSONPath expression used to select a JSON fragment before schema parsing, for ex
 
 ### pageing [Config]
 
-Pagination settings inherited from the HTTP connector. Keep the option name `pageing` in job configs.
+Pagination settings inherited from the HTTP connector option rule. **These options are not applied by this connector**: `GitlabSource` builds its reader without a pagination context, so the source always reads a single page regardless of `pageing` settings, and the job still succeeds. Do not rely on `pageing` here; passing more data requires connector support to be added.
+
+### pageing.page_type [String]
+
+Pagination type. Supported values are `PageNumber` (default) and `Cursor`. These options describe how pagination *would* be configured, but as noted above they are **not applied by this connector**, so the source reads a single page regardless of this setting.
+
+### pageing.cursor_field [String]
+
+The request parameter name that carries the cursor value. Used together with `pageing.page_type = "Cursor"`.
+
+### pageing.cursor_response_field [String]
+
+The JSONPath of the cursor in the response body. Used together with `pageing.page_type = "Cursor"`.
 
 ### poll_interval_millis [int]
 
@@ -100,6 +124,42 @@ Retry backoff multiplier in milliseconds.
 
 Maximum retry backoff in milliseconds.
 
+### enable_multi_lines [boolean]
+
+When `true`, multiple JSON objects separated by newlines in the response body are treated as separate records.
+
+### keep_params_as_form [boolean]
+
+When `true`, request parameters are sent as form-encoded body parameters instead of URL query parameters.
+
+### keep_page_param_as_http_param [boolean]
+
+When `true`, the page parameter remains in the request URL when paginating instead of being replaced inside the body.
+
+### pageing.batch_size [int]
+
+The number of records returned per page request when the total number of pages is unknown.
+
+### pageing.start_page_number [long]
+
+Which page number to start synchronizing from.
+
+### pageing.total_page_size [long]
+
+Total page size to read. `0` means use `pageing.batch_size` until the API stops returning new pages.
+
+### pageing.use_placeholder_replacement [boolean]
+
+When `true`, use `${field}` placeholder replacement for headers, parameters and body values; otherwise use key-based replacement.
+
+### connect_timeout_ms [int]
+
+HTTP connection timeout in milliseconds. Default 12000ms.
+
+### socket_timeout_ms [int]
+
+HTTP socket timeout in milliseconds. Default 60000ms.
+
 ### json_filed_missed_return_null [boolean]
 
 When `true`, missing JSON fields return `null`; otherwise a missing field causes an error.
@@ -108,11 +168,25 @@ When `true`, missing JSON fields return `null`; otherwise a missing field causes
 
 Source plugin common parameters. See [Source Common Options](../common-options/source-common-options.md).
 
-## Example
+## Usage Notes
 
-Read projects from GitLab:
+- `access_token` is sensitive. Avoid hardcoding real tokens in shared job files. Use SeaTunnel variable substitution or your deployment secret mechanism.
+- The connector always adds a `PRIVATE-TOKEN` header from `access_token`. Put other custom headers in `headers`.
+- Set `format = "json"` and define `schema` when you want typed SeaTunnel rows.
+- Use `content_field` when the GitLab response wraps records in a nested array such as `$.items[*]`.
+- This connector currently reads a single page only: the `pageing` options are accepted by the option rule but not applied by the reader (see the `pageing` section). Do not configure `params` with `page` / `per_page` expecting the connector to walk pages.
+- The GitLab source supports batch mode only; `poll_interval_millis` does not enable streaming behavior.
+
+## Task Examples
+
+### Read Projects From GitLab
 
 ```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
 source {
   Gitlab {
     url = "https://gitlab.com/api/v4/projects"
@@ -131,11 +205,21 @@ source {
     }
   }
 }
+
+sink {
+  Console {
+  }
+}
 ```
 
-Read paged GitLab API results:
+### Read GitLab API Results (Single Page)
 
 ```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
 source {
   Gitlab {
     url = "https://gitlab.com/api/v4/projects"
@@ -143,13 +227,7 @@ source {
     method = "GET"
     params = {
       per_page = "100"
-      page = "${page}"
-    }
-    pageing = {
-      page_field = "page"
-      total_page_size = 5
-      start_page_number = 1
-      use_placeholder_replacement = true
+      page = "1"
     }
     format = "json"
     schema = {
@@ -157,6 +235,41 @@ source {
         id = int
         name = string
         path = string
+      }
+    }
+  }
+}
+```
+
+### Filter And Extract Fields With JSONPath
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Gitlab {
+    url = "https://gitlab.com/api/v4/projects"
+    access_token = "glpat-xxxxxxxxxxxx"
+    method = "GET"
+    params = {
+      owned = "true"
+      per_page = "50"
+    }
+    format = "json"
+    content_field = "$.[*]"
+    json_field = {
+      id = "$.id"
+      name = "$.name"
+      visibility = "$.visibility"
+    }
+    schema = {
+      fields {
+        id = int
+        name = string
+        visibility = string
       }
     }
   }

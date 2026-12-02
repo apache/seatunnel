@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.file.source.split;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.file.config.BaseFileSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.config.BaseMultipleTableFileSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.file.source.FileSourceDocumentRouting;
 import org.apache.seatunnel.connectors.seatunnel.file.source.state.FileSourceState;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -29,6 +30,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,25 +53,45 @@ public class MultipleTableFileSourceSplitEnumerator
     private final List<BaseFileSourceConfig> fileSourceConfigs;
     private final AtomicInteger assignCount = new AtomicInteger(0);
     private final Object lock = new Object();
+    // Guarded by lock; set only in run() after reader registration and kept true for late returns.
+    private boolean running;
     private final FileSplitStrategy fileSplitStrategy;
+    private final Set<String> documentRoutingTableIds;
 
     public MultipleTableFileSourceSplitEnumerator(
             Context<FileSourceSplit> context,
             BaseMultipleTableFileSourceConfig multipleTableFileSourceConfig,
             FileSplitStrategy fileSplitStrategy) {
+        this(context, multipleTableFileSourceConfig, fileSplitStrategy, Collections.emptySet());
+    }
+
+    public MultipleTableFileSourceSplitEnumerator(
+            Context<FileSourceSplit> context,
+            BaseMultipleTableFileSourceConfig multipleTableFileSourceConfig,
+            FileSplitStrategy fileSplitStrategy,
+            Set<String> documentRoutingTableIds) {
         this.context = context;
         this.fileSourceConfigs = multipleTableFileSourceConfig.getFileSourceConfigs();
         this.assignedSplit = new HashSet<>();
         this.allSplit = new TreeSet<>(Comparator.comparing(FileSourceSplit::splitId));
         this.fileSplitStrategy = fileSplitStrategy;
+        this.documentRoutingTableIds =
+                new HashSet<>(
+                        documentRoutingTableIds == null
+                                ? Collections.emptySet()
+                                : documentRoutingTableIds);
     }
 
     public MultipleTableFileSourceSplitEnumerator(
             Context<FileSourceSplit> context,
             BaseMultipleTableFileSourceConfig multipleTableFileSourceConfig,
             FileSourceState fileSourceState) {
-        this(context, multipleTableFileSourceConfig, new DefaultFileSplitStrategy());
-        this.assignedSplit.addAll(fileSourceState.getAssignedSplit());
+        this(
+                context,
+                multipleTableFileSourceConfig,
+                new DefaultFileSplitStrategy(),
+                Collections.emptySet(),
+                fileSourceState);
     }
 
     public MultipleTableFileSourceSplitEnumerator(
@@ -77,7 +99,21 @@ public class MultipleTableFileSourceSplitEnumerator
             BaseMultipleTableFileSourceConfig multipleTableFileSourceConfig,
             FileSplitStrategy fileSplitStrategy,
             FileSourceState fileSourceState) {
-        this(context, multipleTableFileSourceConfig, fileSplitStrategy);
+        this(
+                context,
+                multipleTableFileSourceConfig,
+                fileSplitStrategy,
+                Collections.emptySet(),
+                fileSourceState);
+    }
+
+    public MultipleTableFileSourceSplitEnumerator(
+            Context<FileSourceSplit> context,
+            BaseMultipleTableFileSourceConfig multipleTableFileSourceConfig,
+            FileSplitStrategy fileSplitStrategy,
+            Set<String> documentRoutingTableIds,
+            FileSourceState fileSourceState) {
+        this(context, multipleTableFileSourceConfig, fileSplitStrategy, documentRoutingTableIds);
         this.assignedSplit.addAll(fileSourceState.getAssignedSplit());
     }
 
@@ -116,25 +152,47 @@ public class MultipleTableFileSourceSplitEnumerator
         if (CollectionUtils.isEmpty(splits)) {
             return;
         }
-        allSplit.addAll(splits);
-        assignSplit(subtaskId);
+        synchronized (lock) {
+            allSplit.addAll(splits);
+            assignedSplit.removeAll(splits);
+            // Native readers restore their pending splits before registering. run() starts
+            // after registration; only a running enumerator can dispatch a late return.
+            if (running) {
+                assignPendingSplitsToRegisteredReaders();
+            }
+        }
     }
 
     @Override
     public int currentUnassignedSplitSize() {
-        return allSplit.size() - assignedSplit.size();
+        synchronized (lock) {
+            return (int) allSplit.stream().filter(split -> !assignedSplit.contains(split)).count();
+        }
     }
 
     @Override
     public void handleSplitRequest(int subtaskId) {}
 
     @Override
-    public void registerReader(int subtaskId) {}
+    public void registerReader(int subtaskId) {
+        synchronized (lock) {
+            if (running) {
+                assignPendingSplitsToRegisteredReaders();
+            }
+        }
+    }
+
+    // Caller must hold lock while reading registered readers and updating split assignments.
+    private void assignPendingSplitsToRegisteredReaders() {
+        for (int reader : context.registeredReaders()) {
+            assignSplit(reader);
+        }
+    }
 
     @Override
     public FileSourceState snapshotState(long checkpointId) {
         synchronized (lock) {
-            return new FileSourceState(assignedSplit);
+            return new FileSourceState(new HashSet<>(assignedSplit));
         }
     }
 
@@ -145,7 +203,7 @@ public class MultipleTableFileSourceSplitEnumerator
 
     private void assignSplit(int taskId) {
         List<FileSourceSplit> currentTaskSplits = new ArrayList<>();
-        if (context.currentParallelism() == 1) {
+        if (documentRoutingTableIds.isEmpty() && context.currentParallelism() == 1) {
             // if parallelism == 1, we should assign all the splits to reader
             currentTaskSplits.addAll(allSplit);
         } else {
@@ -154,13 +212,18 @@ public class MultipleTableFileSourceSplitEnumerator
             assignCount.set(0);
             for (FileSourceSplit fileSourceSplit : allSplit) {
                 int splitOwner =
-                        getSplitOwner(assignCount.getAndIncrement(), context.currentParallelism());
+                        getSplitOwner(
+                                fileSourceSplit,
+                                assignCount.getAndIncrement(),
+                                context.currentParallelism());
                 if (splitOwner == taskId) {
                     currentTaskSplits.add(fileSourceSplit);
                 }
             }
         }
-        // assign splits
+        // Keep the full candidate order for round-robin ownership, then exclude files
+        // already assigned in the checkpoint. Reader-returned pending splits are unassigned.
+        currentTaskSplits.removeIf(assignedSplit::contains);
         context.assignSplit(taskId, currentTaskSplits);
         // save the state of assigned splits
         assignedSplit.addAll(currentTaskSplits);
@@ -189,15 +252,33 @@ public class MultipleTableFileSourceSplitEnumerator
                 + " more)";
     }
 
-    private static int getSplitOwner(int assignCount, int numReaders) {
+    private int getSplitOwner(FileSourceSplit split, int assignCount, int numReaders) {
+        if (documentRoutingTableIds.contains(split.getTableId())) {
+            return getDocumentRouteOwner(split, numReaders);
+        }
+        return getRoundRobinSplitOwner(assignCount, numReaders);
+    }
+
+    private static int getRoundRobinSplitOwner(int assignCount, int numReaders) {
         return assignCount % numReaders;
+    }
+
+    private static int getDocumentRouteOwner(FileSourceSplit split, int numReaders) {
+        if (split.getStart() != 0L || split.getLength() >= 0L) {
+            throw new IllegalStateException(
+                    "Document routing requires whole-file splits, but got split "
+                            + split.splitId());
+        }
+        String documentId = FileSourceDocumentRouting.buildDocumentId(split.getFilePath());
+        return FileSourceDocumentRouting.routeBucket(documentId, numReaders);
     }
 
     @Override
     public void run() throws Exception {
-        for (int i = 0; i < context.currentParallelism(); i++) {
-            log.info("Assigned splits to reader [{}]", i);
-            synchronized (lock) {
+        synchronized (lock) {
+            running = true;
+            for (int i = 0; i < context.currentParallelism(); i++) {
+                log.info("Assigned splits to reader [{}]", i);
                 assignSplit(i);
             }
         }

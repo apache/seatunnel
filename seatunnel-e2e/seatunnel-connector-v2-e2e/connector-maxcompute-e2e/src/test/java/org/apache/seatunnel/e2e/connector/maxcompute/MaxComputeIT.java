@@ -17,13 +17,17 @@
 
 package org.apache.seatunnel.e2e.connector.maxcompute;
 
-import org.apache.seatunnel.shade.com.google.common.collect.Lists;
-
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.connectors.seatunnel.maxcompute.catalog.MaxComputeCatalogUtil;
 import org.apache.seatunnel.connectors.seatunnel.maxcompute.source.MaxcomputeSourceFactory;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -60,6 +64,7 @@ import java.net.InetAddress;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,8 +77,6 @@ public class MaxComputeIT extends TestSuiteBase implements TestResource {
     private GenericContainer<?> maxcompute;
 
     private static final int HOST_PORT = 8080;
-    private static final int LOCAL_PORT = 8180;
-
     private static final String IMAGE = "maxcompute/maxcompute-emulator:v0.0.7";
 
     @BeforeAll
@@ -89,9 +92,6 @@ public class MaxComputeIT extends TestSuiteBase implements TestResource {
                                         ".*Started MaxcomputeEmulatorApplication.*\\n", 1))
                         .withLogConsumer(
                                 new Slf4jLogConsumer(DockerLoggerFactory.getLogger(IMAGE)));
-        maxcompute.setPortBindings(
-                Lists.newArrayList(String.format("%s:%s", LOCAL_PORT, HOST_PORT)));
-
         Startables.deepStart(Stream.of(this.maxcompute)).join();
         log.info("MaxCompute container started");
         Awaitility.given()
@@ -113,9 +113,9 @@ public class MaxComputeIT extends TestSuiteBase implements TestResource {
     public Odps getTestOdps() {
         Account account = new AliyunAccount("ak", "sk");
         Odps odps = new Odps(account);
-        odps.setEndpoint(getEndpoint(LOCAL_PORT));
+        odps.setEndpoint(getEndpoint(maxcompute.getMappedPort(HOST_PORT)));
         odps.setDefaultProject("mocked_mc");
-        odps.setTunnelEndpoint(getEndpoint(LOCAL_PORT));
+        odps.setTunnelEndpoint(getEndpoint(maxcompute.getMappedPort(HOST_PORT)));
         return odps;
     }
 
@@ -136,11 +136,13 @@ public class MaxComputeIT extends TestSuiteBase implements TestResource {
     }
 
     private void prepareLocal() throws IOException {
-        sendPOST(getEndpoint(LOCAL_PORT) + "/init", getEndpoint(LOCAL_PORT));
+        String localEndpoint = getEndpoint(maxcompute.getMappedPort(HOST_PORT));
+        sendPOST(localEndpoint + "/init", localEndpoint);
     }
 
     private void prepareContainer() throws IOException {
-        sendPOST(getEndpoint(LOCAL_PORT) + "/init", getEndpoint(HOST_PORT));
+        sendPOST(
+                getEndpoint(maxcompute.getMappedPort(HOST_PORT)) + "/init", getEndpoint(HOST_PORT));
     }
 
     private static void createTableWithData(Odps odps, String tableName) throws OdpsException {
@@ -268,11 +270,68 @@ public class MaxComputeIT extends TestSuiteBase implements TestResource {
     }
 
     @Test
+    public void testCreateTemplateWithInferredAndExplicitColumns() throws Exception {
+        String tableName = "shared_parser_template";
+        Odps odps = getTestOdps();
+        odps.tables().delete(tableName, true);
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("maxcompute", "mocked_mc", tableName),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id",
+                                                BasicType.INT_TYPE,
+                                                (Long) null,
+                                                true,
+                                                null,
+                                                null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "name",
+                                                BasicType.STRING_TYPE,
+                                                (Long) null,
+                                                true,
+                                                null,
+                                                null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "age",
+                                                BasicType.INT_TYPE,
+                                                (Long) null,
+                                                true,
+                                                null,
+                                                null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        // The emulator supports unqualified table names and uppercases SQL string literals.
+        String sql =
+                MaxComputeCatalogUtil.getCreateTableStatement(
+                        "CREATE TABLE ${table} (`id`, name STRING, ${rowtype_fields})",
+                        TablePath.of("mocked_mc", tableName),
+                        table);
+        try {
+            SQLTask.run(odps, sql).waitForSuccess();
+            SQLTask.run(odps, "INSERT INTO " + tableName + " VALUES (1, 'PARSED', 42)")
+                    .waitForSuccess();
+            List<Record> records = queryTable(odps, tableName);
+            Assertions.assertEquals(1, records.size());
+            Assertions.assertEquals("1", records.get(0).get(0));
+            Assertions.assertEquals("PARSED", records.get(0).get(1));
+            Assertions.assertEquals("42", records.get(0).get(2));
+        } finally {
+            odps.tables().delete(tableName, true);
+        }
+    }
+
+    @Test
     public void testReadColumn() {
         Map<String, Object> config = new HashMap<>();
         config.put("accessId", "ak");
         config.put("accesskey", "sk");
-        config.put("endpoint", getEndpoint(LOCAL_PORT));
+        config.put("endpoint", getEndpoint(maxcompute.getMappedPort(HOST_PORT)));
         config.put("project", "mocked_mc");
         config.put("table_name", "test_table");
         config.put("read_columns", Arrays.asList("ID", "NAME"));

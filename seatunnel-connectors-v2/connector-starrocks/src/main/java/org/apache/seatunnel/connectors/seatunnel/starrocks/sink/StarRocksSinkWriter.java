@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.catalog.exception.CatalogException;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispatcher;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -82,13 +83,36 @@ public class StarRocksSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         manager.write(record);
     }
 
+    /**
+     * Rows buffered so far were serialized with the current schema and must reach StarRocks before
+     * the table changes, so the current manager is flushed first; the sink does not rely on the
+     * engine having flushed it. If that load fails the error is raised and nothing else changes.
+     * The new schema is validated before the DDL and adopted only after it, so a failure on either
+     * side leaves the writer and the table in step.
+     */
     @Override
     public void applySchemaChange(SchemaChangeEvent event) {
-        this.tableSchema = tableSchemaChangeEventDispatcher.reset(tableSchema).apply(event);
-        SeaTunnelRowType seaTunnelRowType = tableSchema.toPhysicalRowDataType();
-        this.serializer = createSerializer(sinkConfig, seaTunnelRowType);
-        this.manager = new StarRocksSinkManager(sinkConfig, tableSchema);
+        try {
+            this.manager.close();
+        } catch (IOException e) {
+            throw CommonError.closeFailed(StarRocksBaseOptions.CONNECTOR_IDENTITY, e);
+        }
 
+        TableSchema newSchema = tableSchemaChangeEventDispatcher.reset(tableSchema).apply(event);
+        StarRocksISerializer newSerializer =
+                createSerializer(sinkConfig, newSchema.toPhysicalRowDataType());
+
+        if (!(event instanceof RestoreTableSchemaEvent)) {
+            applySchemaChangeToStarRocks(event);
+        }
+
+        this.tableSchema = newSchema;
+        this.serializer = newSerializer;
+        this.manager = new StarRocksSinkManager(sinkConfig, newSchema);
+    }
+
+    /** Runs the DDL on the StarRocks table over JDBC. */
+    protected void applySchemaChangeToStarRocks(SchemaChangeEvent event) {
         try {
             Class.forName("com.mysql.cj.jdbc.Driver");
         } catch (ClassNotFoundException e) {
@@ -105,6 +129,15 @@ public class StarRocksSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
             throw new CatalogException(
                     String.format("Failed connecting to %s via JDBC.", sinkConfig.getJdbcUrl()), e);
         }
+    }
+
+    /**
+     * Exposes the resolved StarRocks target table so shared-sink schema changes can be broadcast to
+     * every sibling writer that commits to the same physical table.
+     */
+    @Override
+    public Optional<String> getPhysicalSinkTableIdentifier() {
+        return sinkTablePath == null ? Optional.empty() : Optional.of(sinkTablePath.getFullName());
     }
 
     @SneakyThrows

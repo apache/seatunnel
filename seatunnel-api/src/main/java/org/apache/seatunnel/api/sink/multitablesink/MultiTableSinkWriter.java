@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.api.sink.multitablesink;
 
+import org.apache.seatunnel.api.common.error.RowErrorHandlingFatalException;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
@@ -25,10 +26,14 @@ import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
+import org.apache.seatunnel.api.table.schema.SchemaChangePolicy;
+import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.common.utils.HashUtils;
+import org.apache.seatunnel.common.utils.function.RunnableWithException;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -37,19 +42,26 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -61,15 +73,18 @@ import java.util.stream.Collectors;
  * appropriate sub-writer. Routing is based on the row's primary key hash for ordered delivery, or
  * random selection when no primary key exists.
  *
- * <p>Thread pool sizing is {@code queueSize * 2}: half for queue consumer threads, half for
- * parallel {@link #prepareCommit(long)} tasks. Synchronization between the consumer threads and
- * checkpoint/commit operations is coordinated through locks on each {@link
- * MultiTableWriterRunnable} instance.
+ * <p>Thread pool sizing is {@code queueSize * 2}, with half for queue consumer threads and half for
+ * parallel timer flush and {@link #prepareCommit(long)} tasks. These operations synchronize with
+ * the consumer threads through locks on each {@link MultiTableWriterRunnable} instance.
  */
 @Slf4j
 public class MultiTableSinkWriter
         implements SinkWriter<SeaTunnelRow, MultiTableCommitInfo, MultiTableState>,
                 SupportSchemaEvolutionSinkWriter {
+
+    private static final long EXECUTOR_CLOSE_TIMEOUT_SECONDS = 60L;
+    private static final CompletableFuture<Throwable> TIMER_FLUSH_CLOSED =
+            CompletableFuture.completedFuture(null);
 
     private final Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriters;
     private final Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext;
@@ -79,17 +94,22 @@ public class MultiTableSinkWriter
             sinkWritersWithIndex;
     private final List<MultiTableWriterRunnable> runnable = new ArrayList<>();
     private final Random random = new Random();
-    private final List<BlockingQueue<SeaTunnelRow>> blockingQueues = new ArrayList<>();
+    private final List<BlockingQueue<MultiTableWriterRunnable.QueueElement>> blockingQueues =
+            new ArrayList<>();
     private final ExecutorService executorService;
+    private final AtomicReference<CompletableFuture<Throwable>> activeTimerFlush =
+            new AtomicReference<>();
     private final MultiTableFailurePolicy failurePolicy;
     private final JobMode jobMode;
     private final int tableRetryTimes;
     private final int tableRetryIntervalSeconds;
+    private final Map<String, List<SchemaChangeType>> supportedSchemaChangeTypesByTable;
     private final Map<String, List<SinkIdentifier>> sinkIdentifiersByTable =
             new ConcurrentHashMap<>();
     private final ConcurrentMap<String, MultiTableFailedTable> failedTables =
             new ConcurrentHashMap<>();
     private MultiTableResourceManager resourceManager;
+    private volatile MultiTableRowErrorHandler rowErrorHandler;
     private volatile boolean submitted = false;
     private volatile Throwable fatalThrowable;
     private volatile String fatalTableId;
@@ -99,9 +119,8 @@ public class MultiTableSinkWriter
      *
      * <p>Initializes a fixed thread pool of size {@code queueSize * 2}: half the threads run {@link
      * MultiTableWriterRunnable} consumers that drain the blocking queues, and the other half are
-     * reserved for parallel {@link #prepareCommit(long)} tasks. Each sub-writer is assigned to a
-     * queue using the formula {@code sinkIdentifier.getIndex() % queueSize}, ensuring deterministic
-     * distribution across queues.
+     * reserved for timer flush and parallel {@link #prepareCommit(long)} tasks. Each sub-writer is
+     * assigned to a queue using the formula {@code sinkIdentifier.getIndex() % queueSize}.
      *
      * @param sinkWriters map of sink identifiers to their corresponding writers
      * @param queueSize number of blocking queues (and consumer threads) to create
@@ -185,19 +204,40 @@ public class MultiTableSinkWriter
             Collection<MultiTableFailedTable> initialFailedTables,
             int tableRetryTimes,
             int tableRetryIntervalSeconds) {
+        this(
+                sinkWriters,
+                queueSize,
+                sinkWritersContext,
+                failurePolicy,
+                jobMode,
+                initialFailedTables,
+                tableRetryTimes,
+                tableRetryIntervalSeconds,
+                null);
+    }
+
+    MultiTableSinkWriter(
+            Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriters,
+            int queueSize,
+            Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext,
+            MultiTableFailurePolicy failurePolicy,
+            JobMode jobMode,
+            Collection<MultiTableFailedTable> initialFailedTables,
+            int tableRetryTimes,
+            int tableRetryIntervalSeconds,
+            Map<String, List<SchemaChangeType>> supportedSchemaChangeTypesByTable) {
         this.sinkWriters = sinkWriters;
         this.sinkWritersContext = sinkWritersContext;
         this.failurePolicy = failurePolicy;
         this.jobMode = jobMode;
         this.tableRetryTimes = Math.max(0, tableRetryTimes);
         this.tableRetryIntervalSeconds = Math.max(0, tableRetryIntervalSeconds);
+        this.supportedSchemaChangeTypesByTable = supportedSchemaChangeTypesByTable;
         AtomicInteger cnt = new AtomicInteger(0);
         executorService =
                 MDCTracer.tracing(
                         Executors.newFixedThreadPool(
-                                // we use it in `MultiTableWriterRunnable` and `prepare commit
-                                // task`, so it
-                                // should be double.
+                                // Reserve one thread per queue for flush and prepare commit tasks.
                                 queueSize * 2,
                                 runnable -> {
                                     Thread thread = new Thread(runnable);
@@ -210,7 +250,8 @@ public class MultiTableSinkWriter
                                 }));
         sinkWritersWithIndex = new ArrayList<>();
         for (int i = 0; i < queueSize; i++) {
-            BlockingQueue<SeaTunnelRow> queue = new LinkedBlockingQueue<>(1024);
+            BlockingQueue<MultiTableWriterRunnable.QueueElement> queue =
+                    new LinkedBlockingQueue<>(1024);
             Map<String, SinkWriter<SeaTunnelRow, ?, ?>> tableIdWriterMap = new HashMap<>();
             ConcurrentMap<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkIdentifierMap =
                     new ConcurrentHashMap<>();
@@ -240,12 +281,26 @@ public class MultiTableSinkWriter
                             failurePolicy.continueOtherTables(),
                             this::handleRuntimeTableFailure,
                             this.tableRetryTimes,
-                            this.tableRetryIntervalSeconds);
+                            this.tableRetryIntervalSeconds,
+                            queueSize > 1);
             runnable.add(r);
         }
         log.info("init multi table sink writer, queue size: {}", queueSize);
         initResourceManager(queueSize);
         registerInitialFailedTables(initialFailedTables);
+    }
+
+    public void setRowErrorHandler(MultiTableRowErrorHandler rowErrorHandler) {
+        this.rowErrorHandler = rowErrorHandler;
+        for (MultiTableWriterRunnable writerRunnable : runnable) {
+            writerRunnable.setRowErrorHandler(rowErrorHandler);
+        }
+    }
+
+    public void setWriteSuccessHandler(Consumer<SeaTunnelRow> writeSuccessHandler) {
+        for (MultiTableWriterRunnable writerRunnable : runnable) {
+            writerRunnable.setWriteSuccessHandler(writeSuccessHandler);
+        }
     }
 
     /**
@@ -287,86 +342,291 @@ public class MultiTableSinkWriter
      *
      * <p>Each {@link MultiTableWriterRunnable} captures exceptions thrown during write into a
      * volatile field. This method iterates over all runnables and re-throws the first error found
-     * as a {@link RuntimeException}. It is called before every state-mutating operation ({@link
-     * #write(SeaTunnelRow)}, {@link #snapshotState(long)}, {@link #prepareCommit(long)}) to fail
-     * fast.
+     * through the checked {@link IOException} contract already declared by the schema-change, write
+     * and snapshot APIs.
      */
-    private void subSinkErrorCheck() {
+    private void subSinkErrorCheck() throws IOException {
+        IOException failure = currentSubSinkFailure();
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /**
+     * Converts the first observed queue-worker failure into {@link IOException} so coordinator
+     * entry points keep one consistent failure channel.
+     */
+    private IOException currentSubSinkFailure() {
         if (fatalThrowable != null) {
-            throw new RuntimeException(buildFailureSummary(), fatalThrowable);
+            return buildIOException(buildFailureSummary(), fatalThrowable);
         }
         for (MultiTableWriterRunnable writerRunnable : runnable) {
-            if (writerRunnable.getThrowable() != null) {
-                throw new RuntimeException(
+            Throwable throwable = writerRunnable.getThrowable();
+            if (throwable != null) {
+                if (throwable instanceof IOException) {
+                    return (IOException) throwable;
+                }
+                return new IOException(
                         String.format(
                                 "table %s sink throw error", writerRunnable.getCurrentTableId()),
-                        writerRunnable.getThrowable());
+                        throwable);
             }
         }
         if (failurePolicy.continueOtherTables()
                 && sinkPrimaryKeys.isEmpty()
                 && !failedTables.isEmpty()) {
-            throw new RuntimeException(buildIsolatedFailureSummary(), getFirstFailureCause());
+            return buildIOException(buildIsolatedFailureSummary(), getFirstFailureCause());
         }
+        return null;
+    }
+
+    /**
+     * Wraps non-IO failures so callers that already rely on {@link IOException} can keep one
+     * predictable error type.
+     */
+    private IOException buildIOException(String message, Throwable failure) {
+        if (failure instanceof IOException && message.equals(failure.getMessage())) {
+            return (IOException) failure;
+        }
+        return new IOException(message, failure);
     }
 
     @Override
     public void applySchemaChange(SchemaChangeEvent event) throws IOException {
         subSinkErrorCheck();
-        String tableId = event.tablePath().getFullName();
-        if (isTableFailed(tableId)) {
-            log.warn("Skip schema change for failed table {}", tableId);
+        if (!hasSourceMatchedWriter(event)) {
             return;
         }
+        ensureQueueWorkersSubmitted();
+        subSinkErrorCheck();
+        enqueueSchemaChangeBarrier(event);
+    }
+
+    /**
+     * Keeps the schema-change path on the legacy source-table contract so unrelated table events
+     * can still return immediately without waking queue workers.
+     */
+    private boolean hasSourceMatchedWriter(SchemaChangeEvent event) {
+        String tableId = event.tablePath().getFullName();
         for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
             for (Map.Entry<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriterEntry :
                     sinkWritersWithIndex.get(i).entrySet()) {
-                if (sinkWriterEntry
-                        .getKey()
-                        .getTableIdentifier()
-                        .equals(event.tablePath().getFullName())) {
-                    log.info(
-                            "Start apply schema change for table {} sub-writer {}",
-                            sinkWriterEntry.getKey().getTableIdentifier(),
-                            sinkWriterEntry.getKey().getIndex());
-                    synchronized (runnable.get(i)) {
-                        try {
-                            executeWithTableRetry(
-                                    sinkWriterEntry.getKey().getTableIdentifier(),
-                                    MultiTableFailurePhase.CHECKPOINT,
-                                    () -> {
-                                        if (sinkWriterEntry.getValue()
-                                                instanceof SupportSchemaEvolutionSinkWriter) {
-                                            ((SupportSchemaEvolutionSinkWriter)
-                                                            sinkWriterEntry.getValue())
-                                                    .applySchemaChange(event);
-                                        } else {
-                                            // TODO remove deprecated method
-                                            sinkWriterEntry.getValue().applySchemaChange(event);
-                                        }
-                                        return null;
-                                    });
-                        } catch (InterruptedException error) {
-                            Thread.currentThread().interrupt();
-                            throwAsIOException(error);
-                        } catch (Throwable error) {
-                            if (failurePolicy.continueOtherTables()) {
-                                handleTableFailure(
-                                        sinkWriterEntry.getKey().getTableIdentifier(),
-                                        MultiTableFailurePhase.CHECKPOINT,
-                                        error);
-                                continue;
-                            }
-                            throwAsIOException(error);
-                        }
-                    }
-                    log.info(
-                            "Finish apply schema change for table {} sub-writer {}",
-                            sinkWriterEntry.getKey().getTableIdentifier(),
-                            sinkWriterEntry.getKey().getIndex());
+                if (sinkWriterEntry.getKey().getTableIdentifier().equals(tableId)) {
+                    return true;
                 }
             }
         }
+        return false;
+    }
+
+    /**
+     * Collects every sub-writer that must observe this schema change event. We first route by the
+     * source table identifier carried by the event, then fan the same event out to sibling
+     * sub-writers that report the same physical sink table identifier.
+     */
+    private List<SchemaChangeDispatchTarget> collectSchemaChangeDispatchTargets(
+            SchemaChangeEvent event) {
+        String tableId = event.tablePath().getFullName();
+        if (isTableFailed(tableId)) {
+            log.warn("Skip schema change for failed table {}", tableId);
+            return Collections.emptyList();
+        }
+
+        Set<String> primarySharedSinkIds = new HashSet<>();
+        Set<SinkIdentifier> primaryDispatchedKeys = new HashSet<>();
+        List<SchemaChangeDispatchTarget> dispatchTargets = new ArrayList<>();
+        for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
+            for (Map.Entry<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriterEntry :
+                    sinkWritersWithIndex.get(i).entrySet()) {
+                if (sinkWriterEntry.getKey().getTableIdentifier().equals(tableId)) {
+                    dispatchTargets.add(
+                            new SchemaChangeDispatchTarget(
+                                    sinkWriterEntry.getKey(),
+                                    sinkWriterEntry.getValue(),
+                                    getSupportedSchemaChangeTypes(sinkWriterEntry.getKey()),
+                                    "source-match"));
+                    primaryDispatchedKeys.add(sinkWriterEntry.getKey());
+                    extractPhysicalSinkIdentifier(sinkWriterEntry.getValue())
+                            .ifPresent(primarySharedSinkIds::add);
+                }
+            }
+        }
+        if (primarySharedSinkIds.isEmpty()) {
+            return dispatchTargets;
+        }
+
+        for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
+            for (Map.Entry<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriterEntry :
+                    sinkWritersWithIndex.get(i).entrySet()) {
+                if (primaryDispatchedKeys.contains(sinkWriterEntry.getKey())
+                        || isTableFailed(sinkWriterEntry.getKey().getTableIdentifier())) {
+                    continue;
+                }
+                Optional<String> siblingPhysicalSinkId =
+                        extractPhysicalSinkIdentifier(sinkWriterEntry.getValue());
+                if (siblingPhysicalSinkId.isPresent()
+                        && primarySharedSinkIds.contains(siblingPhysicalSinkId.get())) {
+                    dispatchTargets.add(
+                            new SchemaChangeDispatchTarget(
+                                    sinkWriterEntry.getKey(),
+                                    sinkWriterEntry.getValue(),
+                                    getSupportedSchemaChangeTypes(sinkWriterEntry.getKey()),
+                                    "shared-physical-sink " + siblingPhysicalSinkId.get()));
+                }
+            }
+        }
+        return dispatchTargets;
+    }
+
+    /**
+     * Routes schema changes through the same queue workers as data rows. Every queue must first
+     * drain older rows, then all workers stop at the shared barrier, and only then does one worker
+     * mutate the shared sink schema.
+     */
+    private void enqueueSchemaChangeBarrier(SchemaChangeEvent event) throws IOException {
+        List<SchemaChangeFailure> schemaChangeFailures =
+                Collections.synchronizedList(new ArrayList<>());
+        SchemaChangeBarrier schemaChangeBarrier =
+                new SchemaChangeBarrier(
+                        event,
+                        runnable.size(),
+                        schemaChangeEvent ->
+                                dispatchSchemaChangeToTargets(
+                                        schemaChangeEvent, schemaChangeFailures));
+        try {
+            for (BlockingQueue<MultiTableWriterRunnable.QueueElement> blockingQueue :
+                    blockingQueues) {
+                offerQueueElement(
+                        blockingQueue,
+                        MultiTableWriterRunnable.schemaChangeRequest(schemaChangeBarrier));
+            }
+            // A worker can fail after applySchemaChange's last error check but before its barrier
+            // request is enqueued. In that window the worker has already drained its queue and
+            // cannot fail the newly enqueued request, so recheck only after every request is
+            // visible to close the lost-notification race.
+            subSinkErrorCheck();
+        } catch (Throwable error) {
+            schemaChangeBarrier.fail(error);
+            throwAsIOException(error);
+        }
+        schemaChangeBarrier.awaitCompletion();
+        for (SchemaChangeFailure schemaChangeFailure : schemaChangeFailures) {
+            handleTableFailure(
+                    schemaChangeFailure.getTableId(),
+                    MultiTableFailurePhase.CHECKPOINT,
+                    schemaChangeFailure.getError());
+        }
+        waitRuntimeTableFailuresHandled();
+        subSinkErrorCheck();
+    }
+
+    /**
+     * Runs the final schema-change fan-out only after every queue worker has already drained older
+     * rows and reached the shared barrier.
+     */
+    private void dispatchSchemaChangeToTargets(
+            SchemaChangeEvent event, List<SchemaChangeFailure> schemaChangeFailures)
+            throws IOException {
+        List<SchemaChangeDispatchTarget> dispatchTargets =
+                collectSchemaChangeDispatchTargets(event);
+        for (SchemaChangeDispatchTarget dispatchTarget : dispatchTargets) {
+            try {
+                applySchemaChangeToTarget(event, dispatchTarget);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throwAsIOException(error);
+            } catch (Throwable error) {
+                if (failurePolicy.continueOtherTables()) {
+                    schemaChangeFailures.add(
+                            new SchemaChangeFailure(
+                                    dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                                    error));
+                    continue;
+                }
+                throwAsIOException(error);
+            }
+        }
+    }
+
+    /**
+     * Applies the schema change to one sub-writer while every queue worker is already waiting on
+     * the shared schema-change barrier.
+     */
+    private void applySchemaChangeToTarget(
+            SchemaChangeEvent event, SchemaChangeDispatchTarget dispatchTarget) throws Throwable {
+        log.info(
+                "Start apply schema change for table {} sub-writer {} ({})",
+                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                dispatchTarget.getSinkIdentifier().getIndex(),
+                dispatchTarget.getReason());
+        List<SchemaChangeType> supportedTypes = dispatchTarget.getSupportedSchemaChangeTypes();
+        if (supportedTypes != null) {
+            if (!SchemaChangePolicy.isSupported(event, supportedTypes)
+                    && SchemaChangePolicy.isSafeToIgnore(event)) {
+                log.warn(
+                        "Drop unsupported comment-only schema change event {} for table {} "
+                                + "because its sub-sink does not advertise this capability.",
+                        event.getEventType(),
+                        dispatchTarget.getSinkIdentifier().getTableIdentifier());
+                return;
+            }
+            SchemaChangePolicy.validateSupported(event, supportedTypes, event.getJobId());
+        }
+        executeWithTableRetry(
+                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                MultiTableFailurePhase.CHECKPOINT,
+                () -> {
+                    if (dispatchTarget.getWriter() instanceof SupportSchemaEvolutionSinkWriter) {
+                        ((SupportSchemaEvolutionSinkWriter) dispatchTarget.getWriter())
+                                .applySchemaChange(event);
+                    } else if (SchemaChangePolicy.overridesDeprecatedSchemaChangeMethod(
+                            dispatchTarget.getWriter())) {
+                        log.warn(
+                                "Sink writer {} for table {} still uses the deprecated "
+                                        + "SinkWriter.applySchemaChange method. Migrate it to "
+                                        + "SupportSchemaEvolutionSinkWriter.",
+                                dispatchTarget.getWriter().getClass().getName(),
+                                dispatchTarget.getSinkIdentifier().getTableIdentifier());
+                        dispatchTarget.getWriter().applySchemaChange(event);
+                    } else {
+                        log.warn(
+                                "Drop schema change event {} for table {} because sink writer {} "
+                                        + "inherits the deprecated no-op applySchemaChange method. "
+                                        + "This compatibility fallback will be removed in the next "
+                                        + "release; implement SupportSchemaEvolutionSinkWriter, disable "
+                                        + "schema-changes.enabled, or exclude this event type.",
+                                event.getEventType(),
+                                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                                dispatchTarget.getWriter().getClass().getName());
+                    }
+                    return null;
+                });
+        log.info(
+                "Finish apply schema change for table {} sub-writer {} ({})",
+                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                dispatchTarget.getSinkIdentifier().getIndex(),
+                dispatchTarget.getReason());
+    }
+
+    private List<SchemaChangeType> getSupportedSchemaChangeTypes(SinkIdentifier sinkIdentifier) {
+        if (supportedSchemaChangeTypesByTable == null) {
+            return null;
+        }
+        String tableIdentifier = sinkIdentifier.getTableIdentifier();
+        // A present null preserves the one-release legacy writer compatibility window. A missing
+        // table is an unresolved capability lookup and must continue to reject layout changes.
+        return supportedSchemaChangeTypesByTable.containsKey(tableIdentifier)
+                ? supportedSchemaChangeTypesByTable.get(tableIdentifier)
+                : Collections.emptyList();
+    }
+
+    private Optional<String> extractPhysicalSinkIdentifier(SinkWriter<SeaTunnelRow, ?, ?> writer) {
+        if (writer instanceof SupportSchemaEvolutionSinkWriter) {
+            Optional<String> physicalSinkIdentifier =
+                    ((SupportSchemaEvolutionSinkWriter) writer).getPhysicalSinkTableIdentifier();
+            return physicalSinkIdentifier == null ? Optional.empty() : physicalSinkIdentifier;
+        }
+        return Optional.empty();
     }
 
     /**
@@ -379,9 +639,9 @@ public class MultiTableSinkWriter
      *
      * <ul>
      *   <li>If the table's primary key information is present and the primary key field value is
-     *       non-null, the row is routed by {@code Math.abs(primaryKeyValue.hashCode()) %
-     *       queueSize}, guaranteeing that rows with the same primary key always go to the same
-     *       queue for ordered delivery.
+     *       non-null, the row is routed by {@link HashUtils#bucketIndex(int, int)} over {@code
+     *       primaryKeyValue.hashCode()} and the queue count, guaranteeing that rows with the same
+     *       primary key always go to the same queue for ordered delivery.
      *   <li>If the table's primary key information is present but the actual field value is {@code
      *       null}, the row is routed to queue 0.
      *   <li>If the table has no primary key or this is a single-table sink, the row is sent to a
@@ -406,10 +666,7 @@ public class MultiTableSinkWriter
             }
         }
 
-        if (!submitted) {
-            submitted = true;
-            runnable.forEach(executorService::submit);
-        }
+        ensureQueueWorkersSubmitted();
         subSinkErrorCheck();
         String tableId = element.getTableId();
         if (failurePolicy.continueOtherTables() && isTableFailed(tableId)) {
@@ -417,37 +674,67 @@ public class MultiTableSinkWriter
             return;
         }
         Optional<Integer> primaryKey = tableId == null ? null : sinkPrimaryKeys.get(tableId);
+        if ((primaryKey == null && sinkPrimaryKeys.size() == 1)
+                || (primaryKey != null && !primaryKey.isPresent())) {
+            int index = random.nextInt(blockingQueues.size());
+            offerRowElement(index, element);
+        } else if (primaryKey == null) {
+            if (failurePolicy.continueOtherTables()) {
+                handleTableFailure(
+                        tableId,
+                        MultiTableFailurePhase.RUNTIME_WRITE,
+                        new IllegalStateException(
+                                "No active sink writer found for table " + tableId));
+                return;
+            }
+            throw new RuntimeException("multi table sink can not write table: " + tableId);
+        } else {
+            Object object = element.getField(primaryKey.get());
+            int index = 0;
+            if (object != null) {
+                index = HashUtils.bucketIndex(object.hashCode(), blockingQueues.size());
+            }
+            offerRowElement(index, element);
+        }
+    }
+
+    /**
+     * Starts the queue workers exactly once before the first ordered request enters the queues.
+     * Schema changes must share the same bootstrap path as row writes so the first DDL cannot
+     * bypass the in-band barrier while another thread is still bringing workers online.
+     */
+    private synchronized void ensureQueueWorkersSubmitted() {
+        if (submitted) {
+            return;
+        }
+        runnable.forEach(executorService::submit);
+        submitted = true;
+    }
+
+    /** Keeps queue insertion logic consistent for both row writes and schema-change barriers. */
+    private void offerQueueElement(
+            BlockingQueue<MultiTableWriterRunnable.QueueElement> queue,
+            MultiTableWriterRunnable.QueueElement queueElement)
+            throws IOException {
         try {
-            if ((primaryKey == null && sinkPrimaryKeys.size() == 1)
-                    || (primaryKey != null && !primaryKey.isPresent())) {
-                int index = random.nextInt(blockingQueues.size());
-                BlockingQueue<SeaTunnelRow> queue = blockingQueues.get(index);
-                while (!queue.offer(element, 500, TimeUnit.MILLISECONDS)) {
-                    subSinkErrorCheck();
-                }
-            } else if (primaryKey == null) {
-                if (failurePolicy.continueOtherTables()) {
-                    handleTableFailure(
-                            tableId,
-                            MultiTableFailurePhase.RUNTIME_WRITE,
-                            new IllegalStateException(
-                                    "No active sink writer found for table " + tableId));
-                    return;
-                }
-                throw new RuntimeException("multi table sink can not write table: " + tableId);
-            } else {
-                Object object = element.getField(primaryKey.get());
-                int index = 0;
-                if (object != null) {
-                    index = Math.abs(object.hashCode()) % blockingQueues.size();
-                }
-                BlockingQueue<SeaTunnelRow> queue = blockingQueues.get(index);
-                while (!queue.offer(element, 500, TimeUnit.MILLISECONDS)) {
-                    subSinkErrorCheck();
-                }
+            while (!queue.offer(queueElement, 500, TimeUnit.MILLISECONDS)) {
+                subSinkErrorCheck();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new IOException(e);
+        }
+    }
+
+    private void offerRowElement(int index, SeaTunnelRow element) throws IOException {
+        MultiTableWriterRunnable writerRunnable = runnable.get(index);
+        MultiTableWriterRunnable.QueueElement queueElement =
+                writerRunnable.countedRowRequest(element);
+        try {
+            offerQueueElement(blockingQueues.get(index), queueElement);
+        } catch (IOException | RuntimeException error) {
+            writerRunnable.cancelCountedRowRequest(queueElement);
+            throw error;
         }
     }
 
@@ -468,7 +755,7 @@ public class MultiTableSinkWriter
         checkQueueRemain();
         subSinkErrorCheck();
         List<MultiTableState> multiTableStates = new ArrayList<>();
-        MultiTableState multiTableState = new MultiTableState(new HashMap<>());
+        Map<SinkIdentifier, List<?>> snapshotStates = new HashMap<>();
         for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
             for (Map.Entry<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriterEntry :
                     new ArrayList<>(sinkWritersWithIndex.get(i).entrySet())) {
@@ -482,7 +769,7 @@ public class MultiTableSinkWriter
                                                 sinkWriterEntry
                                                         .getValue()
                                                         .snapshotState(checkpointId));
-                        multiTableState.getStates().put(sinkWriterEntry.getKey(), states);
+                        snapshotStates.put(sinkWriterEntry.getKey(), states);
                     } catch (InterruptedException error) {
                         Thread.currentThread().interrupt();
                         throwAsIOException(error);
@@ -501,7 +788,8 @@ public class MultiTableSinkWriter
         }
         waitRuntimeTableFailuresHandled();
         subSinkErrorCheck();
-        multiTableStates.add(multiTableState);
+        multiTableStates.add(
+                new MultiTableState(snapshotStates, new ArrayList<>(failedTables.values())));
         return multiTableStates;
     }
 
@@ -532,12 +820,15 @@ public class MultiTableSinkWriter
         subSinkErrorCheck();
         MultiTableCommitInfo multiTableCommitInfo =
                 new MultiTableCommitInfo(new ConcurrentHashMap<>());
+        ConcurrentMap<String, Throwable> checkpointFailures = new ConcurrentHashMap<>();
         List<Future<?>> futures = new ArrayList<>();
         for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
             int subWriterIndex = i;
             futures.add(
                     executorService.submit(
                             () -> {
+                                String fatalFailureTable = null;
+                                Throwable fatalFailure = null;
                                 synchronized (runnable.get(subWriterIndex)) {
                                     for (Map.Entry<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>>
                                             sinkWriterEntry :
@@ -545,15 +836,19 @@ public class MultiTableSinkWriter
                                                             sinkWritersWithIndex
                                                                     .get(subWriterIndex)
                                                                     .entrySet())) {
+                                        SinkIdentifier sinkIdentifier = sinkWriterEntry.getKey();
+                                        String tableId = sinkIdentifier.getTableIdentifier();
+                                        if (isTableFailed(tableId)
+                                                || checkpointFailures.containsKey(tableId)) {
+                                            continue;
+                                        }
                                         Optional<?> commit;
                                         try {
                                             SinkWriter<SeaTunnelRow, ?, ?> sinkWriter =
                                                     sinkWriterEntry.getValue();
                                             commit =
                                                     executeWithTableRetry(
-                                                            sinkWriterEntry
-                                                                    .getKey()
-                                                                    .getTableIdentifier(),
+                                                            tableId,
                                                             MultiTableFailurePhase.CHECKPOINT,
                                                             () ->
                                                                     sinkWriter.prepareCommit(
@@ -562,23 +857,29 @@ public class MultiTableSinkWriter
                                             Thread.currentThread().interrupt();
                                             throw new RuntimeException(error);
                                         } catch (Throwable error) {
-                                            if (failurePolicy.continueOtherTables()) {
-                                                handleTableFailure(
-                                                        sinkWriterEntry
-                                                                .getKey()
-                                                                .getTableIdentifier(),
-                                                        MultiTableFailurePhase.CHECKPOINT,
-                                                        error);
-                                                continue;
+                                            if (!failurePolicy.continueOtherTables()) {
+                                                throw new RuntimeException(error);
                                             }
-                                            throw new RuntimeException(error);
+                                            if (containsFatalRowErrorHandlingFailure(error)) {
+                                                fatalFailureTable = tableId;
+                                                fatalFailure = error;
+                                                break;
+                                            }
+                                            checkpointFailures.putIfAbsent(tableId, error);
+                                            continue;
                                         }
                                         commit.ifPresent(
                                                 o ->
                                                         multiTableCommitInfo
                                                                 .getCommitInfo()
-                                                                .put(sinkWriterEntry.getKey(), o));
+                                                                .put(sinkIdentifier, o));
                                     }
+                                }
+                                if (fatalFailure != null) {
+                                    handleTableFailure(
+                                            fatalFailureTable,
+                                            MultiTableFailurePhase.CHECKPOINT,
+                                            fatalFailure);
                                 }
                             }));
         }
@@ -589,6 +890,10 @@ public class MultiTableSinkWriter
                 throw new RuntimeException(e);
             }
         }
+        // Table isolation acquires other queue locks. Run it after the prepare tasks finish.
+        checkpointFailures.forEach(
+                (tableId, error) ->
+                        handleTableFailure(tableId, MultiTableFailurePhase.CHECKPOINT, error));
         waitRuntimeTableFailuresHandled();
         subSinkErrorCheck();
         if (multiTableCommitInfo.getCommitInfo().isEmpty()) {
@@ -636,21 +941,24 @@ public class MultiTableSinkWriter
     /**
      * Closes this writer and releases all resources.
      *
-     * <p>Drains remaining queues, then calls {@link ExecutorService#shutdownNow()} to interrupt all
-     * consumer threads. Each sub-writer is closed under its respective {@link
-     * MultiTableWriterRunnable} lock to avoid concurrent access. Finally, the shared {@link
-     * MultiTableResourceManager} is closed.
+     * <p>Signals any active timer flush round to stop, drains pending writes, and interrupts the
+     * executor threads. After any in-progress table isolation finishes, each sub-writer is closed
+     * under its queue lock, which also protects any in-flight flush. Finally, the shared {@link
+     * MultiTableResourceManager} is closed and this method waits for the executor threads to stop.
      *
      * <p>Uses first-exception-wins error handling: if multiple sub-writers throw during close, only
      * the first exception is propagated. Resource manager close errors are logged but not
      * propagated.
      *
-     * @throws RuntimeException wrapping the first {@link Throwable} caught from any sub-writer;
-     *     note that the method signature declares {@code throws IOException} (inherited from the
-     *     interface), but the current implementation always wraps in {@code RuntimeException}
+     * @throws IOException if shutdown reports failed tables for a batch job
+     * @throws RuntimeException if shutdown fails without a batch failed-table report
      */
     @Override
     public void close() throws IOException {
+        CompletableFuture<Throwable> flush = activeTimerFlush.getAndSet(TIMER_FLUSH_CLOSED);
+        if (flush != null && flush != TIMER_FLUSH_CLOSED) {
+            flush.complete(new IOException("Multi-table sink writer is closing"));
+        }
         // The variables used in lambda expressions should be final or valid final, so they are
         // modified to arrays
         final Throwable[] firstE = {null};
@@ -661,6 +969,9 @@ public class MultiTableSinkWriter
             firstE[0] = e;
         }
         executorService.shutdownNow();
+        if (failurePolicy.continueOtherTables()) {
+            awaitTableIsolation();
+        }
         for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
             synchronized (runnable.get(i)) {
                 Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkIdentifierSinkWriterMap =
@@ -684,6 +995,28 @@ public class MultiTableSinkWriter
             }
         } catch (Throwable e) {
             log.error("close resourceManager error", e);
+        }
+        try {
+            if (!executorService.awaitTermination(
+                    EXECUTOR_CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                RuntimeException timeoutException =
+                        new RuntimeException(
+                                String.format(
+                                        "Timed out waiting %s seconds for multi-table sink writer threads to close",
+                                        EXECUTOR_CLOSE_TIMEOUT_SECONDS));
+                if (firstE[0] == null) {
+                    firstE[0] = timeoutException;
+                } else {
+                    firstE[0].addSuppressed(timeoutException);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (firstE[0] == null) {
+                firstE[0] = e;
+            } else {
+                firstE[0].addSuppressed(e);
+            }
         }
         if (firstE[0] == null
                 && failurePolicy.continueOtherTables()
@@ -711,37 +1044,153 @@ public class MultiTableSinkWriter
     }
 
     /**
-     * Aggregated flush triggered by the engine timer. Drains all blocking queues first, then calls
-     * each sub-writer's flush action under the corresponding {@link MultiTableWriterRunnable} lock
-     * to prevent concurrent writes.
+     * Waits for table isolation started by a timer flush before closing the remaining writers.
+     *
+     * <p>The caller must first signal the active timer flush round to stop. The timer flush stop
+     * check and {@code handleTableFailure()} hold this writer's monitor: a timer flush that passed
+     * the check finishes isolation before this method returns, and a later timer flush failure
+     * observes the completed round under that monitor and skips isolation. This prevents timer
+     * flush isolation and shutdown from closing the same writer twice.
+     *
+     * <p>Other isolation entry points do not check this timer stop signal. {@link #close()}
+     * separately calls {@link #checkQueueRemain()} to drain runtime writes and their failure
+     * handling.
+     *
+     * <p>Acquiring this monitor is unbounded and uninterruptible; the executor termination timeout
+     * in {@link #close()} does not cover this wait. The monitor is released before {@code close()}
+     * acquires the queue locks.
+     */
+    private synchronized void awaitTableIsolation() {
+        // Acquiring this monitor is the wait; no additional work is required.
+    }
+
+    /**
+     * Drains the row queues and flushes independent queues in parallel. A successful round waits
+     * for every queue. A fatal failure ends the round and prevents further child flush actions.
      *
      * @param proxyContexts map from sink identifier to its {@link SinkContextProxy}
      */
     void aggregatedFlush(Map<SinkIdentifier, SinkContextProxy> proxyContexts) throws Exception {
         checkQueueRemain();
         subSinkErrorCheck();
-        for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
-            synchronized (runnable.get(i)) {
-                for (SinkIdentifier id : sinkWritersWithIndex.get(i).keySet()) {
+        // A null result means all queues succeeded. Any completed result stops new actions.
+        CompletableFuture<Throwable> completion = new CompletableFuture<>();
+        if (!activeTimerFlush.compareAndSet(null, completion)) {
+            throw new IOException(
+                    "Multi-table timer flush is already running or the writer is closing");
+        }
+        List<Future<?>> flushTasks = new ArrayList<>();
+        boolean succeeded = false;
+        try {
+            if (sinkWritersWithIndex.size() == 1) {
+                flushQueue(0, proxyContexts, completion);
+                completion.complete(null);
+            } else {
+                try {
+                    submitQueueFlushes(proxyContexts, completion, flushTasks);
+                } catch (RejectedExecutionException error) {
+                    // Closing can shut down the executor after the submit loop checks completion.
+                    completion.complete(error);
+                }
+            }
+            Throwable failure = completion.get();
+            if (failure instanceof Exception) {
+                throw (Exception) failure;
+            }
+            if (failure instanceof Error) {
+                throw (Error) failure;
+            }
+            if (failure != null) {
+                throw new ExecutionException(failure);
+            }
+            succeeded = true;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw error;
+        } finally {
+            if (!succeeded) {
+                completion.cancel(false);
+                flushTasks.forEach(task -> task.cancel(true));
+            }
+            activeTimerFlush.compareAndSet(completion, null);
+        }
+    }
+
+    private void submitQueueFlushes(
+            Map<SinkIdentifier, SinkContextProxy> proxyContexts,
+            CompletableFuture<Throwable> completion,
+            List<Future<?>> flushTasks) {
+        int queueCount = sinkWritersWithIndex.size();
+        AtomicInteger remainingQueues = new AtomicInteger(queueCount);
+        for (int i = 0; i < queueCount && !completion.isDone(); i++) {
+            int queueIndex = i;
+            flushTasks.add(
+                    executorService.submit(
+                            () -> {
+                                try {
+                                    flushQueue(queueIndex, proxyContexts, completion);
+                                    if (remainingQueues.decrementAndGet() == 0) {
+                                        completion.complete(null);
+                                    }
+                                } catch (Throwable error) {
+                                    if (!completion.complete(error)) {
+                                        log.warn(
+                                                "Timer flush task for queue {} failed after the round ended",
+                                                queueIndex,
+                                                error);
+                                    }
+                                }
+                            }));
+        }
+    }
+
+    private void flushQueue(
+            int queueIndex,
+            Map<SinkIdentifier, SinkContextProxy> proxyContexts,
+            CompletableFuture<Throwable> completion) {
+        MultiTableWriterRunnable writerRunnable = runnable.get(queueIndex);
+        for (SinkIdentifier id : sinkWritersWithIndex.get(queueIndex).keySet()) {
+            try {
+                synchronized (writerRunnable) {
+                    if (completion.isDone()) {
+                        return;
+                    }
+                    if (isTableFailed(id.getTableIdentifier())) {
+                        continue;
+                    }
                     SinkContextProxy proxy = proxyContexts.get(id);
-                    if (proxy != null && proxy.getFlushAction() != null) {
-                        try {
-                            proxy.getFlushAction().run();
-                        } catch (InterruptedException error) {
-                            Thread.currentThread().interrupt();
-                            throw error;
-                        } catch (Exception error) {
-                            if (failurePolicy.continueOtherTables()) {
-                                handleTableFailure(
-                                        id.getTableIdentifier(),
-                                        MultiTableFailurePhase.TIMER_FLUSH,
-                                        error);
-                                continue;
-                            }
-                            throw error;
+                    RunnableWithException flushAction =
+                            proxy == null ? null : proxy.getFlushAction();
+                    if (flushAction != null) {
+                        flushAction.run();
+                    }
+                }
+            } catch (Throwable error) {
+                if (error instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                } else if (error instanceof Exception && failurePolicy.continueOtherTables()) {
+                    // Keep this catch outside the queue monitor: isolation takes every queue lock.
+                    // Holding ours while acquiring the writer monitor risks a lock-order cycle.
+                    // Hold the writer monitor across the stop check and handleTableFailure(), so
+                    // close() cannot acquire it via awaitTableIsolation() between them.
+                    synchronized (this) {
+                        if (!completion.isDone()) {
+                            handleTableFailure(
+                                    id.getTableIdentifier(),
+                                    MultiTableFailurePhase.TIMER_FLUSH,
+                                    error);
+                            continue;
                         }
                     }
                 }
+                if (!completion.complete(error)) {
+                    log.warn(
+                            "Timer flush failed for table {} in queue {} after the round ended",
+                            id.getTableIdentifier(),
+                            queueIndex,
+                            error);
+                }
+                return;
             }
         }
     }
@@ -754,25 +1203,28 @@ public class MultiTableSinkWriter
      * operations ({@link #snapshotState(long)}, {@link #prepareCommit(long)}) to ensure all
      * enqueued rows have been consumed by the writer threads.
      */
-    private void checkQueueRemain() {
+    private void checkQueueRemain() throws IOException {
         try {
             while (hasPendingRuntimeWrites()) {
                 Thread.sleep(100);
                 subSinkErrorCheck();
             }
         } catch (InterruptedException e) {
-            throw new RuntimeException(e);
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
         }
     }
 
     private boolean hasPendingRuntimeWrites() {
-        for (BlockingQueue<SeaTunnelRow> blockingQueue : blockingQueues) {
+        for (BlockingQueue<MultiTableWriterRunnable.QueueElement> blockingQueue : blockingQueues) {
             if (!blockingQueue.isEmpty()) {
                 return true;
             }
         }
         for (MultiTableWriterRunnable writerRunnable : runnable) {
-            if (writerRunnable.isProcessingRow() || writerRunnable.isHandlingTableFailure()) {
+            if (writerRunnable.hasPendingRowRequests()
+                    || writerRunnable.isProcessingRow()
+                    || writerRunnable.isHandlingTableFailure()) {
                 return true;
             }
         }
@@ -790,6 +1242,11 @@ public class MultiTableSinkWriter
 
     private synchronized void handleTableFailure(
             String tableId, MultiTableFailurePhase phase, Throwable error) {
+        if (containsFatalRowErrorHandlingFailure(error)) {
+            fatalTableId = tableId;
+            fatalThrowable = error;
+            throw new RuntimeException(error);
+        }
         if (tableId == null || tableId.trim().isEmpty()) {
             fatalTableId = tableId;
             fatalThrowable = error;
@@ -814,7 +1271,9 @@ public class MultiTableSinkWriter
                 Thread.currentThread().interrupt();
                 throw error;
             } catch (Throwable error) {
-                if (!failurePolicy.continueOtherTables() || retriedTimes >= tableRetryTimes) {
+                if (containsFatalRowErrorHandlingFailure(error)
+                        || !failurePolicy.continueOtherTables()
+                        || retriedTimes >= tableRetryTimes) {
                     throw error;
                 }
                 retriedTimes++;
@@ -828,6 +1287,17 @@ public class MultiTableSinkWriter
                 waitBeforeTableRetry();
             }
         }
+    }
+
+    private boolean containsFatalRowErrorHandlingFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof RowErrorHandlingFatalException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private void waitBeforeTableRetry() throws InterruptedException {
@@ -934,33 +1404,57 @@ public class MultiTableSinkWriter
     }
 
     private void removeTableWriters(String tableId) {
-        sinkPrimaryKeys.remove(tableId);
         List<SinkIdentifier> sinkIdentifiers =
                 sinkIdentifiersByTable.getOrDefault(tableId, Collections.emptyList());
         for (SinkIdentifier sinkIdentifier : sinkIdentifiers) {
-            sinkWriters.remove(sinkIdentifier);
             for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
                 synchronized (runnable.get(i)) {
-                    SinkWriter<SeaTunnelRow, ?, ?> removedWriter =
-                            sinkWritersWithIndex.get(i).remove(sinkIdentifier);
-                    runnable.get(i).removeTableWriter(tableId);
-                    if (removedWriter != null) {
+                    SinkWriter<SeaTunnelRow, ?, ?> writer =
+                            sinkWritersWithIndex.get(i).get(sinkIdentifier);
+                    if (writer != null) {
                         try {
-                            removedWriter.close();
+                            writer.close();
                         } catch (Throwable closeError) {
                             log.warn(
-                                    "Close quarantined writer failed for table {}",
+                                    "Close quarantined writer failed for table {}, remove it anyway.",
                                     tableId,
                                     closeError);
                         }
                     }
+                    sinkWritersWithIndex.get(i).remove(sinkIdentifier);
+                    runnable.get(i).removeTableWriter(tableId);
                 }
             }
+            sinkWriters.remove(sinkIdentifier);
         }
+        sinkPrimaryKeys.remove(tableId);
     }
 
     @FunctionalInterface
     private interface TableOperation<T> {
         T execute() throws Throwable;
+    }
+
+    /**
+     * Carries deferred failure handling details so continue-other-tables mode can quarantine
+     * failing sub-writers after the shared queue-freeze scope has been released.
+     */
+    private static class SchemaChangeFailure {
+
+        private final String tableId;
+        private final Throwable error;
+
+        private SchemaChangeFailure(String tableId, Throwable error) {
+            this.tableId = tableId;
+            this.error = error;
+        }
+
+        public String getTableId() {
+            return tableId;
+        }
+
+        public Throwable getError() {
+            return error;
+        }
     }
 }

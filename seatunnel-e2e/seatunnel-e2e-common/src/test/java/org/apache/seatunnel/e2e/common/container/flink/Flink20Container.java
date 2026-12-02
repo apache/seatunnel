@@ -19,11 +19,19 @@ package org.apache.seatunnel.e2e.common.container.flink;
 
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.util.EngineImageJdkUpgrader;
+
+import org.testcontainers.containers.BindMode;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.output.Slf4jLogConsumer;
+import org.testcontainers.containers.wait.strategy.LogMessageWaitStrategy;
+import org.testcontainers.utility.DockerLoggerFactory;
 
 import com.google.auto.service.AutoService;
 import lombok.NoArgsConstructor;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
@@ -41,9 +49,13 @@ public class Flink20Container extends AbstractTestFlinkContainer {
         return TestContainerId.FLINK_1_20;
     }
 
+    /**
+     * The 1.20 tags regressed back to a Java 8 runtime, so this image is derived into a Java 11
+     * flavour. See {@link Flink13Container#getDockerImage()}.
+     */
     @Override
     protected String getDockerImage() {
-        return "tyrantlucifer/flink:1.20.1-scala_2.12_hadoop27";
+        return EngineImageJdkUpgrader.toJava11("tyrantlucifer/flink:1.20.1-scala_2.12_hadoop27");
     }
 
     @Override
@@ -88,13 +100,28 @@ public class Flink20Container extends AbstractTestFlinkContainer {
                         "",
                         "# Memory Configuration",
                         "jobmanager.memory.process.size: 1600m",
-                        "taskmanager.memory.process.size: 1728m",
-                        "taskmanager.memory.flink.size: 1280m",
+                        // Keep the larger metaspace needed by jobs that load connector jars through
+                        // fresh class loaders. Reserve task off-heap memory for connector direct
+                        // buffers, and grow both totals so the existing heap and managed pools stay
+                        // at their previous sizes.
+                        "taskmanager.memory.process.size: 2304m",
+                        "taskmanager.memory.flink.size: 1536m",
+                        "taskmanager.memory.jvm-metaspace.size: 512m",
+                        "taskmanager.memory.task.off-heap.size: 256m",
+                        "taskmanager.memory.managed.size: 512m",
+                        "",
+                        "# Heartbeat Configuration",
+                        // CI runners host several containers at once, so a TaskManager can be
+                        // starved of CPU for longer than the 50s Flink default before it answers a
+                        // heartbeat. A missed heartbeat fails the job outright, because SeaTunnel
+                        // jobs run with NoRestartBackoffTimeStrategy unless the job config asks for
+                        // restarts.
+                        "heartbeat.timeout: 120000",
+                        "heartbeat.interval: 10000",
                         "",
                         "# Network Buffer Configuration - Fix for insufficient network buffers",
-                        "taskmanager.memory.network.fraction: 0.2",
-                        "taskmanager.memory.network.min: 128mb",
-                        "taskmanager.memory.network.max: 512mb",
+                        "taskmanager.memory.network.min: 256mb",
+                        "taskmanager.memory.network.max: 256mb",
                         "",
                         "# Network Configuration",
                         "jobmanager.rpc.address: jobmanager",
@@ -136,7 +163,7 @@ public class Flink20Container extends AbstractTestFlinkContainer {
                         .withCommand("sh", "-c", createJobManagerStartupCommand())
                         .withNetwork(NETWORK)
                         .withNetworkAliases("jobmanager")
-                        .withExposedPorts()
+                        .withExposedPorts(8081)
                         .withEnv("FLINK_PROPERTIES", properties)
                         .withLogConsumer(
                                 new org.testcontainers.containers.output.Slf4jLogConsumer(
@@ -151,33 +178,12 @@ public class Flink20Container extends AbstractTestFlinkContainer {
                                 HOST_VOLUME_MOUNT_PATH,
                                 CONTAINER_VOLUME_MOUNT_PATH,
                                 org.testcontainers.containers.BindMode.READ_WRITE);
+        applyJavaToolOptions(jobManager);
 
         copySeaTunnelStarterToContainer(jobManager);
         copySeaTunnelStarterLoggingToContainer(jobManager);
 
-        jobManager.setPortBindings(java.util.Arrays.asList(String.format("%s:%s", 8081, 8081)));
-
-        taskManager =
-                new org.testcontainers.containers.GenericContainer<>(dockerImage)
-                        .withCommand("sh", "-c", createTaskManagerStartupCommand())
-                        .withNetwork(NETWORK)
-                        .withNetworkAliases("taskmanager")
-                        .withEnv("FLINK_PROPERTIES", properties)
-                        .dependsOn(jobManager)
-                        .withLogConsumer(
-                                new org.testcontainers.containers.output.Slf4jLogConsumer(
-                                        org.testcontainers.utility.DockerLoggerFactory.getLogger(
-                                                dockerImage + ":taskmanager")))
-                        .waitingFor(
-                                new org.testcontainers.containers.wait.strategy
-                                                .LogMessageWaitStrategy()
-                                        .withRegEx(
-                                                ".*Successful registration at resource manager.*")
-                                        .withStartupTimeout(java.time.Duration.ofMinutes(2)))
-                        .withFileSystemBind(
-                                HOST_VOLUME_MOUNT_PATH,
-                                CONTAINER_VOLUME_MOUNT_PATH,
-                                org.testcontainers.containers.BindMode.READ_WRITE);
+        taskManager = createTaskManagerContainer(dockerImage, properties, "taskmanager");
 
         org.testcontainers.lifecycle.Startables.deepStart(java.util.stream.Stream.of(jobManager))
                 .join();
@@ -189,6 +195,32 @@ public class Flink20Container extends AbstractTestFlinkContainer {
         executeExtraCommands(jobManager);
 
         System.out.println("=== Flink20Container Startup Complete ===");
+    }
+
+    @Override
+    protected GenericContainer<?> createTaskManagerContainer(
+            String dockerImage, String properties, String logName) {
+        GenericContainer<?> container =
+                new GenericContainer<>(dockerImage)
+                        .withCommand("sh", "-c", createTaskManagerStartupCommand())
+                        .withNetwork(NETWORK)
+                        .withNetworkAliases(logName)
+                        .withEnv("FLINK_PROPERTIES", properties)
+                        .dependsOn(jobManager)
+                        .withLogConsumer(
+                                new Slf4jLogConsumer(
+                                        DockerLoggerFactory.getLogger(dockerImage + ":" + logName)))
+                        .waitingFor(
+                                new LogMessageWaitStrategy()
+                                        .withRegEx(
+                                                ".*Successful registration at resource manager.*")
+                                        .withStartupTimeout(Duration.ofMinutes(2)))
+                        .withFileSystemBind(
+                                HOST_VOLUME_MOUNT_PATH,
+                                CONTAINER_VOLUME_MOUNT_PATH,
+                                BindMode.READ_WRITE);
+        applyJavaToolOptions(container);
+        return container;
     }
 
     private String createJobManagerStartupCommand() {

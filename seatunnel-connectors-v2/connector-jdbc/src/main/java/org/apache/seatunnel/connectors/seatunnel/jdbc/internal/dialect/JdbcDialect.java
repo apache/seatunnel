@@ -20,14 +20,18 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
+import org.apache.seatunnel.api.sink.DataSaveMode;
+import org.apache.seatunnel.api.sink.SchemaSaveMode;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.api.table.converter.TypeConverter;
+import org.apache.seatunnel.api.table.schema.event.AlterColumnCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
@@ -328,6 +332,14 @@ public interface JdbcDialect extends Serializable {
                 });
     }
 
+    /**
+     * Applies dialect-specific connection parameters for JDBC source connections without changing
+     * sink connection behavior.
+     */
+    default void configureSourceConnection(String url, Map<String, String> info) {
+        connectionUrlParse(url, info, defaultParameter());
+    }
+
     default TablePath parse(String tablePath) {
         return TablePath.of(tablePath);
     }
@@ -359,12 +371,45 @@ public interface JdbcDialect extends Serializable {
                 "string range split is not validated for this JDBC dialect");
     }
 
+    /**
+     * Validates that a reader connection still uses the ordering accepted during split planning.
+     *
+     * <p>Range boundaries can be planned by one process and executed by another. Dialects that
+     * support String range splitting must independently validate any session-scoped comparison
+     * settings on each reader connection. The default preserves the existing behavior of external
+     * dialects that already opted into range splitting; dialects with session-scoped settings must
+     * override this method and fail closed when those settings are unsafe.
+     *
+     * @param connection active reader JDBC connection
+     * @return reader session safety decision
+     * @throws SQLException when the session settings cannot be read
+     */
+    default StringRangeSplitDecision validateStringRangeSplitSession(Connection connection)
+            throws SQLException {
+        return supportStringRangeSplit()
+                ? StringRangeSplitDecision.safe(
+                        "dialect has no reader-session-specific range split validation")
+                : StringRangeSplitDecision.unsafe(
+                        "string range split session is not validated for this JDBC dialect");
+    }
+
     /** Returns whether this dialect has validated string range split support. */
     default boolean supportStringRangeSplit() {
         return false;
     }
 
     default boolean supportHashSplitter() {
+        return true;
+    }
+
+    /**
+     * Whether this dialect can safely create split boundaries by sampling a table column.
+     *
+     * <p>Sampling remains enabled by default to preserve existing connector behavior. Dialects
+     * whose drivers may eagerly buffer the complete sampling result set in memory should disable it
+     * and let the splitter fall back to bounded chunk-boundary queries.
+     */
+    default boolean supportsSamplingSharding() {
         return true;
     }
 
@@ -498,6 +543,14 @@ public interface JdbcDialect extends Serializable {
         return columnName;
     }
 
+    /** Validates save modes before the sink is created; unrestricted dialects need no check. */
+    default void validateSaveModes(DataSaveMode dataSaveMode, SchemaSaveMode schemaSaveMode) {}
+
+    /** Whether this dialect can apply schema-change events to a physical sink table. */
+    default boolean supportsSchemaChange() {
+        return true;
+    }
+
     /**
      * Refresh physical table schema by schema change event
      *
@@ -556,6 +609,13 @@ public interface JdbcDialect extends Serializable {
                     return;
                 }
                 applySchemaChange(connection, tablePath, dropColumnEvent);
+            } else if (event instanceof AlterTableCommentEvent
+                    || event instanceof AlterColumnCommentEvent) {
+                // Comment-only changes are not supported by JDBC sink, safely ignore
+                log.info(
+                        "Ignoring comment change event for table {} - JDBC sink does not support comment sync: {}",
+                        tablePath.getFullName(),
+                        event.getClass().getSimpleName());
             } else {
                 throw new UnsupportedOperationException("Unsupported schemaChangeEvent: " + event);
             }

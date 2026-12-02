@@ -19,7 +19,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 
 ### 适用于SeaTunnel Zeta引擎
 
-1. 您必须确保在`${SEATUNNEL_HOME}/lib/`目录中有`seatunnel-hadoop3-3.1.4-uber.jar`、`aliyun-sdk-oss-3.4.1.jar`、`hadoop-aliyun-3.1.4.jar`和`jdom-1.1.jar`。
+1. 使用发行包自带的 `seatunnel-shade-hadoop3-uber-*.jar`，并将 `aliyun-sdk-oss-3.4.1.jar`、`hadoop-aliyun-3.1.4.jar` 和 `jdom-1.1.jar` 添加到 `${SEATUNNEL_HOME}/lib/` 目录。
 
 ## 关键特性
 
@@ -99,43 +99,48 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 
 | 名称                                    | 类型      | 必需 | 默认值                                        | 描述                                                                |
 |---------------------------------------|---------|----|--------------------------------------------|-------------------------------------------------------------------|
-| path                                  | string  | 是  | -                                          | 写入文件的 OSS 路径。                                                   |
-| tmp_path                              | string  | 否  | /tmp/seatunnel                             | 结果文件将首先写入tmp路径，然后使用`mv`将tmp-dir提交到目标dir。因此需要一个OSS目录。              |
-| bucket                                | string  | 是  | -                                          |                                                                   |
-| access_key                            | string  | 是  | -                                          |                                                                   |
-| access_secret                         | string  | 是  | -                                          |                                                                   |
-| endpoint                              | string  | 是  | -                                          |                                                                   |
-| custom_filename                       | boolean | 否  | false                                      | 是否需要自定义文件名                                                        |
-| file_name_expression                  | string  | 否  | "${transactionId}"                         | 仅在custom_filename为true时使用                                         |
-| filename_time_format                  | string  | 否  | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                         |
-| file_format_type                      | string  | 否  | "csv"                                      |                                                                   |
-| field_delimiter                       | string  | 否  | '\001'                                     | 仅当file_format_type为文本时使用                                          |
-| row_delimiter                         | string  | 否  | "\n"                                       | 仅当file_format_type为 `text`、`csv`、`json` 时使用                       |
-| have_partition                        | boolean | 否  | false                                      | 是否需要处理分区。                                                         |
-| partition_by                          | array   | 否  | -                                          | 只有在have_partition为true时才使用                                        |
-| partition_dir_expression              | string  | 否  | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 只有在have_partition为true时才使用                                        |
-| is_partition_field_write_in_file      | boolean | 否  | false                                      | 只有在have_partition为true时才使用                                        |
-| sink_columns                          | array   | 否  |                                            | 当此参数为空时，所有字段都是接收列                                                 |
-| is_enable_transaction                 | boolean | 否  | true                                       |                                                                   |
-| batch_size                            | int     | 否  | 1000000                                    |                                                                   |
-| compress_codec                        | string  | 否  | none                                       |                                                                   |
-| common-options                        | object  | 否  | -                                          |                                                                   |
-| max_rows_in_memory                    | int     | 否  | -                                          | 仅当file_format_type为excel时使用。                                      |
-| sheet_name                            | string  | 否  | Sheet${Random number}                      | 仅当file_format_type为excel时使用。                                      |
-| csv_string_quote_mode                 | enum    | 否  | MINIMAL                                    | 仅在file_format为csv时使用。                                             |
-| xml_root_tag                          | string  | 否  | RECORDS                                    | 仅在file_format为xml时使用。                                             |
-| xml_row_tag                           | string  | 否  | RECORD                                     | 仅在file_format为xml时使用。                                             |
-| xml_use_attr_format                   | boolean | 否  | -                                          | 仅在file_format为xml时使用。                                             |
-| single_file_mode                      | boolean | 否  | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。               |
-| create_empty_file_when_no_data        | boolean | 否  | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                          |
-| parquet_avro_write_timestamp_as_int96 | boolean | 否  | false                                      | 仅在file_format为parquet时使用。                                         |
-| parquet_avro_write_fixed_as_int96     | array   | 否  | -                                          | 仅在file_format为parquet时使用。                                         |
-| enable_header_write                   | boolean | 否  | false                                      | 仅当file_format_type为文本、csv时使用<br/>false：不写标头，true：写标头。             |
-| encoding                              | string  | 否  | "UTF-8"                                    | 仅当file_format_type为json、text、csv、xml时使用。                          |
-| schema_save_mode                      | Enum    | 否  | CREATE_SCHEMA_WHEN_NOT_EXIST               | 在开启同步任务之前，对目标路径进行不同的处理                                            |
-| data_save_mode                        | Enum    | 否  | APPEND_DATA                                | 在开启同步任务之前，对目标路径中的数据文件进行不同的处理                                      |
-| merge_update_event                    | boolean | 否  | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json.         |
+| path                                  | string  | 是  | -                                          | Sink 写入的 OSS 路径。配合 `bucket`，实际位置为 `oss://<bucket><path>`。                                                                                                       |
+| tmp_path                              | string  | 否  | /tmp/seatunnel                             | 结果文件将首先写入tmp路径，然后使用`mv`将tmp-dir提交到目标dir。因此需要一个OSS目录。                                                                                  |
+| bucket                                | string  | 是  | -                                          | OSS 文件系统的桶地址，例如 `oss://tyrantlucifer-image-bed`。                                                                                                          |
+| access_key                            | string  | 是  | -                                          | OSS 桶的访问密钥。                                                                                                                                          |
+| access_secret                         | string  | 是  | -                                          | OSS 桶的访问密钥（密钥）。                                                                                                                                     |
+| endpoint                              | string  | 是  | -                                          | OSS 端点，例如 `oss-cn-beijing.aliyuncs.com`。                                                                                                                |
+| custom_filename                       | boolean | 否  | false                                      | 是否需要自定义文件名                                                                                                                                            |
+| file_name_expression                  | string  | 否  | "${transactionId}"                         | 仅在custom_filename为true时使用                                                                                                                            |
+| filename_time_format                  | string  | 否  | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                                                                                                            |
+| file_format_type                      | string  | 否  | "csv"                                      | 文件格式类型，支持：`text`、`csv`、`parquet`、`orc`、`json`、`excel`、`xml`、`binary`、`canal_json`、`debezium_json`、`maxwell_json`。                                              |
+| filename_extension                    | string  | 否  | -                                          | 使用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype`。                                     |
+| field_delimiter                       | string  | 否  | '\001' for text and ',' for csv            | 仅当file_format_type为文本时使用                                                                                                                            |
+| row_delimiter                         | string  | 否  | "\n"                                       | 仅当file_format_type为 `text`、`csv`、`json` 时使用                                                                                                            |
+| have_partition                        | boolean | 否  | false                                      | 是否需要处理分区。                                                                                                                                              |
+| partition_by                          | array   | 否  | -                                          | 只有在have_partition为true时才使用                                                                                                                         |
+| partition_dir_expression              | string  | 否  | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 只有在have_partition为true时才使用                                                                                                                         |
+| is_partition_field_write_in_file      | boolean | 否  | false                                      | 只有在have_partition为true时才使用                                                                                                                         |
+| sink_columns                          | array   | 否  |                                            | 当此参数为空时，所有字段都是接收列                                                                                                                                      |
+| is_enable_transaction                 | boolean | 否  | true                                       | 若为 `true`，写入目标目录的数据不会丢失或重复；当为 `true` 时，会自动在文件名前缀添加 `${transactionId}_`。                                                                                  |
+| batch_size                            | int     | 否  | 1000000                                    | 单个文件的最大行数。对于 SeaTunnel Engine，文件中的行数由 `batch_size` 和 `checkpoint.interval` 共同决定。                                                                              |
+| compress_codec                        | string  | 否  | none                                       | 文件的压缩编解码器。Excel 格式不支持任何压缩格式。                                                                                                                          |
+| common-options                        | object  | 否  | -                                          | Sink 插件通用参数，请参考 [Sink Common Options](../common-options/sink-common-options.md) 了解详情。                                                                       |
+| max_rows_in_memory                    | int     | 否  | -                                          | 仅当file_format_type为excel时使用。                                                                                                                       |
+| sheet_max_rows                         | int     | 否  | 1048576                                    | 仅当 `file_format_type` 为 `excel` 时使用；每个工作表允许写入的最大行数。                                                                       |
+| sheet_name                            | string  | 否  | Sheet0                      | 仅当file_format_type为excel时使用。                                                                                                                       |
+| csv_string_quote_mode                 | enum    | 否  | MINIMAL                                    | 仅在file_format为csv时使用。                                                                                                                                |
+| xml_root_tag                          | string  | 否  | RECORDS                                    | 仅在file_format为xml时使用。                                                                                                                                |
+| xml_row_tag                           | string  | 否  | RECORD                                     | 仅在file_format为xml时使用。                                                                                                                                |
+| xml_use_attr_format                   | boolean | 否  | -                                          | 仅在file_format为xml时使用。                                                                                                                                |
+| single_file_mode                      | boolean | 否  | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。                                                                                                       |
+| create_empty_file_when_no_data        | boolean | 否  | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                                                                                              |
+| parquet_avro_write_timestamp_as_int96 | boolean | 否  | false                                      | 仅在file_format为parquet时使用。                                                                                                                          |
+| parquet_avro_write_fixed_as_int96     | array   | 否  | -                                          | 仅在file_format为parquet时使用。                                                                                                                          |
+| enable_header_write                   | boolean | 否  | false                                      | 仅当file_format_type为文本、csv时使用<br/>false：不写标头，true：写标头。                                                                                              |
+| encoding                              | string  | 否  | "UTF-8"                                    | 仅当file_format_type为json、text、csv、xml时使用。                                                                                                              |
+| schema_save_mode                      | Enum    | 否  | CREATE_SCHEMA_WHEN_NOT_EXIST               | 在开启同步任务之前，对目标路径进行不同的处理                                                                                                                                |
+| data_save_mode                        | Enum    | 否  | APPEND_DATA                                | 在开启同步任务之前，对目标路径中的数据文件进行不同的处理                                                                                                                          |
+| merge_update_event                    | boolean | 否  | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json 时使用。                                                                                |
 | schema_evolution_enabled              | boolean | 否    | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
+| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
 
 ### path [string]
 
@@ -252,7 +257,7 @@ oss文件系统的endpoint端点。
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 提示：excel类型不支持任何压缩格式
@@ -265,11 +270,15 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 当文件格式为Excel时，内存中可以缓存的最大数据项数。
 
+### sheet_max_rows [int]
+
+仅当 `file_format_type` 为 `excel` 时使用。该选项限制每个工作表可以写入的最大行数，默认值为 `1048576`。
+
 ### sheet_name [string]
 
 编写工作簿的工作表
 
-### csv_string_quote_mode [string]
+### csv_string_quote_mode [enum]
 
 当文件格式为CSV时，CSV的字符串引用模式。
 
@@ -600,8 +609,12 @@ sink {
 CDC 管道中的使用示例：
 
 ```hocon
-LocalFile {
-    path = "/tmp/cdc/${table_name}"
+OssFile {
+    bucket = "oss://whale-ops"
+    access_key = "xxxxxxxxxxxxxxxxxxx"
+    access_secret = "xxxxxxxxxxxxxxxxxxx"
+    endpoint = "https://oss-accelerate.aliyuncs.com"
+    path = "/cdc/${table_name}"
     file_format_type = "parquet"
     schema_evolution_enabled = true
     have_partition = true

@@ -16,14 +16,13 @@
  */
 package org.apache.seatunnel.connectors.seatunnel.cdc.oracle;
 
-import org.apache.seatunnel.shade.com.google.common.collect.Lists;
-
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
+import org.apache.seatunnel.e2e.common.util.DependencyJar;
 import org.apache.seatunnel.e2e.common.util.JdbcUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
@@ -63,13 +62,14 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
     private static final String SOURCE_SQL_TEMPLATE = "select * from %s.%s ORDER BY ID";
 
     @TestContainerExtension
-    protected final ContainerExtendedFactory extendedFactory = this::copyOracleDriverToContainer;
+    protected final ContainerExtendedFactory extendedFactory =
+            container ->
+                    DependencyJar.of(oracle.jdbc.driver.OracleDriver.class)
+                            .copyTo(container, ORACLE_CDC_PLUGIN_LIB);
 
     @BeforeAll
     @Override
     public void startUp() throws Exception {
-        ORACLE_CONTAINER.setPortBindings(
-                Lists.newArrayList(String.format("%s:%s", ORACLE_PORT, ORACLE_PORT)));
         log.info("Starting Oracle containers...");
         Startables.deepStart(Stream.of(ORACLE_CONTAINER)).join();
         log.info("Oracle containers are started.");
@@ -327,24 +327,25 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
             type = {EngineType.SPARK, EngineType.FLINK},
             disabledReason =
                     "This case requires obtaining the task health status and manually canceling the canceled task, which is currently only supported by the zeta engine.")
-    public void testOracleCdcMetadataTrans(TestContainer container) throws Exception {
+    public void testOracleCdcMetadataTransStopsAfterCancel(TestContainer container)
+            throws Exception {
 
         clearTable(SCEHMA_NAME, SOURCE_TABLE_NO_PRIMARY_KEY);
         clearTable(SCEHMA_NAME, SINK_TABLE1);
 
         insertSourceTable(SCEHMA_NAME, SOURCE_TABLE_NO_PRIMARY_KEY);
         Long jobId = JobIdGenerator.newJobId();
-        CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        container.executeJob(
-                                "/oraclecdc_to_metadata_trans.conf", String.valueOf(jobId));
-                    } catch (Exception e) {
-                        log.error("Commit task exception :" + e.getMessage());
-                        throw new RuntimeException(e);
-                    }
-                    return null;
-                });
+        CompletableFuture<Container.ExecResult> jobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/oraclecdc_to_metadata_trans.conf", String.valueOf(jobId));
+                            } catch (Exception e) {
+                                log.error("Commit task exception :" + e.getMessage());
+                                throw new RuntimeException(e);
+                            }
+                        });
         TimeUnit.SECONDS.sleep(10);
         // insert update delete
         updateSourceTable(SCEHMA_NAME, SOURCE_TABLE_NO_PRIMARY_KEY);
@@ -355,12 +356,17 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                             String jobStatus = container.getJobStatus(String.valueOf(jobId));
                             Assertions.assertEquals("RUNNING", jobStatus);
                         });
-        try {
-            Container.ExecResult cancelJobResult = container.cancelJob(String.valueOf(jobId));
-            Assertions.assertEquals(0, cancelJobResult.getExitCode(), cancelJobResult.getStderr());
-        } catch (IOException | InterruptedException e) {
-            throw new RuntimeException(e);
-        }
+        Container.ExecResult cancelJobResult = container.cancelJob(String.valueOf(jobId));
+        Assertions.assertEquals(0, cancelJobResult.getExitCode(), cancelJobResult.getStderr());
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        "CANCELED",
+                                        container.getJobStatus(String.valueOf(jobId)),
+                                        "Oracle CDC job should reach CANCELED after cancellation."));
+        Container.ExecResult jobResult = jobFuture.get(30, TimeUnit.SECONDS);
+        Assertions.assertEquals(0, jobResult.getExitCode(), jobResult.getStderr());
     }
 
     @TestTemplate

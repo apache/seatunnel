@@ -4,6 +4,12 @@ import ChangeLog from '../changelog/connector-hbase.md';
 
 > Hbase 接收器连接器
 
+## 引擎支持
+
+> Spark<br/>
+> Flink<br/>
+> SeaTunnel Zeta<br/>
+
 ## 描述
 
 将 SeaTunnel 数据写入 Apache HBase。支持创建或复用目标表、写入单表或多表、把字段映射到一个或多个列簇，并可控制空值、行键、WAL、时间戳和已有数据的处理方式。
@@ -11,6 +17,7 @@ import ChangeLog from '../changelog/connector-hbase.md';
 ## 主要特性
 
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
+- [x] [cdc](../../introduction/concepts/connector-v2-features.md)
 - [x] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
@@ -31,6 +38,7 @@ import ChangeLog from '../changelog/connector-hbase.md';
 | schema_save_mode         | enum    | 否       | CREATE_SCHEMA_WHEN_NOT_EXIST   | 写入前如何处理目标表结构。 |
 | data_save_mode           | enum    | 否       | APPEND_DATA                    | 写入前如何处理目标端已有数据。 |
 | hbase_extra_config       | config  | 否       | -                              | 额外的 HBase 或 Hadoop 客户端配置。 |
+| ttl                      | long    | 否       | -1                             | 写入 HBase 单元格的过期时间（毫秒）；`-1` 表示永不过期。 |
 | multi_table_sink_replica | int     | 否       | 1                              | 多表写入时每张表对应的 Sink Writer 副本数。 |
 | common-options           |         | 否       | -                              | Sink 插件通用参数，例如 `plugin_input`。 |
 
@@ -116,8 +124,8 @@ hbase 扩展配置
 
 ### schema_save_mode [enum]
 
-写入前如何处理目标 HBase 表结构。常用值包括 `RECREATE_SCHEMA`、`CREATE_SCHEMA_WHEN_NOT_EXIST` 和
-`ERROR_WHEN_SCHEMA_NOT_EXIST`。
+写入前如何处理目标 HBase 表结构。支持 `RECREATE_SCHEMA`、`CREATE_SCHEMA_WHEN_NOT_EXIST`、
+`ERROR_WHEN_SCHEMA_NOT_EXIST` 和 `IGNORE`（仅跳过表结构（schema）处理，配置的 `data_save_mode` 仍会生效）。
 
 ### data_save_mode [enum]
 
@@ -132,22 +140,30 @@ Sink 插件常用参数，详见 Sink 常用选项 [Sink Common Options](../comm
 - `table = "${table_name}"` 会把每张上游表写入同名 HBase 表，也可以和固定文本组合，例如 `ods_${table_name}`。
 - `family_name { all_columns = "info" }` 会把所有非 rowkey 字段写入同一个列簇。不同字段需要写入不同列簇时，请使用逐字段映射。
 - `schema_save_mode` 控制是否创建或重建表，`data_save_mode` 控制保留、清空已有数据，还是在已有数据存在时报错。
+- 变更数据按 rowkey 写入：`INSERT` 和 `UPDATE_AFTER` 行写为 `Put`，`DELETE` 行删除该 rowkey 下本 sink 写入的列簇（表中其他列簇不受影响）。如果只投影 rowkey 和版本列，则没有映射列簇，sink 会拒绝 DELETE 行。请在投影中包含目标列簇的至少一个数据列。`UPDATE_BEFORE` 被忽略。前后镜像可能经过不同副本或 checkpoint，因此 sink 不对它们配对。rowkey 列发生变化时，上游应显式发送旧键的 `DELETE` 和新键的 `INSERT`。`null_mode = skip`（默认值）时，把某列更新为 null 会保留旧值，需要覆盖请使用 `null_mode = empty`。
+- 设置了 `version_column` 时，写入和删除都使用它的值作为时间戳，否则使用当前时间。`version_column` 必须是毫秒级 epoch 时间戳：删除会隐藏该时间戳之前的所有版本，远在未来的值会在 compaction 之前一直隐藏该 rowkey 的后续写入。未设置 `version_column` 时，同一毫秒内对同一 rowkey 的 `DELETE` 和 `INSERT` 会以删除为准，因此变更数据源建议设置 `version_column`。
+- 默认配置下，checkpoint 会刷新 HBase 客户端缓冲区（`write_buffer_size`），等待 region server 接受数据。如果写入或 checkpoint 时客户端报告缓冲区刷新失败，writer 会拒绝后续写入和 checkpoint，因为缓冲的数据可能已经丢失。依赖此 checkpoint 行为的作业应保持 HBase 客户端定时刷新关闭（`hbase.client.write.buffer.periodicflush.timeout.ms = 0`）。客户端定时器可独立于 checkpoint 刷新，并且可能只记录自己的失败。`wal_write = false`（默认值）时，region server 崩溃仍可能导致已接受的数据丢失。
 
 ## 案例
 
 ### 写入单表
 
 ```hocon
-
-Hbase {
-  zookeeper_quorum = "hadoop001:2181,hadoop002:2181,hadoop003:2181"
-  table = "seatunnel_test"
-  rowkey_column = ["name"]
-  family_name {
-    all_columns = seatunnel
-  }
+env {
+  parallelism = 1
+  job.mode = "BATCH"
 }
 
+sink {
+  Hbase {
+    zookeeper_quorum = "hadoop001:2181,hadoop002:2181,hadoop003:2181"
+    table = "seatunnel_test"
+    rowkey_column = ["name"]
+    family_name {
+      all_columns = "seatunnel"
+    }
+  }
+}
 ```
 
 ### 目标表不存在时自动创建
@@ -163,6 +179,26 @@ sink {
     }
     schema_save_mode = "CREATE_SCHEMA_WHEN_NOT_EXIST"
     data_save_mode = "APPEND_DATA"
+  }
+}
+```
+
+### 每次写入前重建目标表
+
+当任务允许在每次运行时删除并重建目标表时，可以使用 `schema_save_mode = "RECREATE_SCHEMA"`。
+配合 `data_save_mode = "DROP_DATA"` 可以同时清空已有数据；如果只想刷新表结构，保留
+`APPEND_DATA` 即可。
+
+```hocon
+sink {
+  Hbase {
+    zookeeper_quorum = "hbase_e2e:2181"
+    table = "seatunnel_test_with_recreate_schema"
+    rowkey_column = ["name"]
+    family_name {
+      all_columns = info
+    }
+    schema_save_mode = "RECREATE_SCHEMA"
   }
 }
 ```
@@ -209,49 +245,49 @@ env {
 source {
   FakeSource {
     tables_configs = [
-       {
+      {
         schema = {
           table = "hbase_sink_1"
-         fields {
-                    name = STRING
-                    c_string = STRING
-                    c_double = DOUBLE
-                    c_bigint = BIGINT
-                    c_float = FLOAT
-                    c_int = INT
-                    c_smallint = SMALLINT
-                    c_boolean = BOOLEAN
-                    time = BIGINT
-           }
+          fields {
+            name = STRING
+            c_string = STRING
+            c_double = DOUBLE
+            c_bigint = BIGINT
+            c_float = FLOAT
+            c_int = INT
+            c_smallint = SMALLINT
+            c_boolean = BOOLEAN
+            time = BIGINT
+          }
         }
-            rows = [
-              {
-                kind = INSERT
-                fields = ["label_1", "sink_1", 4.3, 200, 2.5, 2, 5, true, 1627529632356]
-              }
-              ]
-       },
-       {
-       schema = {
-         table = "hbase_sink_2"
-              fields {
-                    name = STRING
-                    c_string = STRING
-                    c_double = DOUBLE
-                    c_bigint = BIGINT
-                    c_float = FLOAT
-                    c_int = INT
-                    c_smallint = SMALLINT
-                    c_boolean = BOOLEAN
-                    time = BIGINT
-              }
-       }
-           rows = [
-             {
-               kind = INSERT
-               fields = ["label_2", "sink_2", 4.3, 200, 2.5, 2, 5, true, 1627529632357]
-             }
-             ]
+        rows = [
+          {
+            kind = INSERT
+            fields = ["label_1", "sink_1", 4.3, 200, 2.5, 2, 5, true, 1627529632356]
+          }
+        ]
+      },
+      {
+        schema = {
+          table = "hbase_sink_2"
+          fields {
+            name = STRING
+            c_string = STRING
+            c_double = DOUBLE
+            c_bigint = BIGINT
+            c_float = FLOAT
+            c_int = INT
+            c_smallint = SMALLINT
+            c_boolean = BOOLEAN
+            time = BIGINT
+          }
+        }
+        rows = [
+          {
+            kind = INSERT
+            fields = ["label_2", "sink_2", 4.3, 200, 2.5, 2, 5, true, 1627529632357]
+          }
+        ]
       }
     ]
   }
@@ -263,7 +299,7 @@ sink {
     table = "${table_name}"
     rowkey_column = ["name"]
     family_name {
-      all_columns = info
+      all_columns = "info"
     }
   }
 }
