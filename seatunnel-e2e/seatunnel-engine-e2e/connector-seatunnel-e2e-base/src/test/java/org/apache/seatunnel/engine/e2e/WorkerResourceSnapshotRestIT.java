@@ -59,6 +59,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -117,6 +120,15 @@ public class WorkerResourceSnapshotRestIT {
 
     /** Poll interval of the failover probe that records every response of the standby node. */
     private static final long FAILOVER_PROBE_INTERVAL_MILLIS = 100;
+
+    /**
+     * Bound for observing the degraded snapshot while the standby has no coordinator to read from.
+     * The election and coordinator initialization take longer than this in practice.
+     */
+    private static final long DEGRADED_SNAPSHOT_TIMEOUT_SECONDS = 30;
+
+    /** Bound for a cancel RPC so a stalled reply cannot outlive the bounded status wait. */
+    private static final long CANCEL_TIMEOUT_SECONDS = 60;
 
     @Test
     public void testWorkerResourceSnapshotFollowsSlotsAndMasterSwitch() throws Exception {
@@ -267,7 +279,7 @@ public class WorkerResourceSnapshotRestIT {
             // 3. Admission before the switch: releasing the holder hands the pool to the queued
             //    job, and the snapshot follows the change of owner without keeping the old one.
             // ---------------------------------------------------------------------------------
-            holder.cancelJob();
+            cancelJobWithDeadline(holder);
             awaitJobStatus(holder, JobStatus.CANCELED);
 
             awaitJobStatus(queued, JobStatus.RUNNING);
@@ -279,7 +291,7 @@ public class WorkerResourceSnapshotRestIT {
                     FIXED_SLOT_NUM,
                     Collections.singletonList(queuedJobId));
 
-            queued.cancelJob();
+            cancelJobWithDeadline(queued);
             awaitJobStatus(queued, JobStatus.CANCELED);
             awaitView(
                     activeHttpPort,
@@ -297,6 +309,11 @@ public class WorkerResourceSnapshotRestIT {
             failoverProbe.start();
 
             activeMaster.shutdown();
+            // While the standby has no coordinator to read from, the endpoint must degrade to an
+            // HTTP 200 snapshot with available = false and no workers. The periodic probe below is
+            // only supplemental evidence: this bounded read is what proves the unreadable interval
+            // was actually observed instead of every response coming from before or after it.
+            assertDegradedSnapshotWhileNoCoordinator(standbyMaster, standbyHttpPort);
             awaitCoordinatorActive(standbyMaster);
             Awaitility.await()
                     .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -349,7 +366,7 @@ public class WorkerResourceSnapshotRestIT {
                     FIXED_SLOT_NUM,
                     Collections.singletonList(afterSwitchJobId));
 
-            afterSwitch.cancelJob();
+            cancelJobWithDeadline(afterSwitch);
             awaitJobStatus(afterSwitch, JobStatus.CANCELED);
             awaitView(
                     standbyHttpPort,
@@ -366,11 +383,21 @@ public class WorkerResourceSnapshotRestIT {
                     fetchView(standbyHttpPort),
                     "the worker must forward the read to the new master after the switch");
         } finally {
+            // Every started member gets its own shutdown attempt: a failure in the probe or the
+            // client must not leave the test cluster running.
             if (probe != null) {
-                probe.stop();
+                try {
+                    probe.stop();
+                } catch (Throwable t) {
+                    log.warn("Failover probe did not stop cleanly", t);
+                }
             }
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable t) {
+                    log.warn("Engine client did not close cleanly", t);
+                }
             }
             shutdown(workerNode);
             shutdown(masterNode1);
@@ -379,8 +406,85 @@ public class WorkerResourceSnapshotRestIT {
     }
 
     private static void shutdown(HazelcastInstanceImpl node) {
-        if (node != null && node.getLifecycleService().isRunning()) {
-            node.shutdown();
+        if (node == null) {
+            return;
+        }
+        try {
+            if (node.getLifecycleService().isRunning()) {
+                node.shutdown();
+            }
+        } catch (Throwable t) {
+            log.warn("Member did not shut down cleanly", t);
+        }
+    }
+
+    /**
+     * Waits, bounded, until the endpoint answers with a degraded snapshot while the given member
+     * has no coordinator to read from. The response must be an HTTP 200 payload with {@code
+     * available = false} and an empty worker list, never an error and never an available answer
+     * that silently lost the registered worker.
+     */
+    private static void assertDegradedSnapshotWhileNoCoordinator(
+            HazelcastInstanceImpl standby, int httpPort) throws Exception {
+        long deadline =
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(DEGRADED_SNAPSHOT_TIMEOUT_SECONDS);
+        HttpResult lastResult = null;
+        while (System.nanoTime() < deadline) {
+            try {
+                lastResult = httpGet(httpPort, RestConstant.REST_URL_WORKER_RESOURCES);
+            } catch (IOException e) {
+                // Connection churn during the election is not the payload contract; keep reading.
+                sleepQuietly(FAILOVER_PROBE_INTERVAL_MILLIS);
+                continue;
+            }
+            Assertions.assertEquals(
+                    200,
+                    lastResult.status,
+                    "a read that races the master transition must answer with 200, but returned "
+                            + lastResult.status
+                            + " and body "
+                            + lastResult.body);
+            WorkerResourceView view = WorkerResourceView.parse(lastResult.body);
+            if (!view.available) {
+                Assertions.assertTrue(
+                        view.workers.isEmpty(),
+                        "available = false must come with an empty worker list, but got "
+                                + view.workers);
+                log.info(
+                        "Observed the degraded worker resource snapshot on port {} while the"
+                                + " coordinator was still inactive",
+                        httpPort);
+                return;
+            }
+            sleepQuietly(FAILOVER_PROBE_INTERVAL_MILLIS);
+        }
+        Assertions.fail(
+                "the test must observe the degraded worker resource snapshot while the standby"
+                        + " has no coordinator, but every read reported available = true; last"
+                        + " response: "
+                        + (lastResult == null ? "<none>" : lastResult.body));
+    }
+
+    /**
+     * Cancels a job with a fixture-owned deadline. {@link ClientJobProxy#cancelJob()} joins the
+     * coordinator RPC, so a stalled reply would otherwise hold the test before the bounded status
+     * wait even starts.
+     */
+    private static void cancelJobWithDeadline(ClientJobProxy job) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> cancel = executor.submit(job::cancelJob);
+            cancel.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -816,6 +920,9 @@ public class WorkerResourceSnapshotRestIT {
                     thread.join(TimeUnit.SECONDS.toMillis(30));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                }
+                if (thread.isAlive()) {
+                    anomalies.add("the failover probe thread was still alive after stop()");
                 }
             }
         }
