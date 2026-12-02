@@ -255,7 +255,8 @@ class EmploymentHeroIT extends TestSuiteBase {
         selected.resources = "employees,pay_details";
         selected.organisations = ORG_TWO;
         selected.employees = EMP_TWO;
-        String selectedEmployee = record(EMP_TWO, ""), pay = record(uuid(300), ",\"salary\":50");
+        String selectedEmployee = record(EMP_TWO, "");
+        String selectedPay = record(uuid(300), ",\"salary\":50");
         program(
                 selected.name,
                 List.of(
@@ -272,14 +273,14 @@ class EmploymentHeroIT extends TestSuiteBase {
                                 2,
                                 record(EMP, ""),
                                 selectedEmployee),
-                        page("pay_details", ORG_TWO, EMP_TWO, 1, 20, 1, 1, pay)));
+                        page("pay_details", ORG_TWO, EMP_TWO, 1, 20, 1, 1, selectedPay)));
         success(run(selected));
         consumed(selected.name, 5);
         assertRows(
                 selected.name,
                 List.of(
                         expected("employees", ORG_TWO, EMP_TWO, selectedEmployee),
-                        expected("pay_details", ORG_TWO, EMP_TWO, pay)));
+                        expected("pay_details", ORG_TWO, EMP_TWO, selectedPay)));
         Settings badSelector = new Settings("bad-selector");
         badSelector.organisations = "../bad";
         fails(badSelector, List.of(), "organisation_ids");
@@ -739,8 +740,7 @@ class EmploymentHeroIT extends TestSuiteBase {
                                             .put("mode", "trickle"));
             program(s.name, steps);
             String id = jobId();
-            Future<Container.ExecResult> running =
-                    tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+            Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
             try {
                 Awaitility.await()
                         .atMost(30, TimeUnit.SECONDS)
@@ -802,7 +802,7 @@ class EmploymentHeroIT extends TestSuiteBase {
                 List.of(
                         grant().put("secret", s.secret),
                         page("employees", ORG, null, 1, 20, 1, 1, employee)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.restoreJob(engine, id));
         consumed("org-discovery-restored", 2);
         assertRows(s.name, List.of(expected("employees", ORG, EMP, employee)));
     }
@@ -824,7 +824,7 @@ class EmploymentHeroIT extends TestSuiteBase {
         program(
                 "employee-discovery-restored",
                 List.of(grant(), page("pay_details", ORG, EMP, 1, 20, 1, 1, pay)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.restoreJob(engine, id));
         consumed("employee-discovery-restored", 2);
         assertRows(s.name, List.of(expected("pay_details", ORG, EMP, pay)));
     }
@@ -855,7 +855,7 @@ class EmploymentHeroIT extends TestSuiteBase {
         program(
                 "parent-restored",
                 List.of(grant(), page("employees", ORG_TWO, null, 1, 20, 1, 1, second)));
-        success(engine.restoreJob(parent.file(), id, parent.variables()));
+        success(parent.restoreJob(engine, id));
         consumed("parent-restored", 2);
         assertRows(
                 parent.name,
@@ -874,7 +874,7 @@ class EmploymentHeroIT extends TestSuiteBase {
                                 page("teams", ORG, null, 1, 20, 2, 2, a),
                                 page("teams", ORG, null, 2, 20, 2, 2, b).put("mode", "partial")));
         program("page-restored", List.of(grant(), page("teams", ORG, null, 2, 20, 2, 2, b)));
-        success(engine.restoreJob(page.file(), pageId, page.variables()));
+        success(page.restoreJob(engine, pageId));
         consumed("page-restored", 2);
         assertRows(
                 page.name,
@@ -951,8 +951,7 @@ class EmploymentHeroIT extends TestSuiteBase {
         String row = record(ORG, EXTRA);
         program(s.name, List.of(grant(), page("organisations", null, null, 1, 20, 1, 1, row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -971,8 +970,7 @@ class EmploymentHeroIT extends TestSuiteBase {
         }
         consumed(s.name, 2);
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> s.restoreJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1086,8 +1084,7 @@ class EmploymentHeroIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.executeJob(engine, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1160,7 +1157,7 @@ class EmploymentHeroIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.executeJob(engine, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1244,8 +1241,7 @@ class EmploymentHeroIT extends TestSuiteBase {
     /**
      * Supplies selected reads and bounded OAuth/discovery options through engine configuration.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic credentials are written as JSON in the temporary job configuration.
      */
     private static final class Settings {
         final String name;
@@ -1271,11 +1267,34 @@ class EmploymentHeroIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        Container.ExecResult executeJob(Engine engine, String id) throws Exception {
+            return runJob(engine, id, false);
         }
 
-        String[] variables() {
+        Container.ExecResult restoreJob(Engine engine, String id) throws Exception {
+            return runJob(engine, id, true);
+        }
+
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugin names in the resource before it passes CLI variables.
+            Path resources = Path.of("src", "test", "resources");
+            String template = Files.readString(resources.resolve(config.substring(1)));
+            Path jobConfig = Files.createTempFile(resources, "employmenthero-job-", ".conf");
+            try {
+                Files.writeString(
+                        jobConfig, template.replace("${api.source}", source().toString()));
+                String resource = "/" + jobConfig.getFileName();
+                String output = "api.output=" + name;
+                return restore
+                        ? engine.restoreJob(resource, id, output)
+                        : engine.executeJob(resource, id, output);
+            } finally {
+                Files.deleteIfExists(jobConfig);
+            }
+        }
+
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "EmploymentHero")
@@ -1310,7 +1329,7 @@ class EmploymentHeroIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
