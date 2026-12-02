@@ -1,0 +1,831 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.e2e;
+
+import org.apache.seatunnel.common.config.Common;
+import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.engine.client.SeaTunnelClient;
+import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
+import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.rest.RestConstant;
+
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.json.Json;
+import com.hazelcast.internal.json.JsonArray;
+import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.internal.json.JsonValue;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * End-to-end regression coverage for the worker resource snapshot REST contract on a split Zeta
+ * cluster ({@code GET /resource/workers}).
+ *
+ * <p>The endpoint is the only operator-facing answer to "which worker has capacity right now, and
+ * which job is holding the slots that are gone?". Unlike the pending-queue diagnostics, it is
+ * served through a small forwarding layer: the active master answers locally, every other member
+ * must forward the read to the current master, and a read that races a master transition must
+ * degrade to {@code available = false} instead of throwing. The documented interpretation of the
+ * payload is all-or-nothing: {@code available = false} means "retry", while {@code available =
+ * true} means the worker list is the truth, with {@code usedSlots} and {@code runningJobIds}
+ * describing the slots that are actually owned at that moment.
+ *
+ * <p>Three independent pieces can silently rot, and none of them is covered by the unit test that
+ * stubs the resource manager:
+ *
+ * <ul>
+ *   <li>forwarding: every non-master member must return the master's snapshot, so an operator can
+ *       query any node without knowing which one is active;
+ *   <li>ownership projection: {@code usedSlots}/{@code runningJobIds} must follow real slot
+ *       assignment, must not count a queued job that owns nothing, and must forget a job as soon as
+ *       its slots are released;
+ *   <li>failover: after a master switch the surviving nodes must keep answering, first with {@code
+ *       available = false} while there is no master to read, then with the pool rebuilt from the
+ *       worker heartbeat and the assignments made on the new master.
+ * </ul>
+ *
+ * <p>The test builds a real three-member split cluster (two masters, one fixed-slot worker), a
+ * STREAMING {@code FakeSource -> Console} fixture that occupies the whole pool, a second identical
+ * job that can only queue, and a real master shutdown. Every assertion is about resource
+ * accounting, job admission and failover; the connectors are only fixtures and no connector,
+ * transform or SQL semantics are asserted.
+ */
+@Slf4j
+public class WorkerResourceSnapshotRestIT {
+
+    private static final String HOLDER_CONF = "worker-resource/stream_fake_to_console_holder.conf";
+
+    /** Two masters and one worker must converge before the test starts. */
+    private static final long CLUSTER_READY_TIMEOUT_SECONDS = 60;
+
+    /** Jetty has to be reachable on every member before the REST assertions start. */
+    private static final long JETTY_READY_TIMEOUT_SECONDS = 60;
+
+    /** Bound for every slot-accounting change to become visible through the REST snapshot. */
+    private static final long SNAPSHOT_TIMEOUT_SECONDS = 90;
+
+    /** Bound for the job to reach RUNNING after submission or after a master failover. */
+    private static final long JOB_STATE_TIMEOUT_SECONDS = 180;
+
+    /** A fixed slot pool of this size is exactly the footprint of one fixture pipeline. */
+    private static final int FIXED_SLOT_NUM = 2;
+
+    /** Poll interval of the failover probe that records every response of the standby node. */
+    private static final long FAILOVER_PROBE_INTERVAL_MILLIS = 100;
+
+    @Test
+    public void testWorkerResourceSnapshotFollowsSlotsAndMasterSwitch() throws Exception {
+        String testCaseName = "testWorkerResourceSnapshotFollowsSlotsAndMasterSwitch";
+        String clusterName = TestUtils.getClusterName("WorkerResourceSnapshotRestIT");
+        long testStart = System.currentTimeMillis() - TimeUnit.SECONDS.toMillis(5);
+
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+        FailoverProbe probe = null;
+
+        int master1HttpPort = getAvailablePort();
+        int master2HttpPort = getAvailablePort();
+        int workerHttpPort = getAvailablePort();
+
+        try {
+            SeaTunnelConfig masterNode1Config = buildNodeConfig(clusterName, master1HttpPort);
+            SeaTunnelConfig masterNode2Config = buildNodeConfig(clusterName, master2HttpPort);
+            SeaTunnelConfig workerNodeConfig = buildNodeConfig(clusterName, workerHttpPort);
+            workerNodeConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(FIXED_SLOT_NUM);
+
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
+            masterNode2 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode2Config);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNodeConfig);
+
+            HazelcastInstanceImpl finalWorkerNode = workerNode;
+            Awaitility.await()
+                    .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3,
+                                            finalWorkerNode.getCluster().getMembers().size(),
+                                            "two masters and one worker must form one cluster"));
+
+            awaitJetty(master1HttpPort);
+            awaitJetty(master2HttpPort);
+            awaitJetty(workerHttpPort);
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(clusterName);
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode1, masterNode2);
+            HazelcastInstanceImpl standbyMaster =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+            int activeHttpPort = activeMaster == masterNode1 ? master1HttpPort : master2HttpPort;
+            int standbyHttpPort = activeMaster == masterNode1 ? master2HttpPort : master1HttpPort;
+
+            String workerAddress = workerNode.getCluster().getLocalMember().getAddress().toString();
+
+            // ---------------------------------------------------------------------------------
+            // 1. An idle fixed-slot worker is described as total = free, with no owner.
+            // ---------------------------------------------------------------------------------
+            awaitView(
+                    activeHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    FIXED_SLOT_NUM,
+                    0,
+                    Collections.emptyList());
+            WorkerResourceView idleView = fetchView(activeHttpPort);
+            Assertions.assertTrue(idleView.available, "the idle view must be available");
+            Assertions.assertTrue(
+                    idleView.collectedAt >= testStart
+                            && idleView.collectedAt
+                                    <= System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(5),
+                    "collectedAt must be a recent millisecond timestamp, but was "
+                            + idleView.collectedAt);
+            Assertions.assertFalse(
+                    idleView.workers.get(0).dynamicSlot,
+                    "the worker was configured with dynamic-slot = false");
+            Map<String, String> expectedTags =
+                    new LinkedHashMap<>(workerNode.getCluster().getLocalMember().getAttributes());
+            Assertions.assertEquals(
+                    expectedTags,
+                    idleView.workers.get(0).tags,
+                    "the snapshot must report the member attributes the worker registered with");
+
+            // A non-master member and a lite worker must forward the read to the active master, so
+            // an operator can query any node without knowing which one owns the resource manager.
+            assertViewEquals(
+                    fetchView(standbyHttpPort),
+                    idleView,
+                    "the standby master must forward the read to the active master");
+            assertViewEquals(
+                    fetchView(workerHttpPort),
+                    idleView,
+                    "the worker must forward the read to the active master");
+
+            // ---------------------------------------------------------------------------------
+            // 2. A running job owns the whole fixed pool; a queued job owns nothing.
+            // ---------------------------------------------------------------------------------
+            JobConfig holderConfig = new JobConfig();
+            holderConfig.setName(testCaseName + "_holder");
+            ClientJobProxy holder =
+                    submitJob(engineClient, masterNode1Config, holderConfig, HOLDER_CONF);
+            long holderJobId = holder.getJobId();
+            awaitJobStatus(holder, JobStatus.RUNNING);
+            awaitView(
+                    activeHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    0,
+                    FIXED_SLOT_NUM,
+                    Collections.singletonList(holderJobId));
+
+            JobConfig queuedConfig = new JobConfig();
+            queuedConfig.setName(testCaseName + "_queued");
+            ClientJobProxy queued =
+                    submitJob(engineClient, masterNode1Config, queuedConfig, HOLDER_CONF);
+            long queuedJobId = queued.getJobId();
+            Assertions.assertTrue(
+                    holderJobId != queuedJobId, "the queued job must be a distinct job");
+            awaitJobStatus(queued, JobStatus.PENDING);
+
+            // A capacity-blocked job that owns no slot must never appear as a slot owner, and it
+            // must not change the used/free split of the worker it is waiting for.
+            Awaitility.await()
+                    .during(8, TimeUnit.SECONDS)
+                    .atMost(12, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                WorkerResourceView view = fetchView(activeHttpPort);
+                                Assertions.assertTrue(view.available);
+                                Assertions.assertEquals(1, view.workers.size());
+                                WorkerView worker = view.workers.get(0);
+                                Assertions.assertEquals(
+                                        FIXED_SLOT_NUM,
+                                        worker.totalSlots,
+                                        "the fixed pool size must not change while a job queues");
+                                Assertions.assertEquals(
+                                        FIXED_SLOT_NUM,
+                                        worker.usedSlots,
+                                        "only the running job may own slots");
+                                Assertions.assertEquals(
+                                        0, worker.freeSlots, "the pool must still be exhausted");
+                                Assertions.assertEquals(
+                                        Collections.singletonList(holderJobId),
+                                        worker.runningJobIds,
+                                        "a PENDING job must not be reported as a slot owner");
+                            });
+
+            // ---------------------------------------------------------------------------------
+            // 3. Admission before the switch: releasing the holder hands the pool to the queued
+            //    job, and the snapshot follows the change of owner without keeping the old one.
+            // ---------------------------------------------------------------------------------
+            holder.cancelJob();
+            awaitJobStatus(holder, JobStatus.CANCELED);
+
+            awaitJobStatus(queued, JobStatus.RUNNING);
+            awaitView(
+                    activeHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    0,
+                    FIXED_SLOT_NUM,
+                    Collections.singletonList(queuedJobId));
+
+            queued.cancelJob();
+            awaitJobStatus(queued, JobStatus.CANCELED);
+            awaitView(
+                    activeHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    FIXED_SLOT_NUM,
+                    0,
+                    Collections.emptyList());
+
+            // ---------------------------------------------------------------------------------
+            // 4. An idle master switch must degrade instead of failing, then rebuild the pool.
+            // ---------------------------------------------------------------------------------
+            final FailoverProbe failoverProbe = new FailoverProbe(standbyHttpPort);
+            probe = failoverProbe;
+            failoverProbe.start();
+
+            activeMaster.shutdown();
+            awaitCoordinatorActive(standbyMaster);
+            Awaitility.await()
+                    .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2,
+                                            standbyMaster.getCluster().getMembers().size(),
+                                            "the survivor and the worker must remain in the"
+                                                    + " cluster"));
+
+            // The new master learns the pool from the worker heartbeat; the endpoint must converge
+            // to the real idle pool instead of reporting an empty or stale cluster.
+            awaitView(
+                    standbyHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    FIXED_SLOT_NUM,
+                    0,
+                    Collections.emptyList());
+
+            failoverProbe.stop();
+            Assertions.assertTrue(
+                    failoverProbe.getResponses() > 0,
+                    "the failover probe must have observed at least one response");
+            Assertions.assertTrue(
+                    failoverProbe.getAnomalies().isEmpty(),
+                    () ->
+                            "every completed /resource/workers request served during the master"
+                                    + " switch must stay well formed and must not misreport an"
+                                    + " unreadable master snapshot as an available empty cluster,"
+                                    + " but observed: "
+                                    + failoverProbe.getAnomalies());
+
+            // ---------------------------------------------------------------------------------
+            // 5. The resource manager rebuilt on the new master tracks new assignments: a job
+            //    submitted after the switch is reported as the owner and releases the pool again.
+            // ---------------------------------------------------------------------------------
+            JobConfig afterSwitchConfig = new JobConfig();
+            afterSwitchConfig.setName(testCaseName + "_after_switch");
+            ClientJobProxy afterSwitch =
+                    submitJob(engineClient, masterNode1Config, afterSwitchConfig, HOLDER_CONF);
+            long afterSwitchJobId = afterSwitch.getJobId();
+            awaitJobStatus(afterSwitch, JobStatus.RUNNING);
+            awaitView(
+                    standbyHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    0,
+                    FIXED_SLOT_NUM,
+                    Collections.singletonList(afterSwitchJobId));
+
+            afterSwitch.cancelJob();
+            awaitJobStatus(afterSwitch, JobStatus.CANCELED);
+            awaitView(
+                    standbyHttpPort,
+                    workerAddress,
+                    FIXED_SLOT_NUM,
+                    FIXED_SLOT_NUM,
+                    0,
+                    Collections.emptyList());
+
+            // The worker's own REST port must keep forwarding to the new master and return the same
+            // released view, so the failover did not leave a node serving a stale master.
+            assertViewEquals(
+                    fetchView(workerHttpPort),
+                    fetchView(standbyHttpPort),
+                    "the worker must forward the read to the new master after the switch");
+        } finally {
+            if (probe != null) {
+                probe.stop();
+            }
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            shutdown(workerNode);
+            shutdown(masterNode1);
+            shutdown(masterNode2);
+        }
+    }
+
+    private static void shutdown(HazelcastInstanceImpl node) {
+        if (node != null && node.getLifecycleService().isRunning()) {
+            node.shutdown();
+        }
+    }
+
+    private static SeaTunnelConfig buildNodeConfig(String clusterName, int httpPort) {
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
+        seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(true);
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setPort(httpPort);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        return seaTunnelConfig;
+    }
+
+    private static int getAvailablePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+
+    private static void awaitJetty(int httpPort) {
+        Awaitility.await()
+                .atMost(JETTY_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        200,
+                                        httpGet(httpPort, RestConstant.REST_URL_OVERVIEW).status,
+                                        "Jetty must answer the overview endpoint on port "
+                                                + httpPort));
+    }
+
+    private static ClientJobProxy submitJob(
+            SeaTunnelClient engineClient,
+            SeaTunnelConfig seaTunnelConfig,
+            JobConfig jobConfig,
+            String confFile) {
+        ClientJobExecutionEnvironment executionEnvironment =
+                engineClient.createExecutionContext(
+                        TestUtils.getResource(confFile), jobConfig, seaTunnelConfig);
+        try {
+            return executionEnvironment.execute();
+        } catch (ExecutionException e) {
+            throw new RuntimeException("Failed to submit job " + jobConfig.getName(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted when submitting job " + jobConfig.getName(), e);
+        }
+    }
+
+    private static void awaitJobStatus(ClientJobProxy job, JobStatus expectedStatus) {
+        Awaitility.await()
+                .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        expectedStatus,
+                                        safeJobStatus(job),
+                                        "job "
+                                                + job.getJobId()
+                                                + " did not reach "
+                                                + expectedStatus));
+    }
+
+    /**
+     * Reads a job status without letting the transient client reconnection during a master switch
+     * abort the Awaitility poll: Awaitility only retries {@link AssertionError}s.
+     */
+    private static JobStatus safeJobStatus(ClientJobProxy job) {
+        try {
+            return job.getJobStatus();
+        } catch (RuntimeException e) {
+            log.info("Job {} status is not readable yet: {}", job.getJobId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private static HazelcastInstanceImpl waitAndFindActiveMaster(
+            HazelcastInstanceImpl masterNode1, HazelcastInstanceImpl masterNode2) {
+        final HazelcastInstanceImpl[] activeMasterRef = new HazelcastInstanceImpl[1];
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            activeMasterRef[0] = findActiveMaster(masterNode1, masterNode2);
+                            Assertions.assertNotNull(
+                                    activeMasterRef[0],
+                                    "the cluster must have exactly one active coordinator");
+                        });
+        return activeMasterRef[0];
+    }
+
+    private static HazelcastInstanceImpl findActiveMaster(
+            HazelcastInstanceImpl masterNode1, HazelcastInstanceImpl masterNode2) {
+        if (isCoordinatorActive(masterNode1)) {
+            return masterNode1;
+        }
+        if (isCoordinatorActive(masterNode2)) {
+            return masterNode2;
+        }
+        return null;
+    }
+
+    private static boolean isCoordinatorActive(HazelcastInstanceImpl node) {
+        if (node == null || !node.getLifecycleService().isRunning()) {
+            return false;
+        }
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        try {
+            return server.getCoordinatorService().isCoordinatorActive();
+        } catch (SeaTunnelEngineException e) {
+            return false;
+        }
+    }
+
+    private static void awaitCoordinatorActive(HazelcastInstanceImpl node) {
+        Awaitility.await()
+                .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(node.getLifecycleService().isRunning());
+                            Assertions.assertTrue(
+                                    isCoordinatorActive(node),
+                                    "the standby master must take over the coordinator");
+                        });
+    }
+
+    /**
+     * Polls the endpoint until the worker entry matches the expected accounting.
+     *
+     * <p>The expected used/free split is asserted together with the owning job ids, because either
+     * half alone can look plausible while describing a different moment.
+     */
+    private static void awaitView(
+            int httpPort,
+            String expectedAddress,
+            int expectedTotal,
+            int expectedFree,
+            int expectedUsed,
+            List<Long> expectedRunningJobIds) {
+        Awaitility.await()
+                .atMost(SNAPSHOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            WorkerResourceView view = tryFetchView(httpPort);
+                            Assertions.assertNotNull(
+                                    view,
+                                    "GET /resource/workers on port "
+                                            + httpPort
+                                            + " must answer with a readable snapshot");
+                            Assertions.assertTrue(
+                                    view.available,
+                                    "the master resource snapshot must be readable, but the"
+                                            + " endpoint reported available = false");
+                            Assertions.assertEquals(
+                                    1,
+                                    view.workers.size(),
+                                    "exactly one worker is registered in this cluster: "
+                                            + view.workers);
+                            WorkerView worker = view.workers.get(0);
+                            Assertions.assertEquals(
+                                    expectedAddress,
+                                    worker.address,
+                                    "the snapshot must describe the registered worker");
+                            Assertions.assertEquals(expectedTotal, worker.totalSlots);
+                            Assertions.assertEquals(
+                                    expectedTotal,
+                                    worker.usedSlots + worker.freeSlots,
+                                    "totalSlots must equal usedSlots + freeSlots");
+                            Assertions.assertEquals(expectedUsed, worker.usedSlots);
+                            Assertions.assertEquals(expectedFree, worker.freeSlots);
+                            Assertions.assertEquals(expectedRunningJobIds, worker.runningJobIds);
+                        });
+    }
+
+    private static void assertViewEquals(
+            WorkerResourceView actual, WorkerResourceView expected, String message) {
+        Assertions.assertEquals(expected.available, actual.available, message);
+        Assertions.assertEquals(expected.workers.size(), actual.workers.size(), message);
+        for (int i = 0; i < expected.workers.size(); i++) {
+            WorkerView expectedWorker = expected.workers.get(i);
+            WorkerView actualWorker = actual.workers.get(i);
+            Assertions.assertEquals(expectedWorker.address, actualWorker.address, message);
+            Assertions.assertEquals(expectedWorker.totalSlots, actualWorker.totalSlots, message);
+            Assertions.assertEquals(expectedWorker.usedSlots, actualWorker.usedSlots, message);
+            Assertions.assertEquals(expectedWorker.freeSlots, actualWorker.freeSlots, message);
+            Assertions.assertEquals(expectedWorker.dynamicSlot, actualWorker.dynamicSlot, message);
+            Assertions.assertEquals(
+                    expectedWorker.runningJobIds, actualWorker.runningJobIds, message);
+        }
+    }
+
+    private static WorkerResourceView tryFetchView(int httpPort) {
+        try {
+            HttpResult result = httpGet(httpPort, RestConstant.REST_URL_WORKER_RESOURCES);
+            if (result.status != 200) {
+                log.info(
+                        "GET /resource/workers on port {} returned {} with body {}",
+                        httpPort,
+                        result.status,
+                        result.body);
+                return null;
+            }
+            return WorkerResourceView.parse(result.body);
+        } catch (IOException | RuntimeException e) {
+            log.info(
+                    "GET /resource/workers on port {} is not readable yet: {}",
+                    httpPort,
+                    e.getMessage());
+            return null;
+        }
+    }
+
+    private static WorkerResourceView fetchView(int httpPort) {
+        HttpResult result;
+        try {
+            result = httpGet(httpPort, RestConstant.REST_URL_WORKER_RESOURCES);
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "GET /resource/workers on port " + httpPort + " failed", e);
+        }
+        Assertions.assertEquals(
+                200,
+                result.status,
+                "GET /resource/workers must answer with 200, but returned "
+                        + result.status
+                        + " and body "
+                        + result.body);
+        return WorkerResourceView.parse(result.body);
+    }
+
+    private static HttpResult httpGet(int httpPort, String path) throws IOException {
+        HttpURLConnection connection = null;
+        try {
+            connection =
+                    (HttpURLConnection)
+                            new URL("http://localhost:" + httpPort + path).openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(10000);
+            int status = connection.getResponseCode();
+            InputStream stream =
+                    status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            return new HttpResult(status, readFully(stream));
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static String readFully(InputStream stream) throws IOException {
+        if (stream == null) {
+            return "";
+        }
+        try (InputStream input = stream;
+                ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+            }
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static final class HttpResult {
+        private final int status;
+        private final String body;
+
+        private HttpResult(int status, String body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    /** Parsed view of one {@code GET /resource/workers} response. */
+    private static final class WorkerResourceView {
+        private final boolean available;
+        private final long collectedAt;
+        private final List<WorkerView> workers;
+
+        private WorkerResourceView(boolean available, long collectedAt, List<WorkerView> workers) {
+            this.available = available;
+            this.collectedAt = collectedAt;
+            this.workers = workers;
+        }
+
+        private static WorkerResourceView parse(String body) {
+            JsonObject root = Json.parse(body).asObject();
+            List<WorkerView> workers = new ArrayList<>();
+            JsonValue workersValue = root.get("workers");
+            if (workersValue != null && !workersValue.isNull()) {
+                JsonArray array = workersValue.asArray();
+                for (JsonValue value : array.values()) {
+                    workers.add(WorkerView.parse(value.asObject()));
+                }
+            }
+            JsonValue availableValue = root.get("available");
+            JsonValue collectedAtValue = root.get("collectedAt");
+            return new WorkerResourceView(
+                    availableValue != null && availableValue.asBoolean(),
+                    collectedAtValue == null ? -1L : collectedAtValue.asLong(),
+                    workers);
+        }
+    }
+
+    /** Parsed view of one worker entry inside a resource snapshot. */
+    private static final class WorkerView {
+        private final String address;
+        private final Map<String, String> tags;
+        private final int totalSlots;
+        private final int freeSlots;
+        private final int usedSlots;
+        private final boolean dynamicSlot;
+        private final List<Long> runningJobIds;
+
+        private WorkerView(
+                String address,
+                Map<String, String> tags,
+                int totalSlots,
+                int freeSlots,
+                int usedSlots,
+                boolean dynamicSlot,
+                List<Long> runningJobIds) {
+            this.address = address;
+            this.tags = tags;
+            this.totalSlots = totalSlots;
+            this.freeSlots = freeSlots;
+            this.usedSlots = usedSlots;
+            this.dynamicSlot = dynamicSlot;
+            this.runningJobIds = runningJobIds;
+        }
+
+        private static WorkerView parse(JsonObject json) {
+            Map<String, String> tags = new LinkedHashMap<>();
+            JsonValue tagsValue = json.get("tags");
+            if (tagsValue != null && !tagsValue.isNull()) {
+                JsonObject tagsObject = tagsValue.asObject();
+                for (String name : tagsObject.names()) {
+                    tags.put(name, tagsObject.get(name).asString());
+                }
+            }
+            List<Long> runningJobIds = new ArrayList<>();
+            JsonValue runningValue = json.get("runningJobIds");
+            if (runningValue != null && !runningValue.isNull()) {
+                for (JsonValue value : runningValue.asArray().values()) {
+                    runningJobIds.add(value.asLong());
+                }
+            }
+            return new WorkerView(
+                    json.get("address").asString(),
+                    tags,
+                    json.get("totalSlots").asInt(),
+                    json.get("freeSlots").asInt(),
+                    json.get("usedSlots").asInt(),
+                    json.get("dynamicSlot").asBoolean(),
+                    runningJobIds);
+        }
+    }
+
+    /**
+     * Records every response the standby node serves while it is promoted, so the test can assert
+     * that the endpoint never turns a master transition into a failed request or into a misleading
+     * "available, but with workers" answer when it claims the snapshot is unreadable.
+     */
+    private static final class FailoverProbe {
+        private final int httpPort;
+        private final List<String> anomalies = new CopyOnWriteArrayList<>();
+        private final AtomicBoolean running = new AtomicBoolean(false);
+        private Thread thread;
+        private int responses;
+
+        private FailoverProbe(int httpPort) {
+            this.httpPort = httpPort;
+        }
+
+        private void start() {
+            running.set(true);
+            thread =
+                    new Thread(
+                            () -> {
+                                while (running.get()) {
+                                    probeOnce();
+                                    try {
+                                        Thread.sleep(FAILOVER_PROBE_INTERVAL_MILLIS);
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                        return;
+                                    }
+                                }
+                            },
+                            "worker-resource-failover-probe");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        private void probeOnce() {
+            HttpResult result;
+            try {
+                result = httpGet(httpPort, RestConstant.REST_URL_WORKER_RESOURCES);
+            } catch (SocketTimeoutException e) {
+                // A read that blocks through the election must not be mistaken for a failure
+                // response; only completed responses are asserted below.
+                return;
+            } catch (IOException e) {
+                anomalies.add("request failed: " + e.getMessage());
+                return;
+            }
+            responses++;
+            if (result.status != 200) {
+                anomalies.add("HTTP " + result.status + " with body " + result.body);
+                return;
+            }
+            try {
+                WorkerResourceView view = WorkerResourceView.parse(result.body);
+                if (!view.available && !view.workers.isEmpty()) {
+                    anomalies.add(
+                            "available = false must come with an empty worker list, but got "
+                                    + view.workers.size()
+                                    + " entries");
+                }
+            } catch (RuntimeException e) {
+                anomalies.add("unparsable body " + result.body + " (" + e.getMessage() + ")");
+            }
+        }
+
+        private void stop() {
+            running.set(false);
+            if (thread != null) {
+                try {
+                    thread.join(TimeUnit.SECONDS.toMillis(30));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        private int getResponses() {
+            return responses;
+        }
+
+        private List<String> getAnomalies() {
+            return anomalies;
+        }
+    }
+}
