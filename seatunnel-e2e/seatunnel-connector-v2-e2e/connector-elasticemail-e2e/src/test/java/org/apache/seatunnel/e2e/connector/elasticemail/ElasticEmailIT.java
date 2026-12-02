@@ -1171,8 +1171,9 @@ class ElasticEmailIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/elasticemail.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
@@ -1183,7 +1184,7 @@ class ElasticEmailIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*:/tmp/seatunnel/starter/seatunnel-starter.jar",
                     ElasticEmailRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
