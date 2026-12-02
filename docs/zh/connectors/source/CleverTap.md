@@ -52,7 +52,7 @@ import ChangeLog from '../changelog/connector-http-clevertap.md';
 设置 `job.mode = "STREAMING"` 即可持续读取。Get Events API 只接受整天的日期范围,因此每次轮询会读取从已输出的最新记录所在日期到今天的所有天,连接器会跳过已经发送过的记录。
 
 - **如何区分记录。** CleverTap 的记录没有事件 ID。连接器通过记录的时间(`ts`)、用户(`profile.objectId`)、`event_props` 和 `session_props` 来识别一条记录。用户资料的其他字段以及按时间窗口计算的事件汇总会被忽略(同一事件在两次读取之间可能变化),JSON 对象成员的顺序也无关紧要。因此同一秒内完全相同的两个事件会被视为一条。
-- **投递保证。** 进度(最新的 `ts` 以及近期窗口内各记录的标识)保存在 checkpoint 中。故障后作业从最近一次完成的 checkpoint 恢复,该 checkpoint 之后已输出的记录可能被再次发送,即至少一次(at least once)。如果重复会造成影响,请使用幂等的 sink,例如按用户、`ts` 和事件数据做 upsert。
+- **投递保证。** 进度(最新的 `ts` 以及近期窗口内各记录的标识)保存在 checkpoint 中。故障后作业从最近一次完成的 checkpoint 恢复,该 checkpoint 之后已输出的记录可能被再次发送。这种重放的“至少一次”只针对不同的记录,即 `ts`、用户、`event_props` 和 `session_props` 的不同组合:取值完全相同的两个独立事件会被视为一条,晚于 `lookback_seconds` 才到达的记录则永远不会被读取,因此该数据源不保证上游每一次事件发生都至少投递一次,也不适合必须统计每个事件的场景。如果重复会造成影响,请使用幂等的 sink,例如按用户、`ts` 和事件数据做 upsert。
 - **成本。** 每次轮询仍会下载该事件当天的全部数据,耗时会随一天中时间推移而增加。对非常大的一天首次扫描时,每条记录会占用一个很小的内存条目(并进入下一次 checkpoint),直到该次轮询结束;之后只保留 `lookback_seconds` 窗口内的条目。请根据事件量选择合适的 `poll_interval_millis`;CleverTap 对每个账号最多允许 3 个并发的 Get Events 请求。
 - **延迟事件。** 设置 `lookback_seconds` 可读取比最新记录稍早的记录;超出该窗口才到达的记录不会被读取。
 - **时间。** 每条记录都需要 `ts` 字段(API 会返回)。`ts` 为账号时区时间,请将 `timezone` 设置为一致。
