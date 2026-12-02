@@ -596,7 +596,7 @@ class DriftIT extends TestSuiteBase {
         program(cancel.name, List.of(accounts(null, null, 10).put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(cancel.file(), id, cancel.variables()));
+                tasks.submit(() -> engine.executeSettings(cancel, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -628,7 +628,7 @@ class DriftIT extends TestSuiteBase {
                                 accounts("10", null, 10, b).put("mode", "partial")));
         assertRows(s.name, List.of(expected("accounts", null, a)));
         program("account-restored", List.of(accounts("10", null, 10, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("account-restored", 1);
         assertRows(s.name, List.of(expected("accounts", null, a), expected("accounts", null, b)));
     }
@@ -654,7 +654,7 @@ class DriftIT extends TestSuiteBase {
                 List.of(
                         conversations(null, null, 25, parent),
                         messages("9007199254740993", "next+/=", null, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.executeSettings(s, id, true));
         consumed("child-cursor-restored", 2);
         assertRows(
                 s.name,
@@ -731,7 +731,7 @@ class DriftIT extends TestSuiteBase {
                     conversations(null, null, 25, p1, changed ? p2.replace("数据", "changed") : p2));
             if (!changed) steps.add(messages("2", null, null, b));
             program("parent-restored-" + changed, steps);
-            Container.ExecResult result = engine.restoreJob(s.file(), id, s.variables());
+            Container.ExecResult result = engine.executeSettings(s, id, true);
             if (changed) {
                 String output = result.getStdout() + result.getStderr();
                 assertNotEquals(0, result.getExitCode(), output);
@@ -755,7 +755,7 @@ class DriftIT extends TestSuiteBase {
         program(s.name, List.of(accounts(null, null, 10, row)));
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -772,7 +772,7 @@ class DriftIT extends TestSuiteBase {
         consumed(s.name, 1);
         program("terminal-restored", List.of());
         Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -946,7 +946,7 @@ class DriftIT extends TestSuiteBase {
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+                tasks.submit(() -> engine.executeSettings(s, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1019,7 +1019,7 @@ class DriftIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeSettings(settings, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1117,14 +1117,9 @@ class DriftIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
-        }
-
-        String[] variables() {
+        ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Drift")
                             .put("parallelism", 1)
                             .put("plugin_output", "drift_rows")
                             .put("token", DriftPeer.SECRET)
@@ -1150,7 +1145,7 @@ class DriftIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1166,6 +1161,29 @@ class DriftIT extends TestSuiteBase {
 
         private Engine(Path fixtures) {
             this.fixtures = fixtures;
+        }
+
+        private Container.ExecResult executeSettings(
+                Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            // Materialize the typed job before plugin discovery, then keep the standard
+            // E2E entry point (including its thread cleanup checks).
+            Path template = ContainerUtil.getResourcesFile(settings.config).toPath();
+            String document = Files.readString(template);
+            String sourceMarker = "Drift { parallelism = 1 }";
+            if (!document.contains(sourceMarker)) {
+                throw new IOException("Missing Drift source in the fixture template");
+            }
+            document = document.replace(sourceMarker, "Drift " + settings.source());
+            Path config = Files.createTempFile(template.getParent(), "drift-job-", ".conf");
+            try {
+                Files.writeString(config, document);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore ? restoreJob(file, jobId, output) : executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
         }
 
         /**
