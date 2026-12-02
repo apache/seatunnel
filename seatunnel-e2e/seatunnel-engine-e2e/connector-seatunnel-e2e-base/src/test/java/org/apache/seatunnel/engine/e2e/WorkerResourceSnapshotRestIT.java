@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
@@ -46,6 +47,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
@@ -57,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -130,10 +133,11 @@ public class WorkerResourceSnapshotRestIT {
     private static final long CANCEL_TIMEOUT_SECONDS = 60;
 
     /**
-     * Connect and read deadline of one degraded read. It stays well below the transition budget so
-     * a read against the leaving master cannot swallow the interval the probe is sampling.
+     * Connect and read deadline of one degraded read. The fixture gate keeps the promoted member
+     * without an active coordinator, so a forwarded read may spend the coordinator's own three 500
+     * ms activation waits before it answers; the deadline must cover that without hiding a hang.
      */
-    private static final int DEGRADED_PROBE_TIMEOUT_MILLIS = 2000;
+    private static final int DEGRADED_PROBE_TIMEOUT_MILLIS = 6000;
 
     @Test
     public void testWorkerResourceSnapshotFollowsSlotsAndMasterSwitch() throws Exception {
@@ -313,10 +317,15 @@ public class WorkerResourceSnapshotRestIT {
             probe = failoverProbe;
             failoverProbe.start();
 
-            // The degraded reads start while the old master is still leaving instead of after
-            // shutdown() returned: by then the survivor can already be promoted, so a read loop
-            // that only starts afterwards can legitimately see nothing but recovered snapshots.
-            // The shutdown therefore runs on its own thread while the test thread keeps reading.
+            // The fixture holds the standby's coordinator activation before the old master is
+            // stopped, so the promoted member cannot finish its promotion before the worker has
+            // returned the strict degraded payload. Without the gate a healthy run can legally
+            // return the recovered pool between the shutdown request and the first read, which
+            // made the observation scheduling dependent.
+            final CoordinatorActivationGate gate = CoordinatorActivationGate.hold(standbyMaster);
+            // The shutdown runs on its own thread while the test thread keeps reading, because a
+            // read loop that only starts after shutdown() returned can legitimately see nothing
+            // but recovered snapshots.
             ExecutorService shutdownExecutor = Executors.newSingleThreadExecutor();
             Future<?> masterShutdown = shutdownExecutor.submit((Runnable) activeMaster::shutdown);
             try {
@@ -324,8 +333,13 @@ public class WorkerResourceSnapshotRestIT {
                 // spans the whole interval in which the promoted standby has no active coordinator
                 // yet. The standby itself answers from its own member as soon as it is elected,
                 // which is a much shorter window.
-                assertDegradedSnapshotWhileNoCoordinator(standbyMaster, workerHttpPort);
+                assertDegradedSnapshotWhileNoCoordinator(gate, standbyMaster, workerHttpPort);
             } finally {
+                // Release first: the degraded observation is complete, and the old master's
+                // shutdown must never wait on a promotion the gate is still holding. Releasing lets
+                // the promotion finish, so the convergence assertions below run against the real
+                // active coordinator.
+                gate.release();
                 try {
                     masterShutdown.get(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 } finally {
@@ -449,7 +463,8 @@ public class WorkerResourceSnapshotRestIT {
      * the read is no longer about the interval this assertion claims to test.
      */
     private static void assertDegradedSnapshotWhileNoCoordinator(
-            HazelcastInstanceImpl standby, int probeHttpPort) throws Exception {
+            CoordinatorActivationGate gate, HazelcastInstanceImpl standby, int probeHttpPort)
+            throws Exception {
         long deadline =
                 System.nanoTime() + TimeUnit.SECONDS.toNanos(DEGRADED_SNAPSHOT_TIMEOUT_SECONDS);
         HttpResult lastResult = null;
@@ -494,24 +509,21 @@ public class WorkerResourceSnapshotRestIT {
                                 + view.workers);
                 Assertions.assertFalse(
                         standbyActive,
-                        "the degraded snapshot must be observed before the standby finishes its"
-                                + " promotion, but the standby was already the active coordinator"
-                                + " when the request was issued");
+                        "the fixture gate must still hold the standby before its coordinator is"
+                                + " active when the degraded snapshot is observed");
+                Assertions.assertTrue(
+                        gate.isHeld(),
+                        "the fixture gate must still be held while the degraded snapshot is"
+                                + " observed");
                 log.info(
                         "Observed the degraded worker resource snapshot on port {} while the"
                                 + " coordinator was still inactive",
                         probeHttpPort);
                 return;
             }
-            if (standbyActive) {
-                Assertions.fail(
-                        "the standby finished its promotion before the degraded snapshot was"
-                                + " observed, so the interval under test was missed; the last read"
-                                + " on port "
-                                + probeHttpPort
-                                + " returned "
-                                + lastResult.body);
-            }
+            // The gate keeps the promotion open, so an available snapshot can only be a read that
+            // the worker served before the promotion started. Keep reading instead of failing a
+            // healthy run.
             sleepQuietly(FAILOVER_PROBE_INTERVAL_MILLIS);
         }
         Assertions.fail(
@@ -962,6 +974,76 @@ public class WorkerResourceSnapshotRestIT {
      * that the endpoint never turns a master transition into a failed request or into a misleading
      * "available, but with workers" answer when it claims the snapshot is unreadable.
      */
+    /**
+     * Holds the standby's coordinator activation with a fixture-owned latch.
+     *
+     * <p>{@code CoordinatorService#checkNewActiveMaster()} is {@code synchronized} on the
+     * coordinator instance, so holding that monitor from a fixture thread keeps the promoted member
+     * between the Hazelcast master election and {@code isActive = true}. While it is held, a
+     * forwarded worker read reaches the promoted member before its coordinator is active, where
+     * {@code SeaTunnelServer#getCoordinatorService()} answers with a retryable failure that the
+     * worker maps to the documented degraded payload. Releasing the latch lets the promotion finish
+     * so the test can verify convergence.
+     */
+    private static final class CoordinatorActivationGate {
+        private final Thread holder;
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        private CoordinatorActivationGate(CoordinatorService coordinatorService) {
+            this.holder =
+                    new Thread(
+                            () -> {
+                                synchronized (coordinatorService) {
+                                    entered.countDown();
+                                    try {
+                                        released.await();
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }
+                            },
+                            "WorkerResourceSnapshotRestIT-coordinator-gate");
+            this.holder.setDaemon(true);
+        }
+
+        static CoordinatorActivationGate hold(HazelcastInstanceImpl standby) throws Exception {
+            CoordinatorActivationGate gate =
+                    new CoordinatorActivationGate(coordinatorServiceInstance(standby));
+            gate.holder.start();
+            Assertions.assertTrue(
+                    gate.entered.await(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "the fixture gate must acquire the coordinator monitor before the switch");
+            return gate;
+        }
+
+        boolean isHeld() {
+            return holder.isAlive();
+        }
+
+        void release() {
+            released.countDown();
+            try {
+                holder.join(TimeUnit.SECONDS.toMillis(CLUSTER_READY_TIMEOUT_SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Returns the coordinator service instance of a member without requiring it to be active.
+     * {@code SeaTunnelServer#getCoordinatorService()} throws for an inactive master, so the fixture
+     * gate reads the instance it has to synchronize on directly.
+     */
+    private static CoordinatorService coordinatorServiceInstance(HazelcastInstanceImpl node)
+            throws ReflectiveOperationException {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        Field field = SeaTunnelServer.class.getDeclaredField("coordinatorService");
+        field.setAccessible(true);
+        return (CoordinatorService) field.get(server);
+    }
+
     private static final class FailoverProbe {
         private final int httpPort;
         private final List<String> anomalies = new CopyOnWriteArrayList<>();
