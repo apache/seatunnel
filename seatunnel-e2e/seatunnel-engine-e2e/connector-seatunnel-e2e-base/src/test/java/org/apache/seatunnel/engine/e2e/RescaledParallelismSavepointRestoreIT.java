@@ -55,6 +55,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -90,12 +93,13 @@ import java.util.stream.Stream;
  * the {@code [0, 4000)} range and parks every reader at a deterministic offset of its own split, so
  * the savepoint is taken on a controlled prefix instead of racing the readers to the end. After the
  * savepoint the test asserts the savepoint really carries four distinct source-subtask states, then
- * submits the same job with {@code parallelism = 2} and releases the gate. The restored pipeline
- * must reassign the four saved states to the two new subtasks with stride two, so the union of the
- * offsets committed before and after the restore is exactly {@code [0, 4000)} with no duplicate and
- * no gap, both while the restored job drains and again on the terminal snapshot after it reached
- * {@code FINISHED}. A leaked or duplicated state shows up as an extra or missing committed offset
- * instead of a job that merely looks healthy.
+ * submits the same job with {@code parallelism = 2} while the gate is still closed, observes the
+ * rescaled checkpoint, and only then releases the gate. The restored pipeline must reassign the
+ * four saved states to the two new subtasks with stride two, so the union of the offsets committed
+ * before and after the restore is exactly {@code [0, 4000)} with no duplicate and no gap, both
+ * while the restored job drains and again on the terminal snapshot after it reached {@code
+ * FINISHED}. A leaked or duplicated state shows up as an extra or missing committed offset instead
+ * of a job that merely looks healthy.
  */
 @Slf4j
 public class RescaledParallelismSavepointRestoreIT {
@@ -132,6 +136,8 @@ public class RescaledParallelismSavepointRestoreIT {
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120L;
     private static final long OFFSET_PROGRESS_TIMEOUT_SECONDS = 180L;
     private static final long JOB_CLEANUP_TIMEOUT_SECONDS = 120L;
+    private static final long CANCEL_TIMEOUT_SECONDS = 120L;
+    private static final long SAVEPOINT_TIMEOUT_SECONDS = 120L;
 
     @Test
     public void testSavepointRestoreAcrossParallelismChange() throws Exception {
@@ -208,7 +214,7 @@ public class RescaledParallelismSavepointRestoreIT {
             // window: the committed snapshot stays exactly this prefix until the gate is released.
             awaitCommittedOffsets(sinkDir, parkedOffsets, "while the four readers are parked");
 
-            jobClient.savePointJob(jobId);
+            savePointJobWithDeadline(jobClient, jobId);
             awaitJobStatus(sourceProxy, JobStatus.SAVEPOINT_DONE);
             JobPipelineCheckpointData savepoint = awaitLatestSavepoint(jobClient, jobId);
             assertSourceSubtaskStates(
@@ -229,11 +235,13 @@ public class RescaledParallelismSavepointRestoreIT {
             assertCommittedOffsets(
                     committedBeforeRestore, parkedOffsets, "before the parallelism change");
 
-            // The original job is gone and its readers are parked, so releasing the gate cannot
-            // change the committed snapshot asserted above. The restored readers resume from the
-            // saved offsets and must never park again, because the gate is open from now on.
-            Files.write(resumeFile, "resume".getBytes(StandardCharsets.UTF_8));
-
+            // The gate deliberately stays closed while the restored job is submitted: every
+            // restored reader resumes exactly at the pause boundary, so it parks immediately
+            // instead of draining its split. That keeps the two-reader checkpoint observable
+            // instead of racing a job that can finish, or replace its latest checkpoint with one
+            // carrying exhausted reader state, before the observer sees it. Releasing the gate is
+            // what lets the restored pipeline run to FINISHED, and it cannot change the committed
+            // snapshot asserted above because the source job is already gone.
             restoredProxy =
                     engineClient
                             .restoreExecutionContext(
@@ -249,8 +257,12 @@ public class RescaledParallelismSavepointRestoreIT {
             // The restored pipeline runs at the new parallelism: its first completed checkpoint
             // must carry exactly two source-subtask states, each of them non-empty. Together with
             // the four states asserted on the savepoint this is the stride-two reassignment made
-            // observable on the operator-facing checkpoint data.
+            // observable on the operator-facing checkpoint data, and the closed gate holds the
+            // pipeline at that boundary until the check has been made.
             awaitCheckpointAtRestoredParallelism(jobClient, jobId, savepoint.getCheckpointId());
+
+            // Only now does the restored pipeline get to drain the rest of its splits.
+            Files.write(resumeFile, "resume".getBytes(StandardCharsets.UTF_8));
 
             // Exactly-once across the rescale: every offset in [0, TOTAL_OFFSETS) must be
             // committed exactly once. Dropping one of the four saved states loses that split's
@@ -271,17 +283,19 @@ public class RescaledParallelismSavepointRestoreIT {
                     allOffsets,
                     "after the restored job reached FINISHED");
         } finally {
+            // Every started job, member and fixture path gets its own cleanup attempt: one stalled
+            // or failing step must not skip the rest.
             cancelQuietly(restoredProxy);
             cancelQuietly(sourceProxy);
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable t) {
+                    log.warn("Engine client did not close cleanly", t);
+                }
             }
-            if (workerNode != null) {
-                workerNode.shutdown();
-            }
-            if (masterNode != null) {
-                masterNode.shutdown();
-            }
+            shutdownQuietly(workerNode);
+            shutdownQuietly(masterNode);
             deleteQuietly(sourceConfFile);
             deleteQuietly(restoreConfFile);
             deleteQuietly(sinkDir);
@@ -298,16 +312,51 @@ public class RescaledParallelismSavepointRestoreIT {
         TestUtils.createTestConfigFileFromTemplate(TEMPLATE_CONF, values, confFile.toString());
     }
 
+    /**
+     * Takes a savepoint with a fixture-owned deadline. {@link JobClient#savePointJob(long)} joins
+     * the master RPC, so a stalled reply would otherwise hold the test before the bounded status
+     * and savepoint waits even start.
+     */
+    private static void savePointJobWithDeadline(JobClient jobClient, long jobId) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> savepoint = executor.submit(() -> jobClient.savePointJob(jobId));
+            savepoint.get(SAVEPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Cancels a job whose status is still readable, with every RPC bounded by the same deadline. A
+     * cleanup path must never outlive the test or skip the remaining members because one reply
+     * hangs.
+     */
     private static void cancelQuietly(ClientJobProxy proxy) {
         if (proxy == null) {
             return;
         }
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            if (!proxy.getJobStatus().isEndState()) {
-                proxy.cancelJob();
-            }
+            Future<?> cleanup =
+                    executor.submit(
+                            () -> {
+                                try {
+                                    if (proxy.getJobStatus().isEndState()) {
+                                        return;
+                                    }
+                                } catch (RuntimeException e) {
+                                    log.warn(
+                                            "Job status is not readable during cleanup: {}",
+                                            e.getMessage());
+                                }
+                                proxy.cancelJob();
+                            });
+            cleanup.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (Exception e) {
             log.warn("Failed to cancel job {}: {}", proxy.getJobId(), e.getMessage());
+        } finally {
+            executor.shutdownNow();
         }
     }
 
@@ -438,6 +487,19 @@ public class RescaledParallelismSavepointRestoreIT {
             throw new IllegalStateException("Failed to read the sink output under " + sinkDir, e);
         }
         return offsets;
+    }
+
+    private static void shutdownQuietly(HazelcastInstanceImpl node) {
+        if (node == null) {
+            return;
+        }
+        try {
+            if (node.getLifecycleService().isRunning()) {
+                node.shutdown();
+            }
+        } catch (Throwable t) {
+            log.warn("Member did not shut down cleanly", t);
+        }
     }
 
     private static void deleteQuietly(Path path) {
