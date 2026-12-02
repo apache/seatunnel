@@ -290,6 +290,21 @@ class AbstractWriteStrategyTest {
     }
 
     @Test
+    void shouldKeepAnOverriddenPartitionDirGeneratorOnTheUnpartitionedPath() {
+        TestWriteStrategy plain =
+                new TestWriteStrategy(newTextFileSinkConfig(newPartitionRowType()));
+        Assertions.assertTrue(
+                plain.canSkipPartitionDirGeneration(),
+                "the default generator maps an unpartitioned row to one directory");
+
+        CustomPartitionDirStrategy custom =
+                new CustomPartitionDirStrategy(newTextFileSinkConfig(newPartitionRowType()));
+        Assertions.assertFalse(
+                custom.canSkipPartitionDirGeneration(),
+                "a subclass that derives its own partition directory must still be called");
+    }
+
+    @Test
     void shouldNotCloseOrcWriterWhileWriteIsInProgress() throws Exception {
         assertCloseWaitsForColumnarWrite(Mockito.spy(new OrcWriteStrategy(newFileSinkConfig())));
     }
@@ -447,6 +462,20 @@ class AbstractWriteStrategyTest {
 
         @Override
         public void finishAndCloseFile() {}
+    }
+
+    private static class CustomPartitionDirStrategy extends TestWriteStrategy {
+
+        private CustomPartitionDirStrategy(FileSinkConfig fileSinkConfig) {
+            super(fileSinkConfig);
+        }
+
+        @Override
+        public LinkedHashMap<String, List<String>> generatorPartitionDir(SeaTunnelRow row) {
+            LinkedHashMap<String, List<String>> directories = new LinkedHashMap<>(1);
+            directories.put("custom", Collections.emptyList());
+            return directories;
+        }
     }
 
     private static class TestTextWriteStrategy extends TextWriteStrategy {
