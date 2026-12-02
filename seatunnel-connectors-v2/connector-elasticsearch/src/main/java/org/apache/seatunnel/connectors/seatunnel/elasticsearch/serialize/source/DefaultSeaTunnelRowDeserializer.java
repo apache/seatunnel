@@ -345,15 +345,22 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
     }
 
     /**
-     * Tells whether a value can be the decimal form {@link Long#parseLong} accepts, so that a date
+     * Tells whether a value is the decimal form {@link Long#parseLong} accepts, so that a date
      * literal does not have to raise and swallow a {@link NumberFormatException} to be rejected.
      *
+     * <p>The grammar has to stay exactly the one of {@code Long.parseLong}: an optional sign
+     * followed by decimal digits of any length, where a digit is anything {@link
+     * Character#digit(char, int)} maps to base ten. Leading zeros are therefore valid even when the
+     * value is longer than a long can hold, and a numeric value that does not fit falls through to
+     * the date formats as before. A date literal stops at its first separator, so it is still
+     * rejected without raising an exception.
+     *
      * @param value value of the date column
-     * @return true when the value is an optional sign followed by digits only
+     * @return true when the value can be handed to {@link Long#parseLong}
      */
     private static boolean isLongLiteral(String value) {
         int length = value.length();
-        if (length == 0 || length > 20) {
+        if (length == 0) {
             return false;
         }
         int firstDigit = value.charAt(0) == '-' || value.charAt(0) == '+' ? 1 : 0;
@@ -361,8 +368,7 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
             return false;
         }
         for (int i = firstDigit; i < length; i++) {
-            char c = value.charAt(i);
-            if (c < '0' || c > '9') {
+            if (Character.digit(value.charAt(i), 10) < 0) {
                 return false;
             }
         }
@@ -377,6 +383,10 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
      * @return the value at the path, or {@code null} when a segment is missing or not an object
      */
     Object recursiveGet(Map<String, Object> collect, String[] path) {
+        if (path.length == 0) {
+            // A name made only of dots keeps the pre-split array empty: the field is not present.
+            return null;
+        }
         Object value = collect.get(path[0]);
         for (int i = 1; i < path.length && value instanceof ObjectNode; i++) {
             value = ((ObjectNode) value).get(path[i]);

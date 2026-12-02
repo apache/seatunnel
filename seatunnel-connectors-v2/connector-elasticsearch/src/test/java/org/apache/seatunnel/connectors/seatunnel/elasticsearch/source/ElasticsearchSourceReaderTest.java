@@ -218,6 +218,39 @@ public class ElasticsearchSourceReaderTest {
         Assertions.assertThrows(
                 ElasticsearchConnectorException.class,
                 () -> deserializeDate(rowType, "1700000000000000000000"));
+        // The epoch grammar is the one of Long.parseLong: leading zeros are valid beyond the
+        // length of a long and Unicode decimal digits are digits too.
+        Assertions.assertEquals(
+                LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(1L), java.time.ZoneId.systemDefault()),
+                deserializeDate(rowType, "00000000000000000000001"));
+        Assertions.assertEquals(
+                LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(123L), java.time.ZoneId.systemDefault()),
+                deserializeDate(rowType, "\u0661\u0662\u0663"));
+    }
+
+    /**
+     * A declared column whose name is only dots has no path segment, so the document cannot contain
+     * it and the column stays null instead of failing the read.
+     */
+    @Test
+    public void testDeserializeKeepsAnEmptyFieldPathNull() throws Exception {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {".", "id"},
+                        new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+        Map<String, Object> doc = new HashMap<>();
+        doc.put("id", new ObjectMapper().readTree("7"));
+
+        SeaTunnelRow row =
+                new DefaultSeaTunnelRowDeserializer(rowType)
+                        .deserialize(
+                                new ElasticsearchRecord(
+                                        doc, Collections.emptyList(), "test_database.test_table"));
+
+        Assertions.assertNull(row.getField(0));
+        Assertions.assertEquals(Integer.valueOf(7), row.getField(1));
     }
 
     private static Object deserializeDate(SeaTunnelRowType rowType, String value) {
