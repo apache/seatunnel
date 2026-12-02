@@ -74,7 +74,8 @@ public class WALDisruptor implements Closeable {
             FileConfiguration fileConfiguration,
             String parentPath,
             Serializer serializer) {
-        // todo should support multi thread producer
+        // Hazelcast calls the map store from several partition threads at once, so events are
+        // published concurrently and a single-producer ring buffer would lose some of them.
         this(
                 fs,
                 fileConfiguration,
@@ -101,7 +102,7 @@ public class WALDisruptor implements Closeable {
                         FileWALEvent.FACTORY,
                         ringBufferSize,
                         threadFactory,
-                        ProducerType.SINGLE,
+                        ProducerType.MULTI,
                         new BlockingWaitStrategy());
         this.workHandler =
                 eventHandler instanceof WALWorkHandler ? (WALWorkHandler) eventHandler : null;
