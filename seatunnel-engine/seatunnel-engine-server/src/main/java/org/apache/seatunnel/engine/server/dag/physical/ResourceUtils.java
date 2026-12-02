@@ -30,7 +30,9 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import lombok.NonNull;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
@@ -107,6 +109,43 @@ public class ResourceUtils {
                     String.format(
                             "Job Resource not enough, jobId: %s, message: %s",
                             task.getTaskGroupLocation().getJobId(), ExceptionUtils.getMessage(e)));
+            return null;
+        }
+    }
+
+    /**
+     * Requests slots for a whole pipeline's task groups in one all-or-nothing allocation.
+     *
+     * <p>Requesting each task group separately lets a pipeline win some slots and hand them back on
+     * partial failure, so under fixed-slot contention pipelines can starve forever. One aggregate
+     * request makes each pipeline either take all of its slots or none; the request handler
+     * releases any partial allocation internally on failure.
+     *
+     * @param taskGroupLocations task groups of the pipeline, in stable index order
+     * @return future completed with the granted slot profiles in task-group order, or {@code null}
+     *     when the manager rejects the request synchronously (no matching worker), matching the
+     *     null-future convention of {@link #applyResourceForTask}
+     */
+    public static CompletableFuture<List<SlotProfile>> applyResourceForSubPlan(
+            @NonNull ResourceManager resourceManager,
+            long jobId,
+            @NonNull List<TaskGroupLocation> taskGroupLocations,
+            Map<String, String> tags) {
+        if (taskGroupLocations.isEmpty()) {
+            return CompletableFuture.completedFuture(new ArrayList<>());
+        }
+        // TODO custom resource size — same default profile as applyResourceForTask
+        List<ResourceProfile> resourceProfiles = new ArrayList<>();
+        for (int i = 0; i < taskGroupLocations.size(); i++) {
+            resourceProfiles.add(new ResourceProfile());
+        }
+        try {
+            return resourceManager.applyResources(jobId, resourceProfiles, tags);
+        } catch (NoEnoughResourceException e) {
+            LOGGER.severe(
+                    String.format(
+                            "Pipeline resource not enough, jobId: %s, taskGroups: %s, message: %s",
+                            jobId, taskGroupLocations, ExceptionUtils.getMessage(e)));
             return null;
         }
     }

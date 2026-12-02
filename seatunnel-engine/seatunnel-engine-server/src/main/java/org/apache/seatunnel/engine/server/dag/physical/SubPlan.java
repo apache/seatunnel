@@ -806,6 +806,17 @@ public class SubPlan {
                 updatePipelineState(PipelineStatus.SCHEDULED);
                 break;
             case SCHEDULED:
+                if (jobMaster.isFixedSlotMode() && !jobMaster.prepareWaitingPipeline(this)) {
+                    // Declarative slot matching (fixed-slot mode): the pipeline is registered
+                    // with the ResourceMatcher and stays in SCHEDULED silently. A worker
+                    // heartbeat or slot release grants the slots and restarts this state
+                    // process; no retry timer and no failed request exist on this path.
+                    log.info(
+                            String.format(
+                                    "%s is waiting for free slots, registered into resource matcher",
+                                    pipelineFullName));
+                    break;
+                }
                 try {
                     Map<TaskGroupLocation, SlotProfile> slotProfiles =
                             ResourceUtils.applyResourceForPipeline(jobMaster, this);

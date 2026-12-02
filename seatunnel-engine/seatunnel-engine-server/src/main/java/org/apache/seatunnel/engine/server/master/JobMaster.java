@@ -69,6 +69,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
@@ -118,6 +119,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_MODE_FAILED;
@@ -516,6 +518,12 @@ public class JobMaster {
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
+        // Fixed-slot mode is declarative: no active slot request happens here. Pipelines are
+        // covered by failover-reusable slots where possible, registered into the ResourceMatcher
+        // otherwise, and the matcher grants slots on every worker-truth update.
+        if (isFixedSlotMode()) {
+            return preApplyResourcesFixedSlot(subPlan);
+        }
 
         // When starting to apply for task resources, reset the worker's slot allocation information
         // Mainly used in two scenarios:
@@ -657,6 +665,185 @@ public class JobMaster {
             }
         }
         return enoughResource;
+    }
+
+    /**
+     * Fixed-slot declarative pre-apply: cover task groups with failover-reusable slots where
+     * possible and register the rest into the {@link ResourceMatcher}. No slot request is sent from
+     * this method; the matcher grants slots on every worker-truth update.
+     *
+     * @return {@code true} when the caller may proceed — per-pipeline callers always can (the
+     *     pipeline is either covered or registered and waiting); whole-job callers only when at
+     *     least one pipeline can run now, so a job with zero available slots stays in the pending
+     *     queue instead of starting with nothing to deploy
+     */
+    private boolean preApplyResourcesFixedSlot(SubPlan subPlan) {
+        List<SubPlan> pipelines =
+                subPlan != null
+                        ? Collections.singletonList(subPlan)
+                        : physicalPlan.getPipelineList();
+        boolean anySatisfied = false;
+        for (SubPlan pipeline : pipelines) {
+            // cover with failover-reusable slots first, then allocate what fits now; whatever
+            // cannot be satisfied registers into the matcher and waits declaratively
+            if (applyReusableSlots(pipeline)) {
+                anySatisfied = true;
+            } else if (tryAllocateWaitingPipeline(pipeline)) {
+                anySatisfied = true;
+            } else {
+                getResourceMatcher().register(this, pipeline);
+            }
+        }
+        return anySatisfied;
+    }
+
+    /**
+     * Covers the pipeline's task groups with failover-reusable slots (master switch restore).
+     * Consuming a reusable slot is the first successful allocation after failover, so the
+     * failover-restore flag is cleared here.
+     *
+     * @return {@code true} when every task group is covered by an unfailed pre-applied future
+     */
+    private boolean applyReusableSlots(SubPlan pipeline) {
+        boolean allCovered = true;
+        boolean reusableGranted = false;
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                physicalPlan.getPreApplyResourceFutures();
+        for (PhysicalVertex vertex :
+                Stream.concat(
+                                pipeline.getCoordinatorVertexList().stream(),
+                                pipeline.getPhysicalVertexList().stream())
+                        .collect(Collectors.toList())) {
+            TaskGroupLocation location = vertex.getTaskGroupLocation();
+            CompletableFuture<SlotProfile> existing = futures.get(location);
+            if (existing != null && !existing.isCompletedExceptionally()) {
+                continue;
+            }
+            SlotProfile reusableSlot = getReusableSlot(location);
+            if (reusableSlot != null) {
+                futures.put(location, CompletableFuture.completedFuture(reusableSlot));
+                reusableGranted = true;
+            } else {
+                allCovered = false;
+            }
+        }
+        if (reusableGranted) {
+            masterFailoverRestore = false;
+        }
+        return allCovered;
+    }
+
+    /**
+     * Fixed-slot wait entry called from the pipeline state process: covers reusable slots first,
+     * registers the pipeline into the matcher for the rest, and reports whether the pipeline can
+     * deploy right away.
+     */
+    public boolean prepareWaitingPipeline(SubPlan subPlan) {
+        if (applyReusableSlots(subPlan)) {
+            return true;
+        }
+        getResourceMatcher().register(this, subPlan);
+        return false;
+    }
+
+    /**
+     * Whether every task group of the pipeline holds an unfailed pre-applied future. Absent
+     * (waiting in the matcher), null (synchronously rejected) and exceptionally completed futures
+     * all count as not pre-applied; none of them hold slots thanks to the all-or-nothing request.
+     */
+    public boolean isPipelinePreApplied(SubPlan subPlan) {
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                physicalPlan.getPreApplyResourceFutures();
+        return Stream.concat(
+                        subPlan.getCoordinatorVertexList().stream(),
+                        subPlan.getPhysicalVertexList().stream())
+                .allMatch(
+                        vertex -> {
+                            CompletableFuture<SlotProfile> future =
+                                    futures.get(vertex.getTaskGroupLocation());
+                            return future != null && !future.isCompletedExceptionally();
+                        });
+    }
+
+    /**
+     * Matcher/pre-apply grant attempt for one pipeline: requests the task groups that are not yet
+     * covered in one all-or-nothing allocation when the current free-slot view can satisfy them,
+     * and merges the granted futures into the plan's pre-applied map. Deploying the covered
+     * pipeline is up to the caller: the whole-job pre-apply leaves it to the pipeline state
+     * process, the matcher round restarts the state process. On failure partial allocations are
+     * released by the request handler and the pipeline stays registered for the next match round.
+     *
+     * @return {@code true} when every task group of the pipeline is now covered
+     */
+    public boolean tryAllocateWaitingPipeline(SubPlan subPlan) {
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                physicalPlan.getPreApplyResourceFutures();
+        List<TaskGroupLocation> needApplyLocations =
+                Stream.concat(
+                                subPlan.getCoordinatorVertexList().stream(),
+                                subPlan.getPhysicalVertexList().stream())
+                        .map(PhysicalVertex::getTaskGroupLocation)
+                        .filter(
+                                location -> {
+                                    CompletableFuture<SlotProfile> existing = futures.get(location);
+                                    return existing == null || existing.isCompletedExceptionally();
+                                })
+                        .collect(Collectors.toList());
+        if (needApplyLocations.isEmpty()) {
+            return true;
+        }
+        if (freeSlotCount(subPlan.getTags()) < needApplyLocations.size()) {
+            return false;
+        }
+        CompletableFuture<List<SlotProfile>> aggregateFuture =
+                ResourceUtils.applyResourceForSubPlan(
+                        resourceManager,
+                        subPlan.getPipelineLocation().getJobId(),
+                        needApplyLocations,
+                        subPlan.getTags());
+        if (aggregateFuture == null) {
+            return false;
+        }
+        try {
+            List<SlotProfile> slots = aggregateFuture.join();
+            for (int i = 0; i < needApplyLocations.size(); i++) {
+                TaskGroupLocation location = needApplyLocations.get(i);
+                futures.put(location, CompletableFuture.completedFuture(slots.get(i)));
+                SlotProfile slot = slots.get(i);
+                historyExecutionAddress.add(
+                        new ExecutionAddress(
+                                slot.getWorker().getHost(), slot.getWorker().getPort()));
+            }
+            LOGGER.info(
+                    String.format(
+                            "Resource matcher granted %d slots to pipeline %s",
+                            slots.size(), subPlan.getPipelineFullName()));
+            return true;
+        } catch (CompletionException e) {
+            LOGGER.fine(
+                    String.format(
+                            "Resource matcher allocation for pipeline %s failed, stays waiting: %s",
+                            subPlan.getPipelineFullName(),
+                            e.getCause() != null ? e.getCause().getMessage() : e.getMessage()));
+            return false;
+        }
+    }
+
+    /** Fixed slot mode means workers own a bounded slot pool; dynamic-slot workers scale out. */
+    public boolean isFixedSlotMode() {
+        return engineConfig != null && !engineConfig.getSlotServiceConfig().isDynamicSlot();
+    }
+
+    private ResourceMatcher getResourceMatcher() {
+        return getCoordinatorService().getResourceMatcher();
+    }
+
+    private int freeSlotCount(Map<String, String> tags) {
+        return resourceManager.getUnassignedSlots(tags).size();
+    }
+
+    private int taskGroupCount(SubPlan pipeline) {
+        return pipeline.getCoordinatorVertexList().size() + pipeline.getPhysicalVertexList().size();
     }
 
     /**
@@ -1039,6 +1226,7 @@ public class JobMaster {
     }
 
     public void cleanJob() {
+        getResourceMatcher().unregisterAll(this);
         checkpointManager.clearCheckpointIfNeed(physicalPlan.getJobStatus());
         jobHistoryService.storeJobInfo(jobImmutableInformation.getJobId(), getJobDAGInfo());
         jobHistoryService.storeFinishedJobState(this);
