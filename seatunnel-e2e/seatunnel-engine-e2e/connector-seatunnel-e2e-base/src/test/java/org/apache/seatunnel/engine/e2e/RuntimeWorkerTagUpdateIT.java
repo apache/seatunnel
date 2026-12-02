@@ -38,7 +38,10 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import io.restassured.RestAssured;
+import io.restassured.config.HttpClientConfig;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -46,9 +49,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -92,7 +99,14 @@ public class RuntimeWorkerTagUpdateIT {
     private static final int HAZELCAST_PORT_COUNT = 100;
     private static final Map<String, String> NO_TAGS = Collections.emptyMap();
 
+    /** Deadline for one HTTP call, so a stuck endpoint fails the test instead of hanging it. */
+    private static final int HTTP_TIMEOUT_MILLIS = 30_000;
+
+    /** Deadline for one job lifecycle RPC. */
+    private static final long JOB_RPC_TIMEOUT_SECONDS = 120L;
+
     private final List<ClientJobProxy> submittedJobs = new ArrayList<>();
+    private final ExecutorService jobRpcExecutor = Executors.newCachedThreadPool();
 
     private HazelcastInstanceImpl master;
     private HazelcastInstanceImpl worker;
@@ -148,7 +162,7 @@ public class RuntimeWorkerTagUpdateIT {
                     () -> overview(masterHttpPort, tags("group", "g2"), "workers") == 1);
             Assertions.assertEquals(
                     SLOT_NUM, overview(masterHttpPort, tags("group", "g2"), "totalSlot"));
-            awaitBothSlotsOwned("the admitted g2 job must own both slots");
+            awaitBothSlotsOwned(g2Job.getJobId(), "the admitted g2 job must own both slots");
             awaitCondition(
                     "the pending queue drains once the job is admitted",
                     () -> pendingJobIds(masterHttpPort).isEmpty());
@@ -179,7 +193,7 @@ public class RuntimeWorkerTagUpdateIT {
             awaitCondition(
                     "the queued g3 job is admitted on the retagged worker",
                     () -> g3Job.getJobStatus() == JobStatus.RUNNING);
-            awaitBothSlotsOwned("the admitted g3 job must own both slots");
+            awaitBothSlotsOwned(g3Job.getJobId(), "the admitted g3 job must own both slots");
             assertStillRunningWithBothSlots(g3Job, "the retagged worker keeps the g3 job running");
 
             // 5. Clearing the tags must make the worker ineligible again even with a free pool.
@@ -214,7 +228,8 @@ public class RuntimeWorkerTagUpdateIT {
             awaitCondition(
                     "the g3 job is admitted after the tag is applied again",
                     () -> untaggedPoolJob.getJobStatus() == JobStatus.RUNNING);
-            awaitBothSlotsOwned("the re-admitted g3 job must own both slots");
+            awaitBothSlotsOwned(
+                    untaggedPoolJob.getJobId(), "the re-admitted g3 job must own both slots");
         } finally {
             cleanup();
         }
@@ -264,19 +279,51 @@ public class RuntimeWorkerTagUpdateIT {
     }
 
     private void cancel(ClientJobProxy job) {
-        job.cancelJob();
+        try {
+            callJobRpc(job::cancelJob, "cancel job " + job.getJobId());
+        } catch (TimeoutException e) {
+            throw new AssertionError(
+                    "Cancelling job " + job.getJobId() + " did not return in time", e);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to cancel job " + job.getJobId(), e);
+        }
         awaitStatus(job, JobStatus.CANCELED, 120);
     }
 
+    /**
+     * Runs a job lifecycle RPC with a deadline on a test-owned executor, so a hung coordinator call
+     * fails the test instead of blocking the main thread and the cleanup that follows it.
+     */
+    private void callJobRpc(CheckedRunnable call, String description) throws Exception {
+        Future<?> future =
+                jobRpcExecutor.submit(
+                        () -> {
+                            call.run();
+                            return null;
+                        });
+        try {
+            future.get(JOB_RPC_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            TimeoutException timeout =
+                    new TimeoutException(description + " did not return in time");
+            timeout.initCause(e);
+            throw timeout;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw new RuntimeException(description + " failed", cause);
+        }
+    }
+
     private void assertStillRunningWithBothSlots(ClientJobProxy job, String description) {
-        awaitBothSlotsOwned(description + " (slot ownership)");
+        awaitBothSlotsOwned(job.getJobId(), description + " (slot ownership)");
         long deadline = System.currentTimeMillis() + 6_000;
         while (System.currentTimeMillis() < deadline) {
             Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus(), description);
-            Assertions.assertEquals(
-                    0,
-                    overview(masterHttpPort, NO_TAGS, "unassignedSlot"),
-                    description + " (slot ownership)");
+            assertBothSlotsOwnedBy(job.getJobId(), description + " (slot ownership)");
             try {
                 Thread.sleep(500);
             } catch (InterruptedException e) {
@@ -287,12 +334,78 @@ public class RuntimeWorkerTagUpdateIT {
     }
 
     /**
+     * Asserts that both slots of the single worker are assigned to the expected job.
+     *
+     * <p>An overview count of zero unassigned slots is not enough: it also holds when the slots are
+     * owned by a stale allocation or by the wrong job. The pending-jobs cluster snapshot exposes
+     * the running job ids of each worker heartbeat, so this ties the two used slots to the job
+     * under observation.
+     */
+    private void assertBothSlotsOwnedBy(long expectedJobId, String description) {
+        Assertions.assertEquals(
+                0,
+                overview(masterHttpPort, NO_TAGS, "unassignedSlot"),
+                description + ": unassigned slots");
+        Map<String, Object> cluster = clusterSnapshot();
+        Assertions.assertEquals(
+                SLOT_NUM, asInt(cluster.get("assignedSlots")), description + ": " + cluster);
+        List<Map<String, Object>> workers = asWorkerList(cluster.get("workers"));
+        Assertions.assertEquals(1, workers.size(), description + ": " + cluster);
+        Map<String, Object> worker = workers.get(0);
+        Assertions.assertEquals(
+                SLOT_NUM, asInt(worker.get("usedSlots")), description + ": " + worker);
+        Assertions.assertEquals(
+                Collections.singletonList(expectedJobId),
+                asJobIds(worker.get("runningJobIds")),
+                description + ": both slots must belong to job " + expectedJobId + ": " + worker);
+    }
+
+    /**
      * Slot ownership is projected from the worker heartbeat, so a freshly admitted job can be
      * RUNNING for a heartbeat interval before the master's worker profile lists both slots as
      * assigned. Waiting here keeps the contract strict without encoding one scheduler timing.
      */
-    private void awaitBothSlotsOwned(String description) {
-        awaitCondition(description, () -> overview(masterHttpPort, NO_TAGS, "unassignedSlot") == 0);
+    private void awaitBothSlotsOwned(long expectedJobId, String description) {
+        awaitCondition(
+                description,
+                () -> {
+                    assertBothSlotsOwnedBy(expectedJobId, description);
+                    return true;
+                });
+    }
+
+    private Map<String, Object> clusterSnapshot() {
+        Response response =
+                http().get(
+                                HOST
+                                        + masterHttpPort
+                                        + CONTEXT_PATH
+                                        + RestConstant.REST_URL_PENDING_JOBS)
+                        .then()
+                        .statusCode(200)
+                        .extract()
+                        .response();
+        Map<String, Object> snapshot = response.jsonPath().getMap("clusterSnapshot");
+        Assertions.assertNotNull(snapshot, "the endpoint must expose a cluster snapshot");
+        return snapshot;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> asWorkerList(Object value) {
+        Assertions.assertNotNull(value, "the snapshot must list the workers");
+        return (List<Map<String, Object>>) value;
+    }
+
+    private static List<Long> asJobIds(Object value) {
+        List<Long> ids = new ArrayList<>();
+        if (value == null) {
+            return ids;
+        }
+        for (Object element : (List<?>) value) {
+            ids.add(asLong(element));
+        }
+        Collections.sort(ids);
+        return ids;
     }
 
     private void assertStaysPending(ClientJobProxy job, long millis) throws InterruptedException {
@@ -321,7 +434,7 @@ public class RuntimeWorkerTagUpdateIT {
     }
 
     private void updateTags(int httpPort, Map<String, String> tags) {
-        given().contentType("application/json")
+        http().contentType("application/json")
                 .body(JsonUtils.toJsonString(tags))
                 .post(HOST + httpPort + CONTEXT_PATH + RestConstant.REST_URL_UPDATE_TAGS)
                 .then()
@@ -331,13 +444,13 @@ public class RuntimeWorkerTagUpdateIT {
 
     private int overview(int httpPort, Map<String, String> tags, String field) {
         String url = HOST + httpPort + CONTEXT_PATH + RestConstant.REST_URL_OVERVIEW + query(tags);
-        Response response = given().get(url).then().statusCode(200).extract().response();
+        Response response = http().get(url).then().statusCode(200).extract().response();
         return asInt(response.jsonPath().get(field));
     }
 
     private List<Long> pendingJobIds(int httpPort) {
         Response response =
-                given().get(HOST + httpPort + CONTEXT_PATH + RestConstant.REST_URL_PENDING_JOBS)
+                http().get(HOST + httpPort + CONTEXT_PATH + RestConstant.REST_URL_PENDING_JOBS)
                         .then()
                         .statusCode(200)
                         .extract()
@@ -350,6 +463,21 @@ public class RuntimeWorkerTagUpdateIT {
             }
         }
         return jobIds;
+    }
+
+    /** One HTTP call with explicit connection and read deadlines. */
+    private static RequestSpecification http() {
+        return RestAssured.given()
+                .config(
+                        RestAssured.config()
+                                .httpClient(
+                                        HttpClientConfig.httpClientConfig()
+                                                .setParam(
+                                                        "http.connection.timeout",
+                                                        HTTP_TIMEOUT_MILLIS)
+                                                .setParam(
+                                                        "http.socket.timeout",
+                                                        HTTP_TIMEOUT_MILLIS)));
     }
 
     private static String query(Map<String, String> tags) {
@@ -393,22 +521,36 @@ public class RuntimeWorkerTagUpdateIT {
                 if (job.getJobStatus() != JobStatus.CANCELED
                         && job.getJobStatus() != JobStatus.FAILED
                         && job.getJobStatus() != JobStatus.FINISHED) {
-                    job.cancelJob();
+                    callJobRpc(job::cancelJob, "cancel job " + job.getJobId());
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 log.warn("Failed to cancel job {}: {}", job.getJobId(), e.getMessage());
             }
         }
         submittedJobs.clear();
-        if (engineClient != null) {
-            engineClient.close();
+        // Each teardown step is independent: a failing close must not leak the cluster members.
+        try {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+        } catch (Throwable e) {
+            log.warn("Failed to close the engine client", e);
         }
-        if (worker != null) {
-            worker.shutdown();
+        try {
+            if (worker != null) {
+                worker.shutdown();
+            }
+        } catch (Throwable e) {
+            log.warn("Failed to shut down the worker", e);
         }
-        if (master != null) {
-            master.shutdown();
+        try {
+            if (master != null) {
+                master.shutdown();
+            }
+        } catch (Throwable e) {
+            log.warn("Failed to shut down the master", e);
         }
+        jobRpcExecutor.shutdownNow();
     }
 
     private static SeaTunnelConfig buildConfig(
@@ -456,5 +598,11 @@ public class RuntimeWorkerTagUpdateIT {
     @FunctionalInterface
     private interface ThrowingBooleanSupplier {
         boolean getAsBoolean() throws Exception;
+    }
+
+    /** A job lifecycle call that may throw a checked exception. */
+    @FunctionalInterface
+    private interface CheckedRunnable {
+        void run() throws Exception;
     }
 }
