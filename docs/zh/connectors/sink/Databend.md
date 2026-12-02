@@ -82,6 +82,12 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 
 ## 数据类型映射
 
+列实际使用的映射取决于目标表是如何产生的。建表（save mode）与 CDC Schema 变更 DDL 使用的是两套不同的转换器，二者并不完全一致。
+
+### Schema 变更 DDL（CDC）
+
+对于 CDC 的 `ADD COLUMN` / `MODIFY COLUMN` 事件，连接器通过 `SchemaChangeManager` 生成 DDL，其中列类型由 `DatabendTypeConverter` 转换：
+
 | SeaTunnel 数据类型 | Databend 数据类型 |
 |-----------------|---------------|
 | BOOLEAN | BOOLEAN |
@@ -97,6 +103,14 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 | DATE | DATE |
 | TIME | STRING |
 | TIMESTAMP | TIMESTAMP |
+| ARRAY | ARRAY(STRING) |
+| MAP | MAP(STRING, STRING) |
+| ROW | STRING |
+| NULL | NULL |
+
+### 建表（Save Mode）
+
+当 `schema_save_mode` 创建目标表时，`DatabendCatalog.buildCreateTableSql` 使用的是另一套转换，与上表存在差异：`STRING` 映射为 `VARCHAR`，`TIME` 映射为 `TIME`，并且不支持 `ARRAY`、`MAP`、`ROW`、`NULL` 类型（建表时会因数据类型不支持而失败）。
 
 ## 任务示例
 
@@ -168,6 +182,9 @@ sink {
 
 `conflict_key` 用来指定合并更新/删除事件的主键列。只有当 DELETE 事件需要删除
 Databend 中的数据时，才需要设置 `enable_delete = true`。
+如果主键已存在，INSERT 事件会像更新事件一样更新该行。
+当同一 writer 中同一主键的多个事件进入同一次合并时，最新事件生效。该顺序来自 writer 按 JVM 本地时区读取的时钟，
+因此在夏令时结束、本地时间重复的那一小时内，较早的事件仍可能生效；使用没有夏令时的时区（例如 UTC）可以避免这一点。
 如果不配置 `conflict_key`，sink 会按普通批量插入方式写入。
 
 下面的端到端示例将 CDC 行类型（`INSERT`、`UPDATE_BEFORE`、`UPDATE_AFTER`、`DELETE`）
