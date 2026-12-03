@@ -98,7 +98,7 @@ class CoapIT extends TestSuiteBase {
                             duplicate,
                             duplicate,
                             message(0, 2, 12, 12, "/unknown", JSON, -1, -1, utf8("{}")),
-                            message(0, 4, 13, 13, PATH, -1, -1, new byte[0]),
+                            message(0, 4, 13, 13, PATH, -1, -1, -1, new byte[0]),
                             message(0, 2, 14, 14, PATH, TEXT, -1, -1, utf8("{}")),
                             message(0, 2, 15, 15, PATH, JSON, -1, -1, utf8("{")),
                             message(1, 3, 16, 16, PATH, JSON, -1, -1, utf8("null")),
