@@ -684,6 +684,25 @@ The secret_access_key in AWS authentication. Only valid for dialect="dsql"
 ### region [String]
 The area where Amazon Aurora DSQL is located. Only valid for dialect="dsql"
 
+## PostgreSQL batch INSERT tuning
+
+For non-XA PostgreSQL batch jobs that use plain INSERT into an existing table, measure the pgJDBC URL property `reWriteBatchedInserts=true` with the installed driver version. It lets the driver combine compatible batched INSERT statements into multi-row statements; it is not a SeaTunnel option or a transaction setting. The pgJDBC 42.5.1 default is `false`.
+
+Merge this fragment into the JDBC sink's existing connection and table configuration. Preserve its other URL properties, credentials and save modes:
+
+```hocon
+url = "jdbc:postgresql://localhost:5432/example?reWriteBatchedInserts=true"
+generate_sink_sql = true
+enable_upsert = false
+batch_size = 1000
+```
+
+The row count is a measurement starting point. Compare both settings with representative row widths, NULLs, Unicode, decimals, time values and binary data, and validate the final stored values and partial final batch. Larger batches increase client memory and the amount of work in a failed batch; the driver may split a batch according to its version and parameter limits.
+
+Restrict this comparison to plain INSERT. Rewriting changes SQL statement grouping, so verify any statement-level triggers, generated/default expressions, constraints and failure behavior before enabling it. Do not apply a plain INSERT result to custom SQL, conflict updates, DELETE, COPY or XA jobs. This property does not change SeaTunnel's commit, retry or checkpoint policy, and it does not guarantee a speedup for every workload.
+
+See the [pgJDBC connection properties](https://jdbc.postgresql.org/documentation/use/#connection-parameters). Confirm the property and limits against the installed driver rather than assuming that all 42.x versions behave identically.
+
 ## Exactly-once prerequisites
 
 When `is_exactly_once = true`, JDBC Sink uses XA transactions. Before enabling it:
@@ -693,7 +712,26 @@ When `is_exactly_once = true`, JDBC Sink uses XA transactions. Before enabling i
 - MySQL requires a server and Connector/J combination that supports the XA operations used by the sink. Accounts that perform XA recovery may also require the `XA_RECOVER_ADMIN` privilege; check the requirements for your MySQL version.
 - Do not configure `sink.flush.interval`; XA transaction boundaries are controlled by checkpoints.
 
+## MySQL batch write tuning
+
 For MySQL non-XA batch jobs, adding `rewriteBatchedStatements=true` to the JDBC URL can improve throughput. Validate the effect with your driver version and workload.
+
+With MySQL Connector/J, also compare client-side preparation with server-side preparation and statement caching. Add the options to the existing URL, retaining other required connection parameters. For example, the following fragment belongs inside an existing JDBC sink configuration:
+
+```hocon
+url = "jdbc:mysql://mysql-host:3306/example?rewriteBatchedStatements=true&useServerPrepStmts=true&cachePrepStmts=true&prepStmtCacheSize=4&prepStmtCacheSqlLimit=65536"
+batch_size = 1000
+```
+
+These are measurement starting points, not SeaTunnel defaults or a guarantee that server-side preparation is faster. Keep the sink's required driver, credentials, database and table settings.
+
+- `useServerPrepStmts` requests server-side preparation when supported; `cachePrepStmts` enables statement caching.
+- `prepStmtCacheSize` bounds cached entries per physical connection. The small example cache suits a fixed SQL workload; size it for the actual tables and SQL shapes, accounting for connection and writer concurrency.
+- `prepStmtCacheSqlLimit` limits the SQL length eligible for caching. Connector/J 8.0.33 defaults to 256. A rewritten multi-row INSERT can exceed that limit, so enabling caching alone may not reuse it. Choose the limit using the generated SQL length, rather than the row payload size.
+
+Measure rows per second, memory and server prepared-statement usage with representative row widths and batch sizes. Check packet limits and the server's `max_prepared_stmt_count` before increasing batch or cache sizes. When the source also uses MySQL, measure source and sink URL changes independently; an end-to-end result does not isolate either side. This example does not select a transaction policy or apply to XA tuning.
+
+See the Connector/J [performance properties](https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-performance-extensions.html) and [prepared-statement properties](https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-prepared-statements.html).
 
 ## Driver reference
 
