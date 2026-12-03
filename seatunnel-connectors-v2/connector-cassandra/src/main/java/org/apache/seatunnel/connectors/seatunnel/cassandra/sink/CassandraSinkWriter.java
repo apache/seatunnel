@@ -59,8 +59,6 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
     static final int MAX_SUPPRESSED_WRITE_FAILURES = 9;
 
     private final CassandraParameters cassandraParameters;
-    private final SeaTunnelRowType seaTunnelRowType;
-    private final ColumnDefinitions tableSchema;
     private final CqlSession session;
     private BatchStatement batchStatement;
     private List<BoundStatement> boundStatementList;
@@ -76,6 +74,22 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
      * rejected before anything is sent, with the table and column in the error.
      */
     private final Set<CqlIdentifier> primaryKeyColumns;
+
+    /**
+     * Row positions of the configured sink fields, resolved once because the row type of a writer
+     * never changes. Resolving them inside the write loop scanned the row type field names for
+     * every configured column of every row.
+     */
+    private final int[] rowFieldIndexes;
+
+    /** Cassandra type of the column at each statement position, read once from the table schema. */
+    private final DataType[] columnTypes;
+
+    /**
+     * Whether the column at a statement position belongs to the primary key, resolved once from the
+     * prepared statement, so a NULL value needs no variable-definition lookup per row.
+     */
+    private final boolean[] primaryKeyPositions;
 
     public CassandraSinkWriter(
             CassandraParameters cassandraParameters,
@@ -106,15 +120,25 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
             ColumnDefinitions tableSchema,
             CqlSession session) {
         this.cassandraParameters = cassandraParameters;
-        this.seaTunnelRowType = seaTunnelRowType;
-        this.tableSchema = tableSchema;
         this.session = session;
         this.batchStatement = BatchStatement.builder(cassandraParameters.getBatchType()).build();
         this.boundStatementList = new ArrayList<>();
         this.completionStages = new ArrayList<>();
+        int columnCount = cassandraParameters.getFields().size();
+        this.rowFieldIndexes = new int[columnCount];
+        this.columnTypes = new DataType[columnCount];
+        this.primaryKeyPositions = new boolean[columnCount];
         try {
             this.preparedStatement = session.prepare(initPrepareCQL());
             this.primaryKeyColumns = readPrimaryKeyColumns();
+            ColumnDefinitions variableDefinitions = preparedStatement.getVariableDefinitions();
+            for (int i = 0; i < columnCount; i++) {
+                rowFieldIndexes[i] =
+                        seaTunnelRowType.indexOf(cassandraParameters.getFields().get(i));
+                columnTypes[i] = tableSchema.get(i).getType();
+                primaryKeyPositions[i] =
+                        primaryKeyColumns.contains(variableDefinitions.get(i).getName());
+            }
         } catch (RuntimeException e) {
             try {
                 session.close();
@@ -267,21 +291,19 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
 
     private void addIntoBatch(SeaTunnelRow row, BoundStatement boundStatement) {
         try {
-            for (int i = 0; i < cassandraParameters.getFields().size(); i++) {
-                String fieldName = cassandraParameters.getFields().get(i);
-                DataType dataType = tableSchema.get(i).getType();
-                Object fieldValue = row.getField(seaTunnelRowType.indexOf(fieldName));
+            for (int i = 0; i < rowFieldIndexes.length; i++) {
+                Object fieldValue = row.getField(rowFieldIndexes[i]);
                 // Reject a NULL key before anything is sent, with the table and the column.
-                if (fieldValue == null
-                        && primaryKeyColumns.contains(
-                                preparedStatement.getVariableDefinitions().get(i).getName())) {
+                if (fieldValue == null && primaryKeyPositions[i]) {
                     throw new IllegalArgumentException(
                             String.format(
                                     "Primary key column %s of table %s is NULL",
-                                    fieldName, cassandraParameters.getTable()));
+                                    cassandraParameters.getFields().get(i),
+                                    cassandraParameters.getTable()));
                 }
                 boundStatement =
-                        TypeConvertUtil.reconvertAndInject(boundStatement, i, dataType, fieldValue);
+                        TypeConvertUtil.reconvertAndInject(
+                                boundStatement, i, columnTypes[i], fieldValue);
             }
             if (cassandraParameters.getAsyncWrite()) {
                 completionStages.add(session.executeAsync(boundStatement));
