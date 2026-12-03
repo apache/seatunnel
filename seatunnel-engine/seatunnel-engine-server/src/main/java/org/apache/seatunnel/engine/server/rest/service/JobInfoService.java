@@ -479,6 +479,7 @@ public class JobInfoService extends BaseService {
         return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
     }
 
+    // Shared by single and batch submits; this validates request parameters without starting a job.
     private void validateSubmitRequestParams(Map<String, String> requestParams) {
         if (requestParams.containsKey(RestConstant.DRY_RUN)
                 && requestParams.get(RestConstant.DRY_RUN) != null) {
@@ -506,6 +507,8 @@ public class JobInfoService extends BaseService {
         List<Tuple2<Map<String, String>, Config>> configTuples =
                 RestUtil.buildConfigList(requestHandle(requestBody));
 
+        // Finish preflight for every entry before starting any job. Submission is not
+        // transactional.
         List<Tuple2<Map<String, String>, Config>> validatedJobs =
                 configTuples.stream()
                         .map(
@@ -533,6 +536,9 @@ public class JobInfoService extends BaseService {
     /**
      * Validates explicit and legacy restore parameters before parsing the submitted job
      * configuration.
+     *
+     * <p>The explicit mode takes precedence; the legacy savepoint flag is the fallback when no mode
+     * is supplied.
      *
      * <p>A blank source ID is equivalent to an omitted source ID. Rejecting it here prevents the
      * restore path from issuing a lookup for a null source after configuration parsing begins. The

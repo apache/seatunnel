@@ -77,6 +77,7 @@ export default defineComponent({
       checkpoint?.checkpointType === 'checkpoint' ||
       checkpoint?.checkpointType === 'completed-point'
 
+    // A job-wide restore requires eligible state for every pipeline, not just one.
     const canRestore = (mode: RestoreMode) => {
       const pipelines = overview.value?.pipelines || []
       return (

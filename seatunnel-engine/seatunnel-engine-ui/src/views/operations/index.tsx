@@ -81,6 +81,7 @@ export default defineComponent({
       { label: 'Transform', value: 'transform' }
     ]
 
+    // Flatten nested rules for display while keeping each option's condition.
     const collectOptionRows = (
       rule: OptionRuleResponse['optionRule'],
       section: string,

@@ -2149,7 +2149,9 @@ Checkpoint 信息字段：
 **注意：** `CHECKPOINT` 必须提供 `restoreSourceJobId`；`SAVEPOINT` 省略此参数时可使用 `jobId`。`isStartWithSavePoint: true` 仍是旧的快捷方式，必须提供 `jobId`；不提供 `jobId` 会导致请求失败，报错信息为
 `Please provide jobId when start with save point.`
 
-**恢复保护：** 当来源作业尚未进入结束状态（`FINISHED`、`FAILED`、`CANCELED` 或 `SAVEPOINT_DONE`）时，带 `restoreMode` 的提交会以 HTTP `400` 被拒绝，例如
+**恢复保护：** 显式恢复请求和旧版 `isStartWithSavePoint=true` 请求都会检查来源作业。如果已知来源作业
+尚未进入结束状态（`FINISHED`、`FAILED`、`CANCELED` 或 `SAVEPOINT_DONE`），请求会以 HTTP `400` 被拒绝，例如
 `restoreSourceJobId=42 is still RUNNING; stop or cancel the source job before restoring from its checkpoint state`。
-请先停止、savepoint 或取消来源作业。如果来源作业的 checkpoint 或 savepoint 状态已经被清理，提交会失败并返回
+请先停止、执行 savepoint 停止或取消来源作业，等待作业进入结束状态后再重试。如果来源作业的 checkpoint 或
+savepoint 状态已经被清理，提交会失败并返回
 `No checkpoint found for jobId=..., restoreMode=..., restoreSourceJobId=...`。

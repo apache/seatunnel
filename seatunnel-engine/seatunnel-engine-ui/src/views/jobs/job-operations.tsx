@@ -95,6 +95,7 @@ export default defineComponent({
     }
 
     const submitFailureMessage = (error: unknown) => {
+      // Losing the response does not mean the engine rejected the job.
       if (isRequestOutcomeUnknown(error)) {
         return t('jobs.operations.submitOutcomeUnknown')
       }

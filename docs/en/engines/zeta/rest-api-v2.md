@@ -2173,9 +2173,11 @@ There is no dedicated `pause`, `resume` or `delete` endpoint. Use the existing j
 shortcut and requires `jobId` to be provided in the request; submitting without a `jobId` in that
 case fails with `Please provide jobId when start with save point.`
 
-**Restore guard:** a `restoreMode` submission is refused with HTTP `400` while the source job has
-not reached an end state (`FINISHED`, `FAILED`, `CANCELED` or `SAVEPOINT_DONE`), for example
+**Restore guard:** both explicit restore requests and legacy `isStartWithSavePoint=true` requests
+are refused with HTTP `400` if the source is known and has not reached an end state
+(`FINISHED`, `FAILED`, `CANCELED` or `SAVEPOINT_DONE`), for example
 `restoreSourceJobId=42 is still RUNNING; stop or cancel the source job before restoring from its checkpoint state`.
-Stop, savepoint or cancel the source job first. If the source job's checkpoint or savepoint state
+Stop, savepoint or cancel the source job and wait for it to reach an end state before retrying.
+If the source job's checkpoint or savepoint state
 has already been cleaned up, the submission fails with
 `No checkpoint found for jobId=..., restoreMode=..., restoreSourceJobId=...`.
