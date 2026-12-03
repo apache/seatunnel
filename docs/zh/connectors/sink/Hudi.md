@@ -6,7 +6,13 @@ import ChangeLog from '../changelog/connector-hudi.md';
 
 ## 描述
 
-用于将数据写入 Hudi。
+Hudi Sink 连接器把 SeaTunnel 的行写入到 Apache Hudi 表中，表可以放在 HDFS 或兼容 S3 的文件系统上。
+它既支持单表作业，也支持多表作业，并提供 CDC 变更日志持久化、可配置的 commit 清理策略以及
+可插拔的索引。
+
+当需要把 SeaTunnel 的 CDC 输入（例如 MySQL-CDC、PostgreSQL-CDC）或批处理源落到 copy-on-write 或
+merge-on-read 的 Hudi 表时，可以使用该连接器。它会写入 Hudi 数据文件以及 `.hoodie` 元数据，并允许通过
+`op_type` 在 `INSERT`、`UPSERT`、`BULK_INSERT` 三种写入模式之间选择。
 
 ## 主要特性
 
@@ -25,41 +31,81 @@ SeaTunnel Hudi sink 会写入 Hudi 数据文件和 `.hoodie` 元数据，但不�
 
 基础配置:
 
-| 名称                       | 类型   | 是否必填 | 默认值                       |
-|----------------------------|--------|----------|------------------------------|
-| table_dfs_path             | string | 是      | -                            |
-| conf_files_path            | string | 否      | -                            |
-| table_list                 | array  | 否      | -                            |
-| schema_save_mode           | enum   | 否      | CREATE_SCHEMA_WHEN_NOT_EXIST |
-| data_save_mode             | enum   | 否      | APPEND_DATA                  |
-| multi_table_sink_replica   | int    | 否      | 1                            |
-| common-options             | config | 否      | -                            |
+| 名称                       | 类型   | 是否必填 | 默认值                       | 描述                                                                            |
+|----------------------------|--------|----------|------------------------------|---------------------------------------------------------------------------------|
+| table_dfs_path             | string | 是        | -                            | Hudi 表数据和元数据的根路径。 |
+| conf_files_path            | string | 否        | -                            | HDFS 客户端配置文件的本地路径，多个路径用分号分隔。 |
+| kerberos_principal         | string | 否        | -                            | Kerberos 身份，须与 kerberos_keytab_path 一起设置。 |
+| kerberos_keytab_path       | string | 否        | -                            | catalog 和各 writer 进程可读取的本地 keytab 路径。 |
+| krb5_path                  | string | 否        | -                            | 可选的本地 Kerberos 配置文件，会修改 JVM 全局配置。 |
+| table_list                 | Array  | 否        | -                            | 多表作业中每张表的配置。 |
+| schema_save_mode           | enum   | 否        | CREATE_SCHEMA_WHEN_NOT_EXIST | 作业启动前如何处理目标 schema。 |
+| data_save_mode             | enum   | 否        | APPEND_DATA                  | 作业启动前如何处理已存在的表数据。 |
+| multi_table_sink_replica   | int    | 否        | 1                            | 多表写入模式下每张表写入器的副本数。 |
+| common-options             | config | 否        | -                            | [Sink 插件通用参数](../common-options/sink-common-options.md)。 |
 
 表清单配置:
 
-| 名称                       | 类型    | 是否必填 | 默认值         |
-|----------------------------|--------|----------|---------------|
-| table_name                 | string | 是       | -             |
-| database                   | string | 否       | default       |
-| table_type                 | enum   | 否       | COPY_ON_WRITE |
-| op_type                    | enum   | 否       | INSERT        |
-| record_key_fields          | string | 否       | -             |
-| partition_fields           | string | 否       | -             |
-| precombine_field           | string | 否       | -             |
-| batch_interval_ms          | int    | 否       | 1000          |
-| batch_size                 | int    | 否       | 1000          |
-| insert_shuffle_parallelism | int    | 否       | 2             |
-| upsert_shuffle_parallelism | int    | 否       | 2             |
-| min_commits_to_keep        | int    | 否       | 20            |
-| max_commits_to_keep        | int    | 否       | 30            |
-| index_type                 | enum   | 否       | BLOOM         |
-| index_class_name           | string | 否       | -             |
-| record_byte_size           | int    | 否       | 1024          |
-| cdc_enabled                | boolean| 否       | false         |
+| 名称                       | 类型    | 是否必填 | 默认值         | 描述                                                                            |
+|----------------------------|---------|----------|----------------|----------------------------------------------------------------------------------|
+| table_name                 | string  | 是        | -              | 目标 Hudi 表名。 |
+| database                   | string  | 否        | default        | 目标 Hudi 数据库名。 |
+| table_type                 | enum    | 否        | COPY_ON_WRITE  | Hudi 表类型：`COPY_ON_WRITE` 或 `MERGE_ON_READ`。 |
+| op_type                    | enum    | 否        | INSERT         | 写入操作类型：`INSERT`、`UPSERT` 或 `BULK_INSERT`。 |
+| record_key_fields          | string  | 否        | -              | 用于构建 Hudi record key 的字段；`UPSERT` 时必填。 |
+| partition_fields           | string  | 否        | -              | 用于构建分区路径的字段。 |
+| precombine_field           | string  | 否        | -              | 用于合并同一记录多次更新的字段。 |
+| batch_interval_ms          | Int     | 否        | 1000           | 当前未使用；刷写仅由 `batch_size` 或 checkpoint 触发。 |
+| batch_size                 | Int     | 否        | 1000           | 刷写前最多缓存的行数。 |
+| insert_shuffle_parallelism | Int     | 否        | 2              | insert 操作的 shuffle 并行度。 |
+| upsert_shuffle_parallelism | Int     | 否        | 2              | upsert 操作的 shuffle 并行度。 |
+| min_commits_to_keep        | Int     | 否        | 20             | 清理期间保留的最小提交数。 |
+| max_commits_to_keep        | Int     | 否        | 30             | 清理期间保留的最大提交数。 |
+| index_type                 | enum    | 否        | BLOOM          | Hudi 索引类型：`BLOOM`、`SIMPLE` 或 `GLOBAL_BLOOM`。 |
+| index_class_name           | string  | 否        | -              | 自定义 Hudi 索引类的全限定名。 |
+| record_byte_size           | Int     | 否        | 1024           | 以字节为单位的平均记录大小估计值。 |
+| cdc_enabled                | boolean | 否        | false          | 启用后持久化 Hudi CDC 变更日志数据。 |
 
 注意：写入单表时，可以把 `table_list` 中的表配置项平铺到外层。多表作业中，表级配置需放在各自的 `table_list` 条目内；`table_dfs_path`、`conf_files_path`、`schema_save_mode` 和 `data_save_mode` 保持在 sink 层级。
 
 `record_key_fields` 在 `UPSERT` 模式下必填（启动时校验），在 `BULK_INSERT` 模式下也必填（当前未校验——缺少该配置会在写入时抛出 `NullPointerException`，而不是配置期错误）。对于 CDC 输入，上游记录必须包含 `record_key_fields` 引用的字段；仅当需要 Hudi CDC 变更日志时才设置 `cdc_enabled = true`。
+
+### Kerberos 认证
+
+在 sink 层同时设置非空的 `kerberos_principal` 和 `kerberos_keytab_path`，
+多表作业也使用此层级。两者均未设置时保持原有认证行为；只设置其中一项或设置空白值会报错。
+JDBC 风格的 `use.kerberos`、`kerberos.principal`、`kerberos.principal.file`
+不是 Hudi 配置项。
+
+登录和票据续期失败会报告为认证错误。Catalog 操作保留缺库、缺表、对象已存在等
+异常类型；其他认证后的 I/O 错误保留操作及异常类别，不保留可能含有凭据的原始消息或原因链。
+每个 catalog/write-client provider 独立持有身份及延迟创建的线程池。关闭前必须等待所有
+操作结束。等待线程被中断时，provider 会等已经接收的操作结束后再报告中断；关闭时也会先等待操作和客户端清理完成，再释放文件系统和身份。失败或中断的 writer 批次不会在关闭时重试。
+这些保证不会撤销已经生效的提交，取消也可能需要等待底层文件系统操作返回。请为部署配置合理的 HDFS 和网络超时；线程中断本身不是强制 I/O 截止时间。
+
+`conf_files_path` 加载的配置必须包含 `hadoop.security.authentication=kerberos`
+以及目标 HDFS 配置。加载 XML 本身不会登录；连接器会通过 keytab 登录，无需在 worker
+启动前额外执行 keytab 登录。执行保存模式/catalog 初始化的进程及每个 writer worker
+都必须能读取 keytab 和 XML 文件。不要将 keytab 内容写入作业配置。
+
+```hocon
+kerberos_principal = "seatunnel@EXAMPLE.COM"
+kerberos_keytab_path = "/etc/security/keytabs/seatunnel.keytab"
+krb5_path = "/etc/krb5.conf"
+conf_files_path = "/etc/hadoop/core-site.xml;/etc/hadoop/hdfs-site.xml"
+```
+
+每个 catalog 和普通/缓存写入客户端分别持有登录返回的 UGI，文件系统及客户端初始化、
+写入、删除、自动提交和清理均使用该身份，操作前检查票据续期。认证后的 Java 引擎并行流
+使用隔离的身份线程池，避免进入已初始化的公共线程池后丢失身份。连接器不会替换 Hadoop
+全局登录用户。Hadoop 安全模式初始化和 `java.security.krb5.conf` 仍是 JVM 全局配置，
+共享 worker 的作业应使用兼容的 Hadoop 安全及 realm 配置。
+
+无凭据测试覆盖身份传递和错误/清理路径，不代表已验证真实 KDC 登录或票据过期。
+部署验证时，应在未预登录的进程中对开启 Kerberos 的 HDFS 分别执行 INSERT、
+UPSERT/删除 CDC 作业，再覆盖多表模式、保存模式的 catalog 建表和作业关闭。
+长时间运行流作业以验证票据续期，并确认并发的另一身份不受影响；还应检查 keytab
+缺失/不可读及 KDC 不可达时的失败行为，确保日志不泄露凭据。
 
 ### table_name [string]
 
@@ -89,7 +135,7 @@ SeaTunnel Hudi sink 会写入 Hudi 数据文件和 `.hoodie` 元数据，但不�
 
 `precombine_field` Hudi 表的预合并字段,它用于在写入前进行预合并.
 
-### index_type [string]
+### index_type [enum]
 
 `index_type` Hudi 表的索引类型。当前支持 `BLOOM`、`SIMPLE`、`GLOBAL_BLOOM`。
 
@@ -107,7 +153,7 @@ SeaTunnel Hudi sink 会写入 Hudi 数据文件和 `.hoodie` 元数据，但不�
 
 ### op_type [enum]
 
-`op_type` Hudi 表的操作类型。值可以是 `insert`、`upsert` 或 `bulk_insert`。
+`op_type` Hudi 表的操作类型。值可以是 `INSERT`、`UPSERT` 或 `BULK_INSERT`。
 
 ### batch_interval_ms [Int]
 
