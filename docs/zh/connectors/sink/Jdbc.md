@@ -673,6 +673,13 @@ WHERE (EXCLUDED."update_time" > target."update_time")
 - 条件为假或 NULL 时，保留已存储的行。这不是错误，不会重试，也不会插入。与 NULL 比较的结果是 NULL，因此如果已存储行的 `update_time` 为 NULL 也需要更新，请写成 `target.update_time IS NULL OR :update_time > target.update_time`。
 - `DELETE` 行不受该条件影响，仍像之前一样删除已存储的行。
 
+该条件只防止已存储的行被较旧的更新覆盖，不保护插入和删除。当重放任务与另一个写入同一张表的任务同时运行时：
+
+- 如果另一个任务已删除某个主键，重放的同主键行会被重新插入，已删除的行会重新出现。
+- 重放的 `DELETE` 会删除已存储的行，即使另一个任务已写入了该行更新的版本。
+
+请避免在重放任务中发送 `DELETE` 行，并只重放另一个任务不会删除的行，或者接受上述结果。
+
 语法：
 
 - `:column` 表示输入行的值，`target.column` 表示已存储行的值。列必须是 Sink 写入的列。其他名称请使用双引号，例如 `:"Update Time"` 和 `target."Update Time"`，名称内部的双引号需写两次。使用该选项时，包含点或双引号的列名会作为一个完整名称加引号。如果写入的列名包含 `:` 或 `?`，或以空格、引号等字符开头，任务会被拒绝。
@@ -685,11 +692,15 @@ WHERE (EXCLUDED."update_time" > target."update_time")
 
 - 使用 `jdbc:postgresql:` 开头的 url 和 PostgreSQL 方言。不支持 `compatible_mode = "postgresLow"`、基于 PostgreSQL 方言的其他方言（例如 OpenGauss 或 CockroachDB）以及其他 url（例如 `jdbc:pivotal:greenplum:` 或 `jdbc:highgo:`）
 - `generate_sink_sql = true`，且不配置 `query`
-- 在 Sink 选项中设置了 `primary_keys`。不会改用表的主键或唯一键
+- 在 Sink 选项中设置了 `primary_keys`，且每个主键都是 Sink 写入的列。不会改用表的主键或唯一键
 - `enable_upsert = true`、`use_copy_statement = false` 且 `support_upsert_by_insert_only = false`
 - `upsert_batch_key_ordered = false`，因为该选项按变更到达的顺序写入
+- `is_exactly_once = false`。该选项不支持 XA 事务
+- `database` 和 `table` 不包含 `:` 或 `?`
 
-当一次刷新失败并重试时，整个批次会按相同顺序重新执行。对于 `:update_time > target.update_time` 这样的条件，已经执行过的变更会被跳过。
+表结构变更：上游的表结构变更到达 Sink 时，会在应用到 Sink 表之前再次检查上述要求。如果条件无法适应该变更，例如删除或重命名条件中使用的列，或新增的列名不符合上述要求，任务会失败，Sink 表保持不变。
+
+重试：当一次刷新失败并重试时（`max_retries` 大于 0），该次刷新中尚未写入的变更会按相同顺序重新执行。`auto_commit = true` 时，已经执行的语句已提交，不会再次发送。`auto_commit = false` 时，失败的事务会回滚，整次刷新会重新执行。对于 `:update_time > target.update_time` 这样的条件，已经执行过的更新会被跳过。
 
 ### upsert_batch_key_ordered [boolean]
 

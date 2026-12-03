@@ -116,6 +116,7 @@ Exactly-once requires XA transaction support in the target database. Set
 | custom_sql                                | String  | no       | -                            | When data_save_mode selects CUSTOM_PROCESSING, you should fill in the CUSTOM_SQL parameter. This parameter usually fills in a SQL that can be executed. SQL will be executed before synchronization tasks.                                                                                                                                                                                                                                                                                                                                                                        |
 | enable_upsert                             | Boolean | No       | true                         | Enable upsert by primary_keys exist, If the task has no key duplicate data, setting this parameter to `false` can speed up data import                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | use_copy_statement                        | Boolean | No       | false                        | Use PostgreSQL `COPY <table> (...) FROM STDIN WITH CSV` for bulk import. This option takes precedence over the regular INSERT / UPSERT path, requires a JDBC driver connection that exposes `getCopyAPI()`, and does not support `MAP`, `ARRAY`, or `ROW` types.                                                                                                                                                                                                                                                                                                                |
+| update_condition_sql                      | String  | No       | -                            | A condition an incoming row must meet to update the stored row with the same key, for example `:update_time > target.update_time`. Requires `primary_keys` and `enable_upsert = true`, and cannot be used with `use_copy_statement = true`. See `update_condition_sql` in the [JDBC sink](Jdbc.md) page. |
 | multi_table_sink_replica                  | Int     | No       | 1                            | The number of sink writer replicas used when writing multiple tables.                                                                                                                                                                          |
 
 ### table [string]
@@ -332,6 +333,14 @@ COPY is not a good fit when:
 - you want PostgreSQL native upsert conflict handling
 - your data contains `MAP`, `ARRAY`, or `ROW` types
 - the current JDBC driver connection does not expose `getCopyAPI()`
+
+### How do I keep a replay from overwriting newer rows?
+
+Set `update_condition_sql`, for example `:update_time > target.update_time`. The upsert then
+updates a stored row only when the condition is true. It needs the upsert path (`primary_keys` and
+`enable_upsert = true`), so it is rejected together with `use_copy_statement = true`. The condition
+does not guard inserts or deletes. See `update_condition_sql` in the [JDBC sink](Jdbc.md) page for
+the syntax, the requirements and the behavior next to another job writing the same table.
 
 ### Streaming With Timer Flush
 

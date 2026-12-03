@@ -89,6 +89,25 @@ public class PostgresDialectTest {
     }
 
     @Test
+    void testConditionalStatementsEscapeQuotesInTheRelationName() {
+        PostgresDialect dialect = new PostgresDialect();
+        String[] fieldNames = {"id", "v"};
+        UpdateCondition condition =
+                UpdateCondition.parse(":v > target.v", Arrays.asList(fieldNames));
+
+        Assertions.assertEquals(
+                "INSERT INTO \"d\"\"b\".\"pub\"\"lic\".\"a\"\"b\" AS target (\"id\", \"v\")"
+                        + " VALUES (:id, :v) ON CONFLICT (\"id\") DO UPDATE SET"
+                        + " \"v\"=EXCLUDED.\"v\" WHERE (EXCLUDED.\"v\" > target.\"v\")",
+                dialect.getConditionalUpsertStatement(
+                        "d\"b", "pub\"lic.a\"b", fieldNames, new String[] {"id"}, condition));
+        Assertions.assertEquals(
+                "DELETE FROM \"d\"\"b\".\"pub\"\"lic\".\"a\"\"b\" WHERE \"id\" = :id",
+                dialect.getConditionalDeleteStatement(
+                        "d\"b", "pub\"lic.a\"b", new String[] {"id"}));
+    }
+
+    @Test
     void testConditionalUpsertStatement() {
         PostgresDialect dialect = new PostgresDialect();
         String[] fieldNames = {"id", "name", "update_time"};

@@ -255,7 +255,7 @@ public class PostgresDialect implements JdbcDialect {
                                         UPDATE_CONDITION_TARGET_ALIAS));
         return String.format(
                 "INSERT INTO %s AS %s (%s) VALUES (%s) ON CONFLICT (%s) %s",
-                tableIdentifier(database, tableName),
+                quoteRelationName(database, tableName),
                 UPDATE_CONDITION_TARGET_ALIAS,
                 columns,
                 placeholders,
@@ -271,7 +271,7 @@ public class PostgresDialect implements JdbcDialect {
                         .map(pkName -> quoteColumnName(pkName) + " = :" + pkName)
                         .collect(Collectors.joining(" AND "));
         return String.format(
-                "DELETE FROM %s WHERE %s", tableIdentifier(database, tableName), conditionClause);
+                "DELETE FROM %s WHERE %s", quoteRelationName(database, tableName), conditionClause);
     }
 
     /**
@@ -279,7 +279,27 @@ public class PostgresDialect implements JdbcDialect {
      * the name and a double quote is escaped.
      */
     private String quoteColumnName(String columnName) {
-        return "\"" + getFieldIde(columnName, fieldIde).replace("\"", "\"\"") + "\"";
+        return quoteLiterally(getFieldIde(columnName, fieldIde));
+    }
+
+    /**
+     * Quotes {@code database} and {@code tableName} like {@link #tableIdentifier(String, String)},
+     * which splits the table name at dots into schema and table, but escapes a double quote in each
+     * part.
+     */
+    private String quoteRelationName(String database, String tableName) {
+        String[] parts = tableName.split("\\.");
+        StringBuilder relation = new StringBuilder(quoteLiterally(database));
+        for (int i = 0; i < parts.length - 1; i++) {
+            relation.append('.').append(quoteLiterally(parts[i]));
+        }
+        return relation.append('.')
+                .append(quoteLiterally(getFieldIde(parts[parts.length - 1], fieldIde)))
+                .toString();
+    }
+
+    private static String quoteLiterally(String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
     }
 
     @Override

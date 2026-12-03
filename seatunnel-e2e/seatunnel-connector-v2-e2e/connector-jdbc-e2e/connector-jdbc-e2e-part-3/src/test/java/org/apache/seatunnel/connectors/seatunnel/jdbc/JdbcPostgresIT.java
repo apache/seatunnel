@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
+import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.RowKind;
@@ -39,6 +40,7 @@ import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql.PostgresCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormat;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormatBuilder;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
@@ -47,6 +49,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseI
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb.DuckDBTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.JdbcBatchStatementExecutor;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSinkWriter;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -1524,7 +1527,91 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    /**
+     * Verifies that a schema change dropping the column used by {@code update_condition_sql} is
+     * rejected before it reaches the sink table, while an unrelated drop is still applied.
+     */
+    @Test
+    public void testUpdateConditionSqlRejectsDroppingItsColumnWithoutAlteringTheTable()
+            throws Exception {
+        executeSQL("DROP TABLE IF EXISTS " + UPDATE_CONDITION_CONCURRENT_TABLE);
+        executeSQL(
+                "CREATE TABLE "
+                        + UPDATE_CONDITION_CONCURRENT_TABLE
+                        + " (id INT PRIMARY KEY, name VARCHAR(64), update_time BIGINT)");
+        TablePath tablePath =
+                TablePath.of(
+                        POSTGRESQL_CONTAINER.getDatabaseName(),
+                        "public",
+                        UPDATE_CONDITION_CONCURRENT_TABLE);
+        TableIdentifier tableIdentifier = TableIdentifier.of("Jdbc", tablePath);
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.INT_TYPE, 22L, false, null, ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name", BasicType.STRING_TYPE, 64L, true, null, ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "update_time", BasicType.LONG_TYPE, 22L, true, null, ""))
+                        .build();
+        JdbcSinkWriter writer =
+                new JdbcSinkWriter(
+                        tablePath,
+                        new PostgresDialect(),
+                        // The default auto_commit = true, so the schema change is applied
+                        updateConditionSinkConfig(true),
+                        schema,
+                        schema,
+                        null);
+        String columns =
+                "SELECT column_name FROM information_schema.columns WHERE table_name = '"
+                        + UPDATE_CONDITION_CONCURRENT_TABLE
+                        + "' ORDER BY ordinal_position";
+        try {
+            writer.write(new SeaTunnelRow(new Object[] {1, "v100", 100L}));
+
+            JdbcConnectorException exception =
+                    Assertions.assertThrows(
+                            JdbcConnectorException.class,
+                            () ->
+                                    writer.applySchemaChange(
+                                            new AlterTableDropColumnEvent(
+                                                    tableIdentifier, "update_time")));
+            Assertions.assertTrue(
+                    exception.getMessage().contains("the sink table was not changed"),
+                    exception.getMessage());
+            Assertions.assertEquals(
+                    Arrays.asList(
+                            Collections.singletonList("id"),
+                            Collections.singletonList("name"),
+                            Collections.singletonList("update_time")),
+                    querySql(columns));
+
+            // A column the condition does not use is still dropped from the table.
+            writer.applySchemaChange(new AlterTableDropColumnEvent(tableIdentifier, "name"));
+            Assertions.assertEquals(
+                    Arrays.asList(
+                            Collections.singletonList("id"),
+                            Collections.singletonList("update_time")),
+                    querySql(columns));
+            writer.write(new SeaTunnelRow(new Object[] {1, 300L}));
+            writer.write(new SeaTunnelRow(new Object[] {1, 200L}));
+            writer.prepareCommit();
+            Assertions.assertEquals(
+                    Collections.singletonList(Arrays.asList(1, 300L)),
+                    querySql("SELECT id, update_time FROM " + UPDATE_CONDITION_CONCURRENT_TABLE));
+        } finally {
+            writer.close();
+            executeSQL("DROP TABLE IF EXISTS " + UPDATE_CONDITION_CONCURRENT_TABLE);
+        }
+    }
+
     private JdbcSinkConfig updateConditionSinkConfig() {
+        return updateConditionSinkConfig(false);
+    }
+
+    private JdbcSinkConfig updateConditionSinkConfig(boolean autoCommit) {
         Map<String, Object> config = new HashMap<>();
         config.put("url", POSTGRESQL_CONTAINER.getJdbcUrl());
         config.put("driver", POSTGRESQL_CONTAINER.getDriverClassName());
@@ -1533,7 +1620,7 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         config.put("database", POSTGRESQL_CONTAINER.getDatabaseName());
         config.put("table", "public." + UPDATE_CONDITION_CONCURRENT_TABLE);
         config.put("primary_keys", Collections.singletonList("id"));
-        config.put("auto_commit", false);
+        config.put("auto_commit", autoCommit);
         config.put("update_condition_sql", ":update_time > target.update_time");
         return JdbcSinkConfig.of(ReadonlyConfig.fromMap(config));
     }

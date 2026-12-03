@@ -56,14 +56,22 @@ public class OrderedBufferedBatchStatementExecutor
     /** Set when the driver may merge a batch of upserts into one statement. */
     private final boolean oneRowPerStatement;
 
-    /** Kept until a flush succeeds, so a retry replays every change. */
+    /**
+     * Rows not yet written. With manual commit they are kept until a flush succeeds, so a retry
+     * after a rollback replays every change. With auto-commit the rows of each executed statement
+     * batch are already committed, so they are removed when a later batch of the flush fails.
+     */
     @NonNull private final List<SeaTunnelRow> buffer = new ArrayList<>();
 
     /** After a failed flush, closing must not send the buffer again. */
     private boolean flushFailed;
 
+    /** Whether the connection commits every executed statement batch on its own. */
+    private boolean autoCommit;
+
     @Override
     public void prepareStatements(Connection connection) throws SQLException {
+        autoCommit = connection.getAutoCommit();
         upsertExecutor.prepareStatements(connection);
         deleteExecutor.prepareStatements(connection);
     }
@@ -80,6 +88,9 @@ public class OrderedBufferedBatchStatementExecutor
 
     @Override
     public void executeBatch() throws SQLException {
+        // Number of leading buffer rows whose statement batch has been executed. Only one kind of
+        // statement is pending at a time, so every row before it has been executed.
+        int executedRows = 0;
         try {
             // Drop statements left by a failed attempt, as the whole buffer is replayed.
             upsertExecutor.clearBatch();
@@ -87,10 +98,12 @@ public class OrderedBufferedBatchStatementExecutor
 
             Set<SeaTunnelRow> keysInUpsertBatch = new HashSet<>();
             Boolean pendingUpsert = null;
-            for (SeaTunnelRow record : buffer) {
+            for (int i = 0; i < buffer.size(); i++) {
+                SeaTunnelRow record = buffer.get(i);
                 boolean upsert = isUpsert(record.getRowKind());
                 if (pendingUpsert != null && pendingUpsert != upsert) {
                     executePending(pendingUpsert);
+                    executedRows = i;
                     keysInUpsertBatch.clear();
                 }
                 SeaTunnelRow key = keyExtractor.apply(record);
@@ -98,12 +111,14 @@ public class OrderedBufferedBatchStatementExecutor
                     // NULL usually never equals NULL in SQL, so such a key is not tracked.
                     if (!hasNullField(key) && !keysInUpsertBatch.add(key)) {
                         upsertExecutor.executeBatch();
+                        executedRows = i;
                         keysInUpsertBatch.clear();
                         keysInUpsertBatch.add(key);
                     }
                     upsertExecutor.addToBatch(valueTransform.apply(record));
                     if (oneRowPerStatement) {
                         upsertExecutor.executeBatch();
+                        executedRows = i + 1;
                         keysInUpsertBatch.clear();
                     }
                 } else {
@@ -117,6 +132,11 @@ public class OrderedBufferedBatchStatementExecutor
             buffer.clear();
             flushFailed = false;
         } catch (SQLException | RuntimeException e) {
+            if (autoCommit && executedRows > 0) {
+                // Those rows are committed. A retry must not send them again: a replayed DELETE
+                // could remove a newer row that another job wrote in the meantime.
+                buffer.subList(0, executedRows).clear();
+            }
             // Binding wraps a closed statement in a runtime exception. Closing during a
             // reconnect must not send the buffered rows again on that statement.
             flushFailed = true;

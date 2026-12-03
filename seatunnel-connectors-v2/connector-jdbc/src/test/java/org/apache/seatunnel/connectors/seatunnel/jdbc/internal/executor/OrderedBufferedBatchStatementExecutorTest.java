@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -233,6 +234,56 @@ public class OrderedBufferedBatchStatementExecutorTest extends BufferExecutorTes
                         "execute upsert"),
                 log);
         Assertions.assertEquals(2, upserts.pending.size() + upserts.executed.size());
+    }
+
+    @Test
+    void testAutoCommitRetryDoesNotSendExecutedBatchesAgain() throws SQLException {
+        Assertions.assertEquals(
+                Arrays.asList("clear", "upsert[2, b, 2]", "execute upsert"),
+                retryAfterTheUpsertBatchFails(true));
+    }
+
+    @Test
+    void testManualCommitRetryReplaysTheWholeBuffer() throws SQLException {
+        Assertions.assertEquals(
+                Arrays.asList(
+                        "clear",
+                        "delete[1]",
+                        "execute delete",
+                        "upsert[2, b, 2]",
+                        "execute upsert"),
+                retryAfterTheUpsertBatchFails(false));
+    }
+
+    /**
+     * Flushes a DELETE followed by an upsert whose batch fails, then flushes again, and returns
+     * what the retry sends.
+     */
+    private static List<String> retryAfterTheUpsertBatchFails(boolean autoCommit)
+            throws SQLException {
+        List<String> log = new ArrayList<>();
+        FlakyExecutor upserts = new FlakyExecutor(log);
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new OrderedBufferedBatchStatementExecutor(
+                        upserts,
+                        new LoggingExecutor("delete", log),
+                        keyById(),
+                        Function.identity(),
+                        false);
+        Connection connection = Mockito.mock(Connection.class);
+        Mockito.when(connection.getAutoCommit()).thenReturn(autoCommit);
+        executor.prepareStatements(connection);
+
+        executor.addToBatch(row(RowKind.DELETE, 1, "a", 1));
+        executor.addToBatch(row(RowKind.INSERT, 2, "b", 2));
+        upserts.failNextExecute = true;
+        Assertions.assertThrows(SQLException.class, executor::executeBatch);
+        Assertions.assertEquals(
+                Arrays.asList("clear", "delete[1]", "execute delete", "upsert[2, b, 2]"), log);
+
+        log.clear();
+        executor.executeBatch();
+        return log;
     }
 
     @Test

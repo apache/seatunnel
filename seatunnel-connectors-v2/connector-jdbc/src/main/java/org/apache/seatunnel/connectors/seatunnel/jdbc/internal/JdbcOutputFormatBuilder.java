@@ -352,7 +352,29 @@ public class JdbcOutputFormatBuilder {
         if (jdbcSinkConfig.isUpsertBatchKeyOrdered()) {
             throw invalidUpdateCondition("it cannot be used with upsert_batch_key_ordered = true");
         }
+        // Not verified with XA transactions and their checkpoint recovery yet.
+        if (jdbcSinkConfig.isExactlyOnce()) {
+            throw invalidUpdateCondition("it cannot be used with is_exactly_once = true");
+        }
+        // The statement binds named parameters, so ':' or '?' in the relation name would be read
+        // as a parameter.
+        for (String name : new String[] {jdbcSinkConfig.getDatabase(), jdbcSinkConfig.getTable()}) {
+            if (name != null && (name.indexOf(':') >= 0 || name.indexOf('?') >= 0)) {
+                throw invalidUpdateCondition(
+                        String.format(
+                                "the database or table name '%s' cannot contain ':' or '?'", name));
+            }
+        }
         String[] fieldNames = tableSchema.getFieldNames();
+        List<String> writtenColumns = Arrays.asList(fieldNames);
+        for (String primaryKey : primaryKeys) {
+            if (!writtenColumns.contains(primaryKey)) {
+                throw invalidUpdateCondition(
+                        String.format(
+                                "primary key '%s' is not one of the written columns %s",
+                                primaryKey, writtenColumns));
+            }
+        }
         for (String fieldName : fieldNames) {
             if (!isBindableColumnName(fieldName, fieldNames)) {
                 throw invalidUpdateCondition(

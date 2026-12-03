@@ -677,6 +677,13 @@ Results:
 - When the condition is false or NULL, the stored row is kept. This is not an error, the row is not retried and nothing is inserted. A comparison with a NULL value is NULL, so to also update a stored row whose `update_time` is NULL, write `target.update_time IS NULL OR :update_time > target.update_time`.
 - `DELETE` rows are not affected by the condition and delete the stored row as before.
 
+The condition protects stored rows from being overwritten by an older update. It does not guard inserts or deletes. When a replay job runs next to another job that writes the same table:
+
+- A replayed row whose key the other job has deleted is inserted again, so the deleted row comes back.
+- A replayed `DELETE` removes the stored row, even when the other job has written a newer version of it.
+
+Avoid sending `DELETE` rows from a replay job, and only replay rows that the other job does not delete, or accept these results.
+
 Syntax:
 
 - `:column` is the value of the incoming row and `target.column` the value of the stored row. The column must be one of the columns written by the sink. Use double quotes for other names, for example `:"Update Time"` and `target."Update Time"`, and write a double quote inside a name twice. With this option, column names containing dots or double quotes are quoted as one name. The job is rejected when a written column name contains `:` or `?`, or starts with a character such as a space or a quote.
@@ -689,11 +696,15 @@ Requirements, otherwise the job fails when it starts:
 
 - a `jdbc:postgresql:` url with the PostgreSQL dialect. `compatible_mode = "postgresLow"`, the dialects based on the PostgreSQL dialect (such as OpenGauss or CockroachDB) and other urls (such as `jdbc:pivotal:greenplum:` or `jdbc:highgo:`) are not supported
 - `generate_sink_sql = true`, without `query`
-- `primary_keys` set in the sink options. The primary key or unique key of the table is not used instead
+- `primary_keys` set in the sink options, each one a column written by the sink. The primary key or unique key of the table is not used instead
 - `enable_upsert = true`, `use_copy_statement = false` and `support_upsert_by_insert_only = false`
 - `upsert_batch_key_ordered = false`, because this option writes the changes in the order they arrive
+- `is_exactly_once = false`. The option is not supported with XA transactions
+- `database` and `table` without `:` or `?`
 
-When a flush fails and is retried, the whole batch is applied again in the same order. With a condition such as `:update_time > target.update_time`, changes that were already applied are skipped.
+Schema changes: the requirements are checked again when an upstream schema change reaches the sink, before it is applied to the sink table. A change that the condition cannot follow, such as dropping or renaming a column used in the condition, or adding a column whose name is rejected above, fails the job and leaves the sink table unchanged.
+
+Retries: when a flush fails and is retried (`max_retries` greater than 0), the changes of the flush that were not written are applied again in the same order. With `auto_commit = true`, statements that were already executed are committed and are not sent again. With `auto_commit = false` the failed transaction is rolled back and the whole flush is applied again. With a condition such as `:update_time > target.update_time`, updates that were already applied are skipped.
 
 ### upsert_batch_key_ordered [boolean]
 

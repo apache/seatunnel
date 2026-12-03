@@ -127,7 +127,8 @@ public class JdbcSinkOptions extends JdbcCommonOptions {
                                     + " with a new key is always inserted. When the condition is"
                                     + " false or NULL the stored row is kept. DELETE rows are not"
                                     + " affected. Requires generate_sink_sql = true, primary_keys"
-                                    + " and enable_upsert = true.");
+                                    + " and enable_upsert = true, and is not supported with"
+                                    + " is_exactly_once = true.");
 
     public static final Option<Boolean> SUPPORT_UPSERT_BY_INSERT_ONLY =
             Options.key("support_upsert_by_insert_only")

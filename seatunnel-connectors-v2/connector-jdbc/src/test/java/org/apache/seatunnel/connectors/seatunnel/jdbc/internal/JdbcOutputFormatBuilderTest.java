@@ -288,8 +288,32 @@ public class JdbcOutputFormatBuilderTest {
                 "cannot be used with upsert_batch_key_ordered = true");
         assertUpdateConditionRejected(
                 new PostgresDialect(),
+                updateConditionConfig().isExactlyOnce(true).build(),
+                "cannot be used with is_exactly_once = true");
+        assertUpdateConditionRejected(
+                new PostgresDialect(),
                 updateConditionConfig().updateConditionSql(":missing > target.update_time").build(),
                 "unknown column 'missing'");
+    }
+
+    @Test
+    public void testUpdateConditionRejectsPrimaryKeysThatAreNotWritten() {
+        assertUpdateConditionRejected(
+                new PostgresDialect(),
+                updateConditionConfig().primaryKeys(Arrays.asList("id", "ID")).build(),
+                "primary key 'ID' is not one of the written columns [id, update_time]");
+    }
+
+    @Test
+    public void testUpdateConditionRejectsParameterCharactersInTheRelationName() {
+        assertUpdateConditionRejected(
+                new PostgresDialect(),
+                updateConditionConfig().table("public.a:b").build(),
+                "the database or table name 'public.a:b' cannot contain ':' or '?'");
+        assertUpdateConditionRejected(
+                new PostgresDialect(),
+                updateConditionConfig().database("te?st").build(),
+                "the database or table name 'te?st' cannot contain ':' or '?'");
     }
 
     @Test
