@@ -320,6 +320,24 @@ class CassandraSinkWriterTest {
     }
 
     @Test
+    void writerFailsAndClosesTheSessionWhenAConfiguredFieldIsMissingFromTheRowType() {
+        // The lookup moved from addIntoBatch() to the constructor: a mismatched schema now fails
+        // before the first row, even when the writer never receives one.
+        SeaTunnelRowType missingColumn =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
+
+        IllegalArgumentException e =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> writer(false, "t", missingColumn));
+
+        Assertions.assertTrue(e.getMessage().contains("can't find field [c]"), e.getMessage());
+        verify(session).close();
+        verify(session, never()).executeAsync(any(Statement.class));
+        verify(session, never()).execute(any(Statement.class));
+    }
+
+    @Test
     void fieldPositionsAreResolvedOnceForTheWriter() throws IOException {
         CountingRowType rowType = new CountingRowType();
         CassandraSinkWriter writer = writer(false, "t", rowType);
