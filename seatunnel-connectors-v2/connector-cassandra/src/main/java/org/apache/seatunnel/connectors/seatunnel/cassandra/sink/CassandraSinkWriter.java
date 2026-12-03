@@ -111,6 +111,24 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
     }
 
     /**
+     * Creates a writer from the target table columns, as earlier releases did.
+     *
+     * @deprecated the prepared statement is now the authority for the type of every marker, so
+     *     {@code tableSchema} is no longer read. Use {@link
+     *     #CassandraSinkWriter(CassandraParameters, SeaTunnelRowType)}; that overload preserves the
+     *     configured field order because it binds the prepared variables in the order of {@code
+     *     fields}. This overload still exists so that downstream code compiled against the previous
+     *     public signature keeps linking.
+     */
+    @Deprecated
+    public CassandraSinkWriter(
+            CassandraParameters cassandraParameters,
+            SeaTunnelRowType seaTunnelRowType,
+            ColumnDefinitions tableSchema) {
+        this(cassandraParameters, seaTunnelRowType);
+    }
+
+    /**
      * Creates a writer that owns {@code session}: {@link #close()} closes it, and so does this
      * constructor when it fails. It fails when the primary key of the target table cannot be read
      * from the driver schema metadata, also after one refresh, because a NULL key could then not be
