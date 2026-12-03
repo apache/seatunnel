@@ -43,6 +43,7 @@ import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -443,8 +444,7 @@ class DixaIT extends TestSuiteBase {
                 cancel.name,
                 List.of(window(TIME, TIME + 4, record(1, TIME, EXTRA)).put("mode", "partial")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(cancel.file(), id, cancel.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(cancel, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -475,7 +475,7 @@ class DixaIT extends TestSuiteBase {
                                 window(TIME + DAY, s.to).put("mode", "partial")));
         assertRows(s.name, List.of(expected(first)));
         program("resume-window", List.of(window(TIME + DAY, s.to, next)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.restoreJob(s, id));
         consumed("resume-window", 1);
         assertRows(s.name, List.of(expected(first), expected(next)));
     }
@@ -501,7 +501,7 @@ class DixaIT extends TestSuiteBase {
                 List.of(
                         window(TIME + 1, TIME + 2, innerRight),
                         window(TIME + 2, TIME + 4, outerRight)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.restoreJob(s, id));
         consumed("resume-right", 2);
         assertRows(s.name, List.of(expected(left), expected(innerRight), expected(outerRight)));
     }
@@ -513,8 +513,7 @@ class DixaIT extends TestSuiteBase {
         String row = record(1, TIME, EXTRA);
         program(s.name, List.of(window(TIME, TIME + 4, row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -533,8 +532,7 @@ class DixaIT extends TestSuiteBase {
         }
         consumed(s.name, 1);
         program("terminal-restore", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> engine.restoreJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -613,8 +611,7 @@ class DixaIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -687,7 +684,7 @@ class DixaIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeJob(settings, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -776,7 +773,7 @@ class DixaIT extends TestSuiteBase {
             return config;
         }
 
-        String[] variables() {
+        ObjectNode sourceConfig() {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "Dixa")
@@ -802,7 +799,7 @@ class DixaIT extends TestSuiteBase {
                             .put("operation_timeout_ms", operation)
                             .put("max_retries", retries)
                             .put("max_retry_delay_ms", delay);
-            return new String[] {"api.source=" + source, "api.output=" + name};
+            return source;
         }
     }
 
@@ -904,13 +901,47 @@ class DixaIT extends TestSuiteBase {
                     PEER);
         }
 
+        private Container.ExecResult executeJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, false);
+        }
+
+        private Container.ExecResult restoreJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, true);
+        }
+
+        private Container.ExecResult runJob(Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            Path template = ContainerUtil.getResourcesFile(settings.file()).toPath();
+            String configText =
+                    Files.readString(template)
+                            .replace("${api.source}", settings.sourceConfig().toString());
+            // Jar discovery reads the config from the test resources before SeaTunnel applies CLI
+            // variables.
+            Path config = Files.createTempFile(template.getParent(), "dixa-", ".conf");
+            try {
+                Files.writeString(config, configText);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore
+                        ? super.restoreJob(file, jobId, output)
+                        : super.executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
+        }
+
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
-                    server,
-                    getConnectorModulePath(),
-                    getConnectorNamePrefix(),
-                    getConnectorType(),
-                    SEATUNNEL_HOME);
+            File module =
+                    Path.of(ContainerUtil.PROJECT_ROOT_PATH, getConnectorModulePath()).toFile();
+            for (File jar :
+                    ContainerUtil.getConnectorFiles(
+                            module, Set.of("connector-http-dixa"), getConnectorNamePrefix())) {
+                server.copyFileToContainer(
+                        MountableFile.forHostPath(jar.getAbsolutePath()),
+                        SEATUNNEL_HOME + "/connectors/" + jar.getName());
+            }
             return server.execInContainer(
                     "java",
                     "-cp",
