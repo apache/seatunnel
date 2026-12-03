@@ -419,6 +419,7 @@ public class CheckpointMonitorFailoverRestIT {
             probe = failoverProbe;
             failoverProbe.start();
 
+            failoverProbe.beginSwitchWindow();
             activeMasterNode.shutdown();
 
             awaitCoordinatorActive(standbyMasterNode);
@@ -432,6 +433,9 @@ public class CheckpointMonitorFailoverRestIT {
                                             survivorNode.getCluster().getMembers().size(),
                                             "the surviving master and the worker must remain in the"
                                                     + " cluster"));
+            // The switch is over: a probe read that started before this point overlapped it, and
+            // the assertion below requires that at least one did.
+            failoverProbe.endSwitchWindow();
 
             // ---------------------------------------------------------------------------------
             // 5. The new master keeps the monitor state and keeps appending to it: the pre-switch
@@ -511,15 +515,28 @@ public class CheckpointMonitorFailoverRestIT {
                 // Derive the required pre-switch entries from the observed counters instead of
                 // accepting the oldest retained entry as the boundary: that boundary would also
                 // accept a history that lost every pre-switch entry, because a complete loss
-                // shrinks the reported window exactly like a legitimate eviction does. The monitor
-                // keeps the newest MONITOR_HISTORY_SIZE entries, so the pre-switch entries that
-                // still fit after the entries completed on the new master must survive.
-                long newHistoryEntriesAfterSwitch =
-                        (after.completed - promoted.completed) + (after.failed - promoted.failed);
+                // shrinks the reported window exactly like a legitimate eviction does. The
+                // counters must be measured from the same baseline that supplied the ids: a
+                // checkpoint completed between the pre-switch sample and the promoted-master
+                // sample also evicts a pre-switch entry, so a delta anchored on the promoted
+                // sample would demand entries the retained window no longer holds and fail a
+                // healthy run. The monitor keeps the newest MONITOR_HISTORY_SIZE entries, so the
+                // pre-switch entries that still fit after every observed completion must survive.
+                Assertions.assertTrue(
+                        after.completed >= before.completed && after.failed >= before.failed,
+                        "the completed and failed counters must be monotonic across the switch for"
+                                + " pipeline "
+                                + pipelineId
+                                + ": "
+                                + before
+                                + " -> "
+                                + after);
+                long newHistoryEntriesSinceBaseline =
+                        (after.completed - before.completed) + (after.failed - before.failed);
                 Set<Long> requiredPreSwitch =
                         newestPreSwitchEntries(
                                 before.historyIds,
-                                MONITOR_HISTORY_SIZE - newHistoryEntriesAfterSwitch);
+                                MONITOR_HISTORY_SIZE - newHistoryEntriesSinceBaseline);
                 Assertions.assertTrue(
                         after.historyIds.containsAll(requiredPreSwitch),
                         "the new master must keep the newest pre-switch checkpoints that still fit"
@@ -527,8 +544,8 @@ public class CheckpointMonitorFailoverRestIT {
                                 + pipelineId
                                 + " (capacity "
                                 + MONITOR_HISTORY_SIZE
-                                + ", new entries after the switch "
-                                + newHistoryEntriesAfterSwitch
+                                + ", new entries since the pre-switch baseline "
+                                + newHistoryEntriesSinceBaseline
                                 + "), expected at least "
                                 + requiredPreSwitch
                                 + " but reported "
@@ -544,6 +561,19 @@ public class CheckpointMonitorFailoverRestIT {
             JsonArray restoredHistory = fetchHistory(standbyHttpPort, jobId, "?limit=1000");
             assertHistoryOrdering(restoredHistory);
             Map<Integer, Set<Long>> restoredIdByPipeline = groupHistoryByPipeline(restoredHistory);
+            // The history response is a separate read, so it can include completions that the
+            // counter snapshot taken before it does not. Read the counters again after the
+            // response: the delta then covers every completion up to the later read, which can
+            // only over-count evictions, so the containment check stays sound instead of
+            // demanding an entry the retained window may already have evicted.
+            Map<Integer, PipelineSnapshot> historyCounters =
+                    snapshotPipelines(fetchOverview(standbyHttpPort, jobId));
+            Assertions.assertEquals(
+                    new LinkedHashSet<>(asList(PIPELINE_IDS)),
+                    historyCounters.keySet(),
+                    "the overview read after the history response must still report every"
+                            + " pipeline of the job: "
+                            + historyCounters);
             for (int pipelineId : PIPELINE_IDS) {
                 Set<Long> reported =
                         restoredIdByPipeline.getOrDefault(pipelineId, Collections.emptySet());
@@ -552,26 +582,38 @@ public class CheckpointMonitorFailoverRestIT {
                         "the history endpoint must serve the retained entries of pipeline "
                                 + pipelineId
                                 + " after the switch");
-                // Use the same counter-derived window as the overview assertion: the oldest
-                // reported entry cannot be the boundary, because a response that dropped the whole
-                // pre-switch baseline would define a smaller window and pass.
-                long newHistoryEntriesAfterSwitch =
-                        (afterSwitch.get(pipelineId).completed
-                                        - afterPromotion.get(pipelineId).completed)
-                                + (afterSwitch.get(pipelineId).failed
-                                        - afterPromotion.get(pipelineId).failed);
+                // Use the same counter-derived window as the overview assertion, measured from
+                // the pre-switch baseline that supplied the ids: the oldest reported entry cannot
+                // be the boundary, because a response that dropped the whole pre-switch baseline
+                // would define a smaller window and pass.
+                Assertions.assertTrue(
+                        historyCounters.get(pipelineId).completed
+                                        >= afterSwitch.get(pipelineId).completed
+                                && historyCounters.get(pipelineId).failed
+                                        >= afterSwitch.get(pipelineId).failed,
+                        "the completed and failed counters must be monotonic for pipeline "
+                                + pipelineId
+                                + ": "
+                                + afterSwitch.get(pipelineId)
+                                + " -> "
+                                + historyCounters.get(pipelineId));
+                long newHistoryEntriesSinceBaseline =
+                        (historyCounters.get(pipelineId).completed
+                                        - beforeSwitch.get(pipelineId).completed)
+                                + (historyCounters.get(pipelineId).failed
+                                        - beforeSwitch.get(pipelineId).failed);
                 Set<Long> requiredPreSwitch =
                         newestPreSwitchEntries(
                                 beforeSwitch.get(pipelineId).historyIds,
-                                MONITOR_HISTORY_SIZE - newHistoryEntriesAfterSwitch);
+                                MONITOR_HISTORY_SIZE - newHistoryEntriesSinceBaseline);
                 Assertions.assertTrue(
                         reported.containsAll(requiredPreSwitch),
                         "the history endpoint must serve the newest pre-switch entries of pipeline "
                                 + pipelineId
                                 + " that still fit in the retained window (capacity "
                                 + MONITOR_HISTORY_SIZE
-                                + ", new entries after the switch "
-                                + newHistoryEntriesAfterSwitch
+                                + ", new entries since the pre-switch baseline "
+                                + newHistoryEntriesSinceBaseline
                                 + "), expected at least "
                                 + requiredPreSwitch
                                 + " but reported "
@@ -579,7 +621,9 @@ public class CheckpointMonitorFailoverRestIT {
             }
 
             // The safety valve on the probe: it must have served a meaningful number of reads, and
-            // none of them may have hung past the read timeout or returned a broken payload.
+            // none of them may have hung past the read timeout or returned a broken payload. The
+            // probe has to finish an in-flight read before this point, otherwise a read that is
+            // still pending could time out after the anomaly list was inspected.
             failoverProbe.stop();
             log.info(
                     "Failover probe: {} successful reads, max latency {} ms, anomalies {}",
@@ -591,6 +635,11 @@ public class CheckpointMonitorFailoverRestIT {
                     "the probe must have completed several reads, but only "
                             + failoverProbe.getResponses()
                             + " did");
+            Assertions.assertTrue(
+                    failoverProbe.observedReadDuringSwitch(),
+                    "the probe must have read the overview while the master switched; a count that"
+                            + " only contains reads issued after promotion cannot show that the"
+                            + " read served during the switch itself stayed bounded");
             Assertions.assertTrue(
                     failoverProbe.getAnomalies().isEmpty(),
                     () ->
@@ -1260,14 +1309,35 @@ public class CheckpointMonitorFailoverRestIT {
         private final int httpPort;
         private final long jobId;
         private final AtomicBoolean running = new AtomicBoolean(false);
+        private final AtomicBoolean readObservedDuringSwitch = new AtomicBoolean(false);
         private final AtomicInteger responses = new AtomicInteger();
         private final AtomicLong maxLatencyMillis = new AtomicLong();
         private final List<String> anomalies = new CopyOnWriteArrayList<>();
+        private volatile long switchWindowStartNanos;
+        private volatile long switchWindowEndNanos;
         private Thread thread;
 
         private FailoverProbe(int httpPort, long jobId) {
             this.httpPort = httpPort;
             this.jobId = jobId;
+        }
+
+        /**
+         * Marks the start of the window in which the active master is lost. A read that overlaps
+         * this window is the only evidence that the fixture exercised the read path during the
+         * switch itself; reads issued after promotion would make the response count non-conclusive.
+         */
+        private void beginSwitchWindow() {
+            switchWindowStartNanos = System.nanoTime();
+        }
+
+        /** Marks the end of the switch window, once the promoted master serves the cluster. */
+        private void endSwitchWindow() {
+            switchWindowEndNanos = System.nanoTime();
+        }
+
+        private boolean observedReadDuringSwitch() {
+            return readObservedDuringSwitch.get();
         }
 
         private void start() {
@@ -1291,6 +1361,7 @@ public class CheckpointMonitorFailoverRestIT {
         }
 
         private void probeOnce() {
+            long requestStartedAt = System.nanoTime();
             try {
                 long startedAt = System.currentTimeMillis();
                 HttpResult result = httpGet(httpPort, overviewPath(jobId));
@@ -1341,18 +1412,51 @@ public class CheckpointMonitorFailoverRestIT {
             } catch (IOException e) {
                 // The member stays up but may briefly refuse or reset a read while ownership
                 // moves; only a hang is an anomaly.
+            } finally {
+                recordSwitchOverlap(requestStartedAt, System.nanoTime());
+            }
+        }
+
+        /**
+         * Records whether this request was in flight at any point while the active master was being
+         * lost. The interval is compared with the window because a request that starts before the
+         * window opens and finishes after it closes still observed the switch.
+         */
+        private void recordSwitchOverlap(long requestStartedAtNanos, long requestFinishedAtNanos) {
+            long windowStart = switchWindowStartNanos;
+            if (windowStart == 0L) {
+                return;
+            }
+            long windowEnd = switchWindowEndNanos;
+            boolean startedBeforeWindowClosed =
+                    windowEnd == 0L || requestStartedAtNanos <= windowEnd;
+            if (startedBeforeWindowClosed && requestFinishedAtNanos >= windowStart) {
+                readObservedDuringSwitch.set(true);
             }
         }
 
         private void stop() {
             running.set(false);
             Thread current = thread;
-            if (current != null) {
-                try {
-                    current.join(TimeUnit.SECONDS.toMillis(5));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+            if (current == null) {
+                return;
+            }
+            // A read that is already in flight can take up to the socket read timeout. Wait for it
+            // so the anomaly list is conclusive: a read that times out after the assertion would
+            // otherwise stay invisible. A probe that still runs after that window is itself an
+            // anomaly.
+            long joinMillis = HTTP_READ_TIMEOUT_MILLIS + HTTP_CONNECT_TIMEOUT_MILLIS + 5_000L;
+            try {
+                current.join(joinMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (current.isAlive()) {
+                anomalies.add(
+                        "the probe did not finish its in-flight read within "
+                                + joinMillis
+                                + " ms while the master switched");
+                current.interrupt();
             }
         }
 
