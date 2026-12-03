@@ -115,6 +115,23 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A job that reads a Databend `DECIMAL` column now emits decimal values. A sink table that SeaTunnel creates through `schema_save_mode` gets a decimal column instead of a string column, and a transform or sink that expected a string now receives a decimal.
   - **Migration Guide**: No configuration change is needed. If a downstream step needs text, convert the column explicitly, for example `CAST(price AS STRING)` in the SQL transform. A sink table that an earlier run already created with a string column keeps that type.
 
+### Databend Sink: the latest CDC event of a key is applied
+
+- **Affected jobs**: Databend sinks in CDC mode (`conflict_key` set).
+- **Behavior change**: an INSERT event for a key that already exists in the target table was ignored,
+  so the row kept its old values. It now overwrites the row, the same as an update event. This
+  includes a re-insert after a DELETE that `enable_delete = false` dropped, and a snapshot that runs
+  again over an existing table. When events of one key from one writer reach the same merge, the latest
+  now wins. Before, events within the same millisecond could leave an older value in the row, or
+  remove a row that had been inserted again. The merge orders the events by `add_time`, which the
+  writer takes from its clock in the local time zone of the JVM. When daylight saving time ends, the
+  local times of one hour repeat, so in that hour an event can still lose to an older event of the
+  same key in the same merge. This limit is not new; a JVM time zone without daylight saving time,
+  such as UTC, does not have it. Events of one key from different writers are ordered only by the
+  clocks of their workers.
+- **Migration**: no configuration change is required. Jobs that relied on an INSERT leaving an
+  existing row unchanged need to filter those events before the sink.
+
 ### JDBC source: a nullable key column is no longer chosen as the split key
 
 - **Behavior change: the automatic split key selection skips nullable columns**
@@ -491,6 +508,26 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     API v1 is genuinely required, set `rest-api.enabled: true` in a custom ConfigMap
     (`existingConfigMap`) and restrict the member port (5801) with a `NetworkPolicy`. Restart the pods
     after upgrading so the new configuration is applied.
+
+### Job Event HTTP Reporting
+
+- **Behavior change: HTTP redirects are not followed**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: Redirect responses are treated as unsuccessful deliveries instead of forwarding
+    the request to another endpoint. This prevents configured headers from being forwarded and
+    prevents redirects from changing the event POST into a GET.
+  - **Migration Guide**: Configure the final event-report URL directly, using an endpoint that
+    accepts the POST and returns a successful 2xx response. Configuration keys are unchanged.
+
+- **Behavior change: HTTPS event reporting requires TLS 1.2 or newer**
+  - **Affected component**: Zeta job event HTTP reporting (`JobEventHttpReportHandler`).
+  - **Description**: The upgraded HTTP client keeps its stronger default TLS policy, offering
+    TLS 1.2 and TLS 1.3 instead of the previous client's TLS 1.0/1.1 compatibility. Endpoints
+    that only support TLS 1.0 or TLS 1.1 can no longer receive HTTPS event reports. Plain HTTP
+    endpoints are unaffected by this TLS change.
+  - **Migration Guide**: Upgrade the HTTPS collector or gateway to support TLS 1.2 or TLS 1.3
+    with a protocol and cipher suite supported by the SeaTunnel JVM. Do not rely on legacy
+    TLS fallback; configuration keys are unchanged.
 
 ### JsonPath Transform
 
