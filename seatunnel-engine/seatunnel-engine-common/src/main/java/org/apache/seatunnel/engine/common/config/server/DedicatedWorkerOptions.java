@@ -102,29 +102,6 @@ public final class DedicatedWorkerOptions {
                             "Maximum number of dedicated worker JVMs one agent launches at the "
                                     + "same time, limiting startup bursts on a host.");
 
-    public static final Option<Long> RESTART_BACKOFF_MILLIS =
-            Options.key(PREFIX + "restart-backoff-millis")
-                    .longType()
-                    .defaultValue(1000L)
-                    .withDescription(
-                            "Initial delay in milliseconds before replacing a dedicated worker "
-                                    + "that exited. The delay doubles on every consecutive failure.");
-
-    public static final Option<Long> RESTART_BACKOFF_MAX_MILLIS =
-            Options.key(PREFIX + "restart-backoff-max-millis")
-                    .longType()
-                    .defaultValue(30000L)
-                    .withDescription(
-                            "Upper bound in milliseconds for the replacement backoff delay.");
-
-    public static final Option<Integer> MAX_CONSECUTIVE_STARTUP_FAILURES =
-            Options.key(PREFIX + "max-consecutive-startup-failures")
-                    .intType()
-                    .defaultValue(3)
-                    .withDescription(
-                            "Number of consecutive worker replacement failures after which the "
-                                    + "job fails instead of retrying forever.");
-
     public static final Option<String> PORT_RANGE =
             Options.key(PREFIX + "port-range")
                     .stringType()

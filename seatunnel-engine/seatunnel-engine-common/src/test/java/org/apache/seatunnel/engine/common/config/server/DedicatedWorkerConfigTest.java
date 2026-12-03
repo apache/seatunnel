@@ -106,35 +106,4 @@ class DedicatedWorkerConfigTest {
                                 .maxConcurrentLaunchesPerHost(0)
                                 .build());
     }
-
-    @Test
-    void replacementDefaultsAreUsable() {
-        DedicatedWorkerConfig config = new DedicatedWorkerConfig();
-
-        assertEquals(1000, config.getRestartBackoffMillis());
-        assertEquals(30000, config.getRestartBackoffMaxMillis());
-        assertEquals(3, config.getMaxConsecutiveStartupFailures());
-    }
-
-    @Test
-    void rejectsInvalidReplacementSettings() {
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new DedicatedWorkerConfig().toBuilder().restartBackoffMillis(0L).build());
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        new DedicatedWorkerConfig()
-                                .toBuilder()
-                                .restartBackoffMillis(1000L)
-                                .restartBackoffMaxMillis(500L)
-                                .build());
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        new DedicatedWorkerConfig()
-                                .toBuilder()
-                                .maxConsecutiveStartupFailures(0)
-                                .build());
-    }
 }

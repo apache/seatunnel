@@ -26,7 +26,6 @@ import java.util.Collections;
 import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -135,23 +134,6 @@ class DedicatedHostAllocatorTest {
         assertTrue(allocator.release(reservation.getReservationId()));
 
         assertNotNull(allocator.reserve(1, WORKER, null));
-    }
-
-    @Test
-    void releasingAConfirmedWorkerFreesItsCapacity() {
-        DedicatedHostAllocator allocator = new DedicatedHostAllocator();
-        allocator.registerHost("host-1", 4096);
-        DedicatedHostAllocator.Reservation exited = allocator.reserve(1, WORKER, null);
-        allocator.confirm(exited, "worker-1");
-        allocator.reserve(1, WORKER, null);
-        assertNull(allocator.reserve(1, WORKER, null));
-
-        assertTrue(allocator.releaseByResourceId("worker-1"));
-
-        assertEquals(2048, allocator.allocatedMemoryMb("host-1"));
-        assertNotNull(allocator.reserve(1, WORKER, null));
-        assertFalse(allocator.releaseByResourceId("missing-worker"));
-        assertFalse(allocator.releaseByResourceId(null));
     }
 
     @Test

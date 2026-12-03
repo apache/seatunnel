@@ -41,11 +41,6 @@ In dedicated mode the engine reads `seatunnel.engine.dedicated-worker.*` for wor
 limits. The number of workers is derived from the slots a job needs, so there is no worker-count
 key. These keys do not take effect in shared mode.
 
-A dedicated worker that exits is replaced with exponential backoff. After
-`max-consecutive-startup-failures` consecutive replacement failures the job fails and its remaining
-workers are reclaimed, so a worker that exits immediately (for example from an undersized heap)
-cannot cause an endless launch loop.
-
 ```yaml
 seatunnel:
   engine:
@@ -59,8 +54,5 @@ seatunnel:
       max-memory-mb-per-worker: 8192
       max-memory-mb-per-host: 16384  # when unset, the agent-reported host capacity is used
       max-concurrent-launches-per-host: 2
-      restart-backoff-millis: 1000      # first replacement delay; doubles per consecutive failure
-      restart-backoff-max-millis: 30000 # upper bound of the replacement delay
-      max-consecutive-startup-failures: 3  # job fails after this many failed replacements in a row
       port-range: "0"            # 0 lets the operating system choose a port
 ```
