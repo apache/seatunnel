@@ -62,6 +62,10 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <!-- Downstream test dependencies must resolve when test compilation is skipped. -->
+                    <skip>false</skip>
+                </configuration>
                 <executions>
                     <execution>
                         <goals>
