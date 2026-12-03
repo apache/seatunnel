@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
@@ -72,6 +73,7 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
     private final long startupTimeoutMillis;
     private final Supplier<String> masterAddress;
     private final IntSupplier registeredWorkerCount;
+    private final Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest;
 
     private final List<CompletableFuture<WorkerType>> requests = new CopyOnWriteArrayList<>();
     private final List<WorkerType> workers = new CopyOnWriteArrayList<>();
@@ -105,8 +107,45 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
             long startupTimeoutMillis,
             Supplier<String> masterAddress,
             IntSupplier registeredWorkerCount) {
+        this(
+                ownerName,
+                driver,
+                expectedWorkerCount,
+                workerSpecification,
+                startupTimeoutMillis,
+                masterAddress,
+                registeredWorkerCount,
+                driver::requestWorker);
+    }
+
+    /**
+     * Creates the lifecycle owner with a custom launch function.
+     *
+     * <p>Dedicated scheduling passes a function that reserves host capacity before requesting the
+     * worker, so the cluster-wide ledger stays authoritative while this group still owns the common
+     * wait, failure and release semantics.
+     *
+     * @param ownerName owner description used in messages, for example "Application"
+     * @param driver platform driver that releases and closes the workers
+     * @param expectedWorkerCount positive number of workers to launch
+     * @param workerSpecification immutable resource envelope requested for every worker
+     * @param startupTimeoutMillis positive deadline for driver initialization and registration
+     * @param masterAddress supplies the current master endpoint reported to the driver
+     * @param registeredWorkerCount reports how many group workers have registered with Engine
+     * @param workerRequest launches one worker and returns its platform identity
+     */
+    public WorkerGroup(
+            String ownerName,
+            ResourceManagerDriver<WorkerType> driver,
+            int expectedWorkerCount,
+            WorkerSpecification workerSpecification,
+            long startupTimeoutMillis,
+            Supplier<String> masterAddress,
+            IntSupplier registeredWorkerCount,
+            Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest) {
         this.ownerName = Objects.requireNonNull(ownerName, "ownerName");
         this.driver = Objects.requireNonNull(driver, "driver");
+        this.workerRequest = Objects.requireNonNull(workerRequest, "workerRequest");
         if (expectedWorkerCount <= 0) {
             throw new IllegalArgumentException("Expected worker count must be positive");
         }
@@ -171,7 +210,14 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
                             }
                             checkFailure();
                             CompletableFuture<WorkerType> request =
-                                    driver.requestWorker(workerSpecification);
+                                    workerRequest.apply(workerSpecification);
+                            if (request == null) {
+                                throw new IllegalStateException(
+                                        "Worker request function returned null for "
+                                                + ownerName.toLowerCase(Locale.ROOT)
+                                                + " worker "
+                                                + (index + 1));
+                            }
                             requests.add(request);
                             if (stopped.get()) {
                                 request.cancel(true);
