@@ -182,8 +182,7 @@ credentials. No such credentials are bundled with the connector.
 
 ## References
 
-- [searchAnalytics.query REST API](https://developers.google.com/webmaster-tools/search-console-api-original/v3/reference/searchanalytics/query)
-- [Search Console API v3](https://developers.google.com/webmaster-tools/search-console-api-original/v3/)
+- [Search Console API: searchAnalytics.query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query)
 
 ## Changelog
 

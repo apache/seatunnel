@@ -164,8 +164,7 @@ sink {
 
 ## 参考
 
-- [searchAnalytics.query REST API](https://developers.google.com/webmaster-tools/search-console-api-original/v3/reference/searchanalytics/query)
-- [Search Console API v3](https://developers.google.com/webmaster-tools/search-console-api-original/v3/)
+- [Search Console API：searchAnalytics.query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query)
 
 ## 更新日志
 
