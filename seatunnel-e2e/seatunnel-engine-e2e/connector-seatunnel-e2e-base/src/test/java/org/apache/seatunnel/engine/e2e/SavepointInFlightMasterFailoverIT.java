@@ -113,7 +113,7 @@ public class SavepointInFlightMasterFailoverIT {
 
     /** Job config template rendered with the per-run hold key. */
     private static final String TEST_TEMPLATE_FILE_NAME =
-            "stream_fake_to_savepoint_barrier_hold_template.conf";
+            "stream_fake_to_savepoint_barrier_hold_master_failover_template.conf";
 
     /** Placeholder in the template that is substituted with the per-run hold key. */
     private static final String DYNAMIC_HOLD_KEY = "dynamic_hold_key";
