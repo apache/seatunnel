@@ -419,6 +419,61 @@ public class CsvTextFormatSchemaTest {
                         .csvLineProcessor(new DefaultCsvLineProcessor())
                         .build();
         Assertions.assertNull(intSchema.deserialize(" ".getBytes()).getField(0));
+
+        // An exact null_format match takes precedence over preservation, while other
+        // whitespace forms do not match the marker and stay data.
+        CsvDeserializationSchema markerSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .nullFormat(" ")
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        Assertions.assertNull(markerSchema.deserialize("5, ,x".getBytes()).getField(1));
+        assertEquals("  ", markerSchema.deserialize("6,  ,x".getBytes()).getField(1));
+
+        // A configured column default still wins when the marker matches exactly.
+        CatalogTable catalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of("test", TablePath.DEFAULT),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id",
+                                                BasicType.INT_TYPE,
+                                                (Long) null,
+                                                false,
+                                                null,
+                                                null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "name",
+                                                BasicType.STRING_TYPE,
+                                                (Long) null,
+                                                false,
+                                                "unknown",
+                                                null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "note",
+                                                BasicType.STRING_TYPE,
+                                                (Long) null,
+                                                true,
+                                                null,
+                                                null))
+                                .build(),
+                        new HashMap<>(),
+                        Collections.emptyList(),
+                        "test");
+        CsvDeserializationSchema markerDefaultSchema =
+                CsvDeserializationSchema.builder()
+                        .seaTunnelRowType(catalogTable.getSeaTunnelRowType())
+                        .setCatalogTable(catalogTable)
+                        .delimiter(",")
+                        .nullFormat(" ")
+                        .csvLineProcessor(new DefaultCsvLineProcessor())
+                        .build();
+        assertEquals("unknown", markerDefaultSchema.deserialize("7, ,x".getBytes()).getField(1));
     }
 
     @Test
