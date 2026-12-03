@@ -614,8 +614,8 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     constants, use quoted strings with sufficient scale, such as
     `CAST('-123456789012345678.99' AS DECIMAL(38, 2))` or
     `-CAST('123456789012345678.99' AS DECIMAL(38, 2))`. When CAST reduces the scale, every
-    source type rounds half away from zero (see "SQL transform: `CAST ... AS DECIMAL` rounds
-    half away from zero" above), so negating before or after CAST gives the same result.
+    source type rounds half away from zero (see "SQL transform: DECIMAL rounding, precision
+    validation and exponent bounds" above), so negating before or after CAST gives the same result.
     `FLOAT`/`DOUBLE` inputs cannot recover precision already lost to floating-point evaluation. See [Numeric comparisons](../../transforms/sql.md#numeric-comparisons)
     for examples and limits. No configuration, output schema or state format changes are required.
 
