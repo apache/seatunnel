@@ -33,11 +33,16 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.condition.OS.LINUX;
@@ -297,6 +302,106 @@ public class LocalFileStorageTest {
         Assertions.assertEquals(1, remaining.size());
         Assertions.assertEquals(1, remaining.get(0).getCheckpointId());
         storage.deleteCheckpoint(jobId);
+    }
+
+    /**
+     * Two writers that both saw the checkpoint name absent must not replace each other's completed
+     * checkpoint. The publication is exclusive, so exactly one writer publishes and the other fails
+     * with the existing-checkpoint error instead of overwriting the winner's bytes.
+     */
+    @Test
+    public void testOverlappingWritersKeepOneCompleteCheckpoint() throws Exception {
+        String jobId = "overlapping-publication";
+        String checkpointName = "same-name.ser";
+        CyclicBarrier bothWroteTheirBytes = new CyclicBarrier(2);
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        return checkpointName;
+                    }
+
+                    @Override
+                    Path writeCheckPointData(byte[] datas, Path target) throws IOException {
+                        Path tempFile = super.writeCheckPointData(datas, target);
+                        try {
+                            bothWroteTheirBytes.await(30, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new IOException("the writers were not released together", e);
+                        }
+                        return tempFile;
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+
+        AtomicInteger published = new AtomicInteger();
+        AtomicInteger nextPipelineId = new AtomicInteger();
+        AtomicInteger rejected = new AtomicInteger();
+        AtomicReference<String> rejectionMessage = new AtomicReference<>();
+        Runnable writer =
+                () -> {
+                    PipelineState state =
+                            PipelineState.builder()
+                                    .jobId(jobId)
+                                    .pipelineId(nextPipelineId.incrementAndGet())
+                                    .checkpointId(1)
+                                    .states(new byte[] {1})
+                                    .build();
+                    try {
+                        storage.storeCheckPoint(state);
+                        published.incrementAndGet();
+                    } catch (CheckpointStorageException e) {
+                        rejected.incrementAndGet();
+                        rejectionMessage.set(e.getMessage());
+                    }
+                };
+        Thread first = new Thread(writer, "overlapping-writer-1");
+        Thread second = new Thread(writer, "overlapping-writer-2");
+        first.setDaemon(true);
+        second.setDaemon(true);
+        first.start();
+        second.start();
+        first.join(TimeUnit.SECONDS.toMillis(60));
+        second.join(TimeUnit.SECONDS.toMillis(60));
+
+        Assertions.assertEquals(1, published.get(), "exactly one writer must publish");
+        Assertions.assertEquals(1, rejected.get(), "the other writer must not replace it");
+        Assertions.assertTrue(
+                rejectionMessage.get().startsWith("Checkpoint file already exists"),
+                rejectionMessage.get());
+        Assertions.assertEquals(1, storage.getAllCheckpoints(jobId).size());
+        FileUtils.deleteDirectory(jobDir);
+    }
+
+    /**
+     * The published checkpoint has the default permissions of a new regular file, not the
+     * owner-only permissions of a temporary file, so a replacement process that runs as a different
+     * identity can still read the checkpoint directory.
+     */
+    @Test
+    public void testPublishedCheckpointKeepsTheDefaultFilePermissions() throws Exception {
+        String jobId = "published-permissions-" + System.nanoTime();
+        File jobDir = new File(STORAGE.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        Path reference = Files.createFile(jobDir.toPath().resolve("default-permissions.probe"));
+        Set<PosixFilePermission> defaultPermissions = Files.getPosixFilePermissions(reference);
+        Files.delete(reference);
+
+        PipelineState state =
+                PipelineState.builder()
+                        .jobId(jobId)
+                        .pipelineId(1)
+                        .checkpointId(1)
+                        .states(new byte[] {7})
+                        .build();
+        String stored = STORAGE.storeCheckPoint(state);
+
+        Assertions.assertEquals(
+                defaultPermissions,
+                Files.getPosixFilePermissions(new File(stored).toPath()),
+                "the published checkpoint must keep the default file permissions");
+        STORAGE.deleteCheckpoint(jobId);
     }
 
     @AfterAll

@@ -35,14 +35,17 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -51,12 +54,14 @@ import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageCo
 
 /**
  * Checkpoint storage backed by the local filesystem. A checkpoint is written to a uniquely owned
- * temporary file and published with a no-overwrite move, so readers only ever see complete
- * checkpoints. Two side effects of the temporary file are accepted: if the process dies between
- * creating it and the move, the orphan {@code .tmp} file stays in the job directory until the whole
- * namespace is deleted on job cancellation or finish, because retention only matches the checkpoint
- * extension; and on POSIX filesystems the published file keeps the temporary file's owner-only
- * (0600) permissions instead of the umask default.
+ * temporary file and published with an exclusive hard link, so readers only ever see complete
+ * checkpoints and two writers can never replace each other's completed checkpoint. The temporary
+ * file is created with the process's default file permissions, so the published checkpoint keeps
+ * the readability it had before the temporary file was introduced, including for a replacement
+ * process that runs as a different identity. One side effect of the temporary file is accepted: if
+ * the process dies between creating it and the publication, the orphan {@code .tmp} file stays in
+ * the job directory until the whole namespace is deleted on job cancellation or finish, because
+ * retention only matches the checkpoint extension.
  */
 @Slf4j
 public class LocalFileStorage extends AbstractCheckpointStorage {
@@ -136,14 +141,16 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     /**
      * Writes the serialized checkpoint into a temporary file owned by this call and returns it. The
      * temporary file name does not end with the checkpoint extension, so it is never selected as a
-     * checkpoint candidate by any reader of this storage.
+     * checkpoint candidate by any reader of this storage. It is created with the process's default
+     * file permissions, so the published checkpoint stays readable by a replacement process that
+     * runs as a different identity, as it was before the temporary file was introduced.
      */
     Path writeCheckPointData(byte[] datas, Path target) throws IOException {
         Path parent = target.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        Path tempFile = Files.createTempFile(parent, target.getFileName().toString() + ".", ".tmp");
+        Path tempFile = createTemporaryFile(parent, target.getFileName().toString());
         try {
             Files.write(tempFile, datas);
             return tempFile;
@@ -154,12 +161,50 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
     }
 
     /**
-     * Publishes the completed temporary file under the checkpoint name. The move never replaces an
-     * existing checkpoint: a writer that lost the race gets {@link FileAlreadyExistsException}
-     * instead of truncating or overwriting the completed file, and a reader sees either the
-     * previous complete checkpoint or the new complete checkpoint, never a partial one.
+     * Creates a uniquely named temporary file next to the checkpoint. {@code Files#createTempFile}
+     * is not used because it requests owner-only (0600) permissions on POSIX, which the published
+     * checkpoint would then keep; a file created here gets the default permissions a plain file
+     * creation gets, exactly like the checkpoint file itself before this temporary file existed.
+     */
+    private static Path createTemporaryFile(Path parent, String checkPointName) throws IOException {
+        Path directory = parent == null ? Paths.get(".") : parent;
+        for (int attempt = 0; attempt < 10; attempt++) {
+            Path candidate = directory.resolve(checkPointName + "." + UUID.randomUUID() + ".tmp");
+            try {
+                return Files.createFile(candidate);
+            } catch (FileAlreadyExistsException ignored) {
+                // A name collision is practically impossible; take another name.
+            }
+        }
+        throw new IOException("Cannot create a temporary checkpoint file in " + directory);
+    }
+
+    /**
+     * Publishes the completed temporary file under the checkpoint name. An exclusive hard link is
+     * the publication primitive: the filesystem creates the checkpoint name only when no file has
+     * it yet, so two writers that both saw the name absent can never replace each other's completed
+     * checkpoint, which a plain move on Unix does (its existence check and its rename are separate
+     * steps). A reader sees either the previous complete checkpoint or the new complete one, never
+     * a partial one.
+     *
+     * <p>A storage provider without hard links cannot offer that guarantee. Such a provider falls
+     * back to a non-replacing move, which keeps every checkpoint written but cannot fence two
+     * writers that publish the same checkpoint name at the same moment.
      */
     void publishCheckPointData(Path tempFile, Path target) throws IOException {
+        try {
+            Files.createLink(target, tempFile);
+            return;
+        } catch (FileAlreadyExistsException e) {
+            throw e;
+        } catch (UnsupportedOperationException | FileSystemException e) {
+            log.warn(
+                    "The filesystem of {} cannot publish a checkpoint through an exclusive hard"
+                            + " link; falling back to a non-replacing move, which does not fence two"
+                            + " writers of the same checkpoint name: {}",
+                    target,
+                    e.toString());
+        }
         Files.move(tempFile, target);
     }
 
