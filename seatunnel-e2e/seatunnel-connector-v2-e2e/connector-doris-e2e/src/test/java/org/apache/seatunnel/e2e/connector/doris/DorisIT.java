@@ -20,9 +20,12 @@ package org.apache.seatunnel.e2e.connector.doris;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.connectors.doris.exception.DorisConnectorErrorCode;
 import org.apache.seatunnel.connectors.doris.util.DorisCatalogUtil;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 import org.apache.seatunnel.e2e.common.util.DependencyJar;
 
@@ -40,12 +43,14 @@ import java.math.BigDecimal;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -64,12 +69,17 @@ import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 
+/**
+ * Verifies Doris source and sink behavior through the existing engine containers and native tables.
+ * Long-label jobs retain full-value checks; unique-key convergence is not event-cardinality proof.
+ */
 @Slf4j
 public class DorisIT extends AbstractDorisIT {
     private static final String UNIQUE_TABLE = "doris_e2e_unique_table";
     private static final String DUPLICATE_TABLE = "doris_duplicate_table";
     private static final String sourceDB = "e2e_source";
     private static final String sinkDB = "e2e_sink";
+    private static final String KEYWORD_COLUMN_TABLE = "doris_keyword_column_table";
     private static final String TZ_UNSET_TABLE = "doris_tz_unset";
     private static final String TZ_EXPLICIT_TABLE = "doris_tz_explicit";
     private static final OffsetDateTime TZ_SOURCE_VALUE =
@@ -218,11 +228,17 @@ public class DorisIT extends AbstractDorisIT {
         }
     }
 
+    /**
+     * Exercises long labels in both commit modes while comparing persisted rows with source values.
+     * Single-row non-2PC batches exercise repeated labels rather than one final generated label.
+     */
     @TestTemplate
     public void testDoris(TestContainer container) throws IOException, InterruptedException {
         initializeJdbcTable();
         batchInsertUniqueTableData();
 
+        // Both jobs use long ASCII label prefixes; the non-2PC job also flushes every row.
+        // Keep the existing full-value assertions so label repair cannot hide lost batches.
         Container.ExecResult execResult = container.executeJob("/doris_source_and_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
         checkSinkData();
@@ -238,6 +254,21 @@ public class DorisIT extends AbstractDorisIT {
                 container.executeJob("/doris_source_to_doris_sink_type_convertor.conf");
         Assertions.assertEquals(0, execResult3.getExitCode());
         checkAllTypeSinkData();
+    }
+
+    @TestTemplate
+    public void testDorisCaseInsensitive(TestContainer container)
+            throws IOException, InterruptedException {
+        initializeJdbcTable();
+        batchInsertUniqueTableData();
+
+        // The conf names the source table in mixed case while the fixture is created
+        // lowercase; case_sensitive = false must resolve the identifiers so the whole
+        // source entry (config -> table map -> query plan) reads the lowercase table.
+        Container.ExecResult execResult =
+                container.executeJob("/doris_source_and_sink_case_insensitive.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+        checkSinkData();
     }
 
     @TestTemplate
@@ -260,6 +291,84 @@ public class DorisIT extends AbstractDorisIT {
         Container.ExecResult execResult1 = container.executeJob("/doris_source_no_schema.conf");
         Assertions.assertEquals(0, execResult1.getExitCode());
         checkSinkData();
+    }
+
+    /**
+     * A FE port that silently drops SYN packets must make source startup/planning fail within the
+     * configured connect timeout instead of hanging the job. The catalog JDBC connection still uses
+     * the reachable query port on the same host, so only the RestService request path is
+     * black-holed: without the fix the job waits for the kernel SYN retries, with it the planning
+     * failure propagates as REST_SERVICE_FAILED.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "flink/spark failed reason not same")
+    public void testSourceFailsFastWhenFeUnreachable(TestContainer container) throws Exception {
+        initializeJdbcTable();
+        String dorisPid = String.valueOf(this.container.getContainerInfo().getState().getPid());
+        // The Doris image ships no iptables binary, so run the host's iptables inside the
+        // container's network namespace: every packet the container receives traverses INPUT,
+        // which turns the otherwise refused port 9999 into a silent SYN black hole.
+        hostIptables(dorisPid, "-A");
+        try {
+            Container.ExecResult execResult =
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(60),
+                            () -> container.executeJob("/doris_source_fe_unreachable.conf"));
+            Assertions.assertNotEquals(0, execResult.getExitCode());
+            Assertions.assertTrue(
+                    execResult
+                            .getStderr()
+                            .contains(DorisConnectorErrorCode.REST_SERVICE_FAILED.getCode()),
+                    "expected REST_SERVICE_FAILED in the job output:\n" + execResult.getStderr());
+            Assertions.assertTrue(
+                    execResult.getStderr().contains("connect timed out"),
+                    "expected the configured connect timeout to fire:\n" + execResult.getStderr());
+        } finally {
+            hostIptables(dorisPid, "-D");
+        }
+    }
+
+    @TestTemplate
+    public void testReadKeywordColumns(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        // Issue 13369: Doris FE rejected the source query plan SQL when a read field such as
+        // "from" was a Doris keyword. The Assert sink checks the single seeded row below.
+        initializeJdbcTable();
+        try {
+            try (Statement statement = conn.createStatement()) {
+                statement.execute(
+                        String.format(
+                                "create table if not exists `%s`.`%s`(\n"
+                                        + "`id` int not null,\n"
+                                        + "`from` varchar(32) null,\n"
+                                        + "`desc` varchar(32) null,\n"
+                                        + "`to` int null,\n"
+                                        + "`system` varchar(32) null\n"
+                                        + ")\n"
+                                        + "DUPLICATE KEY(`id`)\n"
+                                        + "DISTRIBUTED BY HASH(`id`) BUCKETS 1\n"
+                                        + "properties(\n"
+                                        + "\"replication_allocation\" = \"tag.location.default: 1\""
+                                        + ");",
+                                sourceDB, KEYWORD_COLUMN_TABLE));
+                // A run killed before the finally block can leave a row behind. Truncate it so
+                // the Assert sink still sees exactly one row.
+                statement.execute(
+                        String.format("truncate table `%s`.`%s`", sourceDB, KEYWORD_COLUMN_TABLE));
+                statement.execute(
+                        String.format(
+                                "insert into `%s`.`%s` values (1, 'beijing', 'first', 7, 'erp')",
+                                sourceDB, KEYWORD_COLUMN_TABLE));
+            }
+            Container.ExecResult execResult =
+                    container.executeJob("/doris_source_keyword_columns_to_assert.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        } finally {
+            dropTable(sourceDB, KEYWORD_COLUMN_TABLE);
+        }
     }
 
     @TestTemplate
@@ -307,58 +416,6 @@ public class DorisIT extends AbstractDorisIT {
         } finally {
             dropTable(sinkDB, TZ_UNSET_TABLE);
             dropTable(sinkDB, TZ_EXPLICIT_TABLE);
-        }
-    }
-
-    private LocalDateTime readTimestampTz(String table) throws SQLException {
-        try (Statement statement = conn.createStatement();
-                ResultSet resultSet =
-                        statement.executeQuery(
-                                String.format(
-                                        "select cast(F_TS as string) from %s.%s where F_ID = 1",
-                                        sinkDB, table))) {
-            Assertions.assertTrue(resultSet.next(), "No row in " + table);
-            String value = resultSet.getString(1);
-            Assertions.assertFalse(resultSet.next(), "More than one row in " + table);
-            return LocalDateTime.parse(value.substring(0, 19).replace(' ', 'T'));
-        }
-    }
-
-    private void dropTable(String db, String table) {
-        try (Statement statement = conn.createStatement()) {
-            statement.execute(String.format("DROP TABLE IF EXISTS %s.%s", db, table));
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to drop " + db + "." + table, e);
-        }
-    }
-
-    private void checkAllTypeSinkData() {
-        try {
-            assertHasData(sourceDB, DUPLICATE_TABLE);
-
-            try (PreparedStatement ps =
-                    conn.prepareStatement(DorisCatalogUtil.TABLE_SCHEMA_QUERY)) {
-                ps.setString(1, sinkDB);
-                ps.setString(2, DUPLICATE_TABLE);
-                try (ResultSet resultSet = ps.executeQuery()) {
-                    while (resultSet.next()) {
-                        String columnName = resultSet.getString("COLUMN_NAME");
-                        String columnType = resultSet.getString("COLUMN_TYPE");
-                        Assertions.assertEquals(
-                                checkColumnTypeMap.get(columnName).toUpperCase(Locale.ROOT),
-                                columnType.toUpperCase(Locale.ROOT));
-                    }
-                }
-            }
-
-            String sourceSql =
-                    String.format("select * from %s.%s order by F_ID ", sourceDB, DUPLICATE_TABLE);
-            String sinkSql =
-                    String.format("select * from %s.%s order by F_ID", sinkDB, DUPLICATE_TABLE);
-            checkSourceAndSinkTableDate(sourceSql, sinkSql, DUPLICATE_TABLE_COLUMN_STRING);
-            clearDuplicateTable();
-        } catch (Exception e) {
-            throw new RuntimeException("Doris connection error", e);
         }
     }
 
@@ -445,6 +502,199 @@ public class DorisIT extends AbstractDorisIT {
         }
     }
 
+    protected void initializeJdbcTable() {
+        try {
+            URLClassLoader urlClassLoader =
+                    new URLClassLoader(
+                            new URL[] {mysqlDriverJarPath().toUri().toURL()},
+                            DorisIT.class.getClassLoader());
+            Thread.currentThread().setContextClassLoader(urlClassLoader);
+            Driver driver = (Driver) urlClassLoader.loadClass(DRIVER_CLASS).newInstance();
+            Properties props = new Properties();
+            props.put("user", USERNAME);
+            props.put("password", PASSWORD);
+            conn =
+                    driver.connect(
+                            String.format(
+                                    URL, container.getHost(), container.getMappedPort(QUERY_PORT)),
+                            props);
+            try (Statement statement = conn.createStatement()) {
+                // create test databases
+                statement.execute(createDatabase(sourceDB));
+                statement.execute(createDatabase(sinkDB));
+                log.info("create source and sink database succeed");
+                // create source and sink table
+                statement.execute(createUniqueTableForTest(sourceDB));
+                statement.execute(createDuplicateTableForTest(sourceDB));
+                log.info("create source and sink table succeed");
+            } catch (SQLException e) {
+                throw new RuntimeException("Initializing table failed!", e);
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("Initializing jdbc failed!", e);
+        }
+    }
+
+    protected void batchInsertUniqueTableData() {
+        List<SeaTunnelRow> rows = genUniqueTableTestData(100L);
+        try {
+            conn.setAutoCommit(false);
+            try (PreparedStatement preparedStatement =
+                    conn.prepareStatement(INIT_UNIQUE_TABLE_DATA_SQL)) {
+                for (int i = 0; i < rows.size(); i++) {
+                    if (i % 10 == 0) {
+                        for (int index = 0; index < rows.get(i).getFields().length; index++) {
+                            preparedStatement.setObject(index + 1, null);
+                        }
+                    } else {
+                        for (int index = 0; index < rows.get(i).getFields().length; index++) {
+                            preparedStatement.setObject(index + 1, rows.get(i).getFields()[index]);
+                        }
+                    }
+                    preparedStatement.addBatch();
+                }
+                preparedStatement.executeBatch();
+            }
+            conn.commit();
+        } catch (Exception exception) {
+            log.error(ExceptionUtils.getMessage(exception));
+            String message = ExceptionUtils.getMessage(exception);
+            getErrorUrl(message);
+            throw new RuntimeException("get connection error", exception);
+        }
+        log.info("insert data succeed");
+    }
+
+    @AfterAll
+    public void close() throws SQLException {
+        if (conn != null) {
+            conn.close();
+        }
+    }
+
+    public void getErrorUrl(String message) {
+        // Using regular expressions to match URLs
+        Pattern pattern = Pattern.compile("http://[\\w./?=&-_]+");
+        Matcher matcher = pattern.matcher(message);
+        String urlString = null;
+        if (matcher.find()) {
+            log.error("Found URL: " + matcher.group());
+            urlString = matcher.group();
+        } else {
+            log.error("No URL found.");
+            return;
+        }
+
+        try {
+            URL url = new URL(urlString);
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+
+            // Set the request method
+            connection.setRequestMethod("GET");
+
+            // Set the connection timeout
+            connection.setConnectTimeout(5000);
+            // Set the read timeout
+            connection.setReadTimeout(5000);
+
+            int responseCode = connection.getResponseCode();
+
+            if (responseCode == HttpURLConnection.HTTP_OK) {
+                BufferedReader in =
+                        new BufferedReader(new InputStreamReader(connection.getInputStream()));
+                String inputLine;
+                StringBuilder response = new StringBuilder();
+
+                while ((inputLine = in.readLine()) != null) {
+                    response.append(inputLine);
+                }
+                in.close();
+            } else {
+                log.error("GET request not worked");
+            }
+        } catch (Exception e) {
+            log.error(ExceptionUtils.getMessage(e));
+        }
+    }
+
+    private void hostIptables(String dorisPid, String action)
+            throws IOException, InterruptedException {
+        Process process =
+                new ProcessBuilder(
+                                "sudo",
+                                "nsenter",
+                                "-t",
+                                dorisPid,
+                                "-n",
+                                "iptables",
+                                action,
+                                "INPUT",
+                                "-p",
+                                "tcp",
+                                "--dport",
+                                "9999",
+                                "-j",
+                                "DROP")
+                        .redirectErrorStream(true)
+                        .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exitCode = process.waitFor();
+        Assertions.assertEquals(
+                0, exitCode, "failed to update the container INPUT chain: " + output);
+    }
+
+    private LocalDateTime readTimestampTz(String table) throws SQLException {
+        try (Statement statement = conn.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery(
+                                String.format(
+                                        "select cast(F_TS as string) from %s.%s where F_ID = 1",
+                                        sinkDB, table))) {
+            Assertions.assertTrue(resultSet.next(), "No row in " + table);
+            String value = resultSet.getString(1);
+            Assertions.assertFalse(resultSet.next(), "More than one row in " + table);
+            return LocalDateTime.parse(value.substring(0, 19).replace(' ', 'T'));
+        }
+    }
+
+    private void dropTable(String db, String table) {
+        try (Statement statement = conn.createStatement()) {
+            statement.execute(String.format("DROP TABLE IF EXISTS %s.%s", db, table));
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to drop " + db + "." + table, e);
+        }
+    }
+
+    private void checkAllTypeSinkData() {
+        try {
+            assertHasData(sourceDB, DUPLICATE_TABLE);
+
+            try (PreparedStatement ps =
+                    conn.prepareStatement(DorisCatalogUtil.TABLE_SCHEMA_QUERY)) {
+                ps.setString(1, sinkDB);
+                ps.setString(2, DUPLICATE_TABLE);
+                try (ResultSet resultSet = ps.executeQuery()) {
+                    while (resultSet.next()) {
+                        String columnName = resultSet.getString("COLUMN_NAME");
+                        String columnType = resultSet.getString("COLUMN_TYPE");
+                        Assertions.assertEquals(
+                                checkColumnTypeMap.get(columnName).toUpperCase(Locale.ROOT),
+                                columnType.toUpperCase(Locale.ROOT));
+                    }
+                }
+            }
+
+            String sourceSql =
+                    String.format("select * from %s.%s order by F_ID ", sourceDB, DUPLICATE_TABLE);
+            String sinkSql =
+                    String.format("select * from %s.%s order by F_ID", sinkDB, DUPLICATE_TABLE);
+            checkSourceAndSinkTableDate(sourceSql, sinkSql, DUPLICATE_TABLE_COLUMN_STRING);
+            clearDuplicateTable();
+        } catch (Exception e) {
+            throw new RuntimeException("Doris connection error", e);
+        }
+    }
+
     private void checkSourceAndSinkTableDate(String sourceSql, String sinkSql, String columnsString)
             throws Exception {
         List<String> columnList =
@@ -520,39 +770,6 @@ public class DorisIT extends AbstractDorisIT {
             statement.execute(String.format("TRUNCATE TABLE %s.%s", sinkDB, DUPLICATE_TABLE));
         } catch (SQLException e) {
             throw new RuntimeException("test doris server image error", e);
-        }
-    }
-
-    protected void initializeJdbcTable() {
-        try {
-            URLClassLoader urlClassLoader =
-                    new URLClassLoader(
-                            new URL[] {mysqlDriverJarPath().toUri().toURL()},
-                            DorisIT.class.getClassLoader());
-            Thread.currentThread().setContextClassLoader(urlClassLoader);
-            Driver driver = (Driver) urlClassLoader.loadClass(DRIVER_CLASS).newInstance();
-            Properties props = new Properties();
-            props.put("user", USERNAME);
-            props.put("password", PASSWORD);
-            conn =
-                    driver.connect(
-                            String.format(
-                                    URL, container.getHost(), container.getMappedPort(QUERY_PORT)),
-                            props);
-            try (Statement statement = conn.createStatement()) {
-                // create test databases
-                statement.execute(createDatabase(sourceDB));
-                statement.execute(createDatabase(sinkDB));
-                log.info("create source and sink database succeed");
-                // create source and sink table
-                statement.execute(createUniqueTableForTest(sourceDB));
-                statement.execute(createDuplicateTableForTest(sourceDB));
-                log.info("create source and sink table succeed");
-            } catch (SQLException e) {
-                throw new RuntimeException("Initializing table failed!", e);
-            }
-        } catch (Exception e) {
-            throw new RuntimeException("Initializing jdbc failed!", e);
         }
     }
 
@@ -684,36 +901,6 @@ public class DorisIT extends AbstractDorisIT {
         checkColumnTypeMap.put("F_ARRAY_DATETIME", "ARRAY<datetime>");
 
         return String.format(createDuplicateTableSql, db, DUPLICATE_TABLE);
-    }
-
-    protected void batchInsertUniqueTableData() {
-        List<SeaTunnelRow> rows = genUniqueTableTestData(100L);
-        try {
-            conn.setAutoCommit(false);
-            try (PreparedStatement preparedStatement =
-                    conn.prepareStatement(INIT_UNIQUE_TABLE_DATA_SQL)) {
-                for (int i = 0; i < rows.size(); i++) {
-                    if (i % 10 == 0) {
-                        for (int index = 0; index < rows.get(i).getFields().length; index++) {
-                            preparedStatement.setObject(index + 1, null);
-                        }
-                    } else {
-                        for (int index = 0; index < rows.get(i).getFields().length; index++) {
-                            preparedStatement.setObject(index + 1, rows.get(i).getFields()[index]);
-                        }
-                    }
-                    preparedStatement.addBatch();
-                }
-                preparedStatement.executeBatch();
-            }
-            conn.commit();
-        } catch (Exception exception) {
-            log.error(ExceptionUtils.getMessage(exception));
-            String message = ExceptionUtils.getMessage(exception);
-            getErrorUrl(message);
-            throw new RuntimeException("get connection error", exception);
-        }
-        log.info("insert data succeed");
     }
 
     private void batchInsertDuplicateTableData() {
@@ -864,57 +1051,5 @@ public class DorisIT extends AbstractDorisIT {
         }
         log.info("generate test data succeed");
         return datas;
-    }
-
-    @AfterAll
-    public void close() throws SQLException {
-        if (conn != null) {
-            conn.close();
-        }
-    }
-
-    public void getErrorUrl(String message) {
-        // Using regular expressions to match URLs
-        Pattern pattern = Pattern.compile("http://[\\w./?=&-_]+");
-        Matcher matcher = pattern.matcher(message);
-        String urlString = null;
-        if (matcher.find()) {
-            log.error("Found URL: " + matcher.group());
-            urlString = matcher.group();
-        } else {
-            log.error("No URL found.");
-            return;
-        }
-
-        try {
-            URL url = new URL(urlString);
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-
-            // Set the request method
-            connection.setRequestMethod("GET");
-
-            // Set the connection timeout
-            connection.setConnectTimeout(5000);
-            // Set the read timeout
-            connection.setReadTimeout(5000);
-
-            int responseCode = connection.getResponseCode();
-
-            if (responseCode == HttpURLConnection.HTTP_OK) {
-                BufferedReader in =
-                        new BufferedReader(new InputStreamReader(connection.getInputStream()));
-                String inputLine;
-                StringBuilder response = new StringBuilder();
-
-                while ((inputLine = in.readLine()) != null) {
-                    response.append(inputLine);
-                }
-                in.close();
-            } else {
-                log.error("GET request not worked");
-            }
-        } catch (Exception e) {
-            log.error(ExceptionUtils.getMessage(e));
-        }
     }
 }
