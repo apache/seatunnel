@@ -593,7 +593,7 @@ public abstract class AbstractKubernetesApplicationIT implements TestResource {
                             null,
                             null,
                             false);
-            // The SDK returns null for an empty successful response while logs are starting.
+            // The API client can return null for an empty successful log response.
             return logs == null ? "" : logs;
         } catch (ApiException failure) {
             // Pod phase can become Running before kubelet makes its container log available.
