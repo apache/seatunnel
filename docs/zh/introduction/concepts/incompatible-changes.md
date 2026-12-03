@@ -8,6 +8,8 @@
 
 - 当 `format = binary`、`method = POST` 且 `keep_params_as_form = false` 时，`params` 现在会作为 URL 查询参数发送，与 text/JSON 请求保持一致。此前，设置 `body` 时这些参数会丢失，未设置 `body` 时则会被作为表单字段发送。
 - 如果接口依赖原先的表单提交行为，请显式设置 `keep_params_as_form = true`。配置项名称和默认值均未改变。
+- 当 `keep_params_as_form = true` 且表单 `Content-Type` 带有参数（例如 `application/x-www-form-urlencoded; charset=UTF-8`）时，合并后的请求体 map 此前被序列化为 JSON，现在改为使用声明的字符集发送 URL 编码的表单字段，未声明字符集时使用 UTF-8。该变化影响返回 text/JSON 和 binary 响应的 POST 请求。
+- 如果接口需要原始 JSON 请求体，请设置 `Content-Type = application/json` 和 `keep_params_as_form = false`，并在 `body` 中提供预期的 JSON。此前从 `params` 合并的字段需要直接写入该 JSON 请求体，因为此时 `params` 会作为 URL 查询参数发送。
 
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
