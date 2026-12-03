@@ -85,7 +85,15 @@ public class SchemaUtils {
     /** Highest table format version whose spec is finalized in the bundled Iceberg release. */
     private static final int MAX_FORMAT_VERSION = 3;
 
+    private static final List<Types.NestedField> ROW_LINEAGE_COLUMNS =
+            List.of(MetadataColumns.ROW_ID, MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER);
+
     private SchemaUtils() {}
+
+    public static boolean requestsRowLineage(List<String> selectedColumns) {
+        return ROW_LINEAGE_COLUMNS.stream()
+                .anyMatch(field -> selectedColumns.contains(field.name()));
+    }
 
     /**
      * Extends the table schema only for explicitly requested lineage columns. Default and wildcard
@@ -99,8 +107,7 @@ public class SchemaUtils {
         }
 
         List<Types.NestedField> metadata =
-                List.of(MetadataColumns.ROW_ID, MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER)
-                        .stream()
+                ROW_LINEAGE_COLUMNS.stream()
                         .filter(field -> selectedColumns.contains(field.name()))
                         .filter(field -> schema.findField(field.name()) == null)
                         .collect(toList());

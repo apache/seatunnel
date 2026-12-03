@@ -36,6 +36,9 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.catalog.IcebergCatalogF
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.config.SourceTableConfig;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.ExpressionUtils;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.utils.SchemaUtils;
 
 import com.google.auto.service.AutoService;
 import lombok.extern.slf4j.Slf4j;
@@ -90,7 +93,12 @@ public class IcebergSourceFactory implements TableSourceFactory {
         IcebergSourceConfig config = new IcebergSourceConfig(options);
         CatalogTable catalogTable;
         if (options.get(ConnectorCommonOptions.SCHEMA) != null) {
-            TablePath tablePath = config.getTableList().get(0).getTablePath();
+            SourceTableConfig tableConfig = config.getTableList().get(0);
+            TablePath tablePath = tableConfig.getTablePath();
+            if (SchemaUtils.requestsRowLineage(
+                    ExpressionUtils.parseSelectColumns(tableConfig.getQuery()))) {
+                throw IcebergSource.lineageRequiresInferredSchema(tablePath);
+            }
             catalogTable = CatalogTableUtil.buildWithConfig(factoryIdentifier(), options);
             TableIdentifier tableIdentifier =
                     TableIdentifier.of(catalogTable.getCatalogName(), tablePath);

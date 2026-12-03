@@ -23,9 +23,11 @@ import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSourceFactory;
 
@@ -181,6 +183,33 @@ class IcebergFactoryTest {
         Map<String, Object> config = sourceConfigWithTable();
         config.put("increment.scan-interval", 2000L);
         Assertions.assertDoesNotThrow(() -> validateSource(config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"_row_id", "_last_updated_sequence_number"})
+    void sourceRejectsRowLineageQueryWithExplicitSchema(String lineageColumn) {
+        IcebergConnectorException exception =
+                Assertions.assertThrows(
+                        IcebergConnectorException.class,
+                        () ->
+                                new IcebergSourceFactory()
+                                        .createSource(
+                                                explicitSchemaContext("id, " + lineageColumn)));
+        Assertions.assertTrue(exception.getMessage().contains("an inferred schema"));
+    }
+
+    @Test
+    void sourceAcceptsOrdinaryQueryWithExplicitSchema() {
+        Assertions.assertDoesNotThrow(
+                () -> new IcebergSourceFactory().createSource(explicitSchemaContext("id")));
+    }
+
+    private TableSourceFactoryContext explicitSchemaContext(String projection) {
+        Map<String, Object> config = sourceConfigWithTable();
+        config.put("schema", Map.of("fields", Map.of("id", "BIGINT")));
+        config.put("query", "SELECT " + projection + " FROM t1");
+        return new TableSourceFactoryContext(
+                ReadonlyConfig.fromMap(config), getClass().getClassLoader());
     }
 
     // rejected configs

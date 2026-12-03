@@ -76,6 +76,13 @@ public class IcebergSource
         this.tableSchemaProjections = loadIcebergSchemaProjections(config, this.catalogTables);
     }
 
+    static IcebergConnectorException lineageRequiresInferredSchema(TablePath tablePath) {
+        return new IcebergConnectorException(
+                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                "Select Iceberg row lineage columns with query and an inferred schema for table "
+                        + tablePath.getFullName());
+    }
+
     @Override
     public List<CatalogTable> getProducedCatalogTables() {
         return new ArrayList<>(catalogTables.values());
@@ -107,10 +114,7 @@ public class IcebergSource
                                         icebergTable, Arrays.asList(selectedColumns))
                                 .select(selectedColumns);
                 if (config.isExplicitSchema() && SchemaUtils.projectsRowLineage(projectedSchema)) {
-                    throw new IcebergConnectorException(
-                            CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
-                            "Select Iceberg row lineage columns with query and an inferred schema for table "
-                                    + tablePath.getFullName());
+                    throw lineageRequiresInferredSchema(tablePath);
                 }
                 icebergTables.put(tablePath, Pair.of(icebergSchema, projectedSchema));
             }

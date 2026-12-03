@@ -249,6 +249,16 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                 result.getStderr());
     }
 
+    @TestTemplate
+    public void testIcebergV3ExplicitSchemaLineageIsRejected(TestContainer container)
+            throws Exception {
+        Container.ExecResult result =
+                container.executeJob("/iceberg/iceberg_v3_explicit_schema_lineage.conf");
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains("an inferred schema for table"), output);
+    }
+
     private Table newV3LineageTable(String name) {
         Schema schema = new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
         return CATALOG.createTable(
