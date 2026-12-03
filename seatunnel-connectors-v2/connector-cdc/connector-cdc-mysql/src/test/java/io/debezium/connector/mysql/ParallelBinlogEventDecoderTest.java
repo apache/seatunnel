@@ -40,13 +40,19 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -58,7 +64,7 @@ class ParallelBinlogEventDecoderTest {
     private static final long TABLE_ID = 42;
 
     @Test
-    void preservesOrderAndTheTableMapBoundAtReadTime() throws Exception {
+    void preservesOrderAndRowImagesWhenTheLaterBatchFinishesFirst() throws Exception {
         Map<Long, TableMapEventData> maps = new HashMap<>();
         EventDeserializer parser = new EventDeserializer();
         ParallelBinlogEventDecoder.configureRows(parser, maps, true);
@@ -85,8 +91,35 @@ class ParallelBinlogEventDecoderTest {
 
         List<Event> emitted = new ArrayList<>();
         AtomicBoolean running = new AtomicBoolean(true);
+        AtomicBoolean laterFinishedFirst = new AtomicBoolean();
+        CountDownLatch secondBatchFinished = new CountDownLatch(1);
+        AtomicInteger submissions = new AtomicInteger();
+        ThreadPoolExecutor executor =
+                new ThreadPoolExecutor(
+                        2, 2, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+                    @Override
+                    public void execute(Runnable task) {
+                        int index = submissions.getAndIncrement();
+                        super.execute(
+                                () -> {
+                                    if (index == 0) {
+                                        // Wait for the second Future to finish, not just its start.
+                                        try {
+                                            laterFinishedFirst.set(
+                                                    secondBatchFinished.await(5, TimeUnit.SECONDS));
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                        }
+                                    }
+                                    task.run();
+                                    if (index == 1) {
+                                        secondBatchFinished.countDown();
+                                    }
+                                });
+                    }
+                };
         try (ParallelBinlogEventDecoder decoder =
-                new ParallelBinlogEventDecoder(2, Executors.defaultThreadFactory(), running::get)) {
+                new ParallelBinlogEventDecoder(4, executor, running::get)) {
             for (Event event : source) {
                 decoder.enqueue(event);
             }
@@ -98,6 +131,8 @@ class ParallelBinlogEventDecoderTest {
                     failure -> fail("Valid row event failed to decode", failure));
         }
 
+        assertTrue(laterFinishedFirst.get(), "The later batch must finish before the first");
+        assertEquals(2, submissions.get());
         assertEquals(source.size(), emitted.size());
         for (int i = 0; i < source.size(); i++) {
             assertSame(source.get(i).getHeader(), emitted.get(i).getHeader());

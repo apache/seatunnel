@@ -63,16 +63,22 @@ final class ParallelBinlogEventDecoder implements AutoCloseable {
 
     ParallelBinlogEventDecoder(
             int parallelism, ThreadFactory threadFactory, BooleanSupplier running) {
-        this.maxBatches = parallelism * 2;
-        this.received = new ArrayBlockingQueue<>(maxBatches * BATCH_SIZE);
-        this.workers =
+        this(
+                parallelism * 2,
                 new ThreadPoolExecutor(
                         parallelism,
                         parallelism,
                         0,
                         TimeUnit.MILLISECONDS,
-                        new ArrayBlockingQueue<>(maxBatches),
-                        threadFactory);
+                        new ArrayBlockingQueue<>(parallelism * 2),
+                        threadFactory),
+                running);
+    }
+
+    ParallelBinlogEventDecoder(int maxBatches, ExecutorService workers, BooleanSupplier running) {
+        this.maxBatches = maxBatches;
+        this.received = new ArrayBlockingQueue<>(maxBatches * BATCH_SIZE);
+        this.workers = workers;
         this.running = running;
     }
 
