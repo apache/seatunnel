@@ -653,7 +653,7 @@ public class StainTraceFileIT {
                 engineClient.createExecutionContext(
                         TestUtils.getResource(confFile), jobConfig, config);
         // execute() joins the master, so the submission itself gets a fixture-owned deadline.
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ExecutorService executor = controlExecutor();
         try {
             Future<ClientJobProxy> submission = executor.submit(environment::execute);
             return submission.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -715,7 +715,7 @@ public class StainTraceFileIT {
      * resources are attempted.
      */
     private static void cancelWithDeadline(ClientJobProxy job) throws Exception {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ExecutorService executor = controlExecutor();
         try {
             Future<?> cancel = executor.submit(job::cancelJob);
             cancel.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -794,15 +794,39 @@ public class StainTraceFileIT {
         }
     }
 
+    /**
+     * Reads the job status with a fixture-owned deadline. {@link ClientJobProxy#getJobStatus()}
+     * asks the master synchronously, so an unbounded read in the teardown path could hold the test
+     * before the bounded cancel, the client close and the member shutdowns behind it. A read that
+     * fails or times out reports a non-end state, so the bounded cancel is still attempted.
+     */
     private static boolean isEndState(ClientJobProxy job) {
+        ExecutorService executor = controlExecutor();
         try {
-            JobStatus status = job.getJobStatus();
-            return status == null || status.isEndState();
+            Future<JobStatus> status = executor.submit(job::getJobStatus);
+            JobStatus value = status.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return value == null || value.isEndState();
         } catch (Exception e) {
-            // The status read itself can fail while the master is busy; the bounded cancel below
-            // is still worth attempting.
+            // The status read itself can fail or time out while the master is busy; the bounded
+            // cancel below is still worth attempting.
             return false;
+        } finally {
+            executor.shutdownNow();
         }
+    }
+
+    /**
+     * Runs one blocking engine RPC on a fixture-owned helper thread. The thread is a daemon so a
+     * call that does not return after its deadline cannot keep the test JVM alive, and every call
+     * owns its helper, which is shut down afterwards.
+     */
+    private static ExecutorService controlExecutor() {
+        return Executors.newSingleThreadExecutor(
+                runnable -> {
+                    Thread thread = new Thread(runnable, "stain-trace-fixture-rpc");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     private static void closeQuietly(SeaTunnelClient client) {
