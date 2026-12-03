@@ -109,6 +109,7 @@ import static org.apache.seatunnel.api.common.metrics.MetricNames.FLUSH_SIGNAL_S
 import static org.apache.seatunnel.api.common.metrics.MetricNames.FLUSH_SIGNAL_SINK_QPS;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.FLUSH_SIGNAL_SINK_SUCCESS_TOTAL;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.FLUSH_SIGNAL_TOTAL;
+import static org.apache.seatunnel.api.common.metrics.MetricNames.FLUSH_WINDOW_SKIPPED_TICKS_TOTAL;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.INTERMEDIATE_QUEUE_SIZE;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_COMMITTED_BYTES;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_COMMITTED_BYTES_PER_SECONDS;
@@ -629,6 +630,7 @@ public abstract class BaseService {
             SINK_COMMITTED_BYTES,
             INTERMEDIATE_QUEUE_SIZE,
             FLUSH_SIGNAL_TOTAL,
+            FLUSH_WINDOW_SKIPPED_TICKS_TOTAL,
             FLUSH_SIGNAL_QUEUE_SUCCESS_TOTAL,
             FLUSH_SIGNAL_QUEUE_FAILURE_TOTAL,
             FLUSH_SIGNAL_SINK_SUCCESS_TOTAL,
@@ -776,7 +778,10 @@ public abstract class BaseService {
 
         // Source-side per-vertex metrics
         String[] sourceVertexCountMetrics = {
-            FLUSH_SIGNAL_TOTAL, FLUSH_SIGNAL_QUEUE_SUCCESS_TOTAL, FLUSH_SIGNAL_QUEUE_FAILURE_TOTAL
+            FLUSH_SIGNAL_TOTAL,
+            FLUSH_WINDOW_SKIPPED_TICKS_TOTAL,
+            FLUSH_SIGNAL_QUEUE_SUCCESS_TOTAL,
+            FLUSH_SIGNAL_QUEUE_FAILURE_TOTAL
         };
         String[] sourceVertexRateMetrics = {FLUSH_SIGNAL_QPS};
 

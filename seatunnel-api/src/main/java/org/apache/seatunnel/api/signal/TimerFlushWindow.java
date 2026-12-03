@@ -15,12 +15,16 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api.options;
+package org.apache.seatunnel.api.signal;
+
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Map;
+
+import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_WINDOW;
 
 /** Recurring job-local time window for the Zeta source's flush timer. */
 public final class TimerFlushWindow {
@@ -35,24 +39,29 @@ public final class TimerFlushWindow {
     }
 
     /**
-     * Constructs a runtime window from validated timer options, or null for an unrestricted timer.
+     * Constructs a runtime window from the validated window option.
+     *
+     * @param timerConfig validated timer configuration from EnvOptionRule
+     * @return the configured window, or null when timer ticks are unrestricted
      */
-    public static TimerFlushWindow fromEnv(Map<String, Object> env) {
-        Map<String, Object> options = EnvOptionRule.validateTimerOptions(env);
-        Object start = options.get(EnvCommonOptions.SINK_FLUSH_WINDOW_START.key());
-        if (start == null) {
+    public static TimerFlushWindow fromConfig(ReadonlyConfig timerConfig) {
+        Map<String, Object> window = timerConfig.get(SINK_FLUSH_WINDOW);
+        if (window == null) {
             return null;
         }
         return new TimerFlushWindow(
-                LocalTime.parse((String) start),
-                LocalTime.parse((String) options.get(EnvCommonOptions.SINK_FLUSH_WINDOW_END.key())),
-                ZoneId.of((String) options.get(EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE.key())));
+                LocalTime.parse((String) window.get("start")),
+                LocalTime.parse((String) window.get("end")),
+                ZoneId.of((String) window.get("timezone")));
     }
 
     /**
      * Tests the tick in the configured zone, including the start and excluding the end. A start
      * after the end spans midnight. Repeated local times use the same rule on each occurrence, and
      * skipped local times do not produce ticks.
+     *
+     * @param tick the instant at which the timer fired
+     * @return whether the tick is inside the window
      */
     public boolean includes(Instant tick) {
         LocalTime localTime = tick.atZone(zone).toLocalTime();

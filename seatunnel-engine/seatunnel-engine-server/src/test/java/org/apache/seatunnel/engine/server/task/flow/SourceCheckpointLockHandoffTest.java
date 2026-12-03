@@ -18,9 +18,10 @@
 package org.apache.seatunnel.engine.server.task.flow;
 
 import org.apache.seatunnel.api.common.metrics.MetricNames;
-import org.apache.seatunnel.api.options.TimerFlushWindow;
+import org.apache.seatunnel.api.options.EnvOptionRule;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.signal.FlushSignal;
+import org.apache.seatunnel.api.signal.TimerFlushWindow;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
@@ -308,7 +309,10 @@ public class SourceCheckpointLockHandoffTest {
         Mockito.when(clock.instant()).thenAnswer(invocation -> now.get());
         try (MockedConstruction<SourceCheckpointLockHandoff> handoffs =
                 Mockito.mockConstruction(SourceCheckpointLockHandoff.class)) {
-            LifecycleFixture fixture = new LifecycleFixture(TimerFlushWindow.fromEnv(env), clock);
+            LifecycleFixture fixture =
+                    new LifecycleFixture(
+                            TimerFlushWindow.fromConfig(EnvOptionRule.validateTimerOptions(env)),
+                            clock);
             AtomicReference<Throwable> failure = new AtomicReference<>();
             Thread skipped =
                     thread(

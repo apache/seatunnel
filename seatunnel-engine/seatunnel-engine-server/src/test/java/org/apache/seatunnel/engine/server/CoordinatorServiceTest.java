@@ -1431,6 +1431,23 @@ public class CoordinatorServiceTest {
             Assertions.assertEquals(
                     JobStatus.FINISHED,
                     instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).get(jobId));
+
+            // A payload lacking its JobConfig fails before admission can own the retained job.
+            ReflectionUtils.setField(job, "jobConfig", null);
+            Data missingConfig = instance.getSerializationService().toData(job);
+            CompletionException unexpected =
+                    Assertions.assertThrows(
+                            CompletionException.class,
+                            () -> coordinator.submitJob(jobId, missingConfig, false).join());
+            Assertions.assertTrue(
+                    unexpected
+                            .getCause()
+                            .getMessage()
+                            .contains("Could not validate timer options for job " + jobId));
+            Assertions.assertEquals(123L, retainedInfo.get(jobId).getInitializationTimestamp());
+            Assertions.assertEquals(
+                    JobStatus.FINISHED,
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).get(jobId));
         } finally {
             instance.shutdown();
         }

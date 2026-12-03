@@ -64,12 +64,14 @@ public class EnvOptionRuleTest {
                         dottedLeaves)) {
             Map<String, Object> env = new HashMap<>(spelling);
             env.put("custom.nested", Collections.singletonMap("unchanged", 7));
-            Map<String, Object> result = EnvOptionRule.validateTimerOptions(env);
+            Map<String, Object> result = EnvOptionRule.normalizeTimerOptions(env);
             Assertions.assertEquals(
                     200L, ReadonlyConfig.fromMap(result).get(EnvCommonOptions.SINK_FLUSH_INTERVAL));
-            Assertions.assertEquals("23:00", result.get("sink.flush.window.start"));
-            Assertions.assertEquals("06:00", result.get("sink.flush.window.end"));
-            Assertions.assertEquals("UTC", result.get("sink.flush.window.timezone"));
+            Assertions.assertEquals(window, result.get("sink.flush.window"));
+            Assertions.assertEquals(
+                    window,
+                    EnvOptionRule.validateTimerOptions(env)
+                            .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
             Assertions.assertSame(env.get("custom.nested"), result.get("custom.nested"));
             Assertions.assertEquals(result, EnvOptionRule.normalizeTimerOptions(result));
             Assertions.assertEquals(spelling.size() + 1, env.size(), "input must not be mutated");
@@ -85,21 +87,21 @@ public class EnvOptionRuleTest {
                 env.put("sink.flush.interval", interval);
             }
             env.put("sink.flush.window", Collections.emptyMap());
-            Assertions.assertThrows(
-                    OptionValidationException.class,
-                    () ->
-                            ConfigValidator.of(
-                                            ReadonlyConfig.fromMap(
-                                                    EnvOptionRule.normalizeTimerOptions(env)))
-                                    .validate(new EnvOptionRule().optionRule()));
+            OptionValidationException error =
+                    Assertions.assertThrows(
+                            OptionValidationException.class,
+                            () ->
+                                    ConfigValidator.of(ReadonlyConfig.fromMap(env))
+                                            .validate(new EnvOptionRule().optionRule()));
+            Assertions.assertTrue(
+                    error.getMessage().contains("sink.flush.window.start"), error::getMessage);
             env.put("sink.flush.window", null);
             Assertions.assertThrows(
                     OptionValidationException.class, () -> EnvOptionRule.validateTimerOptions(env));
         }
-        Assertions.assertEquals(
-                0L,
-                EnvOptionRule.validateTimerOptions(Collections.emptyMap())
-                        .get("sink.flush.interval"));
+        ReadonlyConfig defaults = EnvOptionRule.validateTimerOptions(Collections.emptyMap());
+        Assertions.assertTrue(defaults.getSourceMap().isEmpty());
+        Assertions.assertEquals(0L, defaults.get(EnvCommonOptions.SINK_FLUSH_INTERVAL));
     }
 
     @Test
@@ -115,10 +117,9 @@ public class EnvOptionRuleTest {
         env.put(
                 "sink",
                 Collections.singletonMap("flush", Collections.singletonMap("window", window)));
-        Map<String, Object> result = EnvOptionRule.validateTimerOptions(env);
-        Assertions.assertEquals("23:00", result.get("sink.flush.window.start"));
-        Assertions.assertEquals("06:00", result.get("sink.flush.window.end"));
-        Assertions.assertEquals(result, EnvOptionRule.normalizeTimerOptions(result));
+        Assertions.assertEquals(
+                window,
+                EnvOptionRule.validateTimerOptions(env).get(EnvCommonOptions.SINK_FLUSH_WINDOW));
         window.remove("end");
         Assertions.assertThrows(
                 OptionValidationException.class, () -> EnvOptionRule.validateTimerOptions(env));
@@ -126,5 +127,17 @@ public class EnvOptionRuleTest {
         longerPrefix.put("window", null);
         Assertions.assertThrows(
                 OptionValidationException.class, () -> EnvOptionRule.validateTimerOptions(env));
+    }
+
+    @Test
+    void invalidIntervalDiagnosticDoesNotEchoInput() {
+        OptionValidationException error =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                EnvOptionRule.validateTimerOptions(
+                                        Map.of("sink.flush.interval", "private-input")));
+        Assertions.assertTrue(error.getMessage().contains("sink.flush.interval"));
+        Assertions.assertFalse(error.getMessage().contains("private-input"));
     }
 }

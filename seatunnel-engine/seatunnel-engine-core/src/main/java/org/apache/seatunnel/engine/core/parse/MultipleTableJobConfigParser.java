@@ -31,7 +31,6 @@ import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.api.metalake.MetalakeConfigUtils;
@@ -206,28 +205,12 @@ public class MultipleTableJobConfigParser {
         this.jobConfig = jobConfig;
         this.commonPluginJars = commonPluginJars;
         this.isStartWithSavePoint = isStartWithSavePoint;
-        Map<String, Object> fileEnv =
-                ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env")).getSourceMap();
-        Map<String, Object> effectiveEnv = new HashMap<>(jobConfig.getEnvOptions());
-        effectiveEnv.putAll(fileEnv);
-        // Validate the submitted configuration before sink preparation or client-side save modes.
-        effectiveEnv = EnvOptionRule.normalizeTimerOptions(effectiveEnv);
-        // Keep other parser options (including job.mode) under the existing file rules.
-        for (String key :
-                new String[] {
-                    EnvCommonOptions.SINK_FLUSH_INTERVAL.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_START.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_END.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE.key()
-                }) {
-            if (effectiveEnv.containsKey(key)) {
-                fileEnv.put(key, effectiveEnv.get(key));
-            }
-        }
-        this.envOptions = ReadonlyConfig.fromMap(fileEnv);
-        ConfigValidator.of(this.envOptions).validate(new EnvOptionRule().optionRule());
-        jobConfig.setEnvOptions(effectiveEnv);
+        this.envOptions = ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env"));
+        // Validate the merged timer settings before sink preparation can run client-side save
+        // modes.
+        jobConfig.setEnvOptions(
+                EnvOptionRule.mergeAndValidateJobEnv(
+                        jobConfig.getEnvOptions(), envOptions.getSourceMap()));
         this.seaTunnelJobConfig = handleDataSource(seaTunnelJobConfig, metaDataConfig);
         this.pipelineCheckpoints = pipelineCheckpoints;
         this.metaDataConfig = metaDataConfig;

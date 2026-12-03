@@ -20,8 +20,8 @@ package org.apache.seatunnel.engine.server.task;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.EnvOptionRule;
-import org.apache.seatunnel.api.options.TimerFlushWindow;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.signal.TimerFlushWindow;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
@@ -134,8 +134,13 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext) {
 
-        Map<String, Object> timerOptions = EnvOptionRule.normalizeTimerOptions(envOption);
-        long flushIntervalMs = ReadonlyConfig.fromMap(timerOptions).get(SINK_FLUSH_INTERVAL);
+        ReadonlyConfig timerOptions = EnvOptionRule.validateTimerOptions(envOption);
+        long flushIntervalMs = timerOptions.get(SINK_FLUSH_INTERVAL);
+        TimerFlushWindow window = TimerFlushWindow.fromConfig(timerOptions);
+        if (window != null && flushIntervalMs <= 0) {
+            LOGGER.warning(
+                    "sink.flush.window is configured, but sink.flush.interval is nonpositive or unset. Timer flush is disabled.");
+        }
         if (flushIntervalMs > 0 && flushIntervalMs < 100) {
             LOGGER.warning(
                     String.format(
@@ -152,7 +157,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
                 completableFuture,
                 metricsContext,
                 flushIntervalMs,
-                TimerFlushWindow.fromEnv(timerOptions),
+                window,
                 Clock.systemUTC());
     }
 

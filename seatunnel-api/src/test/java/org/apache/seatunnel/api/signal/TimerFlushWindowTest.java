@@ -15,9 +15,10 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.api.options;
+package org.apache.seatunnel.api.signal;
 
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.options.EnvOptionRule;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,9 +43,9 @@ class TimerFlushWindowTest {
 
     @Test
     void missingWindowLeavesTimerUnrestricted() {
-        assertNull(TimerFlushWindow.fromEnv(Collections.singletonMap("sink.flush.interval", 200)));
+        assertNull(fromEnv(Collections.singletonMap("sink.flush.interval", 200)));
         assertNull(
-                TimerFlushWindow.fromEnv(
+                fromEnv(
                         Collections.singletonMap(
                                 "sink",
                                 Collections.singletonMap(
@@ -55,30 +56,25 @@ class TimerFlushWindowTest {
     void validatesExplicitObjectAndRequiredFields() {
         assertThrows(
                 OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(Collections.singletonMap(KEY, null)));
+                () -> fromEnv(Collections.singletonMap(KEY, null)));
         assertThrows(
                 OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(Collections.singletonMap(KEY, "23:00")));
+                () -> fromEnv(Collections.singletonMap(KEY, "23:00")));
         assertThrows(
                 OptionValidationException.class,
-                () ->
-                        TimerFlushWindow.fromEnv(
-                                Collections.singletonMap(KEY, Collections.emptyMap())));
+                () -> fromEnv(Collections.singletonMap(KEY, Collections.emptyMap())));
         assertThrows(
                 OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(Collections.singletonMap(KEY + ".start", "23:00")));
+                () -> fromEnv(Collections.singletonMap(KEY + ".start", "23:00")));
+        assertThrows(
+                OptionValidationException.class, () -> fromEnv(window("23:00", "23:00", "UTC")));
+        assertThrows(
+                OptionValidationException.class, () -> fromEnv(window("23:00", "06:00", null)));
+        assertThrows(
+                OptionValidationException.class, () -> fromEnv(window("23:00", "06:00", "+05:30")));
         assertThrows(
                 OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(window("23:00", "23:00", "UTC")));
-        assertThrows(
-                OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(window("23:00", "06:00", null)));
-        assertThrows(
-                OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(window("23:00", "06:00", "+05:30")));
-        assertThrows(
-                OptionValidationException.class,
-                () -> TimerFlushWindow.fromEnv(window("23:00", "06:00", "Mars/Olympus")));
+                () -> fromEnv(window("23:00", "06:00", "Mars/Olympus")));
     }
 
     @ParameterizedTest
@@ -87,7 +83,7 @@ class TimerFlushWindowTest {
         OptionValidationException error =
                 assertThrows(
                         OptionValidationException.class,
-                        () -> TimerFlushWindow.fromEnv(window(invalidTime, "08:00", "UTC")));
+                        () -> fromEnv(window(invalidTime, "08:00", "UTC")));
         assertTrue(error.getMessage().contains(KEY + ".start"));
     }
 
@@ -95,7 +91,7 @@ class TimerFlushWindowTest {
     @CsvSource({"00:00,12:00,0,720", "23:00,06:00,1380,360", "12:34,12:35,754,755"})
     void agreesWithElapsedMinuteModelForWholeDay(
             String start, String end, int startMinute, int endMinute) {
-        TimerFlushWindow parsed = TimerFlushWindow.fromEnv(window(start, end, "UTC"));
+        TimerFlushWindow parsed = fromEnv(window(start, end, "UTC"));
         Instant midnight = Instant.parse("2026-01-01T00:00:00Z");
         int durationMinutes = Math.floorMod(endMinute - startMinute, 1440);
         for (int minute = 0; minute < 1440; minute++) {
@@ -106,14 +102,12 @@ class TimerFlushWindowTest {
 
     @Test
     void evaluatesActualInstantsAcrossSpringForwardAndFallBack() {
-        TimerFlushWindow spring =
-                TimerFlushWindow.fromEnv(window("02:15", "03:15", "America/New_York"));
+        TimerFlushWindow spring = fromEnv(window("02:15", "03:15", "America/New_York"));
         assertFalse(spring.includes(Instant.parse("2026-03-08T06:59:59Z")));
         assertTrue(spring.includes(Instant.parse("2026-03-08T07:00:00Z")));
         assertFalse(spring.includes(Instant.parse("2026-03-08T07:15:00Z")));
 
-        TimerFlushWindow autumn =
-                TimerFlushWindow.fromEnv(window("01:15", "01:45", "America/New_York"));
+        TimerFlushWindow autumn = fromEnv(window("01:15", "01:45", "America/New_York"));
         assertTrue(autumn.includes(Instant.parse("2026-11-01T05:15:00Z")));
         assertTrue(autumn.includes(Instant.parse("2026-11-01T06:15:00Z")));
         assertFalse(autumn.includes(Instant.parse("2026-11-01T05:45:00Z")));
@@ -126,5 +120,9 @@ class TimerFlushWindowTest {
         result.put(KEY + ".end", end);
         result.put(KEY + ".timezone", zone);
         return result;
+    }
+
+    private static TimerFlushWindow fromEnv(Map<String, Object> env) {
+        return TimerFlushWindow.fromConfig(EnvOptionRule.validateTimerOptions(env));
     }
 }

@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactor
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
@@ -1418,14 +1419,6 @@ public class CoordinatorService {
         return resourceManager;
     }
 
-    private void validateSubmittedTimerOptions(JobImmutableInformation submittedJob) {
-        submittedJob
-                .getJobConfig()
-                .setEnvOptions(
-                        EnvOptionRule.validateTimerOptions(
-                                submittedJob.getJobConfig().getEnvOptions()));
-    }
-
     /** call by client to submit job */
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
@@ -1451,12 +1444,29 @@ public class CoordinatorService {
                         JobImmutableInformation submittedJobImmutableInformation =
                                 deserializeJobImmutableInformation(jobImmutableInformation);
                         try {
-                            validateSubmittedTimerOptions(submittedJobImmutableInformation);
+                            EnvOptionRule.validateTimerOptions(
+                                    submittedJobImmutableInformation
+                                            .getJobConfig()
+                                            .getEnvOptions());
+                        } catch (OptionValidationException e) {
+                            logger.warning(
+                                    String.format(
+                                            "Rejected timer options for job %s: %s",
+                                            jobId, e.getMessage()));
+                            jobSubmitFuture.completeExceptionally(
+                                    new JobException(e.getMessage(), e));
+                            return;
                         } catch (RuntimeException e) {
                             // This request did not create any job state. Do not run the failed-job
                             // cleanup, which could remove a concurrent submission of this job ID.
+                            logger.severe(
+                                    String.format(
+                                            "Could not validate timer options for job %s", jobId),
+                                    e);
                             jobSubmitFuture.completeExceptionally(
-                                    new JobException(e.getMessage(), e));
+                                    new JobException(
+                                            "Could not validate timer options for job " + jobId,
+                                            e));
                             return;
                         }
                         validateCheckpointRestoreSourceJobIsTerminal(

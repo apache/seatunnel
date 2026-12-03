@@ -27,6 +27,8 @@ import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.options.EnvOptionRule;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
@@ -66,6 +68,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -362,7 +365,7 @@ public class MultipleTableJobConfigParserTest {
 
     @Test
     public void testTimerSdkFileMergeAndSpellingPrecedence() {
-        // File entries replace the same SDK map keys; exact dotted leaves still win over objects.
+        // File options win across spellings, including a dotted SDK key and nested file block.
         String[] fileIntervals = {
             "\"sink.flush.interval\" = 200",
             "\"sink.flush\" { interval = 200 }",
@@ -389,13 +392,10 @@ public class MultipleTableJobConfigParserTest {
                                 "env { job.mode = BATCH, " + fileIntervals[fileShape] + " }"),
                         new IdGenerator(),
                         job);
-                long expected = fileShape <= sdkShape ? 200L : 500L;
                 Assertions.assertEquals(
-                        expected,
-                        ReadonlyConfig.fromMap(job.getEnvOptions())
-                                .get(
-                                        org.apache.seatunnel.api.options.EnvCommonOptions
-                                                .SINK_FLUSH_INTERVAL),
+                        200L,
+                        EnvOptionRule.validateTimerOptions(job.getEnvOptions())
+                                .get(EnvCommonOptions.SINK_FLUSH_INTERVAL),
                         "SDK shape " + sdkShape + ", file shape " + fileShape);
             }
         }
@@ -411,8 +411,10 @@ public class MultipleTableJobConfigParserTest {
                         "env { job.mode = BATCH, sink.flush.window { end = \"06:00\", timezone = UTC } }"),
                 new IdGenerator(),
                 job);
-        Assertions.assertEquals("23:00", job.getEnvOptions().get("sink.flush.window.start"));
-        Assertions.assertEquals("06:00", job.getEnvOptions().get("sink.flush.window.end"));
+        Assertions.assertEquals(
+                Map.of("start", "23:00", "end", "06:00", "timezone", "UTC"),
+                EnvOptionRule.validateTimerOptions(job.getEnvOptions())
+                        .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
     }
 
     @Test
@@ -425,9 +427,50 @@ public class MultipleTableJobConfigParserTest {
                         "env { job.mode = BATCH, sink { flush { window { start = \"23:00\", end = \"06:00\", timezone = UTC } } } }"),
                 new IdGenerator(),
                 job);
-        Assertions.assertEquals("23:00", job.getEnvOptions().get("sink.flush.window.start"));
-        Assertions.assertEquals("06:00", job.getEnvOptions().get("sink.flush.window.end"));
-        Assertions.assertEquals(200L, job.getEnvOptions().get("sink.flush.interval"));
+        Assertions.assertEquals(
+                Map.of("start", "23:00", "end", "06:00", "timezone", "UTC"),
+                EnvOptionRule.validateTimerOptions(job.getEnvOptions())
+                        .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
+        Assertions.assertEquals(
+                200L,
+                EnvOptionRule.validateTimerOptions(job.getEnvOptions())
+                        .get(EnvCommonOptions.SINK_FLUSH_INTERVAL));
+        Assertions.assertFalse(job.getEnvOptions().containsKey("sink.flush.interval"));
+        Assertions.assertFalse(job.getEnvOptions().containsKey("sink.flush.window"));
+    }
+
+    @Test
+    public void testNestedFileWindowOverridesDottedSdkBoundAndPreservesOtherValues() {
+        JobConfig job = new JobConfig();
+        job.getEnvOptions().put("sink.flush.window.start", "05:00");
+        job.getEnvOptions().put("sink.flush.window.end", "06:00");
+        job.getEnvOptions().put("sdk.only", "preserved");
+        new MultipleTableJobConfigParser(
+                ConfigFactory.parseString(
+                        "env { job.mode = BATCH, sink.flush.window { start = \"23:00\", timezone = UTC } }"),
+                new IdGenerator(),
+                job);
+        Assertions.assertEquals(
+                Map.of("start", "23:00", "end", "06:00", "timezone", "UTC"),
+                EnvOptionRule.validateTimerOptions(job.getEnvOptions())
+                        .get(EnvCommonOptions.SINK_FLUSH_WINDOW));
+        Assertions.assertEquals("preserved", job.getEnvOptions().get("sdk.only"));
+        Assertions.assertFalse(job.getEnvOptions().containsKey("sink.flush.window.start"));
+        Assertions.assertFalse(job.getEnvOptions().containsKey("sink.flush.window.end"));
+        Assertions.assertFalse(job.getEnvOptions().containsKey("sink.flush.interval"));
+    }
+
+    @Test
+    public void testUnconfiguredTimerDoesNotChangeStoredEnvironment() {
+        JobConfig job = new JobConfig();
+        job.getEnvOptions().put("sdk.only", true);
+        new MultipleTableJobConfigParser(
+                ConfigFactory.parseString("env { job.mode = BATCH, parallelism = 2 }"),
+                new IdGenerator(),
+                job);
+        Assertions.assertEquals(
+                Map.of("sdk.only", true, "job.mode", "BATCH", "parallelism", 2),
+                job.getEnvOptions());
     }
 
     @Test

@@ -18,7 +18,7 @@
 package org.apache.seatunnel.api.options;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.ConditionExtension;
+import org.apache.seatunnel.api.configuration.util.Condition;
 import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
@@ -27,18 +27,20 @@ import org.apache.seatunnel.api.table.factory.Factory;
 
 import com.google.auto.service.AutoService;
 
-import java.time.LocalTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
-import java.time.format.ResolverStyle;
+import java.util.Collections;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
+
+import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_INTERVAL;
+import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_WINDOW;
 
 @AutoService(Factory.class)
 public class EnvOptionRule implements Factory {
+
+    // A null value is explicit and must not fall back to a different spelling.
+    private static final Object UNSET = new Object();
+    private static final String[] WINDOW_FIELDS = {"start", "end", "timezone"};
 
     @Override
     public String factoryIdentifier() {
@@ -47,127 +49,161 @@ public class EnvOptionRule implements Factory {
 
     @Override
     public OptionRule optionRule() {
-        return timerOptions(
-                        OptionRule.builder()
-                                .required(EnvCommonOptions.JOB_MODE)
-                                .optional(
-                                        EnvCommonOptions.JOB_NAME,
-                                        EnvCommonOptions.PARALLELISM,
-                                        EnvCommonOptions.JOB_RETRY_TIMES,
-                                        EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS,
-                                        EnvCommonOptions.JARS,
-                                        EnvCommonOptions.CHECKPOINT_INTERVAL,
-                                        EnvCommonOptions.CHECKPOINT_TIMEOUT,
-                                        EnvCommonOptions.CHECKPOINT_MIN_PAUSE,
-                                        EnvCommonOptions.CHECKPOINT_RETAIN_AFTER_JOB_CANCELLED,
-                                        EnvCommonOptions.READ_LIMIT_ROW_PER_SECOND,
-                                        EnvCommonOptions.READ_LIMIT_BYTES_PER_SECOND,
-                                        EnvCommonOptions.SAVEMODE_EXECUTE_LOCATION,
-                                        MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY,
-                                        EnvCommonOptions.CUSTOM_PARAMETERS,
-                                        EnvCommonOptions.NODE_TAG_FILTER))
+        return OptionRule.builder()
+                .required(EnvCommonOptions.JOB_MODE)
+                .optional(
+                        EnvCommonOptions.JOB_NAME,
+                        EnvCommonOptions.PARALLELISM,
+                        EnvCommonOptions.JOB_RETRY_TIMES,
+                        EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS,
+                        EnvCommonOptions.JARS,
+                        EnvCommonOptions.CHECKPOINT_INTERVAL,
+                        EnvCommonOptions.CHECKPOINT_TIMEOUT,
+                        EnvCommonOptions.CHECKPOINT_MIN_PAUSE,
+                        EnvCommonOptions.CHECKPOINT_RETAIN_AFTER_JOB_CANCELLED,
+                        EnvCommonOptions.READ_LIMIT_ROW_PER_SECOND,
+                        EnvCommonOptions.READ_LIMIT_BYTES_PER_SECOND,
+                        EnvCommonOptions.SAVEMODE_EXECUTE_LOCATION,
+                        MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY,
+                        EnvCommonOptions.CUSTOM_PARAMETERS,
+                        EnvCommonOptions.NODE_TAG_FILTER,
+                        SINK_FLUSH_INTERVAL,
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_START,
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_END,
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE)
+                .optional(SINK_FLUSH_WINDOW, flushWindowCondition())
                 .build();
     }
 
-    private static final Object UNSET = new Object();
-    private static final DateTimeFormatter TIME_FORMAT =
-            DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
-                    .withResolverStyle(ResolverStyle.STRICT);
-    private static final Set<String> ZONE_IDS = ZoneId.getAvailableZoneIds();
-
-    private static OptionRule.Builder timerOptions(OptionRule.Builder builder) {
-        return builder.optional(
-                        EnvCommonOptions.SINK_FLUSH_INTERVAL,
-                        Conditions.extension(
-                                EnvCommonOptions.SINK_FLUSH_INTERVAL,
-                                new ConditionExtension<Long>() {
-                                    @Override
-                                    public String description() {
-                                        return "a configured window requires distinct HH:mm bounds and an explicit IANA timezone";
-                                    }
-
-                                    @Override
-                                    public boolean evaluate(ReadonlyConfig config, Long interval) {
-                                        validateWindow(config.getSourceMap());
-                                        return true;
-                                    }
-                                }))
-                .optional(
-                        EnvCommonOptions.SINK_FLUSH_WINDOW,
-                        EnvCommonOptions.SINK_FLUSH_WINDOW_START,
-                        EnvCommonOptions.SINK_FLUSH_WINDOW_END,
-                        EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE);
+    private static Condition<Map<String, Object>> flushWindowCondition() {
+        return Conditions.extension(SINK_FLUSH_WINDOW, new FlushWindowValidator());
     }
 
     /**
-     * Normalizes only timer options after the existing SDK/file map merge. Exact dotted keys win
-     * over nested spellings, including partially dotted objects produced by ConfigBuilder. The
-     * explicit interval default also runs the window rule when the timer is disabled.
+     * Merges job environment settings and validates the effective timer settings before planning.
+     * Explicit file settings override equivalent SDK settings regardless of their spelling.
+     *
+     * @param sdkEnv environment settings supplied through the SDK
+     * @param fileEnv environment settings from the job definition
+     * @return the merged environment containing only explicitly supplied timer settings
+     * @throws OptionValidationException if the effective environment is invalid
+     */
+    public static Map<String, Object> mergeAndValidateJobEnv(
+            Map<String, Object> sdkEnv, Map<String, Object> fileEnv) {
+        Map<String, Object> sdkTimer = resolveTimerOptions(sdkEnv);
+        Map<String, Object> fileTimer = resolveTimerOptions(fileEnv);
+        Object sdkWindow = sdkTimer.get(SINK_FLUSH_WINDOW.key());
+        Object fileWindow = fileTimer.get(SINK_FLUSH_WINDOW.key());
+        sdkTimer.putAll(fileTimer);
+        if (sdkWindow instanceof Map && fileWindow instanceof Map) {
+            Map<Object, Object> window = new HashMap<>((Map<?, ?>) sdkWindow);
+            window.putAll((Map<?, ?>) fileWindow);
+            sdkTimer.put(SINK_FLUSH_WINDOW.key(), window);
+        }
+
+        // The full environment rule still reads job.mode and other non-timer settings from the
+        // file.
+        Map<String, Object> validationEnv = new HashMap<>(fileEnv);
+        validationEnv.putAll(sdkTimer);
+        ReadonlyConfig validationConfig = timerConfig(validationEnv);
+        ConfigValidator.of(validationConfig).validate(new EnvOptionRule().optionRule());
+
+        Map<String, Object> merged = new HashMap<>(sdkEnv);
+        merged.putAll(fileEnv);
+        Map<String, Object> rawTimer = resolveTimerOptions(merged);
+        for (Map.Entry<String, Object> option : sdkTimer.entrySet()) {
+            String key = option.getKey();
+            if (Objects.equals(option.getValue(), rawTimer.getOrDefault(key, UNSET))) {
+                continue;
+            }
+            // Preserve the original shape when it already resolves correctly. Otherwise remove
+            // the aliases that would change the result when the worker reads the merged map.
+            removeOption(merged, key);
+            if (key.equals(SINK_FLUSH_WINDOW.key())) {
+                for (String field : WINDOW_FIELDS) {
+                    removeOption(merged, key + "." + field);
+                }
+            }
+            merged.put(key, option.getValue());
+        }
+        return merged;
+    }
+
+    /**
+     * Creates a validation view with explicit timer keys and an assembled window map.
+     *
+     * @param env raw environment settings
+     * @return a copy with timer options available at their canonical keys and no synthetic defaults
+     * @throws OptionValidationException if an explicit window is not an object or the interval is
+     *     invalid
      */
     public static Map<String, Object> normalizeTimerOptions(Map<String, Object> env) {
-        Map<String, Object> normalized = env == null ? new HashMap<>() : new HashMap<>(env);
-        for (String key :
-                new String[] {
-                    EnvCommonOptions.SINK_FLUSH_INTERVAL.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_START.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_END.key(),
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE.key()
-                }) {
-            Object value = valueAt(env, key);
-            if (value != UNSET) {
-                normalized.put(key, value);
-            }
-        }
-        if (normalized.get(EnvCommonOptions.SINK_FLUSH_INTERVAL.key()) == null) {
-            normalized.put(
-                    EnvCommonOptions.SINK_FLUSH_INTERVAL.key(),
-                    EnvCommonOptions.SINK_FLUSH_INTERVAL.defaultValue());
-        }
+        Map<String, Object> normalized = new HashMap<>(env == null ? Collections.emptyMap() : env);
+        normalized.putAll(resolveTimerOptions(env));
+        timerConfig(normalized);
         return normalized;
     }
 
-    /** Validates the shared timer rule without imposing job.mode on serialized job submissions. */
-    public static Map<String, Object> validateTimerOptions(Map<String, Object> env) {
-        Map<String, Object> normalized = normalizeTimerOptions(env);
-        ConfigValidator.of(ReadonlyConfig.fromMap(normalized))
-                .validate(timerOptions(OptionRule.builder()).build());
-        return normalized;
+    /**
+     * Validates timer settings independently of job.mode.
+     *
+     * @param env environment settings from job submission or worker initialization
+     * @return validated timer settings, with the interval default applied only when read
+     * @throws OptionValidationException if explicit timer settings are invalid
+     */
+    public static ReadonlyConfig validateTimerOptions(Map<String, Object> env) {
+        ReadonlyConfig timerConfig = timerConfig(resolveTimerOptions(env));
+        ConfigValidator.of(timerConfig)
+                .validate(
+                        OptionRule.builder()
+                                .optional(SINK_FLUSH_INTERVAL)
+                                .optional(SINK_FLUSH_WINDOW, flushWindowCondition())
+                                .build());
+        return timerConfig;
     }
 
-    private static void validateWindow(Map<String, Object> env) {
-        String key = EnvCommonOptions.SINK_FLUSH_WINDOW.key();
-        Object window = valueAt(env, key);
-        if (window != UNSET && !(window instanceof Map)) {
-            throw new OptionValidationException(key + " must be an object");
+    private static ReadonlyConfig timerConfig(Map<String, Object> env) {
+        // Optional conditions do not run for null values. Reject an explicit malformed window
+        // here so it cannot be mistaken for an omitted window by the option rule.
+        if (env.containsKey(SINK_FLUSH_WINDOW.key())
+                && !(env.get(SINK_FLUSH_WINDOW.key()) instanceof Map)) {
+            throw new OptionValidationException(SINK_FLUSH_WINDOW.key() + " must be an object");
         }
-        Object startValue = valueAt(env, EnvCommonOptions.SINK_FLUSH_WINDOW_START.key());
-        Object endValue = valueAt(env, EnvCommonOptions.SINK_FLUSH_WINDOW_END.key());
-        Object zoneValue = valueAt(env, EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE.key());
-        if (window == UNSET && startValue == UNSET && endValue == UNSET && zoneValue == UNSET) {
-            return;
-        }
-        LocalTime start = parseTime(startValue, EnvCommonOptions.SINK_FLUSH_WINDOW_START.key());
-        LocalTime end = parseTime(endValue, EnvCommonOptions.SINK_FLUSH_WINDOW_END.key());
-        if (start.equals(end)) {
-            throw new OptionValidationException(key + " start and end must be different");
-        }
-        if (!(zoneValue instanceof String) || !ZONE_IDS.contains(zoneValue)) {
+        ReadonlyConfig config = ReadonlyConfig.fromMap(env);
+        try {
+            config.getOptional(SINK_FLUSH_INTERVAL);
+        } catch (IllegalArgumentException e) {
             throw new OptionValidationException(
-                    EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE.key()
-                            + " must be a valid IANA zone ID");
+                    SINK_FLUSH_INTERVAL.key() + " must be an integer in milliseconds");
         }
+        return config;
     }
 
-    private static LocalTime parseTime(Object value, String key) {
-        if (value instanceof String) {
-            try {
-                return LocalTime.parse((String) value, TIME_FORMAT);
-            } catch (DateTimeParseException ignored) {
-                // Report the key and expected format without echoing user input.
+    private static Map<String, Object> resolveTimerOptions(Map<String, Object> env) {
+        Map<String, Object> timer = new HashMap<>();
+        Object interval = valueAt(env, SINK_FLUSH_INTERVAL.key());
+        if (interval != UNSET) {
+            timer.put(SINK_FLUSH_INTERVAL.key(), interval);
+        }
+
+        String windowKey = SINK_FLUSH_WINDOW.key();
+        Object window = valueAt(env, windowKey);
+        if (window != UNSET && !(window instanceof Map)) {
+            timer.put(windowKey, window);
+            return timer;
+        }
+        Map<Object, Object> fields =
+                window == UNSET ? new HashMap<>() : new HashMap<>((Map<?, ?>) window);
+        for (String field : WINDOW_FIELDS) {
+            Object value = valueAt(env, windowKey + "." + field);
+            if (value != UNSET) {
+                fields.put(field, value);
             }
         }
-        throw new OptionValidationException(key + " must be a time in HH:mm format");
+        if (window != UNSET || !fields.isEmpty()) {
+            timer.put(windowKey, fields);
+        }
+        return timer;
     }
 
     private static Object valueAt(Map<?, ?> values, String path) {
@@ -187,5 +223,28 @@ public class EnvOptionRule implements Factory {
             }
         }
         return UNSET;
+    }
+
+    private static void removeOption(Map<?, ?> values, String path) {
+        values.remove(path);
+        for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
+            String key = path.substring(0, dot);
+            Object prefix = values.get(key);
+            if (prefix instanceof Map) {
+                replaceWithoutOption(values, key, (Map<?, ?>) prefix, path.substring(dot + 1));
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void replaceWithoutOption(
+            Map<?, ?> values, String key, Map<?, ?> child, String path) {
+        Map<Object, Object> copy = new HashMap<>(child);
+        removeOption(copy, path);
+        if (copy.isEmpty() && !child.isEmpty()) {
+            values.remove(key);
+        } else if (!copy.equals(child)) {
+            ((Map<Object, Object>) values).put(key, copy);
+        }
     }
 }

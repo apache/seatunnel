@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 
 import org.awaitility.Awaitility;
@@ -44,6 +45,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import io.restassured.path.json.JsonPath;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -60,6 +62,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
+import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 
 public class TimerFlushIT {
@@ -77,6 +80,8 @@ public class TimerFlushIT {
         MultiTableFlushTestSinkWriter.reset();
         seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig.getHazelcastConfig().setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(true);
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnableDynamicPort(true);
         hazelcastInstance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
     }
 
@@ -156,6 +161,11 @@ public class TimerFlushIT {
     @Test
     void testTimerFlushDeliversPartialBatchInsideWindow() throws Exception {
         verifyFlushWindow(true, 200);
+    }
+
+    @Test
+    void testFileTimerIntervalOverridesSdkInterval() throws Exception {
+        verifyFlushWindow(true, 200, false, 0L);
     }
 
     @Test
@@ -250,6 +260,11 @@ public class TimerFlushIT {
 
     private void verifyFlushWindow(boolean inside, long interval, boolean checkpoint)
             throws Exception {
+        verifyFlushWindow(inside, interval, checkpoint, null);
+    }
+
+    private void verifyFlushWindow(
+            boolean inside, long interval, boolean checkpoint, Long sdkInterval) throws Exception {
         Common.setDeployMode(DeployMode.CLIENT);
         // Use a UTC window several hours away from either boundary in both cases. The source
         // produces one small split, then stays idle while the timer controls visibility.
@@ -267,6 +282,9 @@ public class TimerFlushIT {
                                 end.format(timeFormat)));
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("timer-flush-window");
+        if (sdkInterval != null) {
+            jobConfig.getEnvOptions().put("sink.flush.interval", sdkInterval);
+        }
         if (checkpoint) {
             String contents = new String(Files.readAllBytes(jobFile), StandardCharsets.UTF_8);
             Files.write(
@@ -292,6 +310,9 @@ public class TimerFlushIT {
                 Counter emitted = sourceCounter(job.getJobId(), MetricNames.FLUSH_SIGNAL_TOTAL);
                 if (!inside && interval > 0) {
                     await().atMost(5, TimeUnit.SECONDS).until(() -> skipped.getCount() > 0);
+                    if (!checkpoint) {
+                        verifyRestMetrics(job.getJobId());
+                    }
                 } else {
                     Assertions.assertEquals(0, skipped.getCount());
                 }
@@ -337,6 +358,40 @@ public class TimerFlushIT {
                     TimerFlushTestSinkWriter.FLUSHED_ROWS.size(),
                     "close must retain the partial batch even outside the window");
         }
+    }
+
+    private void verifyRestMetrics(long jobId) {
+        SeaTunnelServer server =
+                hazelcastInstance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        String jobInfo =
+                "http://127.0.0.1:"
+                        + server.getHttpPort()
+                        + seaTunnelConfig.getEngineConfig().getHttpConfig().getContextPath()
+                        + RestConstant.REST_URL_JOB_INFO
+                        + "/"
+                        + jobId;
+        await().atMost(15, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            JsonPath response =
+                                    given().get(jobInfo)
+                                            .then()
+                                            .statusCode(200)
+                                            .extract()
+                                            .jsonPath();
+                            String metric =
+                                    "metrics." + MetricNames.FLUSH_WINDOW_SKIPPED_TICKS_TOTAL;
+                            Assertions.assertTrue(Long.parseLong(response.getString(metric)) > 0);
+                            Assertions.assertTrue(
+                                    Long.parseLong(
+                                                    response.getString(
+                                                            metric + "PerVertex.'Source[0]'"))
+                                            > 0);
+                            Assertions.assertEquals(
+                                    "0",
+                                    response.getString(
+                                            "metrics." + MetricNames.FLUSH_SIGNAL_TOTAL));
+                        });
     }
 
     private Counter sourceCounter(long jobId, String metric) {

@@ -72,6 +72,15 @@ env {
 |---|---|---|---|
 | `sink.flush.interval` | `Long` | `0` | 两次定时刷新信号尝试之间的间隔，单位为毫秒。值大于 `0` 时在 Zeta 中启用调度。 |
 
+可通过 `sink.flush.window.start`、`sink.flush.window.end` 和 `sink.flush.window.timezone`
+配置可选的[每日刷新窗口](../../introduction/configuration/JobEnvConfig.md#sinkflushwindow)。
+例如，`America/New_York` 时区的 `23:00` 到 `06:00` 跨越午夜。两个时间均使用
+`HH:mm` 格式，时区必须为 IANA 时区。窗口包含开始时间，不包含结束时间。
+即使设置了窗口，未设置间隔或间隔不大于零时，定时器仍处于禁用状态。
+
+在窗口外，Source 会在获取 Checkpoint 锁之前跳过定时触发。
+Checkpoint、批次大小和 Writer 关闭触发的刷新仍按各自的条件执行。
+
 配置值为 `0` 或负数时，运行时不会注册定时任务。`1`～`99` 毫秒的值可以生效，但会产生警告，
 因为过短的间隔会增加队列流量、空刷新次数和 Sink I/O。
 
@@ -176,6 +185,7 @@ Zeta 在作业指标和 Web UI 中提供以下定时刷新计数和速率：
 | 指标 | 含义 |
 |---|---|
 | `FlushSignalTotal` | 已完成信号广播的 Source 定时回调数量。 |
+| `FlushWindowSkippedTicksTotal` | 因不在配置窗口内而跳过的 Source 定时触发次数。可通过作业指标和 Source 节点指标查看。 |
 | `FlushSignalQPS` | Source 生成信号的速率。 |
 | `FlushSignalQueueSuccessTotal` | 中间队列成功接收信号的次数。 |
 | `FlushSignalQueueFailureTotal` | 中间队列丢弃信号的次数。 |
