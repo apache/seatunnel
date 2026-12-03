@@ -35,7 +35,7 @@ public class FieldEncryptTransformConfig {
                     .stringType()
                     .defaultValue(AesGcmEncryptor.IDENTIFIER)
                     .withDescription(
-                            "The encryption algorithm, Supported values: AES_CBC (default), AES_GCM");
+                            "The encryption algorithm, Supported values: AES_GCM (default), AES_CBC");
 
     public static final Option<String> KEY =
             Options.key("key").stringType().noDefaultValue().withDescription("The encryption key.");
