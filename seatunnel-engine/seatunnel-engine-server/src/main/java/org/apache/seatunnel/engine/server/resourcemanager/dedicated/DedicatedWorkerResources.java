@@ -65,6 +65,7 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
 
     private volatile ResolvedWorkerPlan plan;
     private volatile WorkerGroup<WorkerType> group;
+    private volatile DedicatedWorkerRecovery<WorkerType> recovery;
 
     /**
      * Creates the resource lifecycle for one job.
@@ -130,6 +131,7 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
                 (HostAwareResourceManagerDriver<WorkerType>) driver;
         int workerCount = resolved.getWorkerCount();
         WorkerGroup<WorkerType> preparedGroup;
+        DedicatedWorkerRecovery<WorkerType> preparedRecovery;
         try {
             preparedGroup =
                     new WorkerGroup<>(
@@ -140,13 +142,26 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
                             config.getStartupTimeoutMillis(),
                             masterAddress,
                             registeredWorkerCount,
-                            specification -> launch(hostDriver, specification, workerCount, hosts));
+                            specification -> launch(hostDriver, specification, workerCount, hosts),
+                            this::handleWorkerTerminated);
+            preparedRecovery =
+                    new DedicatedWorkerRecovery<>(
+                            "Dedicated job " + jobId,
+                            workerCount,
+                            preparedGroup::startAdditionalWorker,
+                            config.getRestartBackoffMillis(),
+                            config.getRestartBackoffMaxMillis(),
+                            config.getStartupTimeoutMillis(),
+                            config.getMaxConsecutiveStartupFailures(),
+                            preparedGroup::onError);
+            preparedRecovery.start(workerCount);
         } catch (RuntimeException e) {
             closeQuietly(driver);
             throw e;
         }
         plan = resolved;
         group = preparedGroup;
+        recovery = preparedRecovery;
         preparedGroup.start();
     }
 
@@ -182,6 +197,18 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
         return jobId;
     }
 
+    /** @return workers known to be running, or 0 before preparation */
+    public int getLiveWorkerCount() {
+        DedicatedWorkerRecovery<WorkerType> current = recovery;
+        return current == null ? 0 : current.liveWorkerCount();
+    }
+
+    /** @return replacement workers launching or waiting to launch, or 0 before preparation */
+    public int getPendingWorkerCount() {
+        DedicatedWorkerRecovery<WorkerType> current = recovery;
+        return current == null ? 0 : current.pendingWorkerCount();
+    }
+
     /**
      * Stops the job's workers and releases every placement reservation.
      *
@@ -190,6 +217,10 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
      * @throws Exception when a worker cannot be released
      */
     public void stop() throws Exception {
+        DedicatedWorkerRecovery<WorkerType> currentRecovery = recovery;
+        if (currentRecovery != null) {
+            currentRecovery.close();
+        }
         try {
             WorkerGroup<WorkerType> current = group;
             if (current != null) {
@@ -208,6 +239,10 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
      */
     @Override
     public void close() throws Exception {
+        DedicatedWorkerRecovery<WorkerType> currentRecovery = recovery;
+        if (currentRecovery != null) {
+            currentRecovery.close();
+        }
         try {
             WorkerGroup<WorkerType> current = group;
             if (current != null) {
@@ -215,6 +250,26 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
             }
         } finally {
             allocator.releaseAll(jobId);
+        }
+    }
+
+    private void handleWorkerTerminated(WorkerType worker, String diagnostics) {
+        allocator.releaseByResourceId(worker.getResourceID().getResourceIdString());
+        DedicatedWorkerRecovery<WorkerType> current = recovery;
+        if (current != null) {
+            current.workerTerminated(worker, diagnostics);
+            return;
+        }
+        WorkerGroup<WorkerType> group = this.group;
+        if (group != null) {
+            group.onError(
+                    new IllegalStateException(
+                            "Dedicated job "
+                                    + jobId
+                                    + " worker "
+                                    + worker.getResourceID().getResourceIdString()
+                                    + " terminated before its recovery loop started: "
+                                    + diagnostics));
         }
     }
 

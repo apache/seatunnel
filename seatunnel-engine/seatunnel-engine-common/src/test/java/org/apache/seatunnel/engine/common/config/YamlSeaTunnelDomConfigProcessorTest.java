@@ -78,6 +78,9 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals(8192, dedicated.getMaxMemoryMbPerWorker());
         assertEquals(16384, dedicated.getMaxMemoryMbPerHost());
         assertEquals(3, dedicated.getMaxConcurrentLaunchesPerHost());
+        assertEquals(2000, dedicated.getRestartBackoffMillis());
+        assertEquals(60000, dedicated.getRestartBackoffMaxMillis());
+        assertEquals(5, dedicated.getMaxConsecutiveStartupFailures());
         assertEquals("5804-5810", dedicated.getPortRange());
     }
 }

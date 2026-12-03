@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -74,6 +75,7 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
     private final Supplier<String> masterAddress;
     private final IntSupplier registeredWorkerCount;
     private final Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest;
+    private final BiConsumer<WorkerType, String> terminationHandler;
 
     private final List<CompletableFuture<WorkerType>> requests = new CopyOnWriteArrayList<>();
     private final List<WorkerType> workers = new CopyOnWriteArrayList<>();
@@ -143,6 +145,45 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
             Supplier<String> masterAddress,
             IntSupplier registeredWorkerCount,
             Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest) {
+        this(
+                ownerName,
+                driver,
+                expectedWorkerCount,
+                workerSpecification,
+                startupTimeoutMillis,
+                masterAddress,
+                registeredWorkerCount,
+                workerRequest,
+                null);
+    }
+
+    /**
+     * Creates the lifecycle owner with a custom launch function and termination policy.
+     *
+     * <p>Dedicated scheduling replaces a worker that exited instead of failing the owning job, so
+     * it supplies a handler that rebuilds the worker. The default handler fails the group,
+     * preserving Application Mode behaviour.
+     *
+     * @param ownerName owner description used in messages, for example "Application"
+     * @param driver platform driver that releases and closes the workers
+     * @param expectedWorkerCount positive number of workers to launch
+     * @param workerSpecification immutable resource envelope requested for every worker
+     * @param startupTimeoutMillis positive deadline for driver initialization and registration
+     * @param masterAddress supplies the current master endpoint reported to the driver
+     * @param registeredWorkerCount reports how many group workers have registered with Engine
+     * @param workerRequest launches one worker and returns its platform identity
+     * @param terminationHandler handles a worker that exited after startup; null fails the group
+     */
+    public WorkerGroup(
+            String ownerName,
+            ResourceManagerDriver<WorkerType> driver,
+            int expectedWorkerCount,
+            WorkerSpecification workerSpecification,
+            long startupTimeoutMillis,
+            Supplier<String> masterAddress,
+            IntSupplier registeredWorkerCount,
+            Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest,
+            BiConsumer<WorkerType, String> terminationHandler) {
         this.ownerName = Objects.requireNonNull(ownerName, "ownerName");
         this.driver = Objects.requireNonNull(driver, "driver");
         this.workerRequest = Objects.requireNonNull(workerRequest, "workerRequest");
@@ -159,6 +200,8 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
         this.masterAddress = Objects.requireNonNull(masterAddress, "masterAddress");
         this.registeredWorkerCount =
                 Objects.requireNonNull(registeredWorkerCount, "registeredWorkerCount");
+        this.terminationHandler =
+                terminationHandler == null ? this::failOnWorkerTerminated : terminationHandler;
         this.mainThreadExecutor =
                 Executors.newSingleThreadScheduledExecutor(
                         runnable -> {
@@ -372,9 +415,47 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
         }
     }
 
-    /** Converts an unexpected worker exit into a group failure. */
+    /**
+     * Launches one worker after startup, for example to replace a worker that exited.
+     *
+     * <p>Uses the same launch function as startup and registers the worker for release on stop.
+     * Completion means the platform accepted the launch; registration is observed by the caller.
+     *
+     * @return a future with the launched worker's platform identity
+     * @throws IllegalStateException when the group has already stopped
+     */
+    public CompletableFuture<WorkerType> startAdditionalWorker() {
+        if (stopped.get()) {
+            throw new IllegalStateException(ownerName + " has already been stopped");
+        }
+        CompletableFuture<WorkerType> request = workerRequest.apply(workerSpecification);
+        if (request == null) {
+            throw new IllegalStateException(
+                    "Worker request function returned null for " + ownerName);
+        }
+        requests.add(request);
+        request.whenComplete(
+                (worker, error) -> {
+                    if (error == null && worker != null) {
+                        workers.add(worker);
+                    }
+                });
+        if (stopped.get()) {
+            request.cancel(true);
+        }
+        return request;
+    }
+
+    /** Handles an unexpected worker exit after startup. */
     @Override
     public void onWorkerTerminated(WorkerType worker, String diagnostics) {
+        if (stopped.get()) {
+            return;
+        }
+        terminationHandler.accept(worker, diagnostics);
+    }
+
+    private void failOnWorkerTerminated(WorkerType worker, String diagnostics) {
         onError(
                 new IllegalStateException(
                         ownerName
