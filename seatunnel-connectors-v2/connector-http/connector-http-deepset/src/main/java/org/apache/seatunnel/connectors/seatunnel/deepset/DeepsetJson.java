@@ -64,7 +64,7 @@ final class DeepsetJson {
         return JSON;
     }
 
-    static JsonNode root(byte[] response, String operation) throws DeepsetReadException {
+    static JsonNode root(byte[] response, String operation) throws DeepsetWriteException {
         try {
             String decoded =
                     StandardCharsets.UTF_8
@@ -81,7 +81,7 @@ final class DeepsetJson {
         throw DeepsetWriteException.failure(operation, "expected a JSON response object");
     }
 
-    static String record(JsonNode value, String operation) throws DeepsetReadException {
+    static String record(JsonNode value, String operation) throws DeepsetWriteException {
         try {
             return JSON.writeValueAsString(value);
         } catch (IOException | RuntimeException invalid) {

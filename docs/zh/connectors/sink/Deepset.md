@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-deepset.md';
+
 # Deepset
 
 Deepset Sink 将数据行以 UTF-8 Markdown 文件上传到 Haystack Enterprise Platform 工作空间。Sink 并行度设为 1。API 密钥需能读取工作空间并创建文件。覆盖和去重模式还需要读取文件列表的权限。 [文件上传 API](https://deepsetcloud.readme.io/reference/upload_file_api_v1_workspaces__workspace_name__files_post) · [文件查询 API](https://deepsetcloud.readme.io/reference/list_files_api_v1_workspaces__workspace_name__files_get)
@@ -69,7 +71,7 @@ env {
 }
 sink {
   Deepset {
-    source_table_name = "documents"
+    plugin_input = ["documents"]
     token = ${DEEPSET_TOKEN}
     workspace = "my-workspace"
     file_namespace = "product-documents"
@@ -77,3 +79,7 @@ sink {
   }
 }
 ```
+
+## 变更日志
+
+<ChangeLog />

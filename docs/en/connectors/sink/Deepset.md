@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-deepset.md';
+
 # Deepset
 
 The Deepset sink uploads rows as UTF-8 Markdown files to a Haystack Enterprise Platform workspace. Use sink parallelism 1 and a workspace API key that can read the workspace and create files. The overwrite and deduplicated modes also need permission to list files. [Upload File API](https://deepsetcloud.readme.io/reference/upload_file_api_v1_workspaces__workspace_name__files_post) · [File lookup API](https://deepsetcloud.readme.io/reference/list_files_api_v1_workspaces__workspace_name__files_get)
@@ -69,7 +71,7 @@ env {
 }
 sink {
   Deepset {
-    source_table_name = "documents"
+    plugin_input = ["documents"]
     token = ${DEEPSET_TOKEN}
     workspace = "my-workspace"
     file_namespace = "product-documents"
@@ -77,3 +79,7 @@ sink {
   }
 }
 ```
+
+## Changelog
+
+<ChangeLog />

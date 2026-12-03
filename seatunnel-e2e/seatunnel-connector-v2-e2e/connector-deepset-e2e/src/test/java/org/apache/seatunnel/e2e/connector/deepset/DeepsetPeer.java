@@ -184,7 +184,7 @@ public final class DeepsetPeer {
                 return;
             }
             if (mode.equals("partial") || mode.equals("trickle")) {
-                stream(exchange, name, body, mode.equals("partial"));
+                stream(exchange, name, status, body, mode.equals("partial"));
                 return;
             }
             if (mode.equals("gzip")) {
@@ -236,10 +236,11 @@ public final class DeepsetPeer {
         return step.path("upload").equals(upload);
     }
 
-    private void stream(HttpExchange exchange, String name, byte[] body, boolean partial)
+    private void stream(
+            HttpExchange exchange, String name, int status, byte[] body, boolean partial)
             throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        exchange.sendResponseHeaders(200, 0);
+        exchange.sendResponseHeaders(status, 0);
         try (OutputStream output = exchange.getResponseBody()) {
             output.write(body.length == 0 ? '{' : body[0]);
             output.flush();

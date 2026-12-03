@@ -891,7 +891,7 @@ class DeepsetIT extends TestSuiteBase {
             ObjectNode src =
                     JSON.createObjectNode()
                             .put("plugin_name", "FakeSource")
-                            .put("result_table_name", "input")
+                            .put("plugin_output", "input")
                             .put("row.num", input.isEmpty() ? 0 : splits)
                             .put("split.num", splits)
                             .put("split.read-interval", interval);
@@ -902,7 +902,6 @@ class DeepsetIT extends TestSuiteBase {
             ObjectNode sink =
                     JSON.createObjectNode()
                             .put("plugin_name", "Deepset")
-                            .put("source_table_name", "input")
                             .put("workspace", workspace)
                             .put("file_namespace", namespace)
                             .put("endpoint", endpoint)
@@ -917,6 +916,7 @@ class DeepsetIT extends TestSuiteBase {
                             .put("max_metadata_bytes", metadataBytes)
                             .put("max_response_bytes", responseBytes)
                             .put("parallelism", parallelism);
+            sink.putArray("plugin_input").add("input");
             return new String[] {"api.source=" + src, "api.sink=" + sink};
         }
     }

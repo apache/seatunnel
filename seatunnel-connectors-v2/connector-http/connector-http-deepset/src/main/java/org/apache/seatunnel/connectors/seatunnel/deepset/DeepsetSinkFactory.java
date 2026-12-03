@@ -40,7 +40,7 @@ public final class DeepsetSinkFactory
 
     @Override
     public OptionRule optionRule() {
-        return DeepsetConfig.rules();
+        return DeepsetSinkOptions.rules();
     }
 
     @Override

@@ -158,6 +158,7 @@ public final class DeepsetRecoveryProbe {
                 Thread.sleep(10L);
             }
             require(Files.exists(started), "the native upload reached the peer");
+            require(!prepared.isDone(), "the accepted upload receipt is still pending");
             writer.close();
             require(
                     prepared.get(8, TimeUnit.SECONDS).contains("upload outcome is uncertain"),
