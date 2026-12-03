@@ -52,6 +52,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -495,7 +496,6 @@ public class CheckpointMonitorFailoverRestIT {
                         after.historyIds.get(0),
                         "the latest completed checkpoint of the new master must be retained: "
                                 + after);
-                long oldestRetained = Collections.min(after.historyIds);
                 for (long retainedId : after.historyIds) {
                     Assertions.assertTrue(
                             retainedId >= 1L && retainedId <= after.latestCompletedId,
@@ -508,18 +508,31 @@ public class CheckpointMonitorFailoverRestIT {
                                     + ": "
                                     + after);
                 }
-                Set<Long> expectedPreSwitch = new TreeSet<>(before.historyIds);
-                expectedPreSwitch.removeIf(id -> id < oldestRetained);
+                // Derive the required pre-switch entries from the observed counters instead of
+                // accepting the oldest retained entry as the boundary: that boundary would also
+                // accept a history that lost every pre-switch entry, because a complete loss
+                // shrinks the reported window exactly like a legitimate eviction does. The monitor
+                // keeps the newest MONITOR_HISTORY_SIZE entries, so the pre-switch entries that
+                // still fit after the entries completed on the new master must survive.
+                long newHistoryEntriesAfterSwitch =
+                        (after.completed - promoted.completed) + (after.failed - promoted.failed);
+                Set<Long> requiredPreSwitch =
+                        newestPreSwitchEntries(
+                                before.historyIds,
+                                MONITOR_HISTORY_SIZE - newHistoryEntriesAfterSwitch);
                 Assertions.assertTrue(
-                        after.historyIds.containsAll(expectedPreSwitch),
-                        "the new master must not forget the pre-switch checkpoints of pipeline "
+                        after.historyIds.containsAll(requiredPreSwitch),
+                        "the new master must keep the newest pre-switch checkpoints that still fit"
+                                + " in the retained window of pipeline "
                                 + pipelineId
-                                + " that are newer than its oldest retained entry "
-                                + oldestRetained
-                                + ", but reported "
-                                + after.historyIds
-                                + " for "
-                                + expectedPreSwitch);
+                                + " (capacity "
+                                + MONITOR_HISTORY_SIZE
+                                + ", new entries after the switch "
+                                + newHistoryEntriesAfterSwitch
+                                + "), expected at least "
+                                + requiredPreSwitch
+                                + " but reported "
+                                + after.historyIds);
             }
 
             JsonObject restoredOverview = fetchOverview(standbyHttpPort, jobId);
@@ -539,23 +552,30 @@ public class CheckpointMonitorFailoverRestIT {
                         "the history endpoint must serve the retained entries of pipeline "
                                 + pipelineId
                                 + " after the switch");
-                // The response is one consistent read, so the entries of the answer define the
-                // window it covers. The sequence can contain a hole left by the checkpoint that was
-                // in flight when the old master left, so the oldest reported entry is the sound
-                // boundary instead of an arithmetic id floor; only pre-switch entries above it must
-                // survive.
-                long oldestReported = Collections.min(reported);
-                Set<Long> expectedPreSwitch =
-                        new TreeSet<>(beforeSwitch.get(pipelineId).historyIds);
-                expectedPreSwitch.removeIf(id -> id < oldestReported);
+                // Use the same counter-derived window as the overview assertion: the oldest
+                // reported entry cannot be the boundary, because a response that dropped the whole
+                // pre-switch baseline would define a smaller window and pass.
+                long newHistoryEntriesAfterSwitch =
+                        (afterSwitch.get(pipelineId).completed
+                                        - afterPromotion.get(pipelineId).completed)
+                                + (afterSwitch.get(pipelineId).failed
+                                        - afterPromotion.get(pipelineId).failed);
+                Set<Long> requiredPreSwitch =
+                        newestPreSwitchEntries(
+                                beforeSwitch.get(pipelineId).historyIds,
+                                MONITOR_HISTORY_SIZE - newHistoryEntriesAfterSwitch);
                 Assertions.assertTrue(
-                        reported.containsAll(expectedPreSwitch),
-                        "the history endpoint must serve the pre-switch entries of pipeline "
+                        reported.containsAll(requiredPreSwitch),
+                        "the history endpoint must serve the newest pre-switch entries of pipeline "
                                 + pipelineId
-                                + " that are still inside the retained window, but reported "
-                                + reported
-                                + " for "
-                                + expectedPreSwitch);
+                                + " that still fit in the retained window (capacity "
+                                + MONITOR_HISTORY_SIZE
+                                + ", new entries after the switch "
+                                + newHistoryEntriesAfterSwitch
+                                + "), expected at least "
+                                + requiredPreSwitch
+                                + " but reported "
+                                + reported);
             }
 
             // The safety valve on the probe: it must have served a meaningful number of reads, and
@@ -1027,6 +1047,21 @@ public class CheckpointMonitorFailoverRestIT {
                     .add(checkpointId(entry));
         }
         return idByPipeline;
+    }
+
+    /**
+     * Returns the newest pre-switch checkpoint ids that still fit in a retained window of {@code
+     * budget} entries. The monitor keeps the newest entries, so these are exactly the ones a
+     * promoted master must still serve; an empty set means the new entries fill the window.
+     */
+    private static Set<Long> newestPreSwitchEntries(Collection<Long> preSwitchIds, long budget) {
+        List<Long> newestFirst = new ArrayList<>(preSwitchIds);
+        newestFirst.sort(Collections.reverseOrder());
+        Set<Long> required = new TreeSet<>();
+        for (int i = 0; i < newestFirst.size() && i < budget; i++) {
+            required.add(newestFirst.get(i));
+        }
+        return required;
     }
 
     private static void assertHistoryOrdering(JsonArray history) {
