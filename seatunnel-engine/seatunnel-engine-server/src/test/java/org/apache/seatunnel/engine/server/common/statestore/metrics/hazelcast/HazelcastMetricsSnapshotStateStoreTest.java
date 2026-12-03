@@ -413,6 +413,78 @@ class HazelcastMetricsSnapshotStateStoreTest {
     }
 
     @Test
+    void removalAlreadyInFlightMustNotBeOverwrittenByTheScan() throws Exception {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> realMap =
+                hazelcast().getMap("metrics-snapshot-removal-in-flight");
+        TaskLocation kept = taskLocation(10L, 100, 1000L, 0L, 0);
+        TaskLocation removed = taskLocation(11L, 110, 1100L, 0L, 0);
+        realMap.set(kept.getTaskGroupLocation().getPipelineLocation(), snapshot(kept, 1));
+        realMap.set(removed.getTaskGroupLocation().getPipelineLocation(), snapshot(removed, 1));
+        PipelineLocation removedPipeline = removed.getTaskGroupLocation().getPipelineLocation();
+
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                mock(IMap.class, delegatesTo(realMap));
+        CountDownLatch removalEntered = new CountDownLatch(1);
+        CountDownLatch releaseRemoval = new CountDownLatch(1);
+        CountDownLatch firstScanFinished = new CountDownLatch(1);
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            // The mutation holds the store's read lock and has not touched the map yet when the
+            // refresh starts, so the refresh reads the version before the mutation finishes.
+            doAnswer(
+                            invocation -> {
+                                removalEntered.countDown();
+                                assertTrue(
+                                        releaseRemoval.await(10, TimeUnit.SECONDS),
+                                        "the test must release the in-flight removal");
+                                realMap.delete(removedPipeline);
+                                return null;
+                            })
+                    .when(iMap)
+                    .delete(removedPipeline);
+            AtomicBoolean scanned = new AtomicBoolean();
+            doAnswer(
+                            invocation -> {
+                                BiConsumer<
+                                                PipelineLocation,
+                                                Map<TaskLocation, SeaTunnelMetricsContext>>
+                                        scanner = invocation.getArgument(0);
+                                realMap.forEach(scanner);
+                                if (scanned.compareAndSet(false, true)) {
+                                    firstScanFinished.countDown();
+                                }
+                                return null;
+                            })
+                    .when(iMap)
+                    .forEach(any(BiConsumer.class));
+
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                Future<?> removal = executor.submit(() -> store.removePipeline(removedPipeline));
+                assertTrue(
+                        removalEntered.await(10, TimeUnit.SECONDS),
+                        "the removal must be parked inside its map call");
+                Future<?> refresh = executor.submit(store::refreshStats);
+                assertTrue(
+                        firstScanFinished.await(10, TimeUnit.SECONDS),
+                        "the refresh must finish reading the map before the removal completes");
+                releaseRemoval.countDown();
+                removal.get(10, TimeUnit.SECONDS);
+                refresh.get(10, TimeUnit.SECONDS);
+            } finally {
+                releaseRemoval.countDown();
+                executor.shutdownNow();
+            }
+
+            // Publishing the scan that still contained the pipeline would overwrite the removal.
+            assertStats(store, 1, 1);
+            // The stale snapshot was rejected and the store rescanned after the removal completed.
+            verify(iMap, times(2)).forEach(any(BiConsumer.class));
+        }
+    }
+
+    @Test
     void statsMayBeStaleAfterInFlightReportToPreviousMaster() {
         IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
                 hazelcast().getMap("metrics-snapshot-in-flight-report");

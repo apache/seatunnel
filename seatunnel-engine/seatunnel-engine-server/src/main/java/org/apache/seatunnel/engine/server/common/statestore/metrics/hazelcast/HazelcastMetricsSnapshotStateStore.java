@@ -230,9 +230,6 @@ public class HazelcastMetricsSnapshotStateStore
     private void mutatePipeline(PipelineLocation pipeline, Supplier<Integer> mutation) {
         statsLock.readLock().lock();
         try {
-            // Bumped under the read lock, so a refresh that published its scan under the write
-            // lock either sees this change and rescans, or published before this mutation began.
-            mutationVersion.incrementAndGet();
             taskCountsByPartitionKey.compute(
                     pipeline,
                     (key, previous) -> {
@@ -243,6 +240,14 @@ public class HazelcastMetricsSnapshotStateStore
                         taskSnapshotCount.addAndGet(count - (previous == null ? 0 : previous));
                         return count == 0 ? null : count;
                     });
+            // Bumped after the mutation completed, while the read lock is still held. A refresh
+            // that reads the version before this mutation finishes can therefore not publish its
+            // scan: it either waited for the write lock and observes the new version, or acquired
+            // the write lock only after this read lock was released and consequently rescans.
+            // Bumping before the mutation instead left a window in which the refresh read the
+            // bumped version, scanned the old distributed value while this mutation was still in
+            // flight, and then overwrote the updated local counters with that stale scan.
+            mutationVersion.incrementAndGet();
         } finally {
             statsLock.readLock().unlock();
         }
