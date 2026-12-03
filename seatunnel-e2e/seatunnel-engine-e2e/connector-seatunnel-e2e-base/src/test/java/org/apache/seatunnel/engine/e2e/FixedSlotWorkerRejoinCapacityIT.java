@@ -175,7 +175,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
         submittedJobs.forEach(
                 job -> {
                     try {
-                        if (!job.getJobStatus().isEndState()) {
+                        if (!jobStatusWithDeadline(job).isEndState()) {
                             cancelJobWithDeadline(job);
                         }
                     } catch (Throwable t) {
@@ -308,7 +308,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
                         TestUtils.getResource(confFile), jobConfig, masterConfig);
         // execute() joins the master, so the submission itself gets a fixture-owned deadline
         // instead of running before the bounded status wait even starts.
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ExecutorService executor = controlExecutor();
         try {
             Future<ClientJobProxy> submission = executor.submit(environment::execute);
             ClientJobProxy job = submission.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -325,13 +325,42 @@ public class FixedSlotWorkerRejoinCapacityIT {
      * wait even starts.
      */
     private void cancelJobWithDeadline(ClientJobProxy job) throws Exception {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ExecutorService executor = controlExecutor();
         try {
             Future<?> cancel = executor.submit(job::cancelJob);
             cancel.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    /**
+     * Reads the job status with the same fixture-owned deadline as the control calls. {@link
+     * ClientJobProxy#getJobStatus()} asks the master synchronously, so an unbounded read in the
+     * teardown loop could hold the test before the client close and the member shutdowns behind it.
+     */
+    private JobStatus jobStatusWithDeadline(ClientJobProxy job) throws Exception {
+        ExecutorService executor = controlExecutor();
+        try {
+            Future<JobStatus> status = executor.submit(job::getJobStatus);
+            return status.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Runs one blocking engine RPC on a fixture-owned helper thread. The thread is a daemon so a
+     * call that does not return after its deadline cannot keep the test JVM alive, and every call
+     * owns its helper, which is shut down afterwards.
+     */
+    private static ExecutorService controlExecutor() {
+        return Executors.newSingleThreadExecutor(
+                runnable -> {
+                    Thread thread = new Thread(runnable, "fixed-slot-fixture-rpc");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     private void awaitJobStatus(ClientJobProxy job, JobStatus expected) {
