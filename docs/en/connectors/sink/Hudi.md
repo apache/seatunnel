@@ -6,7 +6,14 @@ import ChangeLog from '../changelog/connector-hudi.md';
 
 ## Description
 
-Used to write data to Hudi.
+The Hudi sink connector writes SeaTunnel rows to an Apache Hudi table stored on HDFS or an
+S3-compatible filesystem. It supports both single-table and multi-table jobs, with CDC
+changelog persistence, configurable commit cleanup, and pluggable indexing.
+
+Use this connector when you want a copy-on-write or merge-on-read Hudi table backed by
+SeaTunnel CDC input (e.g. MySQL-CDC, PostgreSQL-CDC) or batch sources. The connector writes
+Hudi data files plus `.hoodie` metadata and lets you choose between `INSERT`, `UPSERT`, and
+`BULK_INSERT` write modes through `op_type`.
 
 ## Key features
 
@@ -29,6 +36,9 @@ Base configuration:
 |----------------------------|---------|----------|------------------------------|-------------|
 | table_dfs_path             | string  | yes      | -                            | Root path for Hudi table data and metadata. |
 | conf_files_path            | string  | no       | -                            | Semicolon-separated local paths to HDFS client configuration files. |
+| kerberos_principal         | string  | no       | -                            | Kerberos principal; set together with kerberos_keytab_path. |
+| kerberos_keytab_path       | string  | no       | -                            | Local keytab path accessible in the catalog and writer processes. |
+| krb5_path                  | string  | no       | -                            | Optional local Kerberos configuration file; changes a JVM-wide setting. |
 | table_list                 | Array   | no       | -                            | Per-table settings for multi-table jobs. |
 | schema_save_mode           | enum    | no       | CREATE_SCHEMA_WHEN_NOT_EXIST | How to handle the target schema before the job starts. |
 | data_save_mode             | enum    | no       | APPEND_DATA                  | How to handle existing table data before the job starts. |
@@ -61,6 +71,53 @@ Note: When this configuration corresponds to a single table, you can flatten the
 
 `record_key_fields` is required for `UPSERT` (validated at startup) and for `BULK_INSERT` (currently unvalidated — omitting it causes a `NullPointerException` during writing, not a config-time error). For CDC input, the upstream record must contain the fields used by `record_key_fields`; set `cdc_enabled = true` only when the Hudi CDC change log is required.
 
+### Kerberos authentication
+
+Set both nonblank `kerberos_principal` and `kerberos_keytab_path` at the sink level
+(also for multi-table jobs). Omitting both preserves the existing authentication behavior.
+Partial or blank credentials are rejected. The dotted JDBC options `use.kerberos`,
+`kerberos.principal` and `kerberos.principal.file` are not Hudi options.
+
+Login and ticket-renewal failures are reported as authentication errors. Catalog operations retain
+their missing/existing database or table exception types. Other authenticated I/O failures report
+the operation and exception category without retaining credential-bearing messages or causes.
+Each catalog/write-client provider owns its identity and lazily created worker pool. When a
+waiting caller is interrupted, the provider waits for the admitted operation to finish before
+reporting the interruption. Closing waits for admitted work and client cleanup before releasing
+the filesystem and identity. A failed or interrupted writer batch is not retried by close.
+This ordering does not roll back a commit that already took effect, and cancellation may wait
+for an underlying filesystem operation to return. Configure appropriate HDFS/network timeouts
+for the deployment; interruption alone is not a hard I/O deadline.
+
+`conf_files_path` must load `hadoop.security.authentication=kerberos`, along with
+the HDFS configuration for the target cluster. XML loading alone does not log in.
+The connector logs in from the keytab; an external worker keytab login is not required.
+The keytab and XML files must be readable wherever save-mode/catalog initialization runs
+and on every writer worker. Do not put keytab contents in the job configuration.
+
+```hocon
+kerberos_principal = "seatunnel@EXAMPLE.COM"
+kerberos_keytab_path = "/etc/security/keytabs/seatunnel.keytab"
+krb5_path = "/etc/krb5.conf"
+conf_files_path = "/etc/hadoop/core-site.xml;/etc/hadoop/hdfs-site.xml"
+```
+
+Each catalog and cached/direct write client owns a returned UGI. Filesystem/client
+initialization, writes, deletes, automatic commits and cleanup use that identity;
+ticket renewal is checked before operations. Authenticated Java-engine parallel streams
+run in a private identity-scoped pool instead of an already initialized common pool.
+The connector does not replace Hadoop's global login user. Hadoop security initialization
+and `java.security.krb5.conf` remain JVM-wide, so jobs sharing a worker must use compatible
+Hadoop security/realm configuration.
+
+Credential-free tests cover identity propagation and error/cleanup paths; they do not
+verify KDC login or real ticket expiry. For deployment validation, run an INSERT job and
+UPSERT/delete CDC job against a Kerberos-protected HDFS with no pre-login, repeat in
+multi-table mode, and exercise save-mode catalog creation and job shutdown. Keep a
+streaming job running across ticket renewal; verify another concurrent identity remains
+independent. Also check missing/unreadable keytabs and unreachable KDC failures without
+exposing credentials in logs.
+
 ### table_name [string]
 
 `table_name` The name of hudi table.
@@ -89,7 +146,7 @@ Note: When this configuration corresponds to a single table, you can flatten the
 
 `precombine_field` The precombine field of hudi table, its are used in preCombining before actual write. 
 
-### index_type [string]
+### index_type [enum]
 
 `index_type` The index type of hudi table. Currently, `BLOOM`, `SIMPLE`, and `GLOBAL_BLOOM` are supported.
 
@@ -107,7 +164,7 @@ Note: When this configuration corresponds to a single table, you can flatten the
 
 ### op_type [enum]
 
-`op_type` The operation type of hudi table. The value is `insert` or `upsert` or `bulk_insert`.
+`op_type` The operation type of hudi table. The value is `INSERT`, `UPSERT`, or `BULK_INSERT`.
 
 ### batch_interval_ms [Int]
 
