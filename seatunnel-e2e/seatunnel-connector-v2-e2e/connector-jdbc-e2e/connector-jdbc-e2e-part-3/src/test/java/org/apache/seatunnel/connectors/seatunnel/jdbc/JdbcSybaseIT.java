@@ -22,15 +22,17 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 
-import org.junit.jupiter.api.Disabled;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.DockerLoggerFactory;
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -40,17 +42,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Temporarily disabled: no publicly available Sybase ASE Docker image boots reliably in the CI
- * environment (the earlier nguoianphu/docker-sybase image crashes with SIGSEGV on startup, and
- * ifnazar/sybase_15_7 is an unpinned 2016 image), which stalls the shared connector-jdbc-e2e-part-3
- * shard. See the discussion on apache/seatunnel#11012. Re-enable once a working, pinned image is
- * available.
- */
-@Disabled("No stable Sybase ASE Docker image in CI, see apache/seatunnel#11012")
 public class JdbcSybaseIT extends AbstractJdbcIT {
 
-    private static final String SYBASE_IMAGE = "ifnazar/sybase_15_7";
+    // Pinned tag (digest sha256:fff62146ddfdc35e3b9d948ac75fdd14a3dd70f9c27343374321d5cbfe68f513),
+    // ASE 15.7 ESD#01. Startup is bounded by withStartupTimeout below.
+    private static final String SYBASE_IMAGE = "ifnazar/sybase_15_7:v2";
     private static final String SYBASE_CONTAINER_HOST = "sybase";
     private static final String SYBASE_SOURCE = "source_table";
     private static final String SYBASE_SINK = "sink_table";
@@ -61,7 +57,10 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
             "jdbc:jtds:sybase://" + AbstractJdbcIT.HOST + ":%s/" + SYBASE_DATABASE;
     private static final String DRIVER_CLASS = "net.sourceforge.jtds.jdbc.Driver";
     private static final List<String> CONFIG_FILE =
-            Lists.newArrayList("/jdbc_sybase_source_and_assert.conf");
+            Lists.newArrayList(
+                    "/jdbc_sybase_source_and_assert.conf",
+                    "/jdbc_sybase_source_table_path_and_assert.conf",
+                    "/jdbc_sybase_source_table_list_and_assert.conf");
 
     private static final String CREATE_SQL =
             "CREATE TABLE %s (\n"
@@ -218,5 +217,17 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
     @Override
     protected String buildTableInfoWithSchema(String database, String schema, String table) {
         return buildTableInfoWithSchema(schema, table);
+    }
+
+    @Override
+    protected void clearTable(String database, String schema, String table) {
+        // ASE qualifies tables as owner.table, and TRUNCATE TABLE does not accept quoted
+        // owner.table names, so truncate dbo.sink_table unquoted.
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("TRUNCATE TABLE " + schema + "." + table);
+            connection.commit();
+        } catch (SQLException e) {
+            throw new SeaTunnelRuntimeException(JdbcITErrorCode.CLEAR_TABLE_FAILED, e);
+        }
     }
 }
