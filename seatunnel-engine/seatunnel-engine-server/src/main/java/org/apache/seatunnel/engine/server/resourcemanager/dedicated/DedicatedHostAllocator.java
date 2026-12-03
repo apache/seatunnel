@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -164,6 +165,31 @@ public final class DedicatedHostAllocator {
         }
         synchronized (lock) {
             return reservations.remove(reservationId) != null;
+        }
+    }
+
+    /**
+     * Releases the reservation of a launched worker that exited.
+     *
+     * <p>Without this, the host would keep reserving memory for a worker that no longer exists and
+     * its replacement could be rejected even though the host has room.
+     *
+     * @param resourceId platform identity stored by {@link #confirm}
+     * @return true when a confirmed reservation of that worker was removed
+     */
+    public boolean releaseByResourceId(String resourceId) {
+        if (resourceId == null) {
+            return false;
+        }
+        synchronized (lock) {
+            Iterator<Reservation> iterator = reservations.values().iterator();
+            while (iterator.hasNext()) {
+                if (resourceId.equals(iterator.next().getResourceId())) {
+                    iterator.remove();
+                    return true;
+                }
+            }
+            return false;
         }
     }
 

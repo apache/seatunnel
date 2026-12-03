@@ -187,6 +187,18 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                     DedicatedWorkerOptions.MAX_CONCURRENT_LAUNCHES_PER_HOST.key(),
                                     value));
                     break;
+                case "restart-backoff-millis":
+                    builder.restartBackoffMillis(Long.parseLong(value.trim()));
+                    break;
+                case "restart-backoff-max-millis":
+                    builder.restartBackoffMaxMillis(Long.parseLong(value.trim()));
+                    break;
+                case "max-consecutive-startup-failures":
+                    builder.maxConsecutiveStartupFailures(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_CONSECUTIVE_STARTUP_FAILURES.key(),
+                                    value));
+                    break;
                 case "port-range":
                     builder.portRange(value.trim());
                     break;

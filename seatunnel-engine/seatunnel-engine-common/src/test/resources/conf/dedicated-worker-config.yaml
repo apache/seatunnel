@@ -27,4 +27,7 @@ seatunnel:
       max-memory-mb-per-worker: 8192
       max-memory-mb-per-host: 16384
       max-concurrent-launches-per-host: 3
+      restart-backoff-millis: 2000
+      restart-backoff-max-millis: 60000
+      max-consecutive-startup-failures: 5
       port-range: 5804-5810

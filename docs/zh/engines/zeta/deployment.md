@@ -33,6 +33,8 @@ Local 模式（`-e local`）在单个进程内运行，不读取 `worker-mode`�
 
 独占模式下，引擎从 `seatunnel.engine.dedicated-worker.*` 读取 Worker 的默认规格与上限。Worker 数量由作业需要的 slot 数算出，因此没有配置数量的键。这些键在共享模式下不生效。
 
+独占 Worker 异常退出后按指数退避补建；连续补建失败达到 `max-consecutive-startup-failures` 次后判作业失败并回收其余 Worker，避免 Worker 刚启动就退出（例如堆内存配置过小）时陷入无限拉起循环。
+
 ```yaml
 seatunnel:
   engine:
@@ -46,5 +48,8 @@ seatunnel:
       max-memory-mb-per-worker: 8192
       max-memory-mb-per-host: 16384  # 未配置时以代理上报的机器容量为准
       max-concurrent-launches-per-host: 2
+      restart-backoff-millis: 1000      # 首次补建延迟，连续失败后翻倍
+      restart-backoff-max-millis: 30000 # 补建延迟上限
+      max-consecutive-startup-failures: 3  # 连续补建失败达到该次数后判作业失败
       port-range: "0"            # 0 表示由操作系统分配端口
 ```

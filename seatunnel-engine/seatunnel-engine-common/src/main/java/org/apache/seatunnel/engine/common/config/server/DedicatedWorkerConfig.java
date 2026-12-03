@@ -45,6 +45,12 @@ public final class DedicatedWorkerConfig {
             DedicatedWorkerOptions.STARTUP_TIMEOUT_MILLIS.defaultValue();
     public static final int DEFAULT_MAX_CONCURRENT_LAUNCHES_PER_HOST =
             DedicatedWorkerOptions.MAX_CONCURRENT_LAUNCHES_PER_HOST.defaultValue();
+    public static final long DEFAULT_RESTART_BACKOFF_MILLIS =
+            DedicatedWorkerOptions.RESTART_BACKOFF_MILLIS.defaultValue();
+    public static final long DEFAULT_RESTART_BACKOFF_MAX_MILLIS =
+            DedicatedWorkerOptions.RESTART_BACKOFF_MAX_MILLIS.defaultValue();
+    public static final int DEFAULT_MAX_CONSECUTIVE_STARTUP_FAILURES =
+            DedicatedWorkerOptions.MAX_CONSECUTIVE_STARTUP_FAILURES.defaultValue();
 
     private final int defaultMemoryMb;
     private final int defaultCpuCores;
@@ -59,6 +65,9 @@ public final class DedicatedWorkerConfig {
 
     private final int maxConcurrentLaunchesPerHost;
     private final String portRange;
+    private final long restartBackoffMillis;
+    private final long restartBackoffMaxMillis;
+    private final int maxConsecutiveStartupFailures;
 
     /** Creates the default configuration used when the section is absent. */
     public DedicatedWorkerConfig() {
@@ -71,7 +80,10 @@ public final class DedicatedWorkerConfig {
                 null,
                 null,
                 DEFAULT_MAX_CONCURRENT_LAUNCHES_PER_HOST,
-                DedicatedWorkerOptions.PORT_RANGE.defaultValue());
+                DedicatedWorkerOptions.PORT_RANGE.defaultValue(),
+                null,
+                null,
+                null);
     }
 
     /**
@@ -86,6 +98,9 @@ public final class DedicatedWorkerConfig {
      * @param maxMemoryMbPerHost optional per-host memory cap
      * @param maxConcurrentLaunchesPerHost positive per-host launch concurrency
      * @param portRange inbound port range, with {@code 0} meaning an OS-assigned port
+     * @param restartBackoffMillis initial replacement delay; null keeps the default
+     * @param restartBackoffMaxMillis replacement delay cap; null keeps the default
+     * @param maxConsecutiveStartupFailures circuit-breaker threshold; null keeps the default
      */
     @Builder(toBuilder = true)
     public DedicatedWorkerConfig(
@@ -97,7 +112,10 @@ public final class DedicatedWorkerConfig {
             Integer maxMemoryMbPerWorker,
             Integer maxMemoryMbPerHost,
             int maxConcurrentLaunchesPerHost,
-            String portRange) {
+            String portRange,
+            Long restartBackoffMillis,
+            Long restartBackoffMaxMillis,
+            Integer maxConsecutiveStartupFailures) {
         requirePositive(defaultMemoryMb, "dedicated-worker.default-memory-mb");
         requirePositive(defaultCpuCores, "dedicated-worker.default-cpu-cores");
         requirePositive(defaultSlots, "dedicated-worker.default-slots");
@@ -131,6 +149,34 @@ public final class DedicatedWorkerConfig {
         this.maxConcurrentLaunchesPerHost = maxConcurrentLaunchesPerHost;
         this.portRange =
                 Objects.requireNonNull(portRange, "dedicated-worker.port-range must not be null");
+        long resolvedBackoffMillis =
+                restartBackoffMillis == null
+                        ? DEFAULT_RESTART_BACKOFF_MILLIS
+                        : restartBackoffMillis;
+        long resolvedBackoffMaxMillis =
+                restartBackoffMaxMillis == null
+                        ? DEFAULT_RESTART_BACKOFF_MAX_MILLIS
+                        : restartBackoffMaxMillis;
+        int resolvedMaxConsecutiveFailures =
+                maxConsecutiveStartupFailures == null
+                        ? DEFAULT_MAX_CONSECUTIVE_STARTUP_FAILURES
+                        : maxConsecutiveStartupFailures;
+        if (resolvedBackoffMillis <= 0) {
+            throw new IllegalArgumentException(
+                    "dedicated-worker.restart-backoff-millis must be positive");
+        }
+        if (resolvedBackoffMaxMillis < resolvedBackoffMillis) {
+            throw new IllegalArgumentException(
+                    "dedicated-worker.restart-backoff-max-millis must not be less than "
+                            + "dedicated-worker.restart-backoff-millis");
+        }
+        if (resolvedMaxConsecutiveFailures <= 0) {
+            throw new IllegalArgumentException(
+                    "dedicated-worker.max-consecutive-startup-failures must be positive");
+        }
+        this.restartBackoffMillis = resolvedBackoffMillis;
+        this.restartBackoffMaxMillis = resolvedBackoffMaxMillis;
+        this.maxConsecutiveStartupFailures = resolvedMaxConsecutiveFailures;
     }
 
     /**

@@ -175,6 +175,25 @@ class DedicatedWorkerResourcesTest {
     }
 
     @Test
+    void replacesAWorkerThatExitedAndFreesItsReservation() throws Exception {
+        DedicatedHostAllocator allocator = allocator(1, 8192);
+        FakeHostAwareDriver driver = new FakeHostAwareDriver();
+        DedicatedWorkerResources<ResourceID> resources =
+                resources(allocator, driver, ignored -> {});
+        resources.prepare(3, null, null);
+        resources.awaitWorkerRegistration();
+        assertEquals(2, driver.launchRequests.get());
+        assertEquals(2, resources.getLiveWorkerCount());
+
+        driver.events.onWorkerTerminated(new ResourceID("worker-1"), "exit code 137");
+
+        await(() -> driver.launchRequests.get() == 3 && resources.getLiveWorkerCount() == 2);
+        assertEquals(2, allocator.workerCount(JOB_ID));
+        resources.close();
+        assertEquals(0, allocator.workerCount(JOB_ID));
+    }
+
+    @Test
     void closeBeforeRegistrationPublishesAnAbortedResult() throws Exception {
         DedicatedHostAllocator allocator = allocator(1, 8192);
         FakeHostAwareDriver driver = new FakeHostAwareDriver();
@@ -215,6 +234,9 @@ class DedicatedWorkerResourcesTest {
                 .startupTimeoutMillis(5000)
                 .maxConcurrentLaunchesPerHost(2)
                 .portRange("0")
+                .restartBackoffMillis(10L)
+                .restartBackoffMaxMillis(20L)
+                .maxConsecutiveStartupFailures(3)
                 .build();
     }
 
@@ -224,6 +246,15 @@ class DedicatedWorkerResourcesTest {
             allocator.registerHost("host-" + index, memoryMb);
         }
         return allocator;
+    }
+
+    private static void await(java.util.function.BooleanSupplier condition)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+        assertTrue(condition.getAsBoolean(), "Condition not reached before the deadline");
     }
 
     private static void awaitLaunches(FakeHostAwareDriver driver, int expected)
