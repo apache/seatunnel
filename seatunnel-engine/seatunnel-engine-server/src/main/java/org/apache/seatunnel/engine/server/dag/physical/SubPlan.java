@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -414,8 +415,20 @@ public class SubPlan {
         }
     }
 
+    /**
+     * Whether a failed or canceled pipeline may restart.
+     *
+     * <p>A savepoint is a stop-with-savepoint request, so a job in {@link
+     * JobStatus#DOING_SAVEPOINT} can only leave that state through {@code SAVEPOINT_DONE} or {@code
+     * FAILED}. A pipeline that fails while the savepoint is running must therefore not be restored:
+     * restarting it deploys tasks the savepoint decision already gave up on, and the savepoint
+     * failure path then force-stops a pipeline that the restore has just reset and redeployed, so
+     * the job stays in {@code DOING_SAVEPOINT} forever and keeps its slots.
+     */
     public boolean canRestorePipeline() {
-        return jobMaster.isNeedRestore() && getPipelineRestoreNum() < pipelineMaxRestoreNum;
+        return jobMaster.isNeedRestore()
+                && !JobStatus.DOING_SAVEPOINT.equals(jobMaster.getPhysicalPlan().getJobStatus())
+                && getPipelineRestoreNum() < pipelineMaxRestoreNum;
     }
 
     public synchronized void updatePipelineState(@NonNull PipelineStatus targetState) {
