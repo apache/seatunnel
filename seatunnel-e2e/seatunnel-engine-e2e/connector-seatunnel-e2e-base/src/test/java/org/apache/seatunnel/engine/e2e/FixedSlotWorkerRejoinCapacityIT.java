@@ -259,7 +259,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
                         + saturated);
         Assertions.assertEquals(
                 JobStatus.PENDING,
-                waiting.getJobStatus(),
+                jobStatusWithDeadline(waiting),
                 "A job that does not fit the shrunk capacity must stay PENDING");
 
         cancelJobWithDeadline(fitting);
@@ -588,17 +588,31 @@ public class FixedSlotWorkerRejoinCapacityIT {
                 for (Object value : (List<?>) rawJobIds) {
                     runningJobIds.add(((Number) value).longValue());
                 }
+                Object rawDynamicSlot = raw.get("dynamicSlot");
+                if (!(rawDynamicSlot instanceof Boolean)) {
+                    throw new IllegalArgumentException(
+                            "the worker entry must carry an explicit 'dynamicSlot' boolean, but was "
+                                    + raw);
+                }
                 return new Worker(
                         raw.get("address") == null ? null : String.valueOf(raw.get("address")),
-                        number(raw.get("totalSlots")),
-                        number(raw.get("freeSlots")),
-                        number(raw.get("usedSlots")),
-                        Boolean.TRUE.equals(raw.get("dynamicSlot")),
+                        number(raw, "totalSlots"),
+                        number(raw, "freeSlots"),
+                        number(raw, "usedSlots"),
+                        (Boolean) rawDynamicSlot,
                         runningJobIds);
             }
 
-            private static int number(Object value) {
-                return value == null ? 0 : ((Number) value).intValue();
+            private static int number(Map<String, Object> raw, String field) {
+                Object value = raw.get(field);
+                if (!(value instanceof Number)) {
+                    throw new IllegalArgumentException(
+                            "the worker entry must carry an explicit numeric '"
+                                    + field
+                                    + "', but was "
+                                    + raw);
+                }
+                return ((Number) value).intValue();
             }
 
             @Override
