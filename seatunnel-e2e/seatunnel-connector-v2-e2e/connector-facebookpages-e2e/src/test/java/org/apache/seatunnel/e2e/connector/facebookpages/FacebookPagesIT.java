@@ -43,6 +43,7 @@ import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -682,8 +683,7 @@ class FacebookPagesIT extends TestSuiteBase {
         Settings s = new Settings("cancel");
         program(s.name, List.of(edge("post", null).put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -731,7 +731,7 @@ class FacebookPagesIT extends TestSuiteBase {
         assertRows(user.name, List.of());
         ObjectNode restored = edge("post", null, row).put("credential", EXCHANGED);
         program(user.name, List.of(exchange(), restored));
-        success(engine.restoreJob(user.file(), id, user.variables()));
+        success(engine.restoreJob(user, id));
         consumed(user.name, 2);
         assertRows(user.name, List.of(expected("post", null, "42_1", row)));
         Settings discovered = new Settings("save-discovery");
@@ -745,7 +745,7 @@ class FacebookPagesIT extends TestSuiteBase {
                                 edge("comment", "42_1", comment).put("mode", "partial")));
         assertRows(discovered.name, List.of());
         program(discovered.name, List.of(edge("comment", "42_1", comment)));
-        success(engine.restoreJob(discovered.file(), id, discovered.variables()));
+        success(engine.restoreJob(discovered, id));
         consumed(discovered.name, 1);
         assertRows(discovered.name, List.of(expected("comment", "42_1", "comment-1", comment)));
     }
@@ -764,7 +764,7 @@ class FacebookPagesIT extends TestSuiteBase {
                                 blocked.deepCopy().put("mode", "partial")));
         assertRows(s.name, List.of(expected("post", null, "42_1", a)));
         program(s.name, List.of(blocked));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.restoreJob(s, id));
         consumed(s.name, 1);
         assertRows(
                 s.name,
@@ -781,7 +781,7 @@ class FacebookPagesIT extends TestSuiteBase {
         id = saveBlocked(w, List.of(first, second.deepCopy().put("mode", "partial")));
         assertRows(w.name, List.of(expectedWindow(w.start, "2024-03-31T00:00:00Z", m)));
         program(w.name, List.of(second));
-        success(engine.restoreJob(w.file(), id, w.variables()));
+        success(engine.restoreJob(w, id));
         consumed(w.name, 1);
         assertRows(
                 w.name,
@@ -797,8 +797,7 @@ class FacebookPagesIT extends TestSuiteBase {
         ObjectNode row = node("42_1");
         program(s.name, List.of(edge("post", null, row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -818,8 +817,7 @@ class FacebookPagesIT extends TestSuiteBase {
         consumed(s.name, 1);
         assertRows(s.name, List.of(expected("post", null, "42_1", row)));
         program(s.name, List.of());
-        Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> restored = tasks.submit(() -> engine.restoreJob(s, id));
         try {
             long baseline = engine.completedAcrossPipelines(id);
             Awaitility.await()
@@ -1054,8 +1052,7 @@ class FacebookPagesIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1128,7 +1125,7 @@ class FacebookPagesIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeJob(settings, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1243,7 +1240,7 @@ class FacebookPagesIT extends TestSuiteBase {
             return config;
         }
 
-        String[] variables() {
+        ObjectNode sourceConfig() {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "FacebookPages")
@@ -1280,7 +1277,7 @@ class FacebookPagesIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
 
         private static void list(ObjectNode source, String key, String values) {
@@ -1387,13 +1384,49 @@ class FacebookPagesIT extends TestSuiteBase {
                     PEER);
         }
 
+        private Container.ExecResult executeJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, false);
+        }
+
+        private Container.ExecResult restoreJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, true);
+        }
+
+        private Container.ExecResult runJob(Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            Path template = ContainerUtil.getResourcesFile(settings.file()).toPath();
+            String configText =
+                    Files.readString(template)
+                            .replace("${api.source}", settings.sourceConfig().toString());
+            // Jar discovery reads the config from the test resources before SeaTunnel applies CLI
+            // variables.
+            Path config = Files.createTempFile(template.getParent(), "facebookpages-", ".conf");
+            try {
+                Files.writeString(config, configText);
+                String file = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore
+                        ? super.restoreJob(file, jobId, output)
+                        : super.executeJob(file, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
+        }
+
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
-                    server,
-                    getConnectorModulePath(),
-                    getConnectorNamePrefix(),
-                    getConnectorType(),
-                    SEATUNNEL_HOME);
+            File module =
+                    Path.of(ContainerUtil.PROJECT_ROOT_PATH, getConnectorModulePath()).toFile();
+            for (File jar :
+                    ContainerUtil.getConnectorFiles(
+                            module,
+                            Set.of("connector-http-facebookpages"),
+                            getConnectorNamePrefix())) {
+                server.copyFileToContainer(
+                        MountableFile.forHostPath(jar.getAbsolutePath()),
+                        SEATUNNEL_HOME + "/connectors/" + jar.getName());
+            }
             return server.execInContainer(
                     "java",
                     "-cp",
