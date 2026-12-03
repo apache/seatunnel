@@ -1274,8 +1274,9 @@ class BasecampIT extends TestSuiteBase {
         }
 
         private Container.ExecResult runProbe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/basecamp-one.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
