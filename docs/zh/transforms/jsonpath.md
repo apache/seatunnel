@@ -16,7 +16,7 @@ JsonPath 从输入行指定字段包含的 JSON 数据中提取值，并追加�
 
 | 名称 | 类型 | 是否必须 | 默认值 | 描述 |
 | --- | --- | --- | --- | --- |
-| columns | Array&lt;Map&gt; | 否 | - | 转换级别提取规则列表，将 JSONPath 表达式映射到输出字段。 |
+| columns | Array&lt;Map&gt; | 条件必填 | - | 转换级别提取规则列表，将 JSONPath 表达式映射到输出字段。 |
 | row_error_handle_way | Enum | 否 | `FAIL` | 当出错列未设置显式策略时，决定如何处理该行。 |
 | table_match_regex | String | 否 | `.*` | 转换级别规则所适用的上游表路径正则表达式。 |
 | table_transform | Array&lt;Map&gt; | 否 | `[]` | 针对单表的完整提取规则列表，参见 [多表转换](transform-multi-table.md)。 |
@@ -25,7 +25,7 @@ JsonPath 从输入行指定字段包含的 JSON 数据中提取值，并追加�
 
 :::caution
 
-每条生效的提取规则（无论是转换级别规则还是 `table_transform` 中的单表规则）都必须包含非空的 `columns` 列表。仅通过 `table_transform` 配置单表规则时，可以省略转换级别的 `columns`。
+`table_transform` 未配置或为 `[]` 时，必须提供非空的转换级别 `columns`。`table_transform` 非空时，可以省略转换级别的 `columns`。每个单表规则以及已配置的转换级别规则都必须包含非空的 `columns` 列表。
 
 :::
 
@@ -51,7 +51,7 @@ JsonPath 从输入行指定字段包含的 JSON 数据中提取值，并追加�
 
 :::info
 
-虽然配置项语法接受 `ROUTE_TO_TABLE`，但 JsonPath 暂不支持将失败记录路由到指定表，选用该策略时会直接抛出异常。
+配置项接受 `ROUTE_TO_TABLE`。当发生错误且适用此策略时，JsonPath 会传播异常，不会路由记录。正常数据行照常处理。
 
 :::
 
@@ -63,7 +63,7 @@ JsonPath 从输入行指定字段包含的 JSON 数据中提取值，并追加�
 
 ### table_transform [Array&lt;Map&gt;]
 
-针对单表的提取规则列表。每个条目必须包含非空白的 `table_path`（格式为 `databaseName[.schemaName].tableName`，精确匹配）以及非空的 `columns` 列表。
+针对单表的提取规则列表。每个条目必须包含非空白的 `table_path` 以及非空的 `columns` 列表。`table_path` 必须与上游表的实际完整路径精确匹配，例如 `databaseName.tableName` 或 `databaseName.schemaName.tableName`。如果上游表路径只有表名，则填写该表名，例如 `orders`。
 
 单表规则可以设置独立的 `row_error_handle_way`，省略时默认使用 `FAIL`。当某张表在 `table_transform` 中有对应条目时，转换级别规则不会应用于该表。参见 [多表配置](#多表配置)。
 
@@ -222,7 +222,7 @@ transform {
   - 列级 `SKIP`：将失败的目标字段设为 `null`，并继续处理同行的其他列。
   - 列级 `SKIP_ROW` / 行级 `SKIP`：丢弃整行数据。
   - 列级 `FAIL` / 行级 `FAIL`（默认）：立即使作业失败。
-  - `ROUTE_TO_TABLE`：JsonPath 不支持此策略，配置后会直接抛出异常，不会路由记录。
+  - `ROUTE_TO_TABLE`：当发生错误且适用此策略时，传播异常，不路由记录。
 
 ### 适用范围与限制
 
@@ -236,7 +236,7 @@ transform {
 
 为避免在日志中泄露敏感业务数据，JsonPath 的错误诊断和跳过日志遵循以下规则：
 
-- **脱敏范围**：日志和异常信息**不会包含**源记录内容、提取出的值、JSONPath 表达式（路径字面量可能含敏感信息）以及原始异常消息或堆栈详情。`FAIL` 模式下，`ErrorDataTransformException` 会携带经过净化的 `JsonPathException` 作为 cause。
+- **脱敏范围**：对于路径读取错误和可识别的值转换失败，JsonPath 的诊断信息和跳过日志会省略源记录、提取值、JSONPath 表达式和原始异常详情。路径读取错误若以 `ErrorDataTransformException` 抛出，会附带脱敏后的 `JsonPathException` 作为异常原因。可识别的值转换失败会生成单独的脱敏诊断信息，不附带异常原因。未识别的转换异常和致命错误会直接传播，不经过 JsonPath 脱敏。
 - **可查看的定位字段**：
   - **字段标识符**：仅输出安全的源/目标字段名；不符合 `[A-Za-z_][A-Za-z0-9_]{0,63}` 规范的字段名会显示为 `<redacted>`。
   - **列索引（`column_index`）**：从 `0` 开始，表示展开后的输出字段位置（包含同一 `columns` 配置项中由数组展开的字段），即使字段名被脱敏也可据此定位具体列。

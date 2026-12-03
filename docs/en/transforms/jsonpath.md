@@ -16,7 +16,7 @@ JsonPath extracts values from JSON data in a specified input field and appends t
 
 | Name | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| columns | Array&lt;Map&gt; | No | - | Transform-level extraction rules mapping JSONPath expressions to output fields. |
+| columns | Array&lt;Map&gt; | Conditional | - | Transform-level extraction rules mapping JSONPath expressions to output fields. |
 | row_error_handle_way | Enum | No | `FAIL` | Determines how to handle a row when the failing column has no explicit policy. |
 | table_match_regex | String | No | `.*` | Regular expression for upstream table paths to which the transform-level rule applies. |
 | table_transform | Array&lt;Map&gt; | No | `[]` | Complete per-table extraction rules. See [Multi-Table Transform](transform-multi-table.md). |
@@ -25,7 +25,7 @@ JsonPath extracts values from JSON data in a specified input field and appends t
 
 :::caution
 
-Every active extraction rule, whether at the transform level or in a `table_transform` entry, must contain a non-empty `columns` list. The transform-level `columns` can be omitted when only per-table rules are configured through `table_transform`.
+A non-empty transform-level `columns` list is required when `table_transform` is omitted or set to `[]`. The transform-level `columns` can be omitted when `table_transform` is non-empty. Each per-table rule and any configured transform-level rule must contain a non-empty `columns` list.
 
 :::
 
@@ -51,7 +51,7 @@ Row-level error policy. Available values are `FAIL` (the default, fails the job)
 
 :::info
 
-Although the configuration syntax accepts `ROUTE_TO_TABLE`, JsonPath currently does not support routing failed records to a specified table. Selecting this policy throws an exception directly.
+The configuration accepts `ROUTE_TO_TABLE`. If this policy applies to an error, JsonPath propagates the error without routing the record. Valid rows are processed as usual.
 
 :::
 
@@ -63,7 +63,7 @@ Tables with an exact match in `table_transform` use the per-table rule first and
 
 ### table_transform [Array&lt;Map&gt;]
 
-Per-table extraction rules. Each entry must contain a non-blank `table_path` (an exact match in the form `databaseName[.schemaName].tableName`) and a non-empty `columns` list.
+Per-table extraction rules. Each entry must contain a non-blank `table_path` and a non-empty `columns` list. The `table_path` must exactly match the actual full upstream table path, such as `databaseName.tableName` or `databaseName.schemaName.tableName`. If the upstream table path contains only a table name, use that name, such as `orders`.
 
 A per-table rule can set its own `row_error_handle_way`, which defaults to `FAIL` when omitted. When a table has a matching entry in `table_transform`, the transform-level rule does not apply to that table. See [Multi-Table Configuration](#multi-table-configuration).
 
@@ -222,7 +222,7 @@ Configure `row_error_handle_way` and `column_error_handle_way` (both optional) t
   - Column `SKIP`: Sets the failing destination field to `null` and continues processing other columns in the row.
   - Column `SKIP_ROW` / row `SKIP`: Discards the entire row.
   - Column `FAIL` / row `FAIL` (default): Immediately fails the job.
-  - `ROUTE_TO_TABLE`: JsonPath does not support this policy. Configuring it throws an exception directly and does not route records.
+  - `ROUTE_TO_TABLE`: Propagates the error when this policy applies, without routing the record.
 
 ### Scope and limitations
 
@@ -236,7 +236,7 @@ Configure `row_error_handle_way` and `column_error_handle_way` (both optional) t
 
 To avoid exposing sensitive business data in logs, JsonPath error diagnostics and skip logs follow these rules:
 
-- **Redaction scope**: Logs and exceptions **do not contain** source record contents, extracted values, JSONPath expressions (path literals may contain sensitive information), or original exception messages or stack details. In `FAIL` mode, `ErrorDataTransformException` carries a sanitized `JsonPathException` as its cause.
+- **Redaction scope**: For path-reading errors and recognized value-conversion failures, JsonPath omits source records, extracted values, JSONPath expressions, and original exception details from its diagnostics and skip logs. If JsonPath throws an `ErrorDataTransformException` for a path-reading error, it attaches a sanitized `JsonPathException` as the cause. For a recognized value-conversion failure, it reports a separate sanitized diagnostic and leaves the cause unset. Unrecognized conversion exceptions and fatal errors propagate without redaction by JsonPath.
 - **Available diagnostic fields**:
   - **Field identifiers**: Only safe source/destination field names are shown. Names outside `[A-Za-z_][A-Za-z0-9_]{0,63}` appear as `<redacted>`.
   - **Column index (`column_index`)**: Starts at `0` and identifies the flattened output field position, including fields expanded from arrays in a single `columns` entry. It identifies the column even when its name is redacted.
