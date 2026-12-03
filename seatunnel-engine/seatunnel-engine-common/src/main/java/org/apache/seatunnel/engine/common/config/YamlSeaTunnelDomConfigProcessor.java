@@ -28,6 +28,8 @@ import org.apache.seatunnel.engine.common.config.server.ConnectorJarHAStorageCon
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerOptions;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
@@ -37,6 +39,7 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryLogsConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryMetricConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
@@ -139,6 +142,71 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             }
         }
         return coordinatorServiceConfig;
+    }
+
+    /** Parses the dedicated-worker section, keeping cluster defaults for omitted keys. */
+    private DedicatedWorkerConfig parseDedicatedWorkerConfig(Node dedicatedWorkerNode) {
+        DedicatedWorkerConfig.DedicatedWorkerConfigBuilder builder =
+                new DedicatedWorkerConfig().toBuilder();
+        for (Node node : childElements(dedicatedWorkerNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "default-memory-mb":
+                    builder.defaultMemoryMb(
+                            getIntegerValue(DedicatedWorkerOptions.DEFAULT_MEMORY_MB.key(), value));
+                    break;
+                case "default-cpu-cores":
+                    builder.defaultCpuCores(
+                            getIntegerValue(DedicatedWorkerOptions.DEFAULT_CPU_CORES.key(), value));
+                    break;
+                case "default-slots":
+                    builder.defaultSlots(
+                            getIntegerValue(DedicatedWorkerOptions.DEFAULT_SLOTS.key(), value));
+                    break;
+                case "startup-timeout-millis":
+                    builder.startupTimeoutMillis(Long.parseLong(value.trim()));
+                    break;
+                case "max-count-per-job":
+                    builder.maxCountPerJob(
+                            getIntegerValue(DedicatedWorkerOptions.MAX_COUNT_PER_JOB.key(), value));
+                    break;
+                case "max-memory-mb-per-worker":
+                    builder.maxMemoryMbPerWorker(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_MEMORY_MB_PER_WORKER.key(), value));
+                    break;
+                case "max-memory-mb-per-host":
+                    builder.maxMemoryMbPerHost(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_MEMORY_MB_PER_HOST.key(), value));
+                    break;
+                case "max-concurrent-launches-per-host":
+                    builder.maxConcurrentLaunchesPerHost(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_CONCURRENT_LAUNCHES_PER_HOST.key(),
+                                    value));
+                    break;
+                case "restart-backoff-millis":
+                    builder.restartBackoffMillis(Long.parseLong(value.trim()));
+                    break;
+                case "restart-backoff-max-millis":
+                    builder.restartBackoffMaxMillis(Long.parseLong(value.trim()));
+                    break;
+                case "max-consecutive-startup-failures":
+                    builder.maxConsecutiveStartupFailures(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_CONSECUTIVE_STARTUP_FAILURES.key(),
+                                    value));
+                    break;
+                case "port-range":
+                    builder.portRange(value.trim());
+                    break;
+                default:
+                    LOGGER.warning("Unrecognized element: dedicated-worker." + name);
+            }
+        }
+        return builder.build();
     }
 
     /**
@@ -343,6 +411,10 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setCoordinatorServiceConfig(parseCoordinatorServiceConfig(node));
+            } else if (DedicatedWorkerOptions.WORKER_MODE.key().equals(name)) {
+                engineConfig.setWorkerMode(WorkerMode.fromString(getTextContent(node)));
+            } else if ("dedicated-worker".equals(name)) {
+                engineConfig.setDedicatedWorkerConfig(parseDedicatedWorkerConfig(node));
             } else {
                 LOGGER.warning("Unrecognized element: " + name);
             }
