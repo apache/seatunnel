@@ -769,6 +769,92 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                                                 .getDocsCount()));
     }
 
+    /**
+     * The real transport decides which node type a field value has, and the reader has to convert
+     * that type instead of a synthetic one: a float field comes back as a float node, and a long
+     * above 2^53 must not be routed through a double. The source writes what it read into another
+     * index, so the assertion is on the named values of the round trip.
+     */
+    @TestTemplate
+    public void testElasticsearchSourceKeepsTheTransportNumberTypes(TestContainer container)
+            throws IOException, InterruptedException {
+        String sourceIndex = "st_index_transport_types";
+        String targetIndex = "st_index_transport_types_target";
+        String mapping =
+                "{"
+                        + "  \"mappings\": {"
+                        + "    \"properties\": {"
+                        + "      \"c_int\": { \"type\": \"integer\" },"
+                        + "      \"c_long\": { \"type\": \"long\" },"
+                        + "      \"c_float\": { \"type\": \"float\" },"
+                        + "      \"c_double\": { \"type\": \"double\" },"
+                        + "      \"c_boolean\": { \"type\": \"boolean\" },"
+                        + "      \"c_text\": { \"type\": \"keyword\" }"
+                        + "    }"
+                        + "  }"
+                        + "}";
+        if (esRestClient.checkIndexExist(sourceIndex)) {
+            esRestClient.dropIndex(sourceIndex);
+        }
+        if (esRestClient.checkIndexExist(targetIndex)) {
+            esRestClient.dropIndex(targetIndex);
+        }
+        esRestClient.createIndex(sourceIndex, mapping);
+        String document =
+                "{\"c_int\":7,\"c_long\":9007199254740993,\"c_float\":1.1,"
+                        + "\"c_double\":2.25,\"c_boolean\":true,\"c_text\":\"transport\"}";
+        String bulkRequest = "{\"index\":{\"_index\":\"" + sourceIndex + "\"}}\n" + document + "\n";
+        Assertions.assertFalse(
+                esRestClient.bulk(bulkRequest).isErrors(), "The bulk insert must succeed");
+        Awaitility.await()
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        1,
+                                        esRestClient
+                                                .getIndexDocsCount(sourceIndex)
+                                                .get(0)
+                                                .getDocsCount()));
+
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/elasticsearch/elasticsearch_source_with_transport_types.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+
+        List<String> fields =
+                Arrays.asList("c_int", "c_long", "c_float", "c_double", "c_boolean", "c_text");
+        Map<String, Object> query = new HashMap<>();
+        query.put("match_all", new HashMap<>());
+        Awaitility.await()
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () -> {
+                            ScrollResult result =
+                                    esRestClient.searchByScroll(
+                                            targetIndex, fields, query, "1m", 1000);
+                            Assertions.assertEquals(1, result.getDocs().size());
+                            Map<String, Object> doc = result.getDocs().get(0);
+                            Assertions.assertEquals(7, ((Number) doc.get("c_int")).intValue());
+                            Assertions.assertEquals(
+                                    9007199254740993L,
+                                    ((Number) doc.get("c_long")).longValue(),
+                                    "a long above 2^53 must not be routed through a double");
+                            Assertions.assertEquals(
+                                    1.1f,
+                                    ((Number) doc.get("c_float")).floatValue(),
+                                    "a real float response must reach the FLOAT column");
+                            Assertions.assertEquals(
+                                    2.25d, ((Number) doc.get("c_double")).doubleValue());
+                            Assertions.assertEquals(Boolean.TRUE, doc.get("c_boolean"));
+                            Assertions.assertEquals("transport", doc.get("c_text"));
+                        });
+    }
+
     @TestTemplate
     public void testFakeSourceToElasticsearchWithUpperCaseIndex(TestContainer container) {
         CompletableFuture.supplyAsync(
