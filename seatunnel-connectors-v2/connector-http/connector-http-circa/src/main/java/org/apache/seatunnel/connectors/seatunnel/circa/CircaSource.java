@@ -288,6 +288,13 @@ public final class CircaSource
             return new State(config.scope, pending);
         }
 
+        /**
+         * Pending split state is captured by the coordinator snapshot and needs no update when the
+         * checkpoint completes.
+         */
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {}
+
         private void assign() {
             if (!started || !context.registeredReaders().contains(0)) {
                 return;

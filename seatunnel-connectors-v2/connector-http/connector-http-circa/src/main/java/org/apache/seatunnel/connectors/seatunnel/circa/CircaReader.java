@@ -277,6 +277,13 @@ final class CircaReader implements SourceReader<SeaTunnelRow, Split> {
     }
 
     /**
+     * The split snapshot contains the traversal position. Circa does not require a provider
+     * acknowledgement when a checkpoint completes.
+     */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
+    /**
      * Replays checkpoint positions only within the same connector scope.
      *
      * <p>Page contents are subsequently checked before any saved offsets can be skipped.
