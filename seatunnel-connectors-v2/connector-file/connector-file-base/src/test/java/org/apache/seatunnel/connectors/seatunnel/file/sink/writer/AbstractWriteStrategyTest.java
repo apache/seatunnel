@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.file.config.CompressFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
@@ -43,9 +44,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -382,6 +385,48 @@ class AbstractWriteStrategyTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void shouldEmitTheRetainedBeforeImageOfAPairedUpdate() throws IOException {
+        // A paired update through the real writer: the caller reuses its row for the UPDATE_AFTER
+        // event, so the committed before-image only stays correct when the projection copied it.
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        FSDataOutputStream outputStream = new FSDataOutputStream(buffer, null);
+        HadoopFileSystemProxy fs = Mockito.mock(HadoopFileSystemProxy.class);
+        Mockito.when(fs.getOutputStream(Mockito.anyString())).thenReturn(outputStream);
+
+        TestCanalJsonWriteStrategy writeStrategy =
+                new TestCanalJsonWriteStrategy(newJsonFileSinkConfig(rowType, true));
+        writeStrategy.setFileSystemProxy(fs);
+        writeStrategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "before"});
+        row.setRowKind(RowKind.UPDATE_BEFORE);
+        writeStrategy.write(row);
+        row.setField(1, "after");
+        row.setRowKind(RowKind.UPDATE_AFTER);
+        writeStrategy.write(row);
+        writeStrategy.finishAndCloseFile();
+
+        String output = buffer.toString(StandardCharsets.UTF_8);
+        Assertions.assertFalse(output.trim().isEmpty(), "the paired update must be written");
+        Map<String, Object> update = JsonUtils.toMap(JsonUtils.parseObject(output.trim()));
+        Assertions.assertEquals("UPDATE", update.get("type"));
+        List<Map<String, Object>> before = (List<Map<String, Object>>) update.get("old");
+        List<Map<String, Object>> after = (List<Map<String, Object>>) update.get("data");
+        Assertions.assertEquals(
+                "before",
+                before.get(0).get("name"),
+                "the committed before-image must not follow the caller's reused row");
+        Assertions.assertEquals("after", after.get(0).get("name"));
+    }
+
+    @Test
     void shouldRebuildTheProjectionAfterASchemaChange() throws IOException {
         TestWriteStrategy writeStrategy = new TestWriteStrategy(newSchemaEvolutionFileSinkConfig());
         writeStrategy.setCatalogTable(
@@ -536,6 +581,22 @@ class AbstractWriteStrategyTest {
 
         @Override
         public void finishAndCloseFile() {}
+    }
+
+    private static class TestCanalJsonWriteStrategy extends CanalJsonWriteStrategy {
+
+        private TestCanalJsonWriteStrategy(FileSinkConfig fileSinkConfig) {
+            super(fileSinkConfig);
+        }
+
+        private void setFileSystemProxy(HadoopFileSystemProxy proxy) {
+            this.hadoopFileSystemProxy = proxy;
+        }
+
+        private void setTransactionContext(String jobId, String uuidPrefix) {
+            this.jobId = jobId;
+            this.uuidPrefix = uuidPrefix;
+        }
     }
 
     private static class TestTextWriteStrategy extends TextWriteStrategy {
