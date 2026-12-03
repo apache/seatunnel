@@ -46,6 +46,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,6 +62,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -266,6 +269,8 @@ class HazelcastMetricsSnapshotStateStoreTest {
         try (HazelcastMetricsSnapshotStateStore store =
                 new HazelcastMetricsSnapshotStateStore(iMap)) {
             assertEquals(1, iMap.size());
+            // Pre-existing entries are seeded by the activation-time refresh, not by construction.
+            store.refreshStats();
             assertStats(store, 2, 1);
         }
     }
@@ -294,6 +299,7 @@ class HazelcastMetricsSnapshotStateStoreTest {
 
         try (HazelcastMetricsSnapshotStateStore store =
                 new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.refreshStats();
             assertStats(store, 1, 1);
 
             store.remove(task);
@@ -321,6 +327,10 @@ class HazelcastMetricsSnapshotStateStoreTest {
             previousCoordinator.merge(snapshot(oldTask, 1));
             try (HazelcastMetricsSnapshotStateStore nextCoordinator =
                     new HazelcastMetricsSnapshotStateStore(iMap)) {
+                // Seeding belongs to the activation-time refresh, not to the constructor, so the
+                // first authoritative state access is not queued behind a distributed scan.
+                assertStats(nextCoordinator, 0, 0);
+                nextCoordinator.refreshStats();
                 assertStats(nextCoordinator, 1, 1);
                 previousCoordinator.removePipeline(
                         oldTask.getTaskGroupLocation().getPipelineLocation());
@@ -332,6 +342,73 @@ class HazelcastMetricsSnapshotStateStoreTest {
 
                 assertStats(nextCoordinator, 2, 1);
             }
+        }
+    }
+
+    @Test
+    void constructionShouldNotScanTheMetricsMap() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                observedMap("metrics-snapshot-no-constructor-scan");
+        TaskLocation task = taskLocation(7L, 70, 700L, 0L, 0);
+        iMap.set(task.getTaskGroupLocation().getPipelineLocation(), snapshot(task, 1));
+
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            // Building the store must not run the distributed scan: the store families share the
+            // state-store initialization monitor, so the scan would delay the first authoritative
+            // access of the checkpoint counter on a fresh member.
+            verify(iMap, never()).forEach(any(BiConsumer.class));
+            assertStats(store, 0, 0);
+
+            store.refreshStats();
+
+            verify(iMap, times(1)).forEach(any(BiConsumer.class));
+            assertStats(store, 1, 1);
+        }
+    }
+
+    @Test
+    void removalThatCompletesDuringTheScanMustNotBeRestoredByTheSnapshot() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> realMap =
+                hazelcast().getMap("metrics-snapshot-removal-race");
+        TaskLocation kept = taskLocation(8L, 80, 800L, 0L, 0);
+        TaskLocation removed = taskLocation(9L, 90, 900L, 0L, 0);
+        realMap.set(kept.getTaskGroupLocation().getPipelineLocation(), snapshot(kept, 1));
+        realMap.set(removed.getTaskGroupLocation().getPipelineLocation(), snapshot(removed, 1));
+        PipelineLocation removedPipeline = removed.getTaskGroupLocation().getPipelineLocation();
+
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                mock(IMap.class, delegatesTo(realMap));
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            store.refreshStats();
+            assertStats(store, 2, 2);
+            clearInvocations(iMap);
+
+            AtomicBoolean raced = new AtomicBoolean();
+            doAnswer(
+                            invocation -> {
+                                // The scan already read both pipelines here; the removal of the
+                                // finished pipeline completes before the counter swap.
+                                BiConsumer<
+                                                PipelineLocation,
+                                                Map<TaskLocation, SeaTunnelMetricsContext>>
+                                        scanner = invocation.getArgument(0);
+                                realMap.forEach(scanner);
+                                if (raced.compareAndSet(false, true)) {
+                                    store.removePipeline(removedPipeline);
+                                }
+                                return null;
+                            })
+                    .when(iMap)
+                    .forEach(any(BiConsumer.class));
+
+            store.refreshStats();
+
+            // The removed pipeline must not reappear from the snapshot that predates its removal.
+            assertStats(store, 1, 1);
+            verify(iMap, times(2)).forEach(any(BiConsumer.class));
         }
     }
 

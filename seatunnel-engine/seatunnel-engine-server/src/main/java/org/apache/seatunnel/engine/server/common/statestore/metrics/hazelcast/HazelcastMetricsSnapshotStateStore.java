@@ -52,8 +52,14 @@ import java.util.function.Supplier;
 public class HazelcastMetricsSnapshotStateStore
         implements MetricsSnapshotStateStore, AutoCloseable {
 
+    /** How often a refresh rescans when a mutation landed while its previous scan ran. */
+    private static final int REFRESH_ATTEMPTS = 3;
+
     private final IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> metricsImap;
     private final AtomicLong taskSnapshotCount = new AtomicLong();
+    /** Bumped by every local mutation, so a scan that overlapped one is not published. */
+    private final AtomicLong mutationVersion = new AtomicLong();
+
     private final ReadWriteLock statsLock = new ReentrantReadWriteLock();
     private final ConcurrentMap<PipelineLocation, Integer> taskCountsByPartitionKey =
             new ConcurrentHashMap<>();
@@ -61,14 +67,10 @@ public class HazelcastMetricsSnapshotStateStore
     public HazelcastMetricsSnapshotStateStore(
             IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> metricsImap) {
         this.metricsImap = metricsImap;
-        try {
-            refreshStats();
-        } catch (Exception e) {
-            // Counters are observability-only; start empty rather than failing store creation.
-            log.warn(
-                    "Failed to initialize running job metrics stats; starting with empty counters.",
-                    e);
-        }
+        // No scan here. The store families are built under the state-store initialization monitor,
+        // so a distributed scan in this constructor would delay the first authoritative access of
+        // the checkpoint counter on a fresh member. Seeding belongs to the activation-time refresh,
+        // which the server submits on its dedicated observability executor.
     }
 
     @Override
@@ -177,10 +179,39 @@ public class HazelcastMetricsSnapshotStateStore
 
     @Override
     public void refreshStats() {
-        // Scan outside the write lock so concurrent merge/remove on this member are not blocked
-        // for the duration of a distributed value-carrying scan; only the counter swap below is
-        // serialized against mutations. A mutation racing the scan may be briefly overwritten by
-        // the snapshot and self-corrects on its next reply.
+        // Scan outside the write lock so concurrent merge/remove on this member are not blocked for
+        // the duration of a distributed value-carrying scan; only the counter swap below is
+        // serialized against mutations. The swap publishes the scan only when no mutation landed
+        // while it ran, because such a mutation is ordered after the value the scan read: a
+        // removal that cleared a finished pipeline could otherwise be overwritten by the snapshot
+        // and inflate the gauges until some later reply of that finished pipeline, which never
+        // comes. A rescan is cheaper than publishing a value that is already known to be stale.
+        for (int attempt = 0; attempt < REFRESH_ATTEMPTS; attempt++) {
+            long scannedAtVersion = mutationVersion.get();
+            Map<PipelineLocation, Integer> snapshotCounts = scanPipelineCounts();
+            statsLock.writeLock().lock();
+            try {
+                if (mutationVersion.get() != scannedAtVersion) {
+                    continue;
+                }
+                taskCountsByPartitionKey.clear();
+                taskCountsByPartitionKey.putAll(snapshotCounts);
+                taskSnapshotCount.set(
+                        snapshotCounts.values().stream().mapToLong(Integer::longValue).sum());
+                return;
+            } finally {
+                statsLock.writeLock().unlock();
+            }
+        }
+        // A mutation kept racing the scan. Keeping the current counters is correct: every mutation
+        // maintains them incrementally, so they are never older than the last reply applied here.
+        log.debug(
+                "Gave up refreshing the running job metrics gauges after {} attempts; a mutation"
+                        + " kept racing the scan, and the per-pipeline counters stay authoritative.",
+                REFRESH_ATTEMPTS);
+    }
+
+    private Map<PipelineLocation, Integer> scanPipelineCounts() {
         Map<PipelineLocation, Integer> snapshotCounts = new HashMap<>();
         // Legacy numeric keys may still share this map after an upgrade. They are intentionally
         // ignored here (not deleted) and disappear on the next full-cluster restart, because the
@@ -192,21 +223,16 @@ public class HazelcastMetricsSnapshotStateStore
                     }
                 };
         metricsImap.forEach(recordCount);
-        long total = snapshotCounts.values().stream().mapToLong(Integer::longValue).sum();
-        statsLock.writeLock().lock();
-        try {
-            taskCountsByPartitionKey.clear();
-            taskCountsByPartitionKey.putAll(snapshotCounts);
-            taskSnapshotCount.set(total);
-        } finally {
-            statsLock.writeLock().unlock();
-        }
+        return snapshotCounts;
     }
 
     /** Keeps a pipeline mutation and its returned count in the same order on the coordinator. */
     private void mutatePipeline(PipelineLocation pipeline, Supplier<Integer> mutation) {
         statsLock.readLock().lock();
         try {
+            // Bumped under the read lock, so a refresh that published its scan under the write
+            // lock either sees this change and rescans, or published before this mutation began.
+            mutationVersion.incrementAndGet();
             taskCountsByPartitionKey.compute(
                     pipeline,
                     (key, previous) -> {
