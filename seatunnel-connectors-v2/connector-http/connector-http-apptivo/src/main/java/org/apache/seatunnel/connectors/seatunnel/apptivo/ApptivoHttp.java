@@ -223,7 +223,7 @@ final class ApptivoHttp implements AutoCloseable {
             throws IOException, InterruptedException {
         HttpEntity entity = response.getEntity();
         if (entity == null) {
-            throw resource.fail("missing HTTPS response body");
+            throw resource.failure("missing HTTPS response body");
         }
         Header[] encodings = response.getHeaders("Content-Encoding");
         boolean gzip =
@@ -232,7 +232,7 @@ final class ApptivoHttp implements AutoCloseable {
                 && !(gzip
                         || encodings.length == 1
                                 && "identity".equalsIgnoreCase(encodings[0].getValue().trim()))) {
-            throw resource.fail("unsupported HTTPS content encoding");
+            throw resource.failure("unsupported HTTPS content encoding");
         }
         InputStream wire = new WireLimit(entity.getContent(), limit, resource);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -241,7 +241,7 @@ final class ApptivoHttp implements AutoCloseable {
             for (int n; (n = input.read(block)) != -1; ) {
                 remaining(resource, deadline);
                 if (n > limit - output.size()) {
-                    throw resource.fail("decoded response exceeds max_response_bytes");
+                    throw resource.failure("decoded response exceeds max_response_bytes");
                 }
                 output.write(block, 0, n);
             }
@@ -251,7 +251,7 @@ final class ApptivoHttp implements AutoCloseable {
             int tokens = 0;
             while (parser.nextToken() != null) {
                 if (++tokens > 500000) {
-                    throw resource.fail("JSON token limit exceeded");
+                    throw resource.failure("JSON token limit exceeded");
                 }
                 if ((tokens & 1023) == 0) {
                     remaining(resource, deadline);
@@ -261,7 +261,7 @@ final class ApptivoHttp implements AutoCloseable {
         JsonNode root = json.readTree(bytes);
         remaining(resource, deadline);
         if (root == null || !root.isObject()) {
-            throw resource.fail("expected a JSON object");
+            throw resource.failure("expected a JSON object");
         }
         return root;
     }
@@ -291,7 +291,7 @@ final class ApptivoHttp implements AutoCloseable {
     private void delay(ApptivoResource resource, long nanos, long deadline)
             throws InterruptedException {
         if (nanos >= remaining(resource, deadline)) {
-            throw resource.fail("retry or pacing delay exceeds the operation deadline");
+            throw resource.failure("retry or pacing delay exceeds the operation deadline");
         }
         while (nanos > 0) {
             long started = System.nanoTime();
@@ -307,7 +307,7 @@ final class ApptivoHttp implements AutoCloseable {
         }
         long nanos = deadline - System.nanoTime();
         if (nanos <= 0) {
-            throw resource.fail("HTTPS operation deadline exceeded");
+            throw resource.failure("HTTPS operation deadline exceeded");
         }
         return nanos;
     }
@@ -383,7 +383,7 @@ final class ApptivoHttp implements AutoCloseable {
         private void check(int read) {
             count += read;
             if (count > limit) {
-                throw resource.fail("wire response exceeds max_response_bytes");
+                throw resource.failure("wire response exceeds max_response_bytes");
             }
         }
 
