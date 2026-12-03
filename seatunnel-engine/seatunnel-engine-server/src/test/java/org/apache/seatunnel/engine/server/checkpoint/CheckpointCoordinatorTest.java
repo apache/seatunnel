@@ -52,6 +52,7 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1284,6 +1285,76 @@ public class CheckpointCoordinatorTest
                     1,
                     pendingCounter.get(),
                     "pendingCounter must not be decremented when notifyCompleted fails");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * A final {@code COMPLETED_POINT_TYPE} marker is deliberately not written to checkpoint
+     * storage, so it must not enter the retention ledger either. Counting it would make the queue
+     * describe more checkpoints than exist on disk and could prune a real checkpoint earlier than
+     * {@code max-retained} intends.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCompletedPointMarkerDoesNotEnterTheRetentionLedger() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+
+            ArrayDeque<String> ledger =
+                    (ArrayDeque<String>)
+                            ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "completedCheckpointIds field not"
+                                                                    + " found"));
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "coordinatorConfig field not found"));
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "checkpointStorage field not found"));
+            int maxRetained = config.getStorage().getMaxRetainedCheckpoints();
+            Assertions.assertTrue(maxRetained > 0, "max-retained must be positive");
+            // One stored checkpoint short of the threshold at which the next recorded id would
+            // trigger a retention deletion.
+            for (long id = 1; id < 2L * maxRetained; id++) {
+                ledger.addLast(String.valueOf(id));
+            }
+
+            long markerId = 2L * maxRetained;
+            CompletedCheckpoint marker =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            markerId,
+                            System.currentTimeMillis(),
+                            CheckpointType.COMPLETED_POINT_TYPE,
+                            System.currentTimeMillis(),
+                            new HashMap<>(),
+                            new HashMap<>());
+            coordinator.completePendingCheckpoint(marker);
+
+            Assertions.assertEquals(
+                    2L * maxRetained - 1,
+                    ledger.size(),
+                    "the marker has no stored state, so it must not count toward retention");
+            Mockito.verify(storage, Mockito.never()).storeCheckPoint(Mockito.any());
+            Mockito.verify(storage, Mockito.never())
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
         } finally {
             executorService.shutdownNow();
         }

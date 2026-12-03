@@ -375,6 +375,63 @@ public class LocalFileStorageTest {
     }
 
     /**
+     * A filesystem without hard links cannot claim the checkpoint name atomically. The storage must
+     * refuse the publication instead of falling back to a move, because a move checks the target
+     * and renames it in separate steps, so two overlapping writers could still replace each other's
+     * completed checkpoint.
+     */
+    @Test
+    public void testPublicationWithoutHardLinksIsRefused() throws Exception {
+        String jobId = "hard-links-unsupported-" + System.nanoTime();
+        String checkpointName = "same-name.ser";
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        return checkpointName;
+                    }
+
+                    @Override
+                    void createHardLink(Path tempFile, Path target) {
+                        throw new UnsupportedOperationException(
+                                "this test volume does not support hard links");
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        PipelineState state =
+                PipelineState.builder()
+                        .jobId(jobId)
+                        .pipelineId(1)
+                        .checkpointId(1)
+                        .states(new byte[] {1})
+                        .build();
+
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+
+        Assertions.assertTrue(
+                failure.getMessage().startsWith("Failed to publish checkpoint data to file"),
+                failure.getMessage());
+        Assertions.assertTrue(
+                failure.getCause() instanceof IOException,
+                "the publication failure must keep the storage cause: " + failure.getCause());
+        Assertions.assertTrue(
+                failure.getCause().getCause() instanceof UnsupportedOperationException,
+                "the original filesystem error must be preserved: "
+                        + failure.getCause().getCause());
+        Assertions.assertTrue(
+                storage.getAllCheckpoints(jobId).isEmpty(),
+                "the refused publication must not leave a readable checkpoint");
+        File[] leftovers = jobDir.listFiles((dir, name) -> name.endsWith(".tmp"));
+        Assertions.assertNotNull(leftovers);
+        Assertions.assertEquals(
+                0, leftovers.length, "the refused publication must not leave a temporary file");
+        FileUtils.deleteDirectory(jobDir);
+    }
+
+    /**
      * The published checkpoint has the default permissions of a new regular file, not the
      * owner-only permissions of a temporary file, so a replacement process that runs as a different
      * identity can still read the checkpoint directory.

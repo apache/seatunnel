@@ -1437,6 +1437,7 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
         try {
+            boolean stateStored = false;
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
                 checkpointStorage.storeCheckPoint(
@@ -1446,28 +1447,33 @@ public class CheckpointCoordinator {
                                 .pipelineId(pipelineId)
                                 .states(states)
                                 .build());
+                stateStored = true;
             }
-            // Only track a checkpoint after its state is durably stored (or after the type was
-            // deliberately not stored): the queue drives retention deletions, so an id recorded
-            // before a failed write would later be handed to deleteCheckpoint() although it never
-            // existed, and the queue would no longer describe the files on disk.
-            completedCheckpointIds.addLast(String.valueOf(checkpointId));
-            if (completedCheckpointIds.size()
-                                    % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            == 0
-                    && completedCheckpointIds.size()
-                                    / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            > 1) {
-                List<String> needDeleteCheckpointId = new ArrayList<>();
-                for (int i = 0;
-                        i < coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
-                        i++) {
-                    needDeleteCheckpointId.add(completedCheckpointIds.removeFirst());
+            // Only a checkpoint whose state was durably stored belongs to the retention ledger.
+            // The queue drives retention deletions, so an id recorded before a failed write would
+            // later be handed to deleteCheckpoint() although it never existed. A final
+            // COMPLETED_POINT_TYPE marker is deliberately not written to storage, so counting it
+            // would also make the queue describe one file fewer than it claims and could prune a
+            // real checkpoint earlier than max-retained intends.
+            if (stateStored) {
+                completedCheckpointIds.addLast(String.valueOf(checkpointId));
+                if (completedCheckpointIds.size()
+                                        % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
+                                == 0
+                        && completedCheckpointIds.size()
+                                        / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
+                                > 1) {
+                    List<String> needDeleteCheckpointId = new ArrayList<>();
+                    for (int i = 0;
+                            i < coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
+                            i++) {
+                        needDeleteCheckpointId.add(completedCheckpointIds.removeFirst());
+                    }
+                    checkpointStorage.deleteCheckpoint(
+                            String.valueOf(completedCheckpoint.getJobId()),
+                            String.valueOf(completedCheckpoint.getPipelineId()),
+                            needDeleteCheckpointId);
                 }
-                checkpointStorage.deleteCheckpoint(
-                        String.valueOf(completedCheckpoint.getJobId()),
-                        String.valueOf(completedCheckpoint.getPipelineId()),
-                        needDeleteCheckpointId);
             }
         } catch (Throwable e) {
             LOG.error("store checkpoint states failed.", e);

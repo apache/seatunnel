@@ -187,25 +187,36 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
      * steps). A reader sees either the previous complete checkpoint or the new complete one, never
      * a partial one.
      *
-     * <p>A storage provider without hard links cannot offer that guarantee. Such a provider falls
-     * back to a non-replacing move, which keeps every checkpoint written but cannot fence two
-     * writers that publish the same checkpoint name at the same moment.
+     * <p>The publication is refused when the filesystem cannot create hard links. The only
+     * alternative left is a move, whose existence check and rename are separate steps even when it
+     * does not replace an existing name by intent, so it cannot fence two writers on a name that
+     * both consider free. Failing here keeps the invariant that a published checkpoint name is
+     * claimed exactly once; silently keeping a non-exclusive path would reintroduce the overwrite
+     * this publication is meant to prevent.
      */
     void publishCheckPointData(Path tempFile, Path target) throws IOException {
         try {
-            Files.createLink(target, tempFile);
-            return;
+            createHardLink(tempFile, target);
         } catch (FileAlreadyExistsException e) {
             throw e;
         } catch (UnsupportedOperationException | FileSystemException e) {
-            log.warn(
-                    "The filesystem of {} cannot publish a checkpoint through an exclusive hard"
-                            + " link; falling back to a non-replacing move, which does not fence two"
-                            + " writers of the same checkpoint name: {}",
-                    target,
-                    e.toString());
+            throw new IOException(
+                    "The filesystem of "
+                            + target
+                            + " cannot publish a checkpoint through an exclusive hard link. The"
+                            + " checkpoint name cannot be claimed atomically without it, so the"
+                            + " publication is refused instead of falling back to a move that could"
+                            + " replace a completed checkpoint.",
+                    e);
         }
-        Files.move(tempFile, target);
+    }
+
+    /**
+     * Creates the exclusive link that claims the checkpoint name. Kept separate so a test can force
+     * the filesystems that do not support hard links.
+     */
+    void createHardLink(Path tempFile, Path target) throws IOException {
+        Files.createLink(target, tempFile);
     }
 
     /** Removes a temporary file after it was published or when the write failed. */
