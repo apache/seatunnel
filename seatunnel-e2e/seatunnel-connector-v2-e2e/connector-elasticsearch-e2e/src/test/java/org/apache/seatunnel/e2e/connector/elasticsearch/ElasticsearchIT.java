@@ -828,31 +828,71 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                 Arrays.asList("c_int", "c_long", "c_float", "c_double", "c_boolean", "c_text");
         Map<String, Object> query = new HashMap<>();
         query.put("match_all", new HashMap<>());
+        // Wait only for the document to become visible. The value assertions run once, outside
+        // the exception-tolerant poll, so a representation failure cannot be reported as a
+        // timeout.
         Awaitility.await()
                 .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(1, TimeUnit.SECONDS)
                 .ignoreExceptions()
                 .untilAsserted(
-                        () -> {
-                            ScrollResult result =
-                                    esRestClient.searchByScroll(
-                                            targetIndex, fields, query, "1m", 1000);
-                            Assertions.assertEquals(1, result.getDocs().size());
-                            Map<String, Object> doc = result.getDocs().get(0);
-                            Assertions.assertEquals(7, ((Number) doc.get("c_int")).intValue());
-                            Assertions.assertEquals(
-                                    9007199254740993L,
-                                    ((Number) doc.get("c_long")).longValue(),
-                                    "a long above 2^53 must not be routed through a double");
-                            Assertions.assertEquals(
-                                    1.1f,
-                                    ((Number) doc.get("c_float")).floatValue(),
-                                    "a real float response must reach the FLOAT column");
-                            Assertions.assertEquals(
-                                    2.25d, ((Number) doc.get("c_double")).doubleValue());
-                            Assertions.assertEquals(Boolean.TRUE, doc.get("c_boolean"));
-                            Assertions.assertEquals("transport", doc.get("c_text"));
-                        });
+                        () ->
+                                Assertions.assertEquals(
+                                        1,
+                                        esRestClient
+                                                .getIndexDocsCount(targetIndex)
+                                                .get(0)
+                                                .getDocsCount()));
+
+        ScrollResult result = esRestClient.searchByScroll(targetIndex, fields, query, "1m", 1000);
+        try {
+            Assertions.assertEquals(1, result.getDocs().size());
+            Map<String, Object> doc = result.getDocs().get(0);
+            // EsRestClient keeps non-text values as the transport JSON node, not as Number, so
+            // read them through the typed accessors instead of casting.
+            JsonNode intNode = jsonNode(doc, "c_int");
+            Assertions.assertTrue(
+                    intNode.isIntegralNumber(), "c_int must arrive as an integral JSON node");
+            Assertions.assertEquals(7, intNode.intValue());
+
+            JsonNode longNode = jsonNode(doc, "c_long");
+            Assertions.assertTrue(
+                    longNode.isIntegralNumber(), "c_long must arrive as an integral JSON node");
+            Assertions.assertEquals(
+                    9007199254740993L,
+                    longNode.longValue(),
+                    "a long above 2^53 must not be routed through a double");
+
+            JsonNode floatNode = jsonNode(doc, "c_float");
+            Assertions.assertTrue(floatNode.isNumber(), "c_float must arrive as a JSON number");
+            Assertions.assertEquals(
+                    1.1f,
+                    floatNode.floatValue(),
+                    0.0f,
+                    "a real float response must reach the FLOAT column");
+
+            JsonNode doubleNode = jsonNode(doc, "c_double");
+            Assertions.assertTrue(doubleNode.isNumber(), "c_double must arrive as a JSON number");
+            Assertions.assertEquals(2.25d, doubleNode.doubleValue(), 0.0d);
+
+            JsonNode booleanNode = jsonNode(doc, "c_boolean");
+            Assertions.assertTrue(
+                    booleanNode.isBoolean(), "c_boolean must arrive as a JSON boolean");
+            Assertions.assertTrue(booleanNode.booleanValue());
+            Assertions.assertEquals("transport", doc.get("c_text"));
+        } finally {
+            esRestClient.clearScroll(result.getScrollId());
+        }
+    }
+
+    private static JsonNode jsonNode(Map<String, Object> doc, String field) {
+        Object value = doc.get(field);
+        Assertions.assertTrue(
+                value instanceof JsonNode,
+                field
+                        + " must keep the transport JSON node, but was "
+                        + (value == null ? "null" : value.getClass().getName()));
+        return (JsonNode) value;
     }
 
     @TestTemplate

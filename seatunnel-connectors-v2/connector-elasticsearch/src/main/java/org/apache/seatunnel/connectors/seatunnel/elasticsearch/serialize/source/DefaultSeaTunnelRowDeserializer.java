@@ -380,7 +380,9 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
      *
      * @param collect document of one search hit
      * @param path path segments of the field
-     * @return the value at the path, or {@code null} when a segment is missing or not an object
+     * @return the value at the path, or {@code null} when a segment is missing. A value that is not
+     *     an object cannot be traversed further, so it is returned as the intermediate value and
+     *     the remaining segments are ignored, as the earlier per-lookup split also did.
      */
     Object recursiveGet(Map<String, Object> collect, String[] path) {
         if (path.length == 0) {
