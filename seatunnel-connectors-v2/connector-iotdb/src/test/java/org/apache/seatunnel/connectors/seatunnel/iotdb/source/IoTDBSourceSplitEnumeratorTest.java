@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.iotdb.source;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
@@ -28,14 +29,71 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public class IoTDBSourceSplitEnumeratorTest {
+
+    @Test
+    public void shouldCoverSingleTableTimeRangeExactlyOnce() {
+        assertPartitionQueries(
+                1,
+                8,
+                3,
+                "time >= 1 and time < 4",
+                "time >= 4 and time < 7",
+                "time >= 7 and time < 9");
+        assertPartitionQueries(
+                1,
+                9,
+                3,
+                "time >= 1 and time < 4",
+                "time >= 4 and time < 7",
+                "time >= 7 and time < 10");
+        assertPartitionQueries(1, 8, 1, "time >= 1 and time < 9");
+        assertPartitionQueries(1, 3, 10, "time >= 1 and time < 3", "time >= 3 and time < 4");
+        assertPartitionQueries(5, 5, 3, "time >= 5 and time < 6");
+    }
+
+    @Test
+    public void shouldPartitionTheFullTimestampRangeWithoutOverflow() {
+        assertPartitionQueries(
+                Long.MIN_VALUE,
+                Long.MAX_VALUE,
+                2,
+                "time >= -9223372036854775808 and time < 0",
+                "time >= 0 and time <= 9223372036854775807");
+    }
+
+    private void assertPartitionQueries(long lower, long upper, int count, String... predicates) {
+        String sql = "select s from root.test";
+        Map<String, Object> options = new HashMap<>();
+        options.put("sql", sql);
+        options.put("lower_bound", lower);
+        options.put("upper_bound", upper);
+        options.put("num_partitions", count);
+        TestingContext context = new TestingContext(1);
+        new IoTDBSourceSplitEnumerator(context, ReadonlyConfig.fromMap(options)).run();
+
+        List<String> queries =
+                context.assignments.getOrDefault(0, Collections.emptyList()).stream()
+                        .map(IoTDBSourceSplit::getQuery)
+                        .map(String::trim)
+                        .sorted()
+                        .collect(Collectors.toList());
+        List<String> expected =
+                Arrays.stream(predicates)
+                        .map(predicate -> sql + " where (" + predicate + ")")
+                        .sorted()
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(expected, queries);
+    }
 
     @Test
     public void shouldBalanceSplitsEvenlyAcrossReaders() throws Exception {
