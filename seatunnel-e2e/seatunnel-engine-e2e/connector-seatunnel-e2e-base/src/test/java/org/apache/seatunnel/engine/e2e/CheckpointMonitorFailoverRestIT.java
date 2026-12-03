@@ -331,16 +331,28 @@ public class CheckpointMonitorFailoverRestIT {
                     historyIdByPipeline.keySet(),
                     "the history endpoint must only report this job's pipelines: " + allHistory);
             for (int pipelineId : PIPELINE_IDS) {
-                Assertions.assertTrue(
-                        historyIdByPipeline
-                                .get(pipelineId)
-                                .containsAll(beforeSwitch.get(pipelineId).historyIds),
-                        "the history endpoint must keep every baseline entry of pipeline "
+                Set<Long> reported = historyIdByPipeline.get(pipelineId);
+                Assertions.assertFalse(
+                        reported.isEmpty(),
+                        "the history endpoint must report the retained entries of pipeline "
                                 + pipelineId
-                                + ", but reported "
-                                + historyIdByPipeline.get(pipelineId)
+                                + ": "
+                                + allHistory);
+                // The fixture keeps checkpointing between the overview read above and this history
+                // read, so a completion can evict the oldest baseline entry once the window is
+                // full. Only the baseline entries inside the boundary of this read must be present,
+                // exactly like the standby comparison below.
+                Set<Long> baselineInsideWindow =
+                        new TreeSet<>(beforeSwitch.get(pipelineId).historyIds);
+                baselineInsideWindow.retainAll(expectedRetainedIds(Collections.max(reported)));
+                Assertions.assertTrue(
+                        reported.containsAll(baselineInsideWindow),
+                        "the history endpoint must keep the baseline entries of pipeline "
+                                + pipelineId
+                                + " that are still inside its retained window, but reported "
+                                + reported
                                 + " for "
-                                + beforeSwitch.get(pipelineId).historyIds);
+                                + baselineInsideWindow);
             }
             assertHistoryOrdering(allHistory);
             for (int pipelineId : PIPELINE_IDS) {
@@ -466,42 +478,45 @@ public class CheckpointMonitorFailoverRestIT {
                 // The retained window is bounded by the pipeline's own sequence, but it is not
                 // necessarily gap-free: a checkpoint that consumed an id and was in flight when
                 // the old master left never completes, so the restored history can contain a hole.
-                // Only the window bounds and the actual retained pre-switch entries are asserted;
-                // the checkpoint that completed after promotion is required above.
-                long oldestInWindow =
-                        Math.max(1L, after.latestCompletedId - MONITOR_HISTORY_SIZE + 1L);
+                // The monitor evicts by the number of stored entries, not by an arithmetic id
+                // range (PipelineCheckpointOverview#addHistory), so a full window with a hole can
+                // legitimately retain ids below latest - capacity + 1. The oldest entry the new
+                // master actually retained is therefore the only sound boundary for the pre-switch
+                // entries that must survive; the checkpoint that completed after promotion is
+                // required above.
                 Assertions.assertTrue(
                         after.historyIds.size() <= MONITOR_HISTORY_SIZE,
                         "the retained window must not exceed its capacity for pipeline "
                                 + pipelineId
                                 + ": "
                                 + after);
-                for (long retainedId : after.historyIds) {
-                    Assertions.assertTrue(
-                            retainedId >= oldestInWindow && retainedId <= after.latestCompletedId,
-                            "the retained entry "
-                                    + retainedId
-                                    + " of pipeline "
-                                    + pipelineId
-                                    + " must be inside the window ["
-                                    + oldestInWindow
-                                    + ", "
-                                    + after.latestCompletedId
-                                    + "]: "
-                                    + after);
-                }
                 Assertions.assertEquals(
                         after.latestCompletedId,
                         after.historyIds.get(0),
                         "the latest completed checkpoint of the new master must be retained: "
                                 + after);
+                long oldestRetained = Collections.min(after.historyIds);
+                for (long retainedId : after.historyIds) {
+                    Assertions.assertTrue(
+                            retainedId >= 1L && retainedId <= after.latestCompletedId,
+                            "the retained entry "
+                                    + retainedId
+                                    + " of pipeline "
+                                    + pipelineId
+                                    + " must not be newer than the latest completed checkpoint "
+                                    + after.latestCompletedId
+                                    + ": "
+                                    + after);
+                }
                 Set<Long> expectedPreSwitch = new TreeSet<>(before.historyIds);
-                expectedPreSwitch.removeIf(id -> id < oldestInWindow);
+                expectedPreSwitch.removeIf(id -> id < oldestRetained);
                 Assertions.assertTrue(
                         after.historyIds.containsAll(expectedPreSwitch),
                         "the new master must not forget the pre-switch checkpoints of pipeline "
                                 + pipelineId
-                                + " that are still inside the retained window, but reported "
+                                + " that are newer than its oldest retained entry "
+                                + oldestRetained
+                                + ", but reported "
                                 + after.historyIds
                                 + " for "
                                 + expectedPreSwitch);
@@ -524,11 +539,15 @@ public class CheckpointMonitorFailoverRestIT {
                         "the history endpoint must serve the retained entries of pipeline "
                                 + pipelineId
                                 + " after the switch");
-                // The response is one consistent read, so the newest entry of the answer defines
-                // the window it covers; only pre-switch entries inside that window must survive.
+                // The response is one consistent read, so the entries of the answer define the
+                // window it covers. The sequence can contain a hole left by the checkpoint that was
+                // in flight when the old master left, so the oldest reported entry is the sound
+                // boundary instead of an arithmetic id floor; only pre-switch entries above it must
+                // survive.
+                long oldestReported = Collections.min(reported);
                 Set<Long> expectedPreSwitch =
                         new TreeSet<>(beforeSwitch.get(pipelineId).historyIds);
-                expectedPreSwitch.retainAll(expectedRetainedIds(Collections.max(reported)));
+                expectedPreSwitch.removeIf(id -> id < oldestReported);
                 Assertions.assertTrue(
                         reported.containsAll(expectedPreSwitch),
                         "the history endpoint must serve the pre-switch entries of pipeline "
