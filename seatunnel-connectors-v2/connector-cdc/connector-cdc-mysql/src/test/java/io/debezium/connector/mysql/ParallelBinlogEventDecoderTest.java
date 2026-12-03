@@ -16,8 +16,35 @@
  */
 package io.debezium.connector.mysql;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
+import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
+import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
+import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.IncrementalSourceReader;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.IncrementalSourceRecordEmitter;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.IncrementalSourceSplitReader;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceRecords;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
+import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationSchema;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
+import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordsBySplits;
+import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordsWithSplitIds;
+import org.apache.seatunnel.connectors.seatunnel.common.source.reader.SourceReaderOptions;
+
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.Mockito;
 
 import com.github.shyiko.mysql.binlog.event.DeleteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.Event;
@@ -33,6 +60,7 @@ import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializa
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 import com.github.shyiko.mysql.binlog.io.ByteArrayOutputStream;
+import io.debezium.relational.TableId;
 
 import java.io.IOException;
 import java.io.Serializable;
@@ -40,9 +68,17 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RunnableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,6 +88,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -195,6 +232,269 @@ class ParallelBinlogEventDecoderTest {
         }
 
         assertEquals(List.of(stop), emitted);
+    }
+
+    /**
+     * Captures real source-reader checkpoint bytes while the FIFO holds an unfinished head batch
+     * and a completed later batch. A fresh reader must replay only the events after that state.
+     */
+    @Test
+    @Timeout(15)
+    void restoresCheckpointTakenWithUnemittedDecodeBatches() throws Exception {
+        EventDeserializer parser = new EventDeserializer();
+        ParallelBinlogEventDecoder.configureRows(
+                parser, Map.of(TABLE_ID, tableMap(ColumnType.LONG)), true);
+        List<Integer> expected = List.of(41, 29, 54, 21, 76, 32, 10, 67, 28, 17, 64, 93);
+        List<Event> binlog = new ArrayList<>();
+        for (int i = 0; i < expected.size(); i++) {
+            Event event = rowEvent(parser, EventType.EXT_WRITE_ROWS, 4, expected.get(i));
+            EventHeaderV4 header = event.getHeader();
+            header.setNextPosition(100L * (i + 1));
+            binlog.add(event);
+        }
+
+        List<Integer> delivered = new ArrayList<>();
+        DefaultSerializer<SourceSplitBase> serializer = new DefaultSerializer<>();
+        CountDownLatch prefixPublished = new CountDownLatch(1);
+        CountDownLatch backlogQueued = new CountDownLatch(1);
+        CountDownLatch failure = new CountDownLatch(1);
+        CountDownLatch blockedBatchStarted = new CountDownLatch(1);
+        CountDownLatch laterBatchDecoded = new CountDownLatch(1);
+        IOException injectedFailure = new IOException("Injected decoder worker failure");
+        ThreadPoolExecutor workers =
+                new ThreadPoolExecutor(
+                        2, 2, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+                    private final AtomicInteger batchCount = new AtomicInteger();
+
+                    @Override
+                    protected <T> RunnableFuture<T> newTaskFor(Callable<T> task) {
+                        int batch = batchCount.getAndIncrement();
+                        return new FutureTask<T>(
+                                () -> {
+                                    if (batch == 1) {
+                                        blockedBatchStarted.countDown();
+                                        awaitGate(failure);
+                                        throw injectedFailure;
+                                    }
+                                    return task.call();
+                                }) {
+                            @Override
+                            protected void done() {
+                                if (batch == 2 && !isCancelled()) {
+                                    laterBatchDecoded.countDown();
+                                }
+                            }
+                        };
+                    }
+                };
+
+        byte[] checkpoint;
+        ExecutorService fetchLoop = Executors.newSingleThreadExecutor();
+        try (CheckpointReader original = new CheckpointReader(delivered);
+                ParallelBinlogEventDecoder decoder =
+                        new ParallelBinlogEventDecoder(4, workers, () -> true)) {
+            original.reader.addSplits(
+                    List.of(
+                            new IncrementalSplit(
+                                    CheckpointReader.SPLIT_ID,
+                                    List.of(new TableId("test", null, "changes")),
+                                    CheckpointReader.offset(4),
+                                    null,
+                                    List.of())));
+            decoder.enqueue(binlog.get(0));
+            Future<?> fetching =
+                    fetchLoop.submit(
+                            () -> {
+                                decoder.emitInOrder(
+                                        event -> {
+                                            original.publish(event);
+                                            prefixPublished.countDown();
+                                            awaitGate(backlogQueued);
+                                        },
+                                        error -> fail("Binlog fixture failed to decode", error));
+                                return null;
+                            });
+
+            awaitGate(prefixPublished);
+            original.reader.pollNext(original.collector);
+            assertEquals(List.of(41), delivered);
+            for (Event event : binlog.subList(1, binlog.size())) {
+                decoder.enqueue(event);
+            }
+            backlogQueued.countDown();
+            awaitGate(blockedBatchStarted);
+            awaitGate(laterBatchDecoded);
+
+            synchronized (original.collector.getCheckpointLock()) {
+                checkpoint = serializer.serialize(original.reader.snapshotState(1L).get(0));
+            }
+            original.reader.notifyCheckpointComplete(1L);
+            assertEquals(100L, checkpointPosition(serializer.deserialize(checkpoint)));
+            assertEquals(List.of(41), delivered);
+            assertTrue(original.records.isEmpty(), "No queued decode batch may reach the fetcher");
+
+            failure.countDown();
+            ExecutionException terminated =
+                    assertThrows(ExecutionException.class, () -> fetching.get(5, TimeUnit.SECONDS));
+            assertSame(injectedFailure, terminated.getCause().getCause());
+        } finally {
+            fetchLoop.shutdownNow();
+        }
+
+        AtomicBoolean running = new AtomicBoolean(true);
+        try (CheckpointReader restored = new CheckpointReader(delivered);
+                ParallelBinlogEventDecoder decoder =
+                        new ParallelBinlogEventDecoder(
+                                2, Executors.defaultThreadFactory(), running::get)) {
+            restored.reader.addSplits(List.of(serializer.deserialize(checkpoint)));
+            long resumePosition = checkpointPosition(restored.reader.snapshotState(2L).get(0));
+            // This in-memory binlog fixture returns the events a fresh replication stream
+            // would read after the restored file position.
+            for (Event event : binlog) {
+                EventHeaderV4 header = event.getHeader();
+                if (header.getNextPosition() > resumePosition) {
+                    decoder.enqueue(event);
+                }
+            }
+            decoder.emitInOrder(
+                    event -> {
+                        restored.publish(event);
+                        if (event.getHeader() == binlog.get(binlog.size() - 1).getHeader()) {
+                            running.set(false);
+                        }
+                    },
+                    error -> fail("Restored binlog fixture failed to decode", error));
+            for (int i = 1; i < binlog.size(); i++) {
+                restored.reader.pollNext(restored.collector);
+            }
+            assertEquals(expected, delivered);
+            assertEquals(1200L, checkpointPosition(restored.reader.snapshotState(3L).get(0)));
+        }
+    }
+
+    private static long checkpointPosition(SourceSplitBase split) {
+        return ((BinlogOffset) split.asIncrementalSplit().getStartupOffset()).getPosition();
+    }
+
+    private static void awaitGate(CountDownLatch gate) {
+        try {
+            assertTrue(
+                    gate.await(5, TimeUnit.SECONDS), "Timed out waiting for the checkpoint gate");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted waiting for the checkpoint gate", e);
+        }
+    }
+
+    /**
+     * Uses the real record emitter and source split state with replication and sink I/O in memory.
+     */
+    private static final class CheckpointReader implements AutoCloseable {
+        private static final String SPLIT_ID = "incremental-split-0";
+        private static final String BINLOG = "binlog.000001";
+        private static final Schema VALUE_SCHEMA =
+                SchemaBuilder.struct()
+                        .name("test.Envelope")
+                        .field("op", Schema.STRING_SCHEMA)
+                        .field("id", Schema.INT32_SCHEMA)
+                        .build();
+        private final BlockingQueue<RecordsWithSplitIds<SourceRecords>> records =
+                new LinkedBlockingQueue<>(16);
+        private final Collector<Integer> collector;
+        private final IncrementalSourceReader<Integer, SourceConfig> reader;
+
+        @SuppressWarnings("unchecked")
+        private CheckpointReader(List<Integer> output) throws Exception {
+            this.collector =
+                    new Collector<Integer>() {
+                        @Override
+                        public void collect(Integer value) {
+                            output.add(value);
+                        }
+
+                        @Override
+                        public Object getCheckpointLock() {
+                            return this;
+                        }
+                    };
+            SourceReader.Context context =
+                    Mockito.mock(SourceReader.Context.class, Mockito.RETURNS_DEEP_STUBS);
+            SourceConfig config = Mockito.mock(SourceConfig.class);
+            Mockito.when(config.getStartupConfig())
+                    .thenReturn(new StartupConfig(StartupMode.INITIAL, null, null, null));
+            DebeziumDeserializationSchema<Integer> schema =
+                    Mockito.mock(DebeziumDeserializationSchema.class);
+            Mockito.doAnswer(
+                            invocation -> {
+                                SourceRecord record = invocation.getArgument(0);
+                                Collector<Integer> target = invocation.getArgument(1);
+                                target.collect(((Struct) record.value()).getInt32("id"));
+                                return null;
+                            })
+                    .when(schema)
+                    .deserialize(Mockito.any(), Mockito.any());
+            IncrementalSourceSplitReader<SourceConfig> fetcher =
+                    Mockito.mock(IncrementalSourceSplitReader.class);
+            CountDownLatch stop = new CountDownLatch(1);
+            Mockito.when(fetcher.fetch())
+                    .thenAnswer(
+                            ignored -> {
+                                stop.await();
+                                return new RecordsBySplits<>(Map.of(), Set.of());
+                            });
+            Mockito.doAnswer(
+                            ignored -> {
+                                stop.countDown();
+                                return null;
+                            })
+                    .when(fetcher)
+                    .wakeUp();
+            OffsetFactory offsets = Mockito.mock(OffsetFactory.class);
+            Mockito.when(offsets.specific(Mockito.anyMap()))
+                    .thenAnswer(
+                            invocation -> {
+                                Map<String, String> offset = invocation.getArgument(0);
+                                return new BinlogOffset(offset);
+                            });
+            reader =
+                    new IncrementalSourceReader<>(
+                            Mockito.mock(DataSourceDialect.class),
+                            records,
+                            () -> fetcher,
+                            new IncrementalSourceRecordEmitter<>(schema, offsets, context),
+                            new SourceReaderOptions(ReadonlyConfig.fromMap(Map.of())),
+                            context,
+                            config,
+                            schema);
+        }
+
+        @Override
+        public void close() {
+            reader.close();
+        }
+
+        private void publish(Event event) {
+            EventHeaderV4 header = event.getHeader();
+            WriteRowsEventData insert = event.getData();
+            int id = ((Number) insert.getRows().get(0)[0]).intValue();
+            SourceRecord record =
+                    new SourceRecord(
+                            Map.of("server", "test"),
+                            offset(header.getNextPosition()).getOffset(),
+                            "test",
+                            null,
+                            null,
+                            VALUE_SCHEMA,
+                            new Struct(VALUE_SCHEMA).put("op", "c").put("id", id));
+            records.add(
+                    new RecordsBySplits<>(
+                            Map.of(SPLIT_ID, List.of(new SourceRecords(List.of(record)))),
+                            Set.of()));
+        }
+
+        private static BinlogOffset offset(long position) {
+            return new BinlogOffset(BINLOG, position);
+        }
     }
 
     private static Event rowEvent(
