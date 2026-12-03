@@ -169,7 +169,7 @@ public final class DeepsetRecoveryProbe {
     }
 
     private static PhysicalColumn column(String field, SeaTunnelDataType<?> type) {
-        return PhysicalColumn.of(field, type, null, true, null, "synthetic fixture");
+        return PhysicalColumn.of(field, type, (Long) null, true, null, "synthetic fixture");
     }
 
     private static void require(boolean condition, String message) {
