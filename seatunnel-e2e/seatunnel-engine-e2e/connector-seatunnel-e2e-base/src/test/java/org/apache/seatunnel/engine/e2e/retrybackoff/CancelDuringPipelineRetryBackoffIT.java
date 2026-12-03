@@ -42,6 +42,10 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -160,6 +164,13 @@ public class CancelDuringPipelineRetryBackoffIT {
     /** How long the gated first write may wait for the test to be ready before it fails anyway. */
     private static final long FIRST_WRITE_GATE_TIMEOUT_SECONDS = 60L;
 
+    /**
+     * Per-call deadline for the fixture's blocking client RPCs. A stalled reply must fail this
+     * fixture with a specific error instead of hanging the latency assertion and the cluster
+     * cleanup behind it.
+     */
+    private static final long FIXTURE_RPC_DEADLINE_SECONDS = 15L;
+
     @Test
     public void testCancelDuringRestoreBackoffSkipsTheRestore() throws Exception {
         RetryBackoffFailingSinkWriter.reset();
@@ -259,7 +270,7 @@ public class CancelDuringPipelineRetryBackoffIT {
                                 + cancelDelayFromFailureMillis
                                 + " ms after the write failure that started the backoff");
 
-                jobProxy.cancelJob();
+                cancelJobWithDeadline(jobProxy);
                 awaitJobStatus(jobProxy, JobStatus.CANCELED, CANCELED_TIMEOUT_SECONDS);
                 long terminalNanos = System.nanoTime();
                 long cancelMillis =
@@ -404,14 +415,28 @@ public class CancelDuringPipelineRetryBackoffIT {
                             + " OPENED is "
                             + RetryBackoffFailingSinkWriter.OPENED.get());
         } finally {
+            // Each teardown step is attempted independently: an exception while closing the client
+            // or shutting one member down must not skip the remaining members.
             if (engineClient != null) {
-                engineClient.close();
+                try {
+                    engineClient.close();
+                } catch (Throwable t) {
+                    log.warn("Engine client did not close cleanly: {}", t.getMessage());
+                }
             }
             if (node2 != null) {
-                node2.shutdown();
+                try {
+                    node2.shutdown();
+                } catch (Throwable t) {
+                    log.warn("Second member did not shut down cleanly: {}", t.getMessage());
+                }
             }
             if (node1 != null) {
-                node1.shutdown();
+                try {
+                    node1.shutdown();
+                } catch (Throwable t) {
+                    log.warn("First member did not shut down cleanly: {}", t.getMessage());
+                }
             }
         }
     }
@@ -493,10 +518,47 @@ public class CancelDuringPipelineRetryBackoffIT {
                         () ->
                                 Assertions.assertEquals(
                                         expectedStatus,
-                                        jobProxy.getJobStatus(),
+                                        jobStatusWithDeadline(jobProxy),
                                         "Waiting for job "
                                                 + jobProxy.getJobId()
                                                 + " to reach "
                                                 + expectedStatus));
+    }
+
+    /**
+     * Sends the cancel request on a fixture-owned daemon thread. {@link ClientJobProxy#cancelJob()}
+     * joins a synchronous coordinator operation, so an unbounded call could prevent both the
+     * latency assertion and the cluster cleanup from running.
+     */
+    private static void cancelJobWithDeadline(ClientJobProxy jobProxy) throws Exception {
+        runWithDeadline(
+                () -> {
+                    jobProxy.cancelJob();
+                    return null;
+                });
+    }
+
+    /**
+     * Reads the job status with the same fixture-owned deadline as the cancel request. {@link
+     * ClientJobProxy#getJobStatus()} asks the master synchronously.
+     */
+    private static JobStatus jobStatusWithDeadline(ClientJobProxy jobProxy) throws Exception {
+        return runWithDeadline(jobProxy::getJobStatus);
+    }
+
+    private static <T> T runWithDeadline(Callable<T> call) throws Exception {
+        ExecutorService executor =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "retry-backoff-fixture-rpc");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        try {
+            Future<T> result = executor.submit(call);
+            return result.get(FIXTURE_RPC_DEADLINE_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }
