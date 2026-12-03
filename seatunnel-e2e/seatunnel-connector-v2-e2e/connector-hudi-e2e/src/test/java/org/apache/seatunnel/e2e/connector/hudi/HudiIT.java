@@ -206,13 +206,14 @@ public class HudiIT extends TestSuiteBase {
                                 if (!file.getPath().getName().endsWith(".parquet")) {
                                     continue;
                                 }
-                                ParquetReader<Group> reader =
+                                try (ParquetReader<Group> reader =
                                         ParquetReader.builder(
                                                         new GroupReadSupport(), file.getPath())
                                                 .withConf(configuration)
-                                                .build();
-                                while (reader.read() != null) {
-                                    rowCount++;
+                                                .build()) {
+                                    while (reader.read() != null) {
+                                        rowCount++;
+                                    }
                                 }
                             }
                             Assertions.assertEquals(
