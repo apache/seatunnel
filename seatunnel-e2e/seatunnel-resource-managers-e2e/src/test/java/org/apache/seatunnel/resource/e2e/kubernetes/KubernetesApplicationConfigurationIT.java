@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.e2e.kubernetes;
 
+import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 
@@ -369,6 +370,33 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                                 + "/services/http:"
                                 + application.getClusterId()
                                 + ":18080/proxy/overview");
+                assertOverviewAvailable(
+                        application,
+                        "/api/v1/namespaces/"
+                                + namespace
+                                + "/pods/"
+                                + master.getMetadata().getName()
+                                + ":18080/proxy/overview");
+            } finally {
+                cancelAndAwait(application);
+            }
+        }
+    }
+
+    @Test
+    void keepsMasterHttpEnabledWithoutServicePortWhenMasterHttpPortIsUnset() throws Exception {
+        ApplicationSpecification withoutServicePort =
+                specification("configuration-http").toBuilder().masterHttpPort(null).build();
+        try (KubernetesApplicationClient application =
+                deployApplication(withoutServicePort, "configuration-http")) {
+            try {
+                awaitWorkersRunning(application, 1);
+                V1Pod master = masterPod(application);
+                V1Service service =
+                        core.readNamespacedService(application.getClusterId(), namespace, null);
+                assertFalse(
+                        service.getSpec().getPorts().stream()
+                                .anyMatch(port -> "http".equals(port.getName())));
                 assertOverviewAvailable(
                         application,
                         "/api/v1/namespaces/"

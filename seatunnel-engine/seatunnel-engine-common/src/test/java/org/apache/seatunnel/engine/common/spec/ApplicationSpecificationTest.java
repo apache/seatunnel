@@ -248,6 +248,34 @@ class ApplicationSpecificationTest {
     }
 
     @Test
+    void preservesThreeOneZeroTenArgumentConstructorWithNullMasterHttpPort() {
+        WorkerSpecification workerSpecification = new WorkerSpecification(2048, 2, 4);
+        ApplicationSpecification specification =
+                new ApplicationSpecification(
+                        "legacy-app",
+                        "env { job.mode = BATCH }",
+                        100L,
+                        99L,
+                        3,
+                        workerSpecification,
+                        4096,
+                        2,
+                        5802,
+                        90000L);
+        assertEquals("legacy-app", specification.getName());
+        assertEquals("env { job.mode = BATCH }", specification.getJobConfig());
+        assertEquals(100L, specification.getJobId());
+        assertEquals(Long.valueOf(99L), specification.getRestoreJobId());
+        assertEquals(3, specification.getWorkerCount());
+        assertEquals(workerSpecification, specification.getWorkerSpecification());
+        assertEquals(4096, specification.getMasterMemoryMb());
+        assertEquals(2, specification.getMasterCpuCores());
+        assertEquals(5802, specification.getMasterPort());
+        assertNull(specification.getMasterHttpPort());
+        assertEquals(90000L, specification.getStartupTimeoutMillis());
+    }
+
+    @Test
     void rejectsUnrecognizedLocalizedFormat() throws Exception {
         Properties properties = new Properties();
         properties.setProperty("format.version", "1");

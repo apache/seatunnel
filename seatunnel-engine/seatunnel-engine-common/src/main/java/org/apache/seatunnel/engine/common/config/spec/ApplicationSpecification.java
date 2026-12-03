@@ -50,8 +50,44 @@ public final class ApplicationSpecification {
     private final int masterMemoryMb;
     private final int masterCpuCores;
     private final int masterPort;
+
+    /**
+     * Optional HTTP port published on the master service; when set it must differ from {@link
+     * #masterPort} and match {@code seatunnel.engine.http.port} in {@code seatunnel.yaml}.
+     */
     private final Integer masterHttpPort;
+
     private final long startupTimeoutMillis;
+
+    /**
+     * Compatibility overload preserving the 3.1.0 constructor without an HTTP service port.
+     *
+     * <p>Delegates to the full constructor with {@code masterHttpPort} set to {@code null}.
+     */
+    public ApplicationSpecification(
+            String name,
+            String jobConfig,
+            long jobId,
+            Long restoreJobId,
+            int workerCount,
+            WorkerSpecification workerSpecification,
+            int masterMemoryMb,
+            int masterCpuCores,
+            int masterPort,
+            long startupTimeoutMillis) {
+        this(
+                name,
+                jobConfig,
+                jobId,
+                restoreJobId,
+                workerCount,
+                workerSpecification,
+                masterMemoryMb,
+                masterCpuCores,
+                masterPort,
+                null,
+                startupTimeoutMillis);
+    }
 
     /**
      * Validates resolved application settings without reading configuration or allocating

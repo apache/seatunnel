@@ -35,8 +35,9 @@ import java.util.List;
 /**
  * Adds the headless Service used for master discovery to the application resources.
  *
- * <p>The Service selects exactly the master Pod of this application, and publishes not-ready
- * addresses so workers can join while the master is still starting.
+ * <p>The Service selects exactly the master Pod of this application, publishes not-ready addresses
+ * so workers can join while the master is still starting, and optionally declares the matching
+ * {@code http} port when {@code application.master.http-port} is configured.
  */
 public final class HeadlessServiceDecorator extends AbstractKubernetesStepDecorator {
     private final String applicationId;

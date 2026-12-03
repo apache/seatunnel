@@ -98,5 +98,5 @@ public final class ApplicationOptions {
                     .intType()
                     .noDefaultValue()
                     .withDescription(
-                            "Optional HTTP port for the application master; unset disables master HTTP.");
+                            "Optional HTTP port published for the application master service; must match seatunnel.engine.http.port in seatunnel.yaml when set.");
 }

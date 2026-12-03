@@ -4,6 +4,13 @@
 
 ## dev
 
+### Zeta Application Mode：Master 的 HTTP/HTTPS 改为跟随 `seatunnel.yaml`
+
+- **影响组件**：Zeta Application Mode（`seatunnel-engine-common`、Kubernetes Application Mode）。
+- **变更说明**：仅 Worker 无条件禁用 HTTP 和 HTTPS，Master 改为保留 `seatunnel.yaml` 中的 `HttpConfig`。`application.master.http-port` 只负责在 headless Service 上发布对应的 `http` 端口。
+- **兼容性影响**：使用默认 `config/seatunnel.yaml`（`enable-http: true`、`8080`、无 Basic Auth）的部署，即使未设 `application.master.http-port`，升级后也会在 Master Pod IP 上启动无鉴权 HTTP 监听。
+- **迁移指南**：如需保持 3.1.0 关闭行为，请在 `seatunnel.yaml` 中设置 `seatunnel.engine.http.enable-http: false`；如需启用，建议通过 Secret（勿用 ConfigMap）开启 Basic Auth 并配合 `NetworkPolicy` 限制访问。(#13277)
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
