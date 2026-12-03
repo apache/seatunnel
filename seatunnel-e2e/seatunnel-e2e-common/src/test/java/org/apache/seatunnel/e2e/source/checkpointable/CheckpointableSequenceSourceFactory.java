@@ -94,6 +94,18 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
                     .withDescription(
                             "File whose creation releases a reader paused by pause_after_offsets_per_split");
 
+    /**
+     * When enabled, the source reports itself as bounded, so a batch job ends once every split is
+     * drained. The default keeps the historical unbounded behaviour that the streaming restore
+     * fixtures rely on.
+     */
+    public static final Option<Boolean> BOUNDED =
+            Options.key("bounded")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Report a bounded source so a batch job ends after the last split is drained");
+
     @Override
     public String factoryIdentifier() {
         return "CheckpointableSequenceSource";
@@ -110,7 +122,8 @@ public class CheckpointableSequenceSourceFactory implements TableSourceFactory {
                         EMIT_INTERVAL_MS,
                         ONE_SPLIT_PER_READER,
                         PAUSE_AFTER_OFFSETS_PER_SPLIT,
-                        RESUME_FILE)
+                        RESUME_FILE,
+                        BOUNDED)
                 .build();
     }
 

@@ -139,6 +139,9 @@ public class FinalCheckpointMasterFailoverIT {
     private static final String DYNAMIC_TEST_ROW_NUM_PER_PARALLELISM =
             "dynamic_test_row_num_per_parallelism";
 
+    /** Placeholder key in the template that is substituted with the total row count. */
+    private static final String DYNAMIC_TEST_ROW_NUM_TOTAL = "dynamic_test_row_num_total";
+
     /** Placeholder key in the template that is substituted with the parallelism. */
     private static final String DYNAMIC_TEST_PARALLELISM = "dynamic_test_parallelism";
 
@@ -392,11 +395,11 @@ public class FinalCheckpointMasterFailoverIT {
     /**
      * Asserts that every source row reached the sink exactly once.
      *
-     * <p>A line count alone cannot prove it: a lost row and a replayed row cancel out. The fake
-     * source generates its {@code id} values randomly per split, so the assertion uses the identity
-     * of the committed rows instead - the same split replayed by a recovered job writes the same
-     * ids again, which makes a duplicate visible as a repeated id even when the total line count
-     * still matches.
+     * <p>A line count alone cannot prove it: a lost row and a replayed row cancel out. The bounded
+     * {@code CheckpointableSequenceSource} emits the known offsets {@code 0..expectedRows-1}, so
+     * the assertion compares the full set of committed identities with that known input. A
+     * collision in a random generator can no longer fail a healthy run, and an attempt that
+     * regenerates different ids can no longer hide a missing row behind a replayed one.
      */
     private static void assertEveryRowIdWrittenExactlyOnce(String outputDir, long expectedRows)
             throws IOException {
@@ -407,11 +410,22 @@ public class FinalCheckpointMasterFailoverIT {
                 "Every source row must be written exactly once: a replayed batch adds rows, a lost"
                         + " final checkpoint drops them");
         Set<String> distinctIds = new HashSet<>(ids);
-        Assertions.assertEquals(
-                expectedRows,
-                distinctIds.size(),
-                "A repeated row id means a replayed split wrote the same row twice, which a line"
-                        + " count cannot detect when another row was lost");
+        Set<String> expectedIds = new HashSet<>();
+        for (long offset = 0; offset < expectedRows; offset++) {
+            expectedIds.add(String.valueOf(offset));
+        }
+        Set<String> missing = new HashSet<>(expectedIds);
+        missing.removeAll(distinctIds);
+        Set<String> unexpected = new HashSet<>(distinctIds);
+        unexpected.removeAll(expectedIds);
+        Assertions.assertTrue(
+                missing.isEmpty() && unexpected.isEmpty(),
+                "The committed identities must be exactly the source offsets 0.."
+                        + (expectedRows - 1)
+                        + "; missing="
+                        + missing
+                        + ", unexpected="
+                        + unexpected);
     }
 
     /** Reads the first column of every committed sink line. */
@@ -450,6 +464,7 @@ public class FinalCheckpointMasterFailoverIT {
         valueMap.put(DYNAMIC_HOLD_KEY, holdKey);
         valueMap.put(DYNAMIC_OUTPUT_PATH, targetDir);
         valueMap.put(DYNAMIC_TEST_ROW_NUM_PER_PARALLELISM, String.valueOf(rowNumber));
+        valueMap.put(DYNAMIC_TEST_ROW_NUM_TOTAL, String.valueOf(rowNumber * parallelism));
         valueMap.put(DYNAMIC_TEST_PARALLELISM, String.valueOf(parallelism));
 
         String targetConfigFilePath =
