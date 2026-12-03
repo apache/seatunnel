@@ -124,6 +124,9 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
     /** Snapshot ids of the seeded appends, captured in commit order. */
     private static final List<Long> APPEND_SNAPSHOT_IDS = new ArrayList<>();
 
+    /** Prefix of every row printed by the {@code Console} sink of the two snapshot jobs. */
+    private static final String ROW_MARKER = "SeaTunnelRow#kind=INSERT : ";
+
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
             container -> {
@@ -199,11 +202,12 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
      * 10..19, 20..29, ...) and the ids are the ones returned by the real commits rather than a
      * position in the table's snapshot iteration.
      *
-     * <p>The two jobs are checked-in templates: the snapshot ids are runtime values, so they are
-     * passed as {@code -i} variables instead of being written into a classpath resource. Row counts
-     * alone could accept another range of the same size, so each job also pins the {@code f1}
-     * bounds; with dense unique ids the count, minimum and maximum together identify the scanned
-     * row set.
+     * <p>Both jobs are checked-in templates: the snapshot ids are runtime values, so they are
+     * passed as {@code -i} variables instead of being written into a classpath resource. Each job
+     * prints its rows through the {@code Console} sink and the emitted {@code f1} values are
+     * compared with the exact expected list. A duplicate id in place of a missing one keeps the row
+     * count and the minimum and maximum inside the expected range, so only an exact multiset
+     * comparison proves that the time travel and incremental bounds return the intended rows.
      */
     @TestTemplate
     public void testIcebergSourceSnapshotOptions(TestContainer container)
@@ -219,8 +223,11 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                 container.executeJob(
                         "/iceberg/iceberg_snapshot_use_snapshot_id.conf",
                         Collections.singletonList("snapshot_id=" + firstId));
-        Assertions.assertEquals(
-                0, useSnapshotIdResult.getExitCode(), useSnapshotIdResult.getStderr());
+        assertEmittedRowIds(
+                container,
+                useSnapshotIdResult,
+                range(0, ROWS_PER_SNAPSHOT),
+                "use_snapshot_id must return every f1 id 0..9 exactly once");
 
         // start_snapshot_id (exclusive) + end_snapshot_id (inclusive): the appends of the second
         // and third snapshots, i.e. f1 10..29.
@@ -228,8 +235,67 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                 container.executeJob(
                         "/iceberg/iceberg_snapshot_incremental_range.conf",
                         Arrays.asList("start_id=" + firstId, "end_id=" + thirdId));
-        Assertions.assertEquals(
-                0, incrementalRangeResult.getExitCode(), incrementalRangeResult.getStderr());
+        assertEmittedRowIds(
+                container,
+                incrementalRangeResult,
+                range(ROWS_PER_SNAPSHOT, 3 * ROWS_PER_SNAPSHOT),
+                "the incremental range must return every f1 id 10..29 exactly once");
+    }
+
+    /** The seeded {@code f1} ids of a contiguous row range, in ascending order. */
+    private static List<Long> range(long fromInclusive, long toExclusive) {
+        List<Long> ids = new ArrayList<>();
+        for (long id = fromInclusive; id < toExclusive; id++) {
+            ids.add(id);
+        }
+        return ids;
+    }
+
+    /**
+     * Asserts that the job emitted exactly the expected {@code f1} ids, each exactly once.
+     *
+     * <p>The rows are printed by the {@code Console} sink. Depending on the engine the lines land
+     * in the job output or in the container logs, so both places are checked independently;
+     * comparing lists instead of sets keeps a duplicated id from replacing a missing one.
+     */
+    private static void assertEmittedRowIds(
+            TestContainer container,
+            Container.ExecResult result,
+            List<Long> expected,
+            String message) {
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        List<Long> fromJobOutput = parseRowIds(result.getStdout() + result.getStderr());
+        List<Long> fromContainerLogs = parseRowIds(container.getServerLogs());
+        Assertions.assertTrue(
+                expected.equals(fromJobOutput) || expected.equals(fromContainerLogs),
+                () ->
+                        message
+                                + ", but the job output returned "
+                                + fromJobOutput
+                                + " and the container logs returned "
+                                + fromContainerLogs);
+    }
+
+    /**
+     * Collects and sorts the {@code f1} values printed by the {@code Console} sink.
+     *
+     * <p>The rows are printed in the configured source order, where the boolean {@code f2} precedes
+     * the {@code f1} id, so the id is the second field of the row text.
+     */
+    private static List<Long> parseRowIds(String output) {
+        List<Long> ids = new ArrayList<>();
+        for (String line : output.split("\\R")) {
+            int marker = line.indexOf(ROW_MARKER);
+            if (marker < 0) {
+                continue;
+            }
+            String row = line.substring(marker + ROW_MARKER.length());
+            String[] fields = row.split(", ");
+            Assertions.assertTrue(fields.length > 1, "unexpected Console row layout: " + row);
+            ids.add(Long.parseLong(fields[1]));
+        }
+        Collections.sort(ids);
+        return ids;
     }
 
     private void initializeIcebergTable() {
