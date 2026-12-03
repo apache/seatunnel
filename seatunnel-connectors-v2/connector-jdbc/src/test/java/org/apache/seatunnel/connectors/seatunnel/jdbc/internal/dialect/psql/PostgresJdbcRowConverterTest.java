@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialectLoader;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.cockroachdb.CockroachDBRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.dsql.DsqlJdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.highgo.HighGoDialectFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.highgo.HighGoJdbcRowConverter;
@@ -55,6 +56,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
@@ -161,23 +163,18 @@ public class PostgresJdbcRowConverterTest {
                         dialect = (JdbcDialect) input.readObject();
                     }
                     Assertions.assertEquals("lowercase", ((PostgresDialect) dialect).fieldIde);
-                    Assertions.assertEquals(
-                            "postgresLow".equals(mode),
-                            !dialect.getUpsertStatement(
-                                            "public",
-                                            "target",
-                                            new String[] {"id", "value"},
-                                            new String[] {"id"})
-                                    .isPresent());
-                    if (!"postgresLow".equals(mode)) {
-                        Assertions.assertTrue(
-                                dialect.getUpsertStatement(
-                                                "public",
-                                                "target",
-                                                new String[] {"id", "value"},
-                                                new String[] {"id"})
-                                        .get()
-                                        .contains("ON CONFLICT"));
+                    Optional<String> upsert =
+                            dialect.getUpsertStatement(
+                                    "public",
+                                    "target",
+                                    new String[] {"id", "value"},
+                                    new String[] {"id"});
+                    if (url.startsWith("jdbc:opengauss:")) {
+                        Assertions.assertTrue(upsert.get().contains("ON DUPLICATE KEY UPDATE"));
+                    } else if ("postgresLow".equals(mode)) {
+                        Assertions.assertFalse(upsert.isPresent());
+                    } else {
+                        Assertions.assertTrue(upsert.get().contains("ON CONFLICT"));
                     }
                     assertStringBinding((PostgresJdbcRowConverter) dialect.getRowConverter());
                     ResultSet rs = mock(ResultSet.class);
@@ -223,6 +220,11 @@ public class PostgresJdbcRowConverterTest {
             dialect = (JdbcDialect) input.readObject();
         }
         assertStringBinding((PostgresJdbcRowConverter) dialect.getRowConverter());
+    }
+
+    @Test
+    public void testCockroachDbJsonUsesStringBinding() throws SQLException {
+        assertStringBinding(new CockroachDBRowConverter());
     }
 
     @Test

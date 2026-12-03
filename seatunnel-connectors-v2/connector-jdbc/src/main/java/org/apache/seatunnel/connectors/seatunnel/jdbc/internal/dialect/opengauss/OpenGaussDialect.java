@@ -26,9 +26,21 @@ import java.util.stream.Collectors;
 
 public class OpenGaussDialect extends PostgresDialect {
 
+    private final boolean numericSpecialValueAsNull;
+
+    public OpenGaussDialect() {
+        super();
+        this.numericSpecialValueAsNull = false;
+    }
+
+    public OpenGaussDialect(String fieldIde, boolean numericSpecialValueAsNull) {
+        super(fieldIde, numericSpecialValueAsNull);
+        this.numericSpecialValueAsNull = numericSpecialValueAsNull;
+    }
+
     @Override
     public JdbcRowConverter getRowConverter() {
-        return new OpenGaussJdbcRowConverter();
+        return new OpenGaussJdbcRowConverter(numericSpecialValueAsNull);
     }
 
     @Override
