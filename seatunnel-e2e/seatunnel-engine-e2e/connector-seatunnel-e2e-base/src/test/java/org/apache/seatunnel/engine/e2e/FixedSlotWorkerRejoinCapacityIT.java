@@ -39,13 +39,19 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.config.JoinConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import io.restassured.RestAssured;
+import io.restassured.config.HttpClientConfig;
 import io.restassured.path.json.JsonPath;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
@@ -112,6 +118,14 @@ public class FixedSlotWorkerRejoinCapacityIT {
 
     private static final long STABILITY_WINDOW_MILLIS = 5000L;
 
+    /** Bound for a submission or cancel RPC so a stalled reply cannot outlive the status wait. */
+    private static final long JOB_CONTROL_TIMEOUT_SECONDS = 60;
+
+    /** Connect and read deadline of one worker snapshot read. */
+    private static final int HTTP_CONNECT_TIMEOUT_MILLIS = 3000;
+
+    private static final int HTTP_READ_TIMEOUT_MILLIS = 10000;
+
     private HazelcastInstanceImpl masterNode;
 
     private HazelcastInstanceImpl workerNode;
@@ -155,23 +169,38 @@ public class FixedSlotWorkerRejoinCapacityIT {
 
     @AfterEach
     public void tearDown() {
+        // Every cleanup step runs in its own scope with a bounded RPC: a stalled cancel or a
+        // failing
+        // client close must not skip the member shutdowns that follow.
         submittedJobs.forEach(
                 job -> {
                     try {
                         if (!job.getJobStatus().isEndState()) {
-                            job.cancelJob();
+                            cancelJobWithDeadline(job);
                         }
-                    } catch (Exception e) {
-                        log.warn("Failed to cancel job {}: {}", job.getJobId(), e.getMessage());
+                    } catch (Throwable t) {
+                        log.warn("Failed to cancel job {}: {}", job.getJobId(), t.getMessage());
                     }
                 });
         submittedJobs.clear();
         if (engineClient != null) {
-            engineClient.close();
+            try {
+                engineClient.close();
+            } catch (Throwable t) {
+                log.warn("Engine client did not close cleanly: {}", t.getMessage());
+            }
         }
-        stopWorker();
+        try {
+            stopWorker();
+        } catch (Throwable t) {
+            log.warn("Worker did not stop cleanly: {}", t.getMessage());
+        }
         if (masterNode != null) {
-            masterNode.shutdown();
+            try {
+                masterNode.shutdown();
+            } catch (Throwable t) {
+                log.warn("Master did not shut down cleanly: {}", t.getMessage());
+            }
         }
     }
 
@@ -191,7 +220,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
                 "the holder to own two of the four fixed slots",
                 pool -> pool.describesSingleFixedWorker(4, 2, 2));
 
-        holder.cancelJob();
+        cancelJobWithDeadline(holder);
         awaitJobStatus(holder, JobStatus.CANCELED);
         awaitWorkerPool(
                 "the cancelled holder to release its slots",
@@ -224,22 +253,23 @@ public class FixedSlotWorkerRejoinCapacityIT {
         Thread.sleep(STABILITY_WINDOW_MILLIS);
         WorkerPool saturated = fetchWorkerPool();
         Assertions.assertTrue(
-                saturated.describesSingleFixedWorker(2, 0, 2),
-                "A queued job must not change the pool the running job owns, but the pool was: "
+                saturated.describesSingleFixedWorkerOwning(2, 0, 2, fitting.getJobId()),
+                "A queued job must not change the pool the running job owns: the used slots must"
+                        + " stay attributed to the running job, but the pool was: "
                         + saturated);
         Assertions.assertEquals(
                 JobStatus.PENDING,
                 waiting.getJobStatus(),
                 "A job that does not fit the shrunk capacity must stay PENDING");
 
-        fitting.cancelJob();
+        cancelJobWithDeadline(fitting);
         awaitJobStatus(fitting, JobStatus.CANCELED);
         awaitJobStatus(waiting, JobStatus.RUNNING);
         awaitWorkerPool(
                 "the queued job to be admitted on the same two fixed slots",
-                pool -> pool.describesSingleFixedWorker(2, 0, 2));
+                pool -> pool.describesSingleFixedWorkerOwning(2, 0, 2, waiting.getJobId()));
 
-        waiting.cancelJob();
+        cancelJobWithDeadline(waiting);
         awaitJobStatus(waiting, JobStatus.CANCELED);
         awaitWorkerPool(
                 "the two-slot pool to become free again",
@@ -263,7 +293,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
                 "the four-slot job to take the grown pool",
                 pool -> pool.describesSingleFixedWorker(4, 0, 4));
 
-        grownJob.cancelJob();
+        cancelJobWithDeadline(grownJob);
         awaitJobStatus(grownJob, JobStatus.CANCELED);
         awaitWorkerPool(
                 "the grown pool to become free again",
@@ -276,9 +306,32 @@ public class FixedSlotWorkerRejoinCapacityIT {
         ClientJobExecutionEnvironment environment =
                 engineClient.createExecutionContext(
                         TestUtils.getResource(confFile), jobConfig, masterConfig);
-        ClientJobProxy job = environment.execute();
-        submittedJobs.add(job);
-        return job;
+        // execute() joins the master, so the submission itself gets a fixture-owned deadline
+        // instead of running before the bounded status wait even starts.
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<ClientJobProxy> submission = executor.submit(environment::execute);
+            ClientJobProxy job = submission.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            submittedJobs.add(job);
+            return job;
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Cancels a job with a fixture-owned deadline. {@link ClientJobProxy#cancelJob()} joins the
+     * coordinator RPC, so a stalled reply would otherwise hold the test before the bounded status
+     * wait even starts.
+     */
+    private void cancelJobWithDeadline(ClientJobProxy job) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> cancel = executor.submit(job::cancelJob);
+            cancel.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private void awaitJobStatus(ClientJobProxy job, JobStatus expected) {
@@ -291,7 +344,9 @@ public class FixedSlotWorkerRejoinCapacityIT {
     /** Stops the current worker and starts a new one at the same address with the given slots. */
     private void replaceWorker(int slotNum) {
         stopWorker();
-        awaitWorkerPool("the master to forget the stopped worker", pool -> pool.workers.isEmpty());
+        awaitWorkerPool(
+                "the master to report an available snapshot with no registered worker",
+                WorkerPool::describesNoWorker);
         startWorker(slotNum);
     }
 
@@ -377,16 +432,39 @@ public class FixedSlotWorkerRejoinCapacityIT {
     }
 
     private WorkerPool fetchWorkerPool() {
-        String body = given().get(workerResourceUrl).then().statusCode(200).extract().asString();
+        // Bound the request itself: one stalled read must not consume the polling deadline.
+        String body =
+                given().config(
+                                RestAssured.config()
+                                        .httpClient(
+                                                HttpClientConfig.httpClientConfig()
+                                                        .setParam(
+                                                                "http.connection.timeout",
+                                                                HTTP_CONNECT_TIMEOUT_MILLIS)
+                                                        .setParam(
+                                                                "http.socket.timeout",
+                                                                HTTP_READ_TIMEOUT_MILLIS)))
+                        .get(workerResourceUrl)
+                        .then()
+                        .statusCode(200)
+                        .extract()
+                        .asString();
         JsonPath json = JsonPath.from(body);
-        List<WorkerPool.Worker> workers = new ArrayList<>();
-        List<Map<String, Object>> rawWorkers = json.getList("workers");
-        if (rawWorkers != null) {
-            for (Map<String, Object> raw : rawWorkers) {
-                workers.add(WorkerPool.Worker.from(raw));
-            }
+        Boolean available = json.getBoolean("available");
+        if (available == null) {
+            throw new IllegalStateException(
+                    "the worker snapshot must carry a boolean 'available' field, but was " + body);
         }
-        return new WorkerPool(json.getBoolean("available"), workers);
+        List<Map<String, Object>> rawWorkers = json.getList("workers");
+        if (rawWorkers == null) {
+            throw new IllegalStateException(
+                    "the worker snapshot must carry a 'workers' array, but was " + body);
+        }
+        List<WorkerPool.Worker> workers = new ArrayList<>();
+        for (Map<String, Object> raw : rawWorkers) {
+            workers.add(WorkerPool.Worker.from(raw));
+        }
+        return new WorkerPool(available, workers);
     }
 
     /** The worker part of {@code GET /resource/workers} as seen by the master. */
@@ -406,7 +484,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
          * incarnation at the same address would add slots here.
          */
         private boolean describesSingleFixedWorker(int total, int free, int used) {
-            if (workers.size() != 1) {
+            if (!available || workers.size() != 1) {
                 return false;
             }
             Worker worker = workers.get(0);
@@ -414,6 +492,25 @@ public class FixedSlotWorkerRejoinCapacityIT {
                     && worker.totalSlots == total
                     && worker.freeSlots == free
                     && worker.usedSlots == used;
+        }
+
+        /**
+         * True when the single fixed worker owns exactly the given jobs. The slot totals alone pass
+         * even when the endpoint attributes the used slots to the waiting job or keeps the former
+         * owner, so the handoff is asserted through the returned owner ids.
+         */
+        private boolean describesSingleFixedWorkerOwning(
+                int total, int free, int used, Long... jobIds) {
+            return describesSingleFixedWorker(total, free, used)
+                    && workers.get(0).runningJobIds.equals(Arrays.asList(jobIds));
+        }
+
+        /**
+         * True when the snapshot is readable and explicitly reports no registered worker. An
+         * unavailable or incomplete snapshot must never be read as "the worker is gone".
+         */
+        private boolean describesNoWorker() {
+            return available && workers.isEmpty();
         }
 
         private Worker onlyWorker() {
@@ -435,27 +532,40 @@ public class FixedSlotWorkerRejoinCapacityIT {
             private final int freeSlots;
             private final int usedSlots;
             private final boolean dynamicSlot;
+            private final List<Long> runningJobIds;
 
             private Worker(
                     String address,
                     int totalSlots,
                     int freeSlots,
                     int usedSlots,
-                    boolean dynamicSlot) {
+                    boolean dynamicSlot,
+                    List<Long> runningJobIds) {
                 this.address = address;
                 this.totalSlots = totalSlots;
                 this.freeSlots = freeSlots;
                 this.usedSlots = usedSlots;
                 this.dynamicSlot = dynamicSlot;
+                this.runningJobIds = runningJobIds;
             }
 
             private static Worker from(Map<String, Object> raw) {
+                Object rawJobIds = raw.get("runningJobIds");
+                if (!(rawJobIds instanceof List)) {
+                    throw new IllegalArgumentException(
+                            "the worker entry must carry a 'runningJobIds' array, but was " + raw);
+                }
+                List<Long> runningJobIds = new ArrayList<>();
+                for (Object value : (List<?>) rawJobIds) {
+                    runningJobIds.add(((Number) value).longValue());
+                }
                 return new Worker(
                         raw.get("address") == null ? null : String.valueOf(raw.get("address")),
                         number(raw.get("totalSlots")),
                         number(raw.get("freeSlots")),
                         number(raw.get("usedSlots")),
-                        Boolean.TRUE.equals(raw.get("dynamicSlot")));
+                        Boolean.TRUE.equals(raw.get("dynamicSlot")),
+                        runningJobIds);
             }
 
             private static int number(Object value) {
@@ -474,6 +584,8 @@ public class FixedSlotWorkerRejoinCapacityIT {
                         + usedSlots
                         + ", dynamicSlot="
                         + dynamicSlot
+                        + ", runningJobIds="
+                        + runningJobIds
                         + '}';
             }
         }
