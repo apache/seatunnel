@@ -100,8 +100,26 @@ public class SavepointSaveSession {
                         triggerTimestamp,
                         null,
                         null);
-        writer.commitSavepoint(meta);
+        try {
+            writer.commitSavepoint(meta);
+        } catch (CheckpointStorageException e) {
+            if (writer.isPublished()) {
+                // The commit marker is already visible; only a post-publication step (e.g.
+                // staging cleanup) failed. Mark the session committed so abort never discards a
+                // bundle that list/restore can already see.
+                committed = true;
+            }
+            throw e;
+        }
         committed = true;
+    }
+
+    /**
+     * Returns whether the bundle's {@code _metadata.ser} commit marker has been published. A
+     * savepoint that is published must be preserved even if the triggering call failed.
+     */
+    public synchronized boolean isPublished() {
+        return writer.isPublished();
     }
 
     /** Discards the staging attempt; safe on write or commit failures. */

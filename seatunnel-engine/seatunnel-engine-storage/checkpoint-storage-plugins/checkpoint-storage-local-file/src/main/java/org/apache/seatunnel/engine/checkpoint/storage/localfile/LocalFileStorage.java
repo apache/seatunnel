@@ -597,6 +597,9 @@ public class LocalFileStorage extends AbstractCheckpointStorage implements Savep
         private final Map<String, Integer> pipelineIds = new HashMap<>();
         private final Map<String, Long> checkpointIds = new HashMap<>();
 
+        /** Set once {@code _metadata.ser} is visible; never reset. */
+        private boolean published = false;
+
         LocalSavepointWriter(SavepointRequest request) {
             this.request = request;
             this.stagingDir =
@@ -700,7 +703,9 @@ public class LocalFileStorage extends AbstractCheckpointStorage implements Savep
                         metaTmp.toPath(),
                         new File(finalDir, META_FILE_NAME).toPath(),
                         StandardCopyOption.REPLACE_EXISTING);
+                published = true;
             } catch (IOException e) {
+                cleanupFailedCommit(finalDir);
                 throw new CheckpointStorageException(
                         "Failed to commit savepoint " + request.getSavepointId(), e);
             }
@@ -708,6 +713,31 @@ public class LocalFileStorage extends AbstractCheckpointStorage implements Savep
                 FileUtils.deleteDirectory(stagingDir);
             } catch (IOException e) {
                 log.warn("Failed to clean staging dir {}", stagingDir, e);
+            }
+        }
+
+        @Override
+        public synchronized boolean isPublished() {
+            return published;
+        }
+
+        /**
+         * Removes the final directory of a commit that failed before the commit marker was
+         * published. The directory may already contain moved payloads, but without {@code
+         * _metadata.ser} it is invisible to list/restore. A published bundle is never deleted here.
+         */
+        private void cleanupFailedCommit(File finalDir) {
+            if (!finalDir.exists() || new File(finalDir, META_FILE_NAME).exists()) {
+                return;
+            }
+            try {
+                if (finalDir.isDirectory()) {
+                    FileUtils.deleteDirectory(finalDir);
+                } else {
+                    Files.deleteIfExists(finalDir.toPath());
+                }
+            } catch (IOException e) {
+                log.warn("Failed to clean uncommitted savepoint directory {}", finalDir, e);
             }
         }
 

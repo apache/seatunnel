@@ -41,6 +41,15 @@ public interface SavepointWriter {
      */
     void commitSavepoint(SavepointMeta meta) throws CheckpointStorageException;
 
+    /**
+     * Returns whether the {@code _metadata.ser} commit marker has been published.
+     *
+     * <p>A storage implementation may throw from {@link #commitSavepoint(SavepointMeta)} after this
+     * becomes {@code true} (for example when the post-publication staging cleanup fails). Callers
+     * must preserve such a bundle instead of aborting it: it is already visible to list/restore.
+     */
+    boolean isPublished();
+
     /** Discards the staging directory; safe to call after a failed write or commit. */
     void abortSavepoint() throws CheckpointStorageException;
 }

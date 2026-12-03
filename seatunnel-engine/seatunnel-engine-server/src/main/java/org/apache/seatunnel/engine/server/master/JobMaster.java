@@ -1415,6 +1415,7 @@ public class JobMaster {
         return CompletableFuture.supplyAsync(
                 () -> {
                     boolean savepointCompleted = false;
+                    boolean savepointPublished = false;
                     SavepointCompletionResult savepointCompletionResult = null;
                     SavepointSaveSession savepointSaveSession = null;
                     try {
@@ -1456,13 +1457,33 @@ public class JobMaster {
                             if (savepointCompleted) {
                                 try {
                                     savepointSaveSession.commit();
+                                    savepointPublished = true;
                                 } catch (CheckpointStorageException e) {
-                                    throw new RuntimeException(
-                                            "Failed to commit savepoint for job " + jobId, e);
+                                    // A storage implementation may throw after publishing the
+                                    // commit marker (for example when the post-publication
+                                    // staging cleanup fails). Such a bundle is valid: preserve it
+                                    // and treat the savepoint as completed.
+                                    savepointPublished = savepointSaveSession.isPublished();
+                                    if (!savepointPublished) {
+                                        throw new RuntimeException(
+                                                "Failed to commit savepoint for job " + jobId, e);
+                                    }
+                                    LOGGER.warning(
+                                            String.format(
+                                                    "Savepoint %s for Job %s (%s) was published but post-publication cleanup failed; preserving the bundle",
+                                                    savepointSaveSession.getSavepointId(),
+                                                    jobImmutableInformation
+                                                            .getJobConfig()
+                                                            .getName(),
+                                                    jobId,
+                                                    e));
                                 }
                             } else {
                                 savepointSaveSession.abort();
                             }
+                        } else {
+                            // Legacy path (no SavepointStorage capability): nothing to publish.
+                            savepointPublished = savepointCompleted;
                         }
                         Optional<Exception> failureException =
                                 getSavepointFailureException(savepointCompletionResult);
@@ -1474,11 +1495,13 @@ public class JobMaster {
                         synchronized (savepointLock) {
                             inFlightSavepoint = null;
                         }
-                        if (savepointSaveSession != null && !savepointCompleted) {
+                        if (savepointSaveSession != null && !savepointPublished) {
                             savepointSaveSession.abort();
                         }
-                        if (!savepointCompleted) {
-                            if (isSavepointStartPreconditionFailure(savepointCompletionResult)) {
+                        if (!savepointPublished) {
+                            if (!savepointCompleted
+                                    && isSavepointStartPreconditionFailure(
+                                            savepointCompletionResult)) {
                                 LOGGER.info(
                                         String.format(
                                                 "Savepoint for Job %s (%s) could not start because the checkpoint coordinator is not ready; restore job status to RUNNING for retry.",
@@ -1486,10 +1509,19 @@ public class JobMaster {
                                                 jobImmutableInformation.getJobId()));
                                 restoreRunningAfterSavepointStartFailure();
                             } else {
-                                // At least one pipeline failed its final checkpoint. Some other
-                                // pipelines may already have completed the savepoint and stopped,
-                                // so the job must leave DOING_SAVEPOINT through a deterministic
-                                // stop path instead of being reported as RUNNING.
+                                // Either at least one pipeline failed its final checkpoint, or
+                                // every pipeline acknowledged the savepoint but the bundle could
+                                // not be published. Both cases must leave DOING_SAVEPOINT through
+                                // a deterministic stop path instead of being reported as RUNNING.
+                                if (savepointCompleted) {
+                                    LOGGER.severe(
+                                            String.format(
+                                                    "Savepoint for Job %s (%s) was acknowledged by every pipeline but the bundle was not published; stopping the job",
+                                                    jobImmutableInformation
+                                                            .getJobConfig()
+                                                            .getName(),
+                                                    jobImmutableInformation.getJobId()));
+                                }
                                 physicalPlan.savepointFailed();
                             }
                         }

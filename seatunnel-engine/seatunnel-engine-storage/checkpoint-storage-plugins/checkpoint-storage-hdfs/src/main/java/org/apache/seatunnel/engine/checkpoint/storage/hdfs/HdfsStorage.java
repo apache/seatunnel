@@ -570,6 +570,9 @@ public class HdfsStorage extends AbstractCheckpointStorage implements SavepointS
         private final Map<String, Integer> pipelineIds = new HashMap<>();
         private final Map<String, Long> checkpointIds = new HashMap<>();
 
+        /** Set once {@code _metadata.ser} is visible; never reset. */
+        private volatile boolean published = false;
+
         HdfsSavepointWriter(SavepointRequest request) {
             this.request = request;
             this.stagingDir =
@@ -640,6 +643,11 @@ public class HdfsStorage extends AbstractCheckpointStorage implements SavepointS
                                     + ", savepoint "
                                     + request.getSavepointId());
                 }
+            } catch (IOException e) {
+                throw new CheckpointStorageException(
+                        "Failed to check existing savepoint " + request.getSavepointId(), e);
+            }
+            try {
                 List<SavepointManifestEntry> entries = new ArrayList<>();
                 written.forEach(
                         (fileName, data) ->
@@ -688,14 +696,47 @@ public class HdfsStorage extends AbstractCheckpointStorage implements SavepointS
                             "Failed to rename savepoint metadata tmp file for "
                                     + request.getSavepointId());
                 }
+                published = true;
+            } catch (CheckpointStorageException e) {
+                if (!published) {
+                    cleanupFailedCommit(finalDir);
+                }
+                throw e;
+            } catch (IOException e) {
+                if (!published) {
+                    cleanupFailedCommit(finalDir);
+                }
+                throw new CheckpointStorageException(
+                        "Failed to commit savepoint " + request.getSavepointId(), e);
+            }
+            // The bundle is visible at this point; a staging cleanup failure must not turn a
+            // published savepoint into a failed one.
+            try {
                 if (fs.exists(stagingDir)) {
                     fs.delete(stagingDir, true);
                 }
-            } catch (CheckpointStorageException e) {
-                throw e;
             } catch (IOException e) {
-                throw new CheckpointStorageException(
-                        "Failed to commit savepoint " + request.getSavepointId(), e);
+                log.warn("Failed to clean staging dir {}", stagingDir, e);
+            }
+        }
+
+        @Override
+        public boolean isPublished() {
+            return published;
+        }
+
+        /**
+         * Removes the final directory of a commit that failed before the commit marker was
+         * published. A published bundle is never deleted here.
+         */
+        private void cleanupFailedCommit(Path finalDir) {
+            try {
+                if (!fs.exists(finalDir) || fs.exists(new Path(finalDir, META_FILE_NAME))) {
+                    return;
+                }
+                fs.delete(finalDir, true);
+            } catch (IOException e) {
+                log.warn("Failed to clean uncommitted savepoint directory {}", finalDir, e);
             }
         }
 

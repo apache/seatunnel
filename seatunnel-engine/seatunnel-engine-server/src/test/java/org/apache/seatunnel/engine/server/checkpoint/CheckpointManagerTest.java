@@ -21,6 +21,10 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointMeta;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointRequest;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointWriter;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -31,14 +35,18 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.savepoint.serialization.SavepointWireCodec;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.mockito.Mockito;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
@@ -97,6 +105,94 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 restoredCheckpointId + 2L,
                 checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get());
+    }
+
+    @Test
+    public void testSavepointRestoreResolvesAndReadsBundleOnceForAllPipelines() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        long sourceJobId = jobId + 1L;
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        SavepointStorage savepointStorage = (SavepointStorage) checkpointStorage;
+        try {
+            SavepointRequest request =
+                    new SavepointRequest(
+                            String.valueOf(sourceJobId),
+                            "savepoint-restore-once",
+                            "attempt-restore-once",
+                            new HashSet<>(Arrays.asList(1, 2, 3, 4)));
+            SavepointWriter writer = savepointStorage.beginSavepoint(request);
+            for (int pipelineId = 1; pipelineId <= 4; pipelineId++) {
+                CompletedCheckpoint completedCheckpoint =
+                        new CompletedCheckpoint(
+                                sourceJobId,
+                                pipelineId,
+                                10L,
+                                Instant.now().toEpochMilli(),
+                                CheckpointType.SAVEPOINT_TYPE,
+                                Instant.now().toEpochMilli(),
+                                new HashMap<>(),
+                                new HashMap<>());
+                writer.writePipeline(
+                        PipelineState.builder()
+                                .jobId(String.valueOf(sourceJobId))
+                                .pipelineId(pipelineId)
+                                .checkpointId(10L)
+                                .states(
+                                        SavepointWireCodec.encode(
+                                                SavepointWireCodec.fromCompletedCheckpoint(
+                                                        completedCheckpoint)))
+                                .build());
+            }
+            writer.commitSavepoint(
+                    new SavepointMeta(
+                            1,
+                            request.getSavepointId(),
+                            request.getJobId(),
+                            "test",
+                            System.currentTimeMillis(),
+                            null,
+                            null));
+
+            SavepointStorage countingStorage = Mockito.spy(savepointStorage);
+            Map<Integer, CheckpointPlan> planMap = new HashMap<>();
+            for (int pipelineId = 1; pipelineId <= 4; pipelineId++) {
+                planMap.put(pipelineId, CheckpointPlan.builder().pipelineId(pipelineId).build());
+            }
+            CheckpointManager checkpointManager =
+                    new CheckpointManager(
+                            jobId,
+                            true,
+                            RestoreMode.SAVEPOINT,
+                            sourceJobId,
+                            false,
+                            nodeEngine,
+                            null,
+                            planMap,
+                            new CheckpointConfig(),
+                            checkpointStorage,
+                            countingStorage,
+                            instance.getExecutorService("test"),
+                            nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                            server.getEngineContext(),
+                            null);
+
+            for (int pipelineId = 1; pipelineId <= 4; pipelineId++) {
+                Assertions.assertEquals(
+                        11L,
+                        checkpointManager
+                                .getCheckpointCoordinator(pipelineId)
+                                .getCheckpointIdCounter()
+                                .get(),
+                        "every pipeline must resume after the restored checkpoint");
+            }
+            Mockito.verify(countingStorage, Mockito.times(1))
+                    .listCompletedSavepoints(String.valueOf(sourceJobId));
+            Mockito.verify(countingStorage, Mockito.times(1))
+                    .readSavepoint(Mockito.eq(String.valueOf(sourceJobId)), Mockito.anyString());
+        } finally {
+            savepointStorage.deleteSavepoints(String.valueOf(sourceJobId));
+            checkpointStorage.deleteCheckpoint(String.valueOf(jobId));
+        }
     }
 
     @Test
