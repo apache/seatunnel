@@ -112,15 +112,17 @@ final class GoogleSearchConsoleSourceReader extends AbstractSingleSplitReader<Se
                 transport.checkActive();
                 byte[] response = fetch(report.request(window, startRow), deadline);
                 GoogleSearchConsoleReport.Page page = report.parse(response, startRow);
+                // Reject the whole page before any of its rows reach the collector, so an
+                // over-limit page never leaks partially into a non-transactional sink.
+                if (page.rows.size() > config.getMaxRows() - emitted) {
+                    throw failure(
+                            "report exceeded max_report_rows; restart with a higher bound or narrower windows");
+                }
                 for (SeaTunnelRow row : page.rows) {
                     transport.checkActive();
                     output.collect(row);
                 }
                 emitted += page.rows.size();
-                if (emitted > config.getMaxRows()) {
-                    throw failure(
-                            "report exceeded max_report_rows; restart with a higher bound or narrower windows");
-                }
                 startRow += page.rows.size();
                 if (page.finished) {
                     break;
