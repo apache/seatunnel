@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
+import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -51,6 +52,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
@@ -137,6 +141,9 @@ public class StainTraceFileIT {
     /** How long the absence of a trace directory must hold after the job demonstrably ran. */
     private static final long ABSENCE_SETTLE_SECONDS = 4L;
 
+    /** Bound for a submission or cancel RPC so a stalled reply cannot outlive the status wait. */
+    private static final long JOB_CONTROL_TIMEOUT_SECONDS = 60L;
+
     /** Stages the engine currently instruments, per docs/en/engines/zeta/stain-trace.md. */
     private static final Set<String> DOCUMENTED_STAGES =
             Collections.unmodifiableSet(
@@ -192,7 +199,7 @@ public class StainTraceFileIT {
             // Stop the traced job before the plain one starts, so its (sampled) rows cannot be
             // confused with a leak of the plain job's rows into the trace directory. Cancelling
             // must not remove the files it already produced.
-            traceJob.cancelJob();
+            cancelWithDeadline(traceJob);
             awaitJobStatus(traceJob, JobStatus.CANCELED, "trace-enabled job");
             Assertions.assertFalse(
                     traceFiles(traceRoot, traceJobId).isEmpty(),
@@ -205,13 +212,18 @@ public class StainTraceFileIT {
             long plainJobId = plainJob.getJobId();
             awaitJobStatus(plainJob, JobStatus.RUNNING, "plain job");
             awaitCompletedCheckpoints(jobClient, plainJobId, "plain job");
+            // A completed checkpoint barrier alone does not prove that rows reached the sink, so
+            // the absence assertion is gated on a positive sink write count.
+            awaitSinkWrites(jobClient, plainJobId, "plain job");
             assertNoTraceDirectory(traceRoot, plainJobId);
         } finally {
+            // The property is JVM-wide: restore it before the slow RPC cleanup, so a stalled
+            // cancel can never leave it pointing at this test's temporary configuration file.
+            restoreSeaTunnelConfig(previousConfig);
             cancelQuietly(traceJob);
             cancelQuietly(plainJob);
             closeQuietly(engineClient);
             shutdownQuietly(node);
-            restoreSeaTunnelConfig(previousConfig);
             deleteRecursively(traceRoot);
         }
     }
@@ -236,12 +248,13 @@ public class StainTraceFileIT {
             long jobId = job.getJobId();
             awaitJobStatus(job, JobStatus.RUNNING, "job with tracing requested");
             awaitCompletedCheckpoints(jobClient, jobId, "job with tracing requested");
+            awaitSinkWrites(jobClient, jobId, "job with tracing requested");
             assertNoTraceDirectory(traceRoot, jobId);
         } finally {
+            restoreSeaTunnelConfig(previousConfig);
             cancelQuietly(job);
             closeQuietly(engineClient);
             shutdownQuietly(node);
-            restoreSeaTunnelConfig(previousConfig);
             deleteRecursively(traceRoot);
         }
     }
@@ -270,17 +283,25 @@ public class StainTraceFileIT {
             long jobId = job.getJobId();
             awaitJobStatus(job, JobStatus.RUNNING, "bounded trace job");
 
-            List<String> lines = awaitTraceLines(traceRoot, jobId);
+            // sample_interval = 1 must sample every row of the bounded job. Waiting for one line
+            // would still pass when two of the three rows were dropped, so wait for all three
+            // distinct traces and assert the exact count.
+            List<String> lines = awaitDistinctTraceCount(traceRoot, jobId, BOUNDED_JOB_ROWS);
+            Assertions.assertEquals(
+                    BOUNDED_JOB_ROWS,
+                    traceIdsOf(lines).size(),
+                    "sample_interval = 1 must produce one trace per bounded row, but got "
+                            + traceIdsOf(lines));
             Assertions.assertTrue(
                     lines.size() <= BOUNDED_JOB_ROWS,
                     "A bounded job must not produce more trace lines than it read rows, but got "
                             + lines.size());
             assertTraceContract(traceRoot, jobId, lines);
         } finally {
+            restoreSeaTunnelConfig(previousConfig);
             cancelQuietly(job);
             closeQuietly(engineClient);
             shutdownQuietly(node);
-            restoreSeaTunnelConfig(previousConfig);
             deleteRecursively(traceRoot);
         }
     }
@@ -312,6 +333,55 @@ public class StainTraceFileIT {
         return collected.get();
     }
 
+    /**
+     * Waits until the trace directory holds at least {@code expectedTraces} distinct trace ids, so
+     * a bounded job that samples every row is not accepted on a single flushed line.
+     */
+    private static List<String> awaitDistinctTraceCount(
+            Path traceRoot, long jobId, int expectedTraces) {
+        AtomicReference<List<String>> collected = new AtomicReference<>();
+        Awaitility.await()
+                .atMost(TRACE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<String> lines = readTraceLines(traceRoot, jobId);
+                            Set<String> traceIds = traceIdsOf(lines);
+                            Assertions.assertTrue(
+                                    traceIds.size() >= expectedTraces,
+                                    "Expected at least "
+                                            + expectedTraces
+                                            + " distinct traces for job "
+                                            + jobId
+                                            + ", but found "
+                                            + traceIds);
+                            collected.set(lines);
+                        });
+        return collected.get();
+    }
+
+    /** Returns the span trace ids of the flushed lines, one id per sampled row. */
+    private static Set<String> traceIdsOf(List<String> lines) {
+        Set<String> traceIds = new HashSet<>();
+        for (String line : lines) {
+            Map<String, Object> root = JsonUtils.toMap(JsonUtils.parseObject(line));
+            List<Map<String, Object>> resourceSpans = listOf(root, "resourceSpans");
+            if (resourceSpans == null || resourceSpans.isEmpty()) {
+                continue;
+            }
+            List<Map<String, Object>> scopeSpans = listOf(resourceSpans.get(0), "scopeSpans");
+            if (scopeSpans == null || scopeSpans.isEmpty()) {
+                continue;
+            }
+            List<Map<String, Object>> spans = listOf(scopeSpans.get(0), "spans");
+            if (spans == null || spans.isEmpty()) {
+                continue;
+            }
+            traceIds.add(String.valueOf(spans.get(0).get("traceId")));
+        }
+        return traceIds;
+    }
+
     private static void assertTraceContract(Path traceRoot, long jobId, List<String> lines) {
         Path jobTraceDirectory = traceRoot.resolve("traces").resolve(String.valueOf(jobId));
         Assertions.assertTrue(
@@ -336,7 +406,7 @@ public class StainTraceFileIT {
         }
 
         Set<String> traceIds = new HashSet<>();
-        Set<String> observedStages = new HashSet<>();
+        boolean sourceAndSinkOnOneSpan = false;
         for (String line : lines) {
             Map<String, Object> root = JsonUtils.toMap(JsonUtils.parseObject(line));
             List<Map<String, Object>> resourceSpans = listOf(root, "resourceSpans");
@@ -384,6 +454,7 @@ public class StainTraceFileIT {
             List<Map<String, Object>> events = listOf(span, "events");
             Assertions.assertFalse(
                     events.isEmpty(), "A traced row must carry its pipeline stage events");
+            Set<String> spanStages = new HashSet<>();
             long previousStageNanos = Long.MIN_VALUE;
             for (Map<String, Object> event : events) {
                 String stage = String.valueOf(event.get("name"));
@@ -408,18 +479,21 @@ public class StainTraceFileIT {
                 Assertions.assertNotNull(
                         attributeValue(attributes, "seatunnel.task_id"),
                         "Every stage event must carry seatunnel.task_id");
-                observedStages.add(stage);
+                spanStages.add(stage);
+            }
+            // Stages are collected per span: a source-only span and an unrelated sink-only span
+            // must not satisfy the queue-crossing contract together.
+            if (spanStages.contains("SOURCE_EMIT") && spanStages.contains("SINK_WRITE_DONE")) {
+                sourceAndSinkOnOneSpan = true;
             }
         }
 
         Assertions.assertTrue(
-                observedStages.contains("SOURCE_EMIT"),
-                "The trace must cover the source side, but only recorded " + observedStages);
-        Assertions.assertTrue(
-                observedStages.contains("SINK_WRITE_DONE"),
-                "The trace must cover the sink side, which proves the payload survived the engine"
-                        + " queue, but only recorded "
-                        + observedStages);
+                sourceAndSinkOnOneSpan,
+                "At least one span must connect the source and the sink, which proves the payload"
+                        + " survived the engine queue, but no single trace carried both"
+                        + " SOURCE_EMIT and SINK_WRITE_DONE: "
+                        + lines);
     }
 
     private static void assertNoTraceDirectory(Path traceRoot, long jobId) {
@@ -575,9 +649,79 @@ public class StainTraceFileIT {
             throws Exception {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName(jobName);
-        return engineClient
-                .createExecutionContext(TestUtils.getResource(confFile), jobConfig, config)
-                .execute();
+        ClientJobExecutionEnvironment environment =
+                engineClient.createExecutionContext(
+                        TestUtils.getResource(confFile), jobConfig, config);
+        // execute() joins the master, so the submission itself gets a fixture-owned deadline.
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<ClientJobProxy> submission = executor.submit(environment::execute);
+            return submission.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Waits until the job reports a positive sink write count. Two completed checkpoints only prove
+     * that the barriers advanced; the absence of trace files is only meaningful once rows really
+     * reached the sink.
+     */
+    private static void awaitSinkWrites(JobClient jobClient, long jobId, String description) {
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            long writes = sinkWriteCount(jobClient, jobId);
+                            Assertions.assertTrue(
+                                    writes > 0L,
+                                    description
+                                            + " must write rows to its sink before the trace"
+                                            + " absence is asserted, but SinkWriteCount was "
+                                            + writes);
+                        });
+    }
+
+    /** Sums {@code SinkWriteCount} over the job's sink tasks; unreadable metrics count as zero. */
+    private static long sinkWriteCount(JobClient jobClient, long jobId) {
+        try {
+            Map<String, Object> root =
+                    JsonUtils.toMap(JsonUtils.parseObject(jobClient.getJobMetrics(jobId)));
+            Object raw = root.get("SinkWriteCount");
+            if (!(raw instanceof List)) {
+                return 0L;
+            }
+            long total = 0L;
+            for (Object entry : (List<?>) raw) {
+                if (!(entry instanceof Map)) {
+                    continue;
+                }
+                Object value = ((Map<?, ?>) entry).get("value");
+                if (value instanceof Number) {
+                    total += ((Number) value).longValue();
+                }
+            }
+            return total;
+        } catch (Exception e) {
+            log.debug("Job metrics of job {} are not readable yet", jobId, e);
+            return 0L;
+        }
+    }
+
+    /**
+     * Cancels a job with a fixture-owned deadline. {@link ClientJobProxy#cancelJob()} joins the
+     * coordinator RPC, so a stalled reply would otherwise hold the cleanup before the remaining
+     * resources are attempted.
+     */
+    private static void cancelWithDeadline(ClientJobProxy job) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> cancel = executor.submit(job::cancelJob);
+            cancel.get(JOB_CONTROL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private static void awaitJobStatus(ClientJobProxy job, JobStatus expected, String description) {
@@ -642,11 +786,22 @@ public class StainTraceFileIT {
             return;
         }
         try {
-            if (job.getJobStatus() != null && !job.getJobStatus().isEndState()) {
-                job.cancelJob();
+            if (!isEndState(job)) {
+                cancelWithDeadline(job);
             }
         } catch (Exception e) {
             log.warn("Failed to cancel job {}", job.getJobId(), e);
+        }
+    }
+
+    private static boolean isEndState(ClientJobProxy job) {
+        try {
+            JobStatus status = job.getJobStatus();
+            return status == null || status.isEndState();
+        } catch (Exception e) {
+            // The status read itself can fail while the master is busy; the bounded cancel below
+            // is still worth attempting.
+            return false;
         }
     }
 
