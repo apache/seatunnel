@@ -27,8 +27,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.RocketMqAdminUtil;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.RocketMqBaseConfiguration;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorException;
 
 import org.apache.rocketmq.client.consumer.DefaultLitePullConsumer;
+import org.apache.rocketmq.common.admin.TopicOffset;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageQueue;
 
@@ -48,14 +50,17 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -317,6 +322,103 @@ class RocketMqSourceReaderTest {
             assertEquals(5L, reader.snapshotState(1).get(0).getStartOffset());
             verify(context, never()).signalNoMoreElement();
         }
+    }
+
+    @Test
+    void truncatedBatchFailsAfterConsecutiveEmptyPolls() throws Exception {
+        when(consumer.poll(anyLong())).thenReturn(page(0, 1, "keep")).thenReturn(List.of());
+        try (MockedStatic<RocketMqAdminUtil> ignored = mockAdmin();
+                RocketMqSourceReader reader = spy(reader(Boundedness.BOUNDED, List.of()))) {
+            doReturn(bounds(0, 1)).when(reader).readQueueBounds(QUEUE);
+            reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 3)));
+            reader.handleNoMoreSplits();
+            reader.pollNext(output);
+            reader.pollNext(output);
+
+            RocketMqConnectorException exception =
+                    assertThrows(RocketMqConnectorException.class, () -> reader.pollNext(output));
+            assertTrue(exception.getMessage().contains("[1, 3)"));
+            assertEquals(List.of(0), ids);
+            assertEquals(1L, reader.snapshotState(1).get(0).getStartOffset());
+            verify(context, never()).signalNoMoreElement();
+        }
+    }
+
+    @Test
+    void retainedBatchFailsBeforeSkippingMissingOffsets() throws Exception {
+        when(consumer.poll(anyLong())).thenReturn(page(2, 4, "keep"));
+        try (MockedStatic<RocketMqAdminUtil> ignored = mockAdmin();
+                RocketMqSourceReader reader = spy(reader(Boundedness.BOUNDED, List.of()))) {
+            doReturn(bounds(2, 4)).when(reader).readQueueBounds(QUEUE);
+            reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 4)));
+            reader.handleNoMoreSplits();
+
+            RocketMqConnectorException exception =
+                    assertThrows(RocketMqConnectorException.class, () -> reader.pollNext(output));
+            assertTrue(exception.getMessage().contains("[0, 4)"));
+            assertTrue(ids.isEmpty());
+            assertEquals(0L, reader.snapshotState(1).get(0).getStartOffset());
+            verify(context, never()).signalNoMoreElement();
+        }
+    }
+
+    @Test
+    void availableBatchRangeWithAGapCanFinish() throws Exception {
+        when(consumer.poll(anyLong())).thenReturn(page(1, 3, "keep"));
+        try (MockedStatic<RocketMqAdminUtil> ignored = mockAdmin();
+                RocketMqSourceReader reader = spy(reader(Boundedness.BOUNDED, List.of()))) {
+            doReturn(bounds(0, 3)).when(reader).readQueueBounds(QUEUE);
+            reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 3)));
+            reader.handleNoMoreSplits();
+            reader.pollNext(output);
+            reader.pollNext(output);
+            assertEquals(List.of(1, 2), ids);
+            assertEquals(3L, reader.snapshotState(1).get(0).getStartOffset());
+            verify(context).signalNoMoreElement();
+        }
+    }
+
+    @Test
+    void cancellationReleasesReaderWaitingForBrokerOffsets() throws Exception {
+        when(consumer.poll(anyLong())).thenReturn(page(0, 1, "keep"), page(2, 3, "keep"));
+        CountDownLatch lookupStarted = new CountDownLatch(1);
+        CountDownLatch releaseLookup = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (MockedStatic<RocketMqAdminUtil> ignored = mockAdmin();
+                RocketMqSourceReader reader = spy(reader(Boundedness.BOUNDED, List.of()))) {
+            doAnswer(
+                            invocation -> {
+                                lookupStarted.countDown();
+                                releaseLookup.await();
+                                return bounds(0, 3);
+                            })
+                    .when(reader)
+                    .readQueueBounds(QUEUE);
+            reader.addSplits(List.of(new RocketMqSourceSplit(QUEUE, 0, 3)));
+            reader.handleNoMoreSplits();
+            reader.pollNext(output);
+            Future<?> poll =
+                    executor.submit(
+                            () -> {
+                                reader.pollNext(output);
+                                return null;
+                            });
+            assertTrue(lookupStarted.await(5, TimeUnit.SECONDS));
+            reader.cancel();
+            poll.get(5, TimeUnit.SECONDS);
+            assertEquals(List.of(0), ids);
+            verify(context, never()).signalNoMoreElement();
+        } finally {
+            releaseLookup.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private static TopicOffset bounds(long min, long max) {
+        TopicOffset offset = new TopicOffset();
+        offset.setMinOffset(min);
+        offset.setMaxOffset(max);
+        return offset;
     }
 
     private MockedStatic<RocketMqAdminUtil> mockAdmin() {

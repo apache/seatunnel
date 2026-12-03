@@ -23,9 +23,11 @@ import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.RocketMqAdminUtil;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorException;
 
+import org.apache.rocketmq.common.admin.TopicOffset;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageQueue;
 
@@ -36,11 +38,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -78,6 +82,8 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
     // messages are bounded by one native poll. Checkpoints store next offsets, not this page.
     private final Deque<RocketMqSourceSplit> pollableSplits = new ArrayDeque<>();
     private Iterator<MessageExt> pendingRecords = Collections.emptyIterator();
+    private final Set<MessageQueue> stalledBatchQueues = new HashSet<>();
+    private long pageStartOffset;
 
     // Coordinates consumer registration and in-flight polls with cancellation.
     private final Object lifecycleLock = new Object();
@@ -87,8 +93,8 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
     private volatile boolean noMoreSplits;
     // Reader-thread terminal flag set before signalling completion.
     private boolean batchFinished;
-    // Guarded by lifecycleLock. Closing completes this future to unblock the reader thread.
-    private CompletableFuture<List<MessageExt>> activePoll;
+    // Guarded by lifecycleLock. Closing releases a reader waiting for a poll or an offset lookup.
+    private CompletableFuture<?> activeRequest;
 
     public RocketMqSourceReader(
             ConsumerMetadata metadata,
@@ -130,8 +136,8 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
             }
             closed = true;
             running = false;
-            if (activePoll != null) {
-                activePoll.complete(Collections.emptyList());
+            if (activeRequest != null) {
+                activeRequest.complete(null);
             }
         }
         // DefaultLitePullConsumer's shutdown() is internally synchronized and can block for up
@@ -213,6 +219,7 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
                 return;
             }
             if (!pendingRecords.hasNext()) {
+                pageStartOffset = split.getStartOffset();
                 List<MessageExt> records = pollSplit(consumer, split);
                 if (records.isEmpty() && !closed) {
                     log.warn(
@@ -227,6 +234,9 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
 
             boolean exhausted = bounded && isExhausted(split);
             if (exhausted || !pendingRecords.hasNext()) {
+                if (bounded && !closed) {
+                    checkBatchPageProgress(split);
+                }
                 pendingRecords = Collections.emptyIterator();
                 pollableSplits.removeFirst();
                 if (!exhausted) {
@@ -243,6 +253,64 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
             }
             context.signalNoMoreElement();
         }
+    }
+
+    private void checkBatchPageProgress(RocketMqSourceSplit split) {
+        MessageQueue queue = split.getMessageQueue();
+        if (split.getStartOffset() != pageStartOffset) {
+            stalledBatchQueues.remove(queue);
+        } else if (!stalledBatchQueues.add(queue)) {
+            // A single empty or stale page can be transient. Check after two
+            // consecutive pages without progress for this queue.
+            stalledBatchQueues.remove(queue);
+            verifyBatchRange(split);
+        }
+    }
+
+    private void verifyBatchRange(RocketMqSourceSplit split) {
+        MessageQueue queue = split.getMessageQueue();
+        TopicOffset bounds = lookupBatchRange(queue);
+        if (closed) {
+            return;
+        }
+        if (bounds == null) {
+            throw new RocketMqConnectorException(
+                    RocketMqConnectorErrorCode.GET_MIN_AND_MAX_OFFSETS_ERROR,
+                    "No broker offsets found for RocketMQ batch queue " + queue);
+        }
+        long next = split.getStartOffset();
+        long end = split.getEndOffset();
+        if (next < bounds.getMinOffset() || end > bounds.getMaxOffset()) {
+            throw new RocketMqConnectorException(
+                    RocketMqConnectorErrorCode.CONSUME_DATA_FAILED,
+                    String.format(
+                            "RocketMQ batch queue %s needs offsets [%d, %d), but broker reports [%d, %d)",
+                            queue, next, end, bounds.getMinOffset(), bounds.getMaxOffset()));
+        }
+    }
+
+    private TopicOffset lookupBatchRange(MessageQueue queue) {
+        CompletableFuture<TopicOffset> request;
+        synchronized (lifecycleLock) {
+            if (closed) {
+                return null;
+            }
+            request = CompletableFuture.supplyAsync(() -> readQueueBounds(queue), executorService);
+            activeRequest = request;
+        }
+        try {
+            return request.join();
+        } finally {
+            synchronized (lifecycleLock) {
+                activeRequest = null;
+            }
+        }
+    }
+
+    TopicOffset readQueueBounds(MessageQueue queue) {
+        return RocketMqAdminUtil.flatOffsetTopics(
+                        metadata.getBaseConfig(), List.of(queue.getTopic()))
+                .get(queue);
     }
 
     private static boolean isExhausted(RocketMqSourceSplit split) {
@@ -277,7 +345,7 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
             if (closed) {
                 return Collections.emptyList();
             }
-            activePoll = completion;
+            activeRequest = completion;
             thread.getTasks()
                     .add(
                             consumer -> {
@@ -295,10 +363,10 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
                             });
         }
         try {
-            return completion.join();
+            return Objects.requireNonNullElse(completion.join(), Collections.emptyList());
         } finally {
             synchronized (lifecycleLock) {
-                activePoll = null;
+                activeRequest = null;
             }
         }
     }
@@ -321,8 +389,13 @@ public class RocketMqSourceReader implements SourceReader<SeaTunnelRow, RocketMq
                 continue;
             }
             long offset = record.getQueueOffset();
-            if (bounded && offset < split.getStartOffset()) {
-                continue;
+            if (bounded) {
+                if (offset < split.getStartOffset()) {
+                    continue;
+                }
+                if (offset > split.getStartOffset()) {
+                    verifyBatchRange(split);
+                }
             }
 
             boolean atBatchEnd = bounded && offset >= split.getEndOffset();

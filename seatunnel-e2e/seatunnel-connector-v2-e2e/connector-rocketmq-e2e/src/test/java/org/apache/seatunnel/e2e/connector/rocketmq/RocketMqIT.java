@@ -21,6 +21,10 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -36,6 +40,9 @@ import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.RocketMqBaseCon
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.SchemaFormat;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.serialize.DefaultSeaTunnelRowSerializer;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.source.RocketMqSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.source.RocketMqSourceReader;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.source.RocketMqSourceSplit;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
@@ -59,7 +66,9 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.containers.wait.strategy.HostPortWaitStrategy;
@@ -84,9 +93,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Slf4j
 public class RocketMqIT extends TestSuiteBase implements TestResource {
@@ -250,6 +265,164 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                         Arrays.asList(
                                 "sourceTopic=" + topic, "consumerGroup=batch-paged-" + suffix));
         Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+    }
+
+    @Test
+    @Timeout(60)
+    public void testBatchSourceRejectsUnavailableTail() throws Exception {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_batch_lost_tail_" + suffix;
+        waitForTopicRoute(topic);
+        MessageQueue queue = new MessageQueue(topic, RocketMqContainer.BROKER_NAME, 0);
+        producer.send(new Message(topic, new byte[] {'7'}), queue);
+        long maxOffset = awaitTopicMaxOffset(topic, 1, Duration.ofSeconds(15));
+        Assertions.assertEquals(1, maxOffset);
+
+        RocketMqSourceConfig config =
+                new RocketMqSourceConfig(
+                        ReadonlyConfig.fromMap(
+                                Map.of(
+                                        "name.srv.addr",
+                                        rocketMqContainer.getNameSrvAddr(),
+                                        "consumer.group",
+                                        "batch-lost-" + suffix,
+                                        "topics",
+                                        topic,
+                                        "format",
+                                        "text",
+                                        "schema",
+                                        Map.of("fields", Map.of("id", "int")))));
+        SourceReader.Context context = mock(SourceReader.Context.class);
+        when(context.getBoundedness()).thenReturn(Boundedness.BOUNDED);
+        List<Integer> ids = new ArrayList<>();
+        Collector<SeaTunnelRow> output =
+                new Collector<SeaTunnelRow>() {
+                    @Override
+                    public void collect(SeaTunnelRow row) {
+                        ids.add((Integer) row.getField(0));
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return this;
+                    }
+                };
+
+        try (RocketMqSourceReader reader =
+                new RocketMqSourceReader(config.getMetadata(), config.getTopicConfigs(), context)) {
+            // Restore a startup bound beyond the live tail without changing broker files.
+            reader.addSplits(List.of(new RocketMqSourceSplit(queue, 0, maxOffset + 1)));
+            reader.handleNoMoreSplits();
+            RocketMqConnectorException failure =
+                    Assertions.assertThrows(
+                            RocketMqConnectorException.class,
+                            () -> {
+                                for (int i = 0; i < 5; i++) {
+                                    reader.pollNext(output);
+                                }
+                            });
+            Assertions.assertTrue(failure.getMessage().contains(queue.toString()));
+            Assertions.assertTrue(failure.getMessage().contains("needs offsets [1, 2)"));
+            Assertions.assertEquals(List.of(7), ids);
+            Assertions.assertEquals(1L, reader.snapshotState(1).get(0).getStartOffset());
+            verify(context, never()).signalNoMoreElement();
+        }
+    }
+
+    @TestTemplate
+    @Timeout(240)
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Exercises Zeta's checkpoint handoff")
+    public void testCheckpointCommitsBeforeTheFirstPageDrains(TestContainer container)
+            throws Exception {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_checkpoint_in_page_" + suffix;
+        String consumerGroup = "checkpoint-in-page-" + suffix;
+        String jobId = Long.toString(System.currentTimeMillis());
+        int pageSize = 20;
+        waitForTopicRoute(topic);
+        MessageQueue queue = new MessageQueue(topic, RocketMqContainer.BROKER_NAME, 0);
+        for (int id = 0; id < pageSize; id++) {
+            producer.send(
+                    new Message(topic, Integer.toString(id).getBytes(StandardCharsets.UTF_8)),
+                    queue);
+        }
+        Assertions.assertEquals(
+                pageSize, awaitTopicMaxOffset(topic, pageSize, Duration.ofSeconds(15)));
+        verifyFirstNativePage(queue, suffix, pageSize);
+
+        CompletableFuture<Container.ExecResult> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/rocketmq-source_checkpoint_mid_page.conf",
+                                        jobId,
+                                        new String[] {
+                                            "sourceTopic=" + topic, "consumerGroup=" + consumerGroup
+                                        });
+                            } catch (Exception e) {
+                                throw new CompletionException(e);
+                            }
+                        });
+        RocketMqBaseConfiguration config = newConfiguration();
+        config.setGroupId(consumerGroup);
+        try {
+            Awaitility.await()
+                    .ignoreException(MQClientException.class)
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(job.isDone(), "Streaming job stopped early");
+                                long offset = readCommittedOffset(config, queue);
+                                Assertions.assertTrue(offset > 0, "No positive checkpoint offset");
+                                Assertions.assertTrue(
+                                        offset < pageSize,
+                                        "The first committed offset observed was " + offset);
+                            });
+        } finally {
+            if (!job.isDone()) {
+                container.cancelJob(jobId);
+            }
+            job.get(130, TimeUnit.SECONDS);
+        }
+    }
+
+    private void verifyFirstNativePage(MessageQueue queue, String suffix, int pageSize)
+            throws MQClientException {
+        RocketMqBaseConfiguration config = newConfiguration();
+        config.setGroupId("checkpoint-probe-" + suffix);
+        config.setBatchSize(pageSize);
+        DefaultLitePullConsumer observer =
+                RocketMqAdminUtil.initDefaultLitePullConsumer(config, false);
+        try {
+            observer.start();
+            observer.assign(List.of(queue));
+            observer.seek(queue, 0);
+            // Confirm the broker serves the seeded queue as one page with the connector's client.
+            List<MessageExt> firstPage = observer.poll(5000);
+            Assertions.assertEquals(pageSize, firstPage.size());
+            Assertions.assertEquals(0L, firstPage.get(0).getQueueOffset());
+            Assertions.assertEquals(pageSize - 1, firstPage.get(pageSize - 1).getQueueOffset());
+        } finally {
+            observer.shutdown();
+        }
+    }
+
+    private long readCommittedOffset(RocketMqBaseConfiguration config, MessageQueue queue)
+            throws MQClientException {
+        // A fresh unassigned observer avoids the committed-offset cache in LitePull.
+        DefaultLitePullConsumer observer =
+                RocketMqAdminUtil.initDefaultLitePullConsumer(config, false);
+        try {
+            observer.start();
+            return observer.committed(queue);
+        } finally {
+            observer.shutdown();
+        }
     }
 
     @TestTemplate
