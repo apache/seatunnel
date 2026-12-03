@@ -21,8 +21,6 @@ import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
-import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
-import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerOptions;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
@@ -30,8 +28,6 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
-import org.apache.seatunnel.engine.common.config.server.WorkerMode;
-import org.apache.seatunnel.engine.common.runtime.ControlPlaneCapabilities;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import lombok.Data;
@@ -140,20 +136,6 @@ public class EngineConfig {
             ServerConfigOptions.STAIN_TRACE_FILE_FLUSH_INTERVAL_SECONDS.defaultValue();
 
     private MetadataConfig metadataConfig = ServerConfigOptions.METADATA.defaultValue();
-
-    /** Cluster-wide worker assignment; defaults to the existing shared behaviour. */
-    private WorkerMode workerMode = DedicatedWorkerOptions.WORKER_MODE.defaultValue();
-
-    /** Defaults and limits used to resolve workers for one job in dedicated mode. */
-    private DedicatedWorkerConfig dedicatedWorkerConfig = new DedicatedWorkerConfig();
-
-    /**
-     * Capabilities of the active control plane.
-     *
-     * <p>The server selects this when it constructs the control plane; the default describes the
-     * Hazelcast-backed implementation that every existing deployment uses.
-     */
-    private ControlPlaneCapabilities controlPlaneCapabilities = ControlPlaneCapabilities.HAZELCAST;
 
     public void setBackupCount(int newBackupCount) {
         checkBackupCount(newBackupCount, 0);

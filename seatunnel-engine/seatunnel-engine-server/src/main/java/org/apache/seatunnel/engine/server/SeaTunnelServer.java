@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.config.ClusterConfigurationValidator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
@@ -130,7 +129,6 @@ public class SeaTunnelServer
     public SeaTunnelServer(
             @NonNull SeaTunnelConfig seaTunnelConfig,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
-        ClusterConfigurationValidator.validate(seaTunnelConfig.getEngineConfig());
         this.liveOperationRegistry = new LiveOperationRegistry();
         this.seaTunnelConfig = seaTunnelConfig;
         this.resourceManagerFactory = resourceManagerFactory;
