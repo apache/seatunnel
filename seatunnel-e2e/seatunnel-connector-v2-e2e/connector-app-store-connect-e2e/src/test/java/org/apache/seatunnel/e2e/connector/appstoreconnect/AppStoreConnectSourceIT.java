@@ -424,11 +424,12 @@ class AppStoreConnectSourceIT extends TestSuiteBase {
 
         AppStoreConnectFixture.Scenario expansion = select("oversized");
         int mark = logs().length();
-        failure(
-                run(SINGLE, replace(defaults(SALES, 100000), "fixture_decoded", "2048")),
-                mark,
-                "report byte limit exceeded",
-                expansion);
+        List<String> expansionLimits =
+                replace(
+                        replace(defaults(SALES, 100000), "fixture_decoded", "2048"),
+                        "fixture_row",
+                        "2048");
+        failure(run(SINGLE, expansionLimits), mark, "report byte limit exceeded", expansion);
         assertRows(List.of());
 
         AppStoreConnectFixture.Scenario row = select("huge-row");
