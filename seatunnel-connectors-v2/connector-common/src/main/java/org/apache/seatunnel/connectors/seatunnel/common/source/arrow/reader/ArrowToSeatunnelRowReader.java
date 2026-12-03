@@ -191,8 +191,12 @@ public class ArrowToSeatunnelRowReader implements AutoCloseable {
             // The converter and the generic conversion plan of a column only depend on its
             // type, so they are resolved once per column and reused for every value.
             Converter converter = converterFor(minorType);
+            // The default converter reads the generic object itself and never consumes the
+            // per-column conversion plans, so they are only built for a converter that does.
             Map<String, Function> genericsConverters =
-                    genericsConverters(fieldIndex, seaTunnelDataType);
+                    converter == defaultConverter
+                            ? null
+                            : genericsConverters(fieldIndex, seaTunnelDataType);
             for (int i = 0; i < batchRowCount; i++) {
                 Object fieldValue =
                         convertArrowData(
