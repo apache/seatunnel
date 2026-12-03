@@ -186,8 +186,10 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
      * <p>A document of the Typesense client holds JSON scalars, so a numeric column is an {@link
      * Integer}, {@link Long}, {@link Double} or {@link Boolean} already instead of the string
      * {@link #convertValue} parses. The direct path avoids rendering each value to a string and
-     * parsing it back; a widening is only taken when it is exact, and a narrowing only when the
-     * value fits, otherwise the original string conversion still runs.
+     * parsing it back. Integral widening to a long is exact and a narrowing is only taken when the
+     * value fits; a long widened to a double rounds above 2^53 exactly as the original decimal
+     * parse did, and a double narrowed to a float still goes through that decimal path, so the
+     * accepted values and their precision are unchanged.
      *
      * @param fieldIndex index of the field in the row type
      * @param value non null value of the field

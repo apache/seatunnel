@@ -85,6 +85,22 @@ public class DefaultSeaTunnelRowDeserializerTest {
     }
 
     @Test
+    public void testLongWidenedToDoubleKeepsTheOriginalRounding() {
+        SeaTunnelRowType rowType =
+                rowType(new String[] {"score"}, new SeaTunnelDataType[] {BasicType.DOUBLE_TYPE});
+        // 2^53 + 1 cannot be represented as a double: the direct widening must round it exactly
+        // like the decimal parse it replaces, instead of promising an exact conversion.
+        long beyondExactDouble = 9007199254740993L;
+        Map<String, Object> doc = new HashMap<>();
+        doc.put("score", beyondExactDouble);
+
+        SeaTunnelRow row = new DefaultSeaTunnelRowDeserializer(rowType).deserialize(record(doc));
+
+        Assertions.assertEquals(
+                Double.parseDouble(String.valueOf(beyondExactDouble)), row.getField(0));
+    }
+
+    @Test
     public void testConvertStringRepresentationsKeepsParsing() {
         SeaTunnelRowType rowType =
                 rowType(
