@@ -522,7 +522,9 @@ total page count remains authoritative even for short or empty pages.
 For cursor pagination, the cursor from the last nonblank response line is
 compared with the cursor used for the request, once per response. Repeated
 cursor values within one response do not stop pagination. A missing, empty,
-or unchanged final cursor ends pagination. Non-multiline pagination is unchanged.
+or unchanged final cursor ends pagination. For non-multiline responses, the
+existing JSON-size calculation is retained for non-empty bodies. Empty-body pagination handling also applies when
+`enable_multi_lines = false`.
 
 
 #### 1. PageNumber
