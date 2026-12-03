@@ -322,13 +322,18 @@ public class WorkerResourceSnapshotRestIT {
             // returned the strict degraded payload. Without the gate a healthy run can legally
             // return the recovered pool between the shutdown request and the first read, which
             // made the observation scheduling dependent.
-            final CoordinatorActivationGate gate = CoordinatorActivationGate.hold(standbyMaster);
-            // The shutdown runs on its own thread while the test thread keeps reading, because a
-            // read loop that only starts after shutdown() returned can legitimately see nothing
-            // but recovered snapshots.
+            // The gate acquisition, the shutdown submission and the reads share one release scope:
+            // a failure while holding the coordinator monitor must never leave the promotion
+            // blocked, so every exit path releases the gate before it waits for the shutdown.
+            CoordinatorActivationGate gate = null;
             ExecutorService shutdownExecutor = Executors.newSingleThreadExecutor();
-            Future<?> masterShutdown = shutdownExecutor.submit((Runnable) activeMaster::shutdown);
+            Future<?> masterShutdown = null;
             try {
+                gate = CoordinatorActivationGate.hold(standbyMaster);
+                // The shutdown runs on its own thread while the test thread keeps reading, because
+                // a read loop that only starts after shutdown() returned can legitimately see
+                // nothing but recovered snapshots.
+                masterShutdown = shutdownExecutor.submit((Runnable) activeMaster::shutdown);
                 // The worker never becomes the coordinator, so its forwarded read is the one that
                 // spans the whole interval in which the promoted standby has no active coordinator
                 // yet. The standby itself answers from its own member as soon as it is elected,
@@ -339,9 +344,18 @@ public class WorkerResourceSnapshotRestIT {
                 // shutdown must never wait on a promotion the gate is still holding. Releasing lets
                 // the promotion finish, so the convergence assertions below run against the real
                 // active coordinator.
-                gate.release();
+                if (gate != null) {
+                    gate.release();
+                }
                 try {
-                    masterShutdown.get(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    if (masterShutdown != null) {
+                        masterShutdown.get(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    }
+                } catch (ExecutionException e) {
+                    // The shutdown is only the trigger of the switch; a failure here surfaces in
+                    // the membership assertion that follows, so it must not mask an earlier
+                    // observation failure.
+                    log.warn("The master shutdown did not complete cleanly", e);
                 } finally {
                     shutdownExecutor.shutdownNow();
                 }
@@ -468,6 +482,7 @@ public class WorkerResourceSnapshotRestIT {
         long deadline =
                 System.nanoTime() + TimeUnit.SECONDS.toNanos(DEGRADED_SNAPSHOT_TIMEOUT_SECONDS);
         HttpResult lastResult = null;
+        String lastError = null;
         while (System.nanoTime() < deadline) {
             boolean standbyActive = isCoordinatorActive(standby);
             try {
@@ -480,6 +495,11 @@ public class WorkerResourceSnapshotRestIT {
                                 DEGRADED_PROBE_TIMEOUT_MILLIS);
             } catch (IOException e) {
                 // Connection churn during the election is not the payload contract; keep reading.
+                lastError = e.toString();
+                log.info(
+                        "GET /resource/workers on port {} did not answer yet: {}",
+                        probeHttpPort,
+                        lastError);
                 sleepQuietly(FAILOVER_PROBE_INTERVAL_MILLIS);
                 continue;
             }
@@ -530,7 +550,9 @@ public class WorkerResourceSnapshotRestIT {
                 "the test must observe the degraded worker resource snapshot while the promoted"
                         + " standby has no active coordinator, but every read reported available ="
                         + " true; last response: "
-                        + (lastResult == null ? "<none>" : lastResult.body));
+                        + (lastResult == null ? "<none>" : lastResult.body)
+                        + ", last read error: "
+                        + (lastError == null ? "<none>" : lastError));
     }
 
     /**
@@ -1011,9 +1033,17 @@ public class WorkerResourceSnapshotRestIT {
             CoordinatorActivationGate gate =
                     new CoordinatorActivationGate(coordinatorServiceInstance(standby));
             gate.holder.start();
-            Assertions.assertTrue(
-                    gate.entered.await(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                    "the fixture gate must acquire the coordinator monitor before the switch");
+            try {
+                Assertions.assertTrue(
+                        gate.entered.await(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                        "the fixture gate must acquire the coordinator monitor before the switch");
+            } catch (Throwable t) {
+                // A failed acquisition must not leave the holder parked on the coordinator monitor:
+                // the promoted member would never finish its activation and its teardown would
+                // block on the same monitor. Release before the failure leaves this method.
+                gate.release();
+                throw t;
+            }
             return gate;
         }
 
