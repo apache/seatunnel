@@ -82,7 +82,12 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
      */
     private final int[] rowFieldIndexes;
 
-    /** Cassandra type of the column at each statement position, read once from the table schema. */
+    /**
+     * Cassandra type of the column at each statement position, read once from the prepared
+     * statement. The prepared statement is the authority here: its variables are ordered like the
+     * configured field list, while a {@code SELECT *} result follows the table declaration order,
+     * so the two positions differ when the configured fields are reordered.
+     */
     private final DataType[] columnTypes;
 
     /**
@@ -92,13 +97,10 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
     private final boolean[] primaryKeyPositions;
 
     public CassandraSinkWriter(
-            CassandraParameters cassandraParameters,
-            SeaTunnelRowType seaTunnelRowType,
-            ColumnDefinitions tableSchema) {
+            CassandraParameters cassandraParameters, SeaTunnelRowType seaTunnelRowType) {
         this(
                 cassandraParameters,
                 seaTunnelRowType,
-                tableSchema,
                 CassandraClient.getCqlSessionBuilder(
                                 cassandraParameters.getHost(),
                                 cassandraParameters.getKeyspace(),
@@ -117,7 +119,6 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
     CassandraSinkWriter(
             CassandraParameters cassandraParameters,
             SeaTunnelRowType seaTunnelRowType,
-            ColumnDefinitions tableSchema,
             CqlSession session) {
         this.cassandraParameters = cassandraParameters;
         this.session = session;
@@ -135,7 +136,7 @@ public class CassandraSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void>
             for (int i = 0; i < columnCount; i++) {
                 rowFieldIndexes[i] =
                         seaTunnelRowType.indexOf(cassandraParameters.getFields().get(i));
-                columnTypes[i] = tableSchema.get(i).getType();
+                columnTypes[i] = variableDefinitions.get(i).getType();
                 primaryKeyPositions[i] =
                         primaryKeyColumns.contains(variableDefinitions.get(i).getName());
             }

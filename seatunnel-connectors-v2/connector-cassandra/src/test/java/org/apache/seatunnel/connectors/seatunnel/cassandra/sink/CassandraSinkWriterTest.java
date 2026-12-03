@@ -47,6 +47,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -125,12 +126,7 @@ class CassandraSinkWriterTest {
         IllegalStateException e =
                 Assertions.assertThrows(
                         IllegalStateException.class,
-                        () ->
-                                new CassandraSinkWriter(
-                                        parameters,
-                                        rowType(),
-                                        mock(ColumnDefinitions.class),
-                                        session));
+                        () -> new CassandraSinkWriter(parameters, rowType(), session));
 
         Assertions.assertSame(prepareFailure, e);
         verify(session).close();
@@ -368,6 +364,38 @@ class CassandraSinkWriterTest {
         verify(statement).setString(1, "text");
     }
 
+    @Test
+    void boundTypeComesFromTheInsertPositionWhenTheTableOrderDiffers() throws IOException {
+        // The INSERT lists c before id, while the table declares id before c. The type of the
+        // marker at position 0 must therefore be the type of c, not the first column of the table.
+        CassandraParameters parameters = parameters(false, "t", Arrays.asList("c", "id"));
+        ColumnDefinitions preparedVariables = mock(ColumnDefinitions.class);
+        ColumnDefinition textColumn = column("c", DataTypes.TEXT);
+        ColumnDefinition idColumn = column("id", DataTypes.BIGINT);
+        when(preparedVariables.get(0)).thenReturn(textColumn);
+        when(preparedVariables.get(1)).thenReturn(idColumn);
+        PreparedStatement prepared = mock(PreparedStatement.class);
+        when(session.prepare(anyString())).thenReturn(prepared);
+        when(prepared.bind()).thenReturn(statement);
+        when(prepared.getVariableDefinitions()).thenReturn(preparedVariables);
+        stubPrimaryKeyMetadata();
+        parameters.setBatchSize(batchSize);
+
+        CassandraSinkWriter writer =
+                new CassandraSinkWriter(
+                        parameters,
+                        new SeaTunnelRowType(
+                                new String[] {"c", "id"},
+                                new SeaTunnelDataType[] {
+                                    BasicType.STRING_TYPE, BasicType.LONG_TYPE
+                                }),
+                        session);
+        writer.write(new SeaTunnelRow(new Object[] {"text", 7L}));
+
+        verify(statement).setString(0, "text");
+        verify(statement).setLong(1, 7L);
+    }
+
     private static SeaTunnelRow row(long id) {
         return new SeaTunnelRow(new Object[] {id, "a"});
     }
@@ -416,6 +444,13 @@ class CassandraSinkWriterTest {
         when(prepared.bind()).thenReturn(statement);
         when(prepared.getVariableDefinitions()).thenReturn(schema);
 
+        stubPrimaryKeyMetadata();
+
+        parameters.setBatchSize(batchSize);
+        return new CassandraSinkWriter(parameters, rowType, session);
+    }
+
+    private void stubPrimaryKeyMetadata() {
         ColumnMetadata key = mock(ColumnMetadata.class);
         when(key.getName()).thenReturn(CqlIdentifier.fromCql("id"));
         TableMetadata table = mock(TableMetadata.class);
@@ -424,16 +459,18 @@ class CassandraSinkWriterTest {
         Metadata refreshedMetadata = metadata(tableInRefreshedMetadata ? table : null);
         when(session.getMetadata()).thenReturn(metadata);
         when(session.refreshSchema()).thenReturn(refreshedMetadata);
-
-        parameters.setBatchSize(batchSize);
-        return new CassandraSinkWriter(parameters, rowType, schema, session);
     }
 
     private static CassandraParameters parameters(boolean asyncWrite, String configuredTable) {
+        return parameters(asyncWrite, configuredTable, Arrays.asList("id", "c"));
+    }
+
+    private static CassandraParameters parameters(
+            boolean asyncWrite, String configuredTable, List<String> configuredFields) {
         CassandraParameters parameters = new CassandraParameters();
         parameters.setKeyspace("ks");
         parameters.setTable(configuredTable);
-        parameters.setFields(Arrays.asList("id", "c"));
+        parameters.setFields(configuredFields);
         parameters.setBatchSize(100);
         parameters.setBatchType(DefaultBatchType.UNLOGGED);
         parameters.setAsyncWrite(asyncWrite);
