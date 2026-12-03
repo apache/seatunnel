@@ -44,7 +44,7 @@ public final class DingConnectSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return DingConnectConfig.rules();
+        return DingConnectSourceOptions.rules();
     }
 
     /**

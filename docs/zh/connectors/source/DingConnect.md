@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-ding-connect.md';
+
 # DingConnect
 
 `DingConnect` Source 在有界作业中读取 Ding Connect API 的八种目录资源，源并行度设为 1。在 Ding Connect 的开发者设置中创建 API 密钥，通过 `token` 提供。连接器通过 HTTPS 在原生 `api_key` 请求头中发送密钥。[Ding Connect 鉴权](https://www.dingconnect.com/Api/Description#authentication)
@@ -77,12 +79,16 @@ source {
     resources = ["countries", "products", "promotions"]
     start_date = "2026-10-01T00:00:00Z"
     end_date = "2026-10-31T23:59:59Z"
-    result_table_name = "ding_catalog"
+    plugin_output = "ding_catalog"
   }
 }
 sink {
   Console {
-    source_table_name = "ding_catalog"
+    plugin_input = ["ding_catalog"]
   }
 }
 ```
+
+## 变更日志
+
+<ChangeLog />

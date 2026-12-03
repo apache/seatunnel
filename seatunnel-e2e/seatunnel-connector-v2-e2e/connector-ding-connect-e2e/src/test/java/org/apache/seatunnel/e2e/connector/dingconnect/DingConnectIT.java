@@ -1036,7 +1036,7 @@ class DingConnectIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "DingConnect")
                             .put("parallelism", 1)
-                            .put("result_table_name", "dingconnect_rows")
+                            .put("plugin_output", "dingconnect_rows")
                             .put("token", DingConnectPeer.SECRET)
                             .put("endpoint", endpoint)
                             .put("trust_certificate", trust)

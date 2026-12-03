@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.dingconnect;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import okhttp3.HttpUrl;
 
@@ -36,6 +34,19 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.CORRELATION;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.END;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.INTERVAL;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.PROVIDER;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.START;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.dingconnect.DingConnectSourceOptions.TRUST;
+
 /**
  * Binds an ordered Ding Connect catalog scan to a secure origin, credential and expiration window.
  *
@@ -44,77 +55,9 @@ import java.util.regex.Pattern;
  */
 final class DingConnectConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-    private static final String PROVIDER = "https://api.dingconnect.com";
     private static final Pattern TIMESTAMP =
             Pattern.compile(
                     "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})");
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Ding Connect API key sent in the native api_key header.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .defaultValue(PROVIDER)
-                    .withDescription("Ding Connect HTTPS origin without an API path.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .defaultValue(
-                            List.of(
-                                    "countries",
-                                    "currencies",
-                                    "regions",
-                                    "products",
-                                    "providers",
-                                    "error_code_descriptions",
-                                    "promotions",
-                                    "product_descriptions"))
-                    .withDescription("Ordered subset of Ding Connect catalog resources.");
-    static final Option<String> CORRELATION =
-            Options.key("correlation_id")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Optional X-Correlation-Id header sent without modification.");
-    static final Option<String> START =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inclusive RFC3339 expiration lower bound for promotions.");
-    static final Option<String> END =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Inclusive RFC3339 expiration upper bound for promotions. Defaults to the first split's creation time.");
-    static final Option<Integer> ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription("Maximum HTTP attempts for a resource, including the first.");
-    static final Option<Integer> INTERVAL =
-            Options.key("min_request_interval_ms")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Worker-local minimum spacing after each HTTP attempt.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "One resource deadline including pacing, retries and decoding.");
-    static final Option<Integer> BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(16 * 1024 * 1024)
-                    .withDescription("Maximum decoded bytes in a catalog result.");
-    static final Option<String> TRUST =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Inline X.509 PEM trust material for a custom HTTPS origin.");
 
     final String token;
     final List<DingConnectResource> resources;
@@ -191,23 +134,6 @@ final class DingConnectConfig implements Serializable {
                                 Objects.toString(configuredEnd, ""),
                                 Integer.toString(maxBytes),
                                 digest(Objects.toString(trustCertificate, ""))));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN)
-                .optional(
-                        ENDPOINT,
-                        RESOURCES,
-                        CORRELATION,
-                        START,
-                        END,
-                        ATTEMPTS,
-                        INTERVAL,
-                        TIMEOUT,
-                        BYTES,
-                        TRUST)
-                .build();
     }
 
     static Instant parseInstant(String value) {

@@ -14,6 +14,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
+import ChangeLog from '../changelog/connector-http-ding-connect.md';
+
 # DingConnect
 
 `DingConnect` reads eight catalog resources from the Ding Connect API in bounded jobs. Configure source parallelism 1. Create an API key in the Ding Connect developer settings and provide it as `token`. The source transmits the key in the native `api_key` header over HTTPS. [Ding Connect authentication](https://www.dingconnect.com/Api/Description#authentication)
@@ -77,12 +79,16 @@ source {
     resources = ["countries", "products", "promotions"]
     start_date = "2026-10-01T00:00:00Z"
     end_date = "2026-10-31T23:59:59Z"
-    result_table_name = "ding_catalog"
+    plugin_output = "ding_catalog"
   }
 }
 sink {
   Console {
-    source_table_name = "ding_catalog"
+    plugin_input = ["ding_catalog"]
   }
 }
 ```
+
+## Changelog
+
+<ChangeLog />
