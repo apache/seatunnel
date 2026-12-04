@@ -15,12 +15,16 @@
  * limitations under the License.
  */
 
-import { defineComponent, ref } from 'vue'
+import { defineComponent, ref, watch } from 'vue'
+import { AddOutline } from '@vicons/ionicons5'
 import {
   NAlert,
   NButton,
+  NDrawer,
+  NDrawerContent,
   NForm,
   NFormItem,
+  NIcon,
   NInput,
   NPopconfirm,
   NSelect,
@@ -63,11 +67,14 @@ export default defineComponent({
     const { t } = useI18n()
     const route = useRoute()
     const initialRestoreSourceJobId =
-      typeof route.query.restoreSourceJobId === 'string' ? route.query.restoreSourceJobId : ''
+      typeof route.query.restoreSourceJobId === 'string'
+        ? route.query.restoreSourceJobId.trim()
+        : ''
     const routeRestoreMode = route.query.restoreMode
     const initialRestoreMode: RestoreMode = isRestoreMode(routeRestoreMode)
       ? routeRestoreMode
       : 'SAVEPOINT'
+    const show = ref(Boolean(initialRestoreSourceJobId))
     const textJobName = ref('')
     const fileJobName = ref('')
     const textRestoreSourceJobId = ref(initialRestoreSourceJobId)
@@ -82,6 +89,19 @@ export default defineComponent({
     const feedback = ref<Feedback | null>(null)
     const submittingText = ref(false)
     const submittingFile = ref(false)
+
+    // A new restore link can arrive while the Jobs view is already mounted.
+    watch(
+      [() => route.query.restoreSourceJobId, () => route.query.restoreMode],
+      ([sourceJobId, mode]) => {
+        if (typeof sourceJobId !== 'string' || !sourceJobId.trim()) return
+        textRestoreSourceJobId.value = fileRestoreSourceJobId.value = sourceJobId.trim()
+        textRestoreMode.value = fileRestoreMode.value = isRestoreMode(mode) ? mode : 'SAVEPOINT'
+        textRestoreEnabled.value = fileRestoreEnabled.value = true
+        feedback.value = null
+        show.value = true
+      }
+    )
 
     const setFeedback = (type: FeedbackType, message: string) => {
       feedback.value = { type, message }
@@ -167,9 +187,8 @@ export default defineComponent({
       }
     }
 
-    return () => (
-      <div class="w-full bg-white p-6 border border-gray-100 rounded-xl">
-        <h2 class="font-bold text-2xl pb-4">{t('jobs.operations.title')}</h2>
+    const renderForm = () => (
+      <>
         {feedback.value && (
           <NAlert
             class="mb-4"
@@ -184,7 +203,7 @@ export default defineComponent({
         )}
         <NTabs type="line" animated>
           <NTabPane name="text" tab={t('jobs.operations.textSubmit')}>
-            <NForm labelPlacement="left" labelWidth={120}>
+            <NForm labelPlacement="top">
               <NFormItem label={t('jobs.operations.jobName')}>
                 <NInput
                   value={textJobName.value}
@@ -281,7 +300,7 @@ export default defineComponent({
             </NForm>
           </NTabPane>
           <NTabPane name="file" tab={t('jobs.operations.fileSubmit')}>
-            <NForm labelPlacement="left" labelWidth={120}>
+            <NForm labelPlacement="top">
               <NFormItem label={t('jobs.operations.jobName')}>
                 <NInput
                   value={fileJobName.value}
@@ -373,6 +392,36 @@ export default defineComponent({
             </NForm>
           </NTabPane>
         </NTabs>
+      </>
+    )
+
+    return () => (
+      <div class="flex justify-end">
+        <NButton
+          type="primary"
+          aria-haspopup="dialog"
+          aria-expanded={show.value}
+          onClick={() => (show.value = true)}
+        >
+          {{
+            icon: () => (
+              <NIcon>
+                <AddOutline />
+              </NIcon>
+            ),
+            default: () => t('jobs.operations.title')
+          }}
+        </NButton>
+        <NDrawer
+          show={show.value}
+          width="min(720px, 100vw)"
+          displayDirective="show"
+          onUpdateShow={(value) => (show.value = value)}
+        >
+          <NDrawerContent title={t('jobs.operations.title')} closable>
+            {renderForm()}
+          </NDrawerContent>
+        </NDrawer>
       </div>
     )
   }

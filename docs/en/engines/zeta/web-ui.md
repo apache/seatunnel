@@ -65,7 +65,7 @@ The Web UI combines visual inspection with common operational actions. It suppor
 
 ### Submit Jobs
 
-The Jobs page includes a "Submit Job" panel for submitting a new SeaTunnel job without leaving the Web UI. Users can paste JSON, HOCON, or SQL job configuration text, or upload a `.json`, `.conf`, `.config`, or `.sql` configuration file.
+The Jobs page shows the running and finished job lists by default. Select **Submit Job** to open the submission panel without leaving the page. Users can paste JSON, HOCON, or SQL job configuration text, or upload a `.json`, `.conf`, `.config`, or `.sql` configuration file.
 
 The same panel can restore a job from checkpoint or savepoint state by selecting a restore mode and entering the source job ID. It sends the explicit REST parameters `restoreMode=CHECKPOINT|SAVEPOINT` and `restoreSourceJobId=<existing-job-id>`, so the submitted configuration still needs to match the job being restored. The Web UI does not send a destination job ID for checkpoint restore, so the engine creates a new job ID; savepoint restore retains the source job ID.
 

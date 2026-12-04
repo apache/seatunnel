@@ -18,7 +18,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 // import { createTestingPinia } from '@pinia/testing'
-import { NPopconfirm } from 'naive-ui'
+import { NDrawer, NPopconfirm } from 'naive-ui'
 import { AxiosError } from 'axios'
 import runningJobs from '@/views/jobs/running-jobs'
 import jobOperations from '@/views/jobs/job-operations'
@@ -193,7 +193,24 @@ describe('jobs', () => {
     expect(wrapper.text()).toContain('SeaTunnel_Job')
     wrapper.unmount()
   })
-  test('Job Operations component', async () => {
+  test('Job Operations opens on demand and keeps the draft when closed', async () => {
+    const wrapper = mount(jobOperations, {
+      global: { plugins: [i18n], stubs: { teleport: true } }
+    })
+    const drawer = wrapper.getComponent(NDrawer)
+    const openButton = wrapper.get('button[aria-expanded]')
+    expect(drawer.props('show')).toBe(false)
+    await openButton.trigger('click')
+    expect(drawer.props('show')).toBe(true)
+    await wrapper.get('textarea').setValue('env { job.mode = "BATCH" }')
+    await wrapper.get('[aria-label="close"]').trigger('click')
+    expect(drawer.props('show')).toBe(false)
+    await openButton.trigger('click')
+    expect(wrapper.get('textarea').element.value).toBe('env { job.mode = "BATCH" }')
+    wrapper.unmount()
+  })
+
+  test('Job Operations opens automatically and preserves the checkpoint source ID', async () => {
     routeState.query = {
       restoreMode: 'CHECKPOINT',
       restoreSourceJobId: '888413907541032961'
@@ -204,11 +221,13 @@ describe('jobs', () => {
     })
     const wrapper = mount(jobOperations, {
       global: {
-        plugins: [i18n]
+        plugins: [i18n],
+        stubs: { teleport: true }
       }
     })
 
     await flushPromises()
+    expect(wrapper.getComponent(NDrawer).props('show')).toBe(true)
     expect(wrapper.text()).toContain('Submit Job')
     expect(wrapper.text()).toContain('Config Text')
     expect(wrapper.text()).toContain('Config File')
@@ -253,7 +272,8 @@ describe('jobs', () => {
     vi.spyOn(JobsService, 'submitJob').mockRejectedValue(refusal)
     const wrapper = mount(jobOperations, {
       global: {
-        plugins: [i18n]
+        plugins: [i18n],
+        stubs: { teleport: true }
       }
     })
     await flushPromises()

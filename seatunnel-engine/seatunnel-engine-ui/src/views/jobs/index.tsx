@@ -27,7 +27,7 @@ export default defineComponent({
     return (
       <NLayout>
         <NLayoutContent>
-          <JobOperations class="mb-6" />
+          <JobOperations class="mb-3" />
           <RunningJobs class="mb-6" />
           <FinishedJobs />
         </NLayoutContent>
