@@ -142,5 +142,6 @@ recorded cluster id is also the Raft group id, so a restarted controller reads i
 under the same group instead of forming a new group on the same storage. A multi-controller
 cluster must use one id on every controller: run `format` on the first controller, then pass the id
 it printed with `--cluster-id` on the others (or copy the `cluster.id` file). A controller whose
-directory records a different id is refused. Both operations exit non-zero on failure, so they are
-safe in operational scripts.
+directory records a different id is refused. A running controller also holds `controller.lock`, so
+a second process pointed at the same directory is refused before it opens the log. Both operations
+exit non-zero on failure, so they are safe in operational scripts.

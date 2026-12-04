@@ -304,6 +304,45 @@ class RatisMetadataReplicationTest {
         }
     }
 
+    @Test
+    void refusesASecondControllerOnTheSameMetadataDirectory() throws Exception {
+        Path metadataDirectory = tempDir.resolve("locked");
+        String address = "127.0.0.1:" + freePort();
+
+        try (RatisMetadataServer server =
+                RatisMetadataServer.newBuilder()
+                        .setServerId("n1")
+                        .setStorageDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .start()) {
+            await(server::isLeaderReady, 30_000, "first controller");
+
+            String secondAddress = "127.0.0.1:" + freePort();
+            ClusterException error =
+                    assertThrows(
+                            ClusterException.class,
+                            () ->
+                                    RatisMetadataServer.newBuilder()
+                                            .setServerId("n1")
+                                            .setStorageDirectory(metadataDirectory.toFile())
+                                            .setClusterName("prod")
+                                            .addPeer("n1", secondAddress)
+                                            .start());
+            assertTrue(error.getMessage().contains("already in use"));
+        }
+
+        try (RatisMetadataServer restarted =
+                RatisMetadataServer.newBuilder()
+                        .setServerId("n1")
+                        .setStorageDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .start()) {
+            await(restarted::isLeaderReady, 30_000, "restart after the lock is released");
+        }
+    }
+
     private RatisMetadataServer newServer(UUID groupId, String address) throws IOException {
         return RatisMetadataServer.newBuilder()
                 .setServerId("n1")

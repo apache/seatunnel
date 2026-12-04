@@ -48,6 +48,14 @@ public final class MetadataDirectoryFormat {
     /** Marker file inside a controller's metadata directory. */
     public static final String MARKER_FILE = "cluster.id";
 
+    /**
+     * Lock file a running controller holds for the lifetime of its metadata directory.
+     *
+     * <p>Two controller processes sharing one directory would interleave two Raft logs, so the
+     * second process is refused before it opens Ratis storage.
+     */
+    public static final String LOCK_FILE = "controller.lock";
+
     private static final String VERSION_KEY = "version";
     private static final String ID_KEY = "cluster-id";
     private static final String NAME_KEY = "cluster-name";

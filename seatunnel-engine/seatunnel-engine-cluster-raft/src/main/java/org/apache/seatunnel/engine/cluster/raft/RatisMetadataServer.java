@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.cluster.raft;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataStateMachine;
@@ -41,7 +42,11 @@ import org.slf4j.LoggerFactory;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,14 +72,23 @@ public final class RatisMetadataServer implements Closeable {
     private final RaftGroup group;
     private final String serverId;
     private final RatisMetadataStateMachine stateMachine;
+    private final FileChannel lockChannel;
+    private final FileLock directoryLock;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private RatisMetadataServer(
-            RaftServer server, RaftGroup group, String serverId, RatisMetadataStateMachine sm) {
+            RaftServer server,
+            RaftGroup group,
+            String serverId,
+            RatisMetadataStateMachine sm,
+            FileChannel lockChannel,
+            FileLock directoryLock) {
         this.server = server;
         this.group = group;
         this.serverId = serverId;
         this.stateMachine = sm;
+        this.lockChannel = lockChannel;
+        this.directoryLock = directoryLock;
     }
 
     public static Builder newBuilder() {
@@ -147,6 +161,25 @@ public final class RatisMetadataServer implements Closeable {
             server.close();
         } catch (IOException e) {
             LOG.warn("Failed to close Ratis metadata server {}", serverId, e);
+        } finally {
+            releaseDirectoryLock();
+        }
+    }
+
+    private void releaseDirectoryLock() {
+        try {
+            if (directoryLock != null && directoryLock.isValid()) {
+                directoryLock.release();
+            }
+        } catch (IOException e) {
+            LOG.warn("Failed to release the metadata directory lock of {}", serverId, e);
+        }
+        try {
+            if (lockChannel != null && lockChannel.isOpen()) {
+                lockChannel.close();
+            }
+        } catch (IOException e) {
+            LOG.warn("Failed to close the metadata directory lock file of {}", serverId, e);
         }
     }
 
@@ -264,6 +297,21 @@ public final class RatisMetadataServer implements Closeable {
             if (effectiveGroupId == null) {
                 effectiveGroupId = UUID.randomUUID();
             }
+            HeldLock held = acquireDirectoryLock(metadataDirectory);
+            try {
+                RatisMetadataServer started =
+                        startWithLock(metadataDirectory, effectiveGroupId, held);
+                held = null;
+                return started;
+            } finally {
+                if (held != null) {
+                    held.release();
+                }
+            }
+        }
+
+        private RatisMetadataServer startWithLock(
+                Path metadataDirectory, UUID effectiveGroupId, HeldLock held) throws IOException {
             // The marker lives at the metadata root and Ratis owns only the raft subdirectory, so
             // formatting Ratis storage never sees the marker.
             File raftStorage =
@@ -317,7 +365,68 @@ public final class RatisMetadataServer implements Closeable {
                     serverId,
                     effectiveGroupId,
                     peers.size());
-            return new RatisMetadataServer(server, raftGroup, serverId, stateMachine);
+            return new RatisMetadataServer(
+                    server, raftGroup, serverId, stateMachine, held.channel, held.lock);
+        }
+
+        /**
+         * Takes the directory-wide lock that only one controller process may hold.
+         *
+         * <p>Ratis does not arbitrate between two processes pointing at one metadata directory, so
+         * the second one would interleave a second log with the first. The lock is released by
+         * {@link RatisMetadataServer#close()}.
+         */
+        private static HeldLock acquireDirectoryLock(Path metadataDirectory) throws IOException {
+            FileChannel channel =
+                    FileChannel.open(
+                            metadataDirectory.resolve(MetadataDirectoryFormat.LOCK_FILE),
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.WRITE);
+            FileLock lock;
+            try {
+                lock = channel.tryLock();
+            } catch (OverlappingFileLockException e) {
+                lock = null;
+            } catch (IOException e) {
+                channel.close();
+                throw e;
+            }
+            if (lock == null) {
+                channel.close();
+                throw new ClusterException(
+                        "Metadata directory "
+                                + metadataDirectory.toAbsolutePath()
+                                + " is already in use by another controller process");
+            }
+            return new HeldLock(channel, lock);
+        }
+
+        /** A held directory lock and the channel it belongs to. */
+        private static final class HeldLock {
+            private final FileChannel channel;
+            private final FileLock lock;
+
+            private HeldLock(FileChannel channel, FileLock lock) {
+                this.channel = channel;
+                this.lock = lock;
+            }
+
+            private void release() {
+                try {
+                    if (lock.isValid()) {
+                        lock.release();
+                    }
+                } catch (IOException e) {
+                    LOG.warn("Failed to release the metadata directory lock", e);
+                }
+                try {
+                    if (channel.isOpen()) {
+                        channel.close();
+                    }
+                } catch (IOException e) {
+                    LOG.warn("Failed to close the metadata directory lock file", e);
+                }
+            }
         }
 
         /**
