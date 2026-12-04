@@ -179,6 +179,9 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
      */
     public void awaitWorkerRegistration() throws Exception {
         requireGroup().awaitWorkerRegistration();
+        // A slot request that arrived while the job was still starting waits in the same queue;
+        // once every worker has registered it can proceed without waiting for a replacement.
+        waitQueue.workerAvailable(jobId);
     }
 
     /**

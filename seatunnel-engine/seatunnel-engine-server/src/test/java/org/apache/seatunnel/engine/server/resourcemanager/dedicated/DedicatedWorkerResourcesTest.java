@@ -110,6 +110,23 @@ class DedicatedWorkerResourcesTest {
     }
 
     @Test
+    void releasesRequestsThatWaitedDuringPreparation() throws Exception {
+        DedicatedHostAllocator allocator = allocator(1, 8192);
+        FakeHostAwareDriver driver = new FakeHostAwareDriver();
+        DedicatedWorkerResources<ResourceID> resources =
+                resources(allocator, driver, ignored -> {});
+        resources.prepare(3, null, null);
+
+        CompletableFuture<Void> waiter = resources.getWaitQueue().awaitWorker(JOB_ID, 5000);
+        assertFalse(waiter.isDone());
+
+        resources.awaitWorkerRegistration();
+
+        waiter.get(2, TimeUnit.SECONDS);
+        resources.close();
+    }
+
+    @Test
     void failsWhenNoHostCanPlaceEveryDerivedWorker() throws Exception {
         DedicatedHostAllocator allocator = allocator(1, 4096);
         FakeHostAwareDriver driver = new FakeHostAwareDriver();
