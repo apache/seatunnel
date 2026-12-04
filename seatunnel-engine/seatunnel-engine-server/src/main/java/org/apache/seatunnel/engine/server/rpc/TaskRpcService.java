@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
+import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -31,6 +32,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
@@ -166,6 +168,50 @@ public final class TaskRpcService {
                     return TaskRpc.encodeEmptyResponse();
                 });
         registry.register(
+                TaskRpc.SOURCE_READER_EVENT,
+                request -> {
+                    TaskRpc.SourceEventRequest decoded = TaskRpc.decodeSourceEventRequest(request);
+                    TaskLocation enumerator = decoded.getTaskLocation();
+                    retryOnTaskContext(
+                            server,
+                            enumerator,
+                            () -> {
+                                SourceSplitEnumeratorTask<?> task =
+                                        server.getTaskExecutionService().getTask(enumerator);
+                                ClassLoader classLoader =
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(
+                                                        enumerator.getTaskGroupLocation())
+                                                .getClassLoader(task.getTaskID());
+                                task.handleSourceEvent(
+                                        decoded.getCurrentTaskLocation().getTaskIndex(),
+                                        SerializationUtils.deserialize(
+                                                decoded.getSourceEvent(), classLoader));
+                            });
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                TaskRpc.SOURCE_ENUMERATOR_EVENT,
+                request -> {
+                    TaskRpc.SourceEventRequest decoded = TaskRpc.decodeSourceEventRequest(request);
+                    TaskLocation reader = decoded.getTaskLocation();
+                    retryOnTaskContext(
+                            server,
+                            reader,
+                            () -> {
+                                SourceSeaTunnelTask<?, ?> task =
+                                        server.getTaskExecutionService().getTask(reader);
+                                ClassLoader classLoader =
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(reader.getTaskGroupLocation())
+                                                .getClassLoader(task.getTaskID());
+                                task.receivedSourceEvent(
+                                        SerializationUtils.deserialize(
+                                                decoded.getSourceEvent(), classLoader));
+                            });
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 TaskRpc.CLEAN_LOG,
                 request -> {
                     long jobId = TaskRpc.decodeJobIdRequest(request);
@@ -287,6 +333,8 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.TASK_GROUP_ADDRESS);
         registry.unregister(TaskRpc.CLOSE_READER);
         registry.unregister(TaskRpc.SOURCE_NO_MORE_ELEMENT);
+        registry.unregister(TaskRpc.SOURCE_READER_EVENT);
+        registry.unregister(TaskRpc.SOURCE_ENUMERATOR_EVENT);
         registry.unregister(TaskRpc.CLEAN_LOG);
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
         registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);

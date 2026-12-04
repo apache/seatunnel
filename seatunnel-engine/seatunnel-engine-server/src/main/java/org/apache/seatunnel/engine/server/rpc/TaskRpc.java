@@ -86,6 +86,13 @@ public final class TaskRpc {
     public static final RpcMethod SOURCE_NO_MORE_ELEMENT =
             new RpcMethod("Task", "sourceNoMoreElement");
 
+    /** Delivers a source event from a reader to its enumerator. */
+    public static final RpcMethod SOURCE_READER_EVENT = new RpcMethod("Task", "sourceReaderEvent");
+
+    /** Delivers a source event from the enumerator to a reader. */
+    public static final RpcMethod SOURCE_ENUMERATOR_EVENT =
+            new RpcMethod("Task", "sourceEnumeratorEvent");
+
     /** Asks a worker to clean the task logs of a finished job. */
     public static final RpcMethod CLEAN_LOG = new RpcMethod("Task", "cleanLog");
 
@@ -471,6 +478,43 @@ public final class TaskRpc {
     }
 
     /**
+     * Encodes a source event delivery.
+     *
+     * @param targetTask task that receives the event
+     * @param currentTask task that sent the event
+     * @param sourceEvent serialized {@code SourceEvent}
+     * @return frame bytes
+     */
+    public static byte[] encodeSourceEventRequest(
+            TaskLocation targetTask, TaskLocation currentTask, byte[] sourceEvent) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, targetTask);
+                    writeTaskLocation(out, currentTask);
+                    writeBytes(out, sourceEvent);
+                });
+    }
+
+    /**
+     * Decodes a source event delivery.
+     *
+     * @param payload frame bytes produced by {@link #encodeSourceEventRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static SourceEventRequest decodeSourceEventRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation target = readTaskLocation(in);
+                    TaskLocation current = readTaskLocation(in);
+                    return new SourceEventRequest(target, current, readBytes(in));
+                });
+    }
+
+    /**
      * Encodes the member address of a task group. A {@code null} address is encoded as absent.
      *
      * @param address member that runs the task group, or {@code null} when nobody does
@@ -587,6 +631,48 @@ public final class TaskRpc {
          */
         public TaskLocation getEnumeratorTask() {
             return enumeratorTask;
+        }
+    }
+
+    /** Decoded source event delivery. */
+    public static final class SourceEventRequest {
+
+        private final TaskLocation taskLocation;
+        private final TaskLocation currentTaskLocation;
+        private final byte[] sourceEvent;
+
+        private SourceEventRequest(
+                TaskLocation taskLocation, TaskLocation currentTaskLocation, byte[] sourceEvent) {
+            this.taskLocation = taskLocation;
+            this.currentTaskLocation = currentTaskLocation;
+            this.sourceEvent = sourceEvent;
+        }
+
+        /**
+         * Returns the task that receives the event.
+         *
+         * @return target task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the task that sent the event.
+         *
+         * @return sender task location
+         */
+        public TaskLocation getCurrentTaskLocation() {
+            return currentTaskLocation;
+        }
+
+        /**
+         * Returns the serialized source event.
+         *
+         * @return serialized {@code SourceEvent}
+         */
+        public byte[] getSourceEvent() {
+            return sourceEvent;
         }
     }
 

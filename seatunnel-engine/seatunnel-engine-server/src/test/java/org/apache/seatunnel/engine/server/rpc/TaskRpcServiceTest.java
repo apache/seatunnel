@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.tracing.MDCContext;
+import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
@@ -37,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
@@ -77,6 +80,8 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_GROUP_ADDRESS).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLOSE_READER).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_NO_MORE_ELEMENT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_READER_EVENT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_ENUMERATOR_EVENT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
@@ -254,6 +259,81 @@ class TaskRpcServiceTest {
                         TaskRpc.encodeSourceNoMoreElementRequest(current, enumerator)));
 
         Mockito.verify(enumeratorTask).readerFinished(current);
+    }
+
+    @Test
+    void sourceEventRequestRoundTripsBothTasksAndBytes() {
+        TaskLocation target = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        TaskLocation current = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        byte[] event = SerializationUtils.serialize(new TestSourceEvent());
+
+        TaskRpc.SourceEventRequest decoded =
+                TaskRpc.decodeSourceEventRequest(
+                        TaskRpc.encodeSourceEventRequest(target, current, event));
+
+        Assertions.assertEquals(target, decoded.getTaskLocation());
+        Assertions.assertEquals(current, decoded.getCurrentTaskLocation());
+        Assertions.assertArrayEquals(event, decoded.getSourceEvent());
+    }
+
+    @Test
+    void sourceReaderEventHandlerForwardsTheEventToTheEnumerator() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation current = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        SourceSplitEnumeratorTask<?> enumeratorTask = Mockito.mock(SourceSplitEnumeratorTask.class);
+        Mockito.when(taskExecutionService.getTask(enumerator)).thenReturn((Task) enumeratorTask);
+        Mockito.when(enumeratorTask.getTaskID()).thenReturn(enumerator.getTaskID());
+        Mockito.when(taskExecutionService.getExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(enumerator.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.SOURCE_READER_EVENT,
+                        TaskRpc.encodeSourceEventRequest(
+                                enumerator,
+                                current,
+                                SerializationUtils.serialize(new TestSourceEvent()))));
+
+        Mockito.verify(enumeratorTask)
+                .handleSourceEvent(
+                        Mockito.eq(current.getTaskIndex()), Mockito.any(SourceEvent.class));
+    }
+
+    @Test
+    void sourceEnumeratorEventHandlerForwardsTheEventToTheReader() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        TaskLocation reader = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        SourceSeaTunnelTask<?, ?> readerTask = Mockito.mock(SourceSeaTunnelTask.class);
+        Mockito.when(taskExecutionService.getTask(reader)).thenReturn((Task) readerTask);
+        Mockito.when(readerTask.getTaskID()).thenReturn(reader.getTaskID());
+        Mockito.when(taskExecutionService.getExecutionContext(reader.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(reader.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.SOURCE_ENUMERATOR_EVENT,
+                        TaskRpc.encodeSourceEventRequest(
+                                reader,
+                                enumerator,
+                                SerializationUtils.serialize(new TestSourceEvent()))));
+
+        Mockito.verify(readerTask).receivedSourceEvent(Mockito.any(SourceEvent.class));
+    }
+
+    private static final class TestSourceEvent implements SourceEvent {
+        private static final long serialVersionUID = 1L;
     }
 
     @Test
