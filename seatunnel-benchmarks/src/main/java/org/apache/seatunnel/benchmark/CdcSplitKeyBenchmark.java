@@ -17,29 +17,54 @@
 
 package org.apache.seatunnel.benchmark;
 
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.benchmark.cdc.CdcSplitKeyFixture;
+import org.apache.seatunnel.connectors.cdc.base.config.JdbcSourceConfig;
+import org.apache.seatunnel.connectors.cdc.base.relational.JdbcSourceEventDispatcher;
+import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.external.JdbcSourceFetchTaskContext;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils;
 
-import org.openjdk.jmh.Main;
+import org.apache.kafka.connect.source.SourceRecord;
+
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
-import org.openjdk.jmh.annotations.Measurement;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
-import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
-import org.openjdk.jmh.annotations.State;
-import org.openjdk.jmh.annotations.Warmup;
+import org.openjdk.jmh.annotations.Threads;
+import org.openjdk.jmh.runner.Runner;
+import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.CommandLineOptionException;
+import org.openjdk.jmh.runner.options.CommandLineOptions;
+import org.openjdk.jmh.runner.options.Options;
+import org.openjdk.jmh.runner.options.OptionsBuilder;
+import org.openjdk.jmh.runner.options.VerboseMode;
 
+import io.debezium.config.Configuration;
+import io.debezium.connector.SourceInfoStructMaker;
+import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.pipeline.DataChangeEvent;
+import io.debezium.pipeline.ErrorHandler;
+import io.debezium.pipeline.spi.OffsetContext;
+import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.Column;
+import io.debezium.relational.ColumnFilterMode;
+import io.debezium.relational.RelationalDatabaseConnectorConfig;
+import io.debezium.relational.RelationalDatabaseSchema;
+import io.debezium.relational.Table;
+import io.debezium.relational.TableId;
+import io.debezium.relational.Tables;
 
-import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -50,42 +75,65 @@ import java.util.concurrent.TimeUnit;
  * split key type of the table, adjust the split key field name and compare the key to the split
  * bounds for every record.
  *
- * <p>Model scope: the composite benchmarks ({@code checkBeforeOptimization}, {@code
- * checkAfterOptimization}) model one record of the transition window with a {@code BIGINT} primary
- * key. They intentionally leave out the schema registry lookup and the table identity check that
- * the fetcher performs per record, so their numbers are modeled estimates of the production cost,
- * useful for comparing the two implementations, not a measurement of an end-to-end record. The
- * field name lookup is a {@code String} map lookup and the split key type is built by the fixture
- * for the MySQL {@code BIGINT} case instead of calling the dialect.
+ * <p>{@link #productionIsRecordBetween()} is the measurement that tracks the production code: it
+ * calls {@link JdbcSourceFetchTaskContext#isRecordBetween} with the table, the record and the split
+ * bounds prepared in {@link #setUp()}. A change that bypasses the production split key cache
+ * therefore changes the measured workload. The remaining methods are the isolated steps of the
+ * former per-record resolution, kept to attribute the cost of each step; {@link
+ * #checkBeforeOptimization()} models what one record used to cost and is not a measurement of an
+ * end-to-end record.
  */
-@State(Scope.Thread)
+@Threads(1)
+@Fork(
+        value = 3,
+        jvmArgsAppend = {
+            "-Xms4g",
+            "-Xmx4g",
+            "-XX:+UseG1GC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:+DisableExplicitGC",
+            "-XX:ActiveProcessorCount=4",
+            "-Djava.net.preferIPv4Stack=true"
+        })
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
-@Fork(1)
-@Warmup(iterations = 2)
-@Measurement(iterations = 3)
-public class CdcSplitKeyBenchmark {
+public class CdcSplitKeyBenchmark extends BenchmarkBase {
 
     @Param({"20"})
     private int columns;
 
     private CdcSplitKeyFixture fixture;
     private SeaTunnelRowType splitKeyType;
-    private ConcurrentHashMap<Object, String> splitKeyMetadataCache;
+    private JdbcSourceFetchTaskContext taskContext;
 
-    public static void main(String[] args) throws IOException {
-        String[] options = new String[args.length + 1];
-        options[0] = CdcSplitKeyBenchmark.class.getCanonicalName();
-        System.arraycopy(args, 0, options, 1, args.length);
-        Main.main(options);
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(CdcSplitKeyBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
     }
 
     @Setup(Level.Trial)
     public void setUp() {
         fixture = new CdcSplitKeyFixture(columns);
         splitKeyType = fixture.buildSplitKeyType();
-        splitKeyMetadataCache = new ConcurrentHashMap<>();
-        splitKeyMetadataCache.put(fixture.getTableId(), fixture.getSplitKeyColumn());
+        taskContext = new BenchmarkFetchTaskContext(fixture.getTable());
+    }
+
+    /**
+     * The production split range check of one record in the transition window. This is the
+     * measurement that follows the connector: it goes through {@link
+     * JdbcSourceFetchTaskContext#isRecordBetween}, so a regression that resolves the split key per
+     * record again is visible here.
+     */
+    @Benchmark
+    public boolean productionIsRecordBetween() {
+        return taskContext.isRecordBetween(
+                fixture.getRecord(), fixture.getSplitKeyStart(), fixture.getSplitKeyEnd());
     }
 
     /** Collects the primary key columns, the first step of the per-record resolution. */
@@ -133,12 +181,6 @@ public class CdcSplitKeyBenchmark {
                 new Object[] {500L}, fixture.getSplitKeyStart(), fixture.getSplitKeyEnd());
     }
 
-    /** The lookup that replaced the per-record split key type resolution. */
-    @Benchmark
-    public String splitKeyMetadataLookup() {
-        return splitKeyMetadataCache.get(fixture.getTableId());
-    }
-
     /**
      * Everything one record used to cost in the transition window, minus the schema registry lookup
      * and the table identity check. A modeled estimate, see the class documentation.
@@ -153,14 +195,155 @@ public class CdcSplitKeyBenchmark {
     }
 
     /**
-     * Everything one record costs now, minus the schema registry lookup and the table identity
-     * check. A modeled estimate, see the class documentation.
+     * The production fetch task context with the Debezium table of the fixture as its only schema
+     * entry, so {@link #productionIsRecordBetween()} runs the real split key resolution and range
+     * comparison instead of a benchmark-owned cache.
      */
-    @Benchmark
-    public boolean checkAfterOptimization() {
-        String fieldName = splitKeyMetadataCache.get(fixture.getTableId());
-        Object[] key = SourceRecordUtils.getSplitKey(fixture.getRecord(), fieldName);
-        return SourceRecordUtils.splitKeyRangeContains(
-                key, fixture.getSplitKeyStart(), fixture.getSplitKeyEnd());
+    private static final class BenchmarkFetchTaskContext extends JdbcSourceFetchTaskContext {
+
+        private final RelationalDatabaseSchema databaseSchema;
+
+        private BenchmarkFetchTaskContext(Table table) {
+            super(new BenchmarkSourceConfig(), null);
+            this.databaseSchema = new SingleTableSchema(table);
+        }
+
+        @Override
+        public RelationalDatabaseSchema getDatabaseSchema() {
+            return databaseSchema;
+        }
+
+        @Override
+        public SeaTunnelRowType getSplitType(Table table) {
+            String splitKeyName = table.primaryKeyColumns().get(0).name();
+            return new SeaTunnelRowType(
+                    new String[] {splitKeyName}, new SeaTunnelDataType<?>[] {BasicType.LONG_TYPE});
+        }
+
+        @Override
+        public void configure(SourceSplitBase sourceSplitBase) {}
+
+        @Override
+        public Offset getStreamOffset(SourceRecord record) {
+            return null;
+        }
+
+        @Override
+        public ErrorHandler getErrorHandler() {
+            return null;
+        }
+
+        @Override
+        public JdbcSourceEventDispatcher getDispatcher() {
+            return null;
+        }
+
+        @Override
+        public OffsetContext getOffsetContext() {
+            return null;
+        }
+
+        @Override
+        public Partition getPartition() {
+            return null;
+        }
+
+        @Override
+        public ChangeEventQueue<DataChangeEvent> getQueue() {
+            return null;
+        }
+
+        @Override
+        public Tables.TableFilter getTableFilter() {
+            return null;
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    /** Hands out the single Debezium table of the fixture for every table id. */
+    private static final class SingleTableSchema extends RelationalDatabaseSchema {
+
+        private final Table table;
+
+        private SingleTableSchema(Table table) {
+            super(new BenchmarkConnectorConfig(), null, null, null, null, false, null);
+            this.table = table;
+        }
+
+        @Override
+        public Table tableFor(TableId tableId) {
+            return table;
+        }
+    }
+
+    /** The minimal connector configuration the Debezium schema constructor requires. */
+    private static final class BenchmarkConnectorConfig extends RelationalDatabaseConnectorConfig {
+
+        private BenchmarkConnectorConfig() {
+            super(
+                    Configuration.empty(),
+                    "cdc-split-key-benchmark",
+                    null,
+                    null,
+                    0,
+                    ColumnFilterMode.CATALOG);
+        }
+
+        @Override
+        public String getContextName() {
+            return "cdc-split-key-benchmark";
+        }
+
+        @Override
+        public String getConnectorName() {
+            return "cdc-split-key-benchmark";
+        }
+
+        @Override
+        protected SourceInfoStructMaker<?> getSourceInfoStructMaker(Version version) {
+            return null;
+        }
+    }
+
+    /** The minimal source configuration the fetch task context constructor requires. */
+    private static final class BenchmarkSourceConfig extends JdbcSourceConfig {
+
+        private final RelationalDatabaseConnectorConfig dbzConnectorConfig =
+                new BenchmarkConnectorConfig();
+
+        private BenchmarkSourceConfig() {
+            super(
+                    null,
+                    null,
+                    Collections.emptyList(),
+                    Collections.emptyList(),
+                    0,
+                    Collections.emptyMap(),
+                    0d,
+                    0d,
+                    0,
+                    0,
+                    false,
+                    new Properties(),
+                    "benchmark-driver",
+                    "localhost",
+                    0,
+                    "benchmark",
+                    "benchmark",
+                    "jdbc:benchmark",
+                    0,
+                    "UTC",
+                    0L,
+                    0,
+                    0,
+                    true);
+        }
+
+        @Override
+        public RelationalDatabaseConnectorConfig getDbzConnectorConfig() {
+            return dbzConnectorConfig;
+        }
     }
 }

@@ -26,6 +26,8 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 
+import io.debezium.connector.AbstractSourceInfo;
+import io.debezium.data.Envelope;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -180,12 +182,26 @@ public class CdcSplitKeyFixture {
                         .field("id", Schema.INT64_SCHEMA)
                         .build();
         Struct key = new Struct(keySchema).put("id", 500L);
+        Schema sourceSchema =
+                SchemaBuilder.struct()
+                        .name("io.debezium.connector.mysql.Source")
+                        .field(AbstractSourceInfo.DATABASE_NAME_KEY, Schema.STRING_SCHEMA)
+                        .field(AbstractSourceInfo.TABLE_NAME_KEY, Schema.STRING_SCHEMA)
+                        .build();
+        Struct source =
+                new Struct(sourceSchema)
+                        .put(AbstractSourceInfo.DATABASE_NAME_KEY, DATABASE)
+                        .put(AbstractSourceInfo.TABLE_NAME_KEY, TABLE);
         Schema valueSchema =
                 SchemaBuilder.struct()
                         .name("benchmark.Envelope")
-                        .field("op", Schema.STRING_SCHEMA)
+                        .field(Envelope.FieldName.SOURCE, sourceSchema)
+                        .field(Envelope.FieldName.OPERATION, Schema.STRING_SCHEMA)
                         .build();
-        Struct value = new Struct(valueSchema).put("op", "u");
+        Struct value =
+                new Struct(valueSchema)
+                        .put(Envelope.FieldName.SOURCE, source)
+                        .put(Envelope.FieldName.OPERATION, "u");
         return new SourceRecord(
                 Collections.emptyMap(),
                 Collections.emptyMap(),
