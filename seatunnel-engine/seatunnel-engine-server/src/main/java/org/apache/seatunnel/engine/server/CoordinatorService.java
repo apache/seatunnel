@@ -1346,6 +1346,11 @@ public class CoordinatorService {
                             jobMaster.interrupt();
                         });
         pendingJobQueue.clear();
+        // The matcher registry belongs to the cleared coordinator generation: its waiters were
+        // registered by JobMasters of this epoch, and a later activation rebuilds every waiter
+        // from durable pipeline state. Drop the queue and swap the executor so grants from the
+        // dead generation cannot publish into a future one.
+        resourceMatcher.reset();
         executorService.shutdownNow();
         runningJobMasterMap.clear();
 
@@ -1405,7 +1410,10 @@ public class CoordinatorService {
                     resourceManager = manager;
                     // Every worker-truth update (heartbeat, slot request response, slot release
                     // acknowledgment) triggers a matcher round for waiting fixed-slot pipelines.
-                    if (manager instanceof AbstractResourceManager) {
+                    // Dynamic-slot mode keeps no declarative waiters, so it does not pay for the
+                    // trigger on every heartbeat.
+                    if (manager instanceof AbstractResourceManager
+                            && !engineConfig.getSlotServiceConfig().isDynamicSlot()) {
                         ((AbstractResourceManager) manager)
                                 .setResourceTruthListener(
                                         () -> resourceMatcher.onResourceTruthChanged());

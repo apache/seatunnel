@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
@@ -32,6 +33,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 
 import org.junit.jupiter.api.Assertions;
@@ -46,8 +48,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -87,6 +94,80 @@ public class JobMasterFixedSlotMatcherTest
         } finally {
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
         }
+    }
+
+    /**
+     * A job or pipeline that has left the allocatable state must not take a grant: publishing one
+     * after cancellation would recreate ownership for a job that is already tearing down.
+     */
+    @Test
+    void endingJobDoesNotAllocateSlots() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-ending-job").newId();
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        jobMaster.getPhysicalPlan().updateJobState(JobStatus.FAILING);
+        try {
+            Assertions.assertFalse(
+                    jobMaster.tryAllocateWaitingPipeline(subPlan),
+                    "a FAILING job must not take a grant");
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+            Assertions.assertEquals(
+                    0,
+                    ((DefaultSlotService) server.getSlotService())
+                            .getWorkerProfile()
+                            .getAssignedSlots()
+                            .length,
+                    "the worker must keep every slot free after the rejected grant");
+        } finally {
+            releasePreAppliedSlots(
+                    server.getCoordinatorService().getResourceManager(), jobMaster, jobId);
+        }
+    }
+
+    /**
+     * The check-grant-publish allocation sequence is single-owner per execution attempt: the
+     * whole-job pre-apply, per-pipeline restore and the matcher all reach the same routine, and two
+     * concurrent callers must not each take the same missing-slot decision (which would over-assign
+     * the pool and overwrite each other's futures).
+     */
+    @Test
+    void concurrentAllocationIsSingleOwner() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-single-owner").newId();
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            CyclicBarrier barrier = new CyclicBarrier(2);
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            Future<Boolean> first =
+                    executor.submit(() -> allocateBehindBarrier(jobMaster, subPlan, barrier));
+            Future<Boolean> second =
+                    executor.submit(() -> allocateBehindBarrier(jobMaster, subPlan, barrier));
+            Assertions.assertTrue(first.get(30, TimeUnit.SECONDS));
+            Assertions.assertTrue(second.get(30, TimeUnit.SECONDS));
+            executor.shutdownNow();
+
+            int assigned =
+                    ((DefaultSlotService) server.getSlotService())
+                            .getWorkerProfile()
+                            .getAssignedSlots()
+                            .length;
+            Assertions.assertEquals(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().size(),
+                    assigned,
+                    "one execution attempt must hold exactly its own demand, no double grant");
+        } finally {
+            releasePreAppliedSlots(
+                    server.getCoordinatorService().getResourceManager(), jobMaster, jobId);
+        }
+    }
+
+    private boolean allocateBehindBarrier(
+            JobMaster jobMaster, SubPlan subPlan, CyclicBarrier barrier) throws Exception {
+        barrier.await(10, TimeUnit.SECONDS);
+        return jobMaster.tryAllocateWaitingPipeline(subPlan);
     }
 
     /**

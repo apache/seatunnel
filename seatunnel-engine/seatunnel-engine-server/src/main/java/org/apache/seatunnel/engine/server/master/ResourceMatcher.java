@@ -66,16 +66,19 @@ public class ResourceMatcher {
 
     private final AtomicBoolean scheduled = new AtomicBoolean(false);
 
-    private final ExecutorService matcherExecutor;
+    private ExecutorService matcherExecutor;
 
     public ResourceMatcher() {
-        this.matcherExecutor =
-                Executors.newSingleThreadExecutor(
-                        r -> {
-                            Thread thread = new Thread(r, "seatunnel-resource-matcher");
-                            thread.setDaemon(true);
-                            return thread;
-                        });
+        this.matcherExecutor = newMatcherExecutor();
+    }
+
+    private static ExecutorService newMatcherExecutor() {
+        return Executors.newSingleThreadExecutor(
+                r -> {
+                    Thread thread = new Thread(r, "seatunnel-resource-matcher");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     /**
@@ -83,9 +86,10 @@ public class ResourceMatcher {
      * Registration triggers a match round immediately, so a waiter registered while slots are
      * already free does not wait for the next heartbeat.
      */
-    public void register(JobMaster jobMaster, SubPlan subPlan) {
+    public synchronized void register(JobMaster jobMaster, SubPlan subPlan) {
         // Identity check: SubPlan is a Lombok @Data value class whose deep equals is expensive
-        // and unstable for queue membership.
+        // and unstable for queue membership. Holding the monitor makes the check-then-add atomic
+        // against concurrent registrations of the same pipeline.
         if (waitingPipelines.stream().noneMatch(entry -> entry.subPlan == subPlan)) {
             waitingPipelines.add(new WaitingPipeline(jobMaster, subPlan));
             LOGGER.fine(
@@ -99,6 +103,18 @@ public class ResourceMatcher {
     /** Drops every waiting entry of a job; called from the job's cleanup path. */
     public void unregisterAll(JobMaster jobMaster) {
         waitingPipelines.removeIf(entry -> entry.jobMaster == jobMaster);
+    }
+
+    /**
+     * Drops the whole registry and swaps the executor. Belongs to a coordinator generation change
+     * ({@code clearCoordinatorService}): waiters of a lost master epoch must not publish grants
+     * into a later epoch, and the durable pipeline state re-registers every legitimate waiter after
+     * the new activation restores the jobs.
+     */
+    public synchronized void reset() {
+        waitingPipelines.clear();
+        matcherExecutor.shutdownNow();
+        matcherExecutor = newMatcherExecutor();
     }
 
     /**
