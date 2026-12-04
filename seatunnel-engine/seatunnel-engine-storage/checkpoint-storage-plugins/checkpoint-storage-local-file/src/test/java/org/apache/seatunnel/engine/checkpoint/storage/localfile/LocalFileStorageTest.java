@@ -98,7 +98,7 @@ public class LocalFileStorageTest {
 
     @Test
     public void testFailedWriteDoesNotLeaveACandidateFile() throws Exception {
-        String jobId = "failed-write-job";
+        String jobId = "failed-write-job-" + System.nanoTime();
         LocalFileStorage storage =
                 new LocalFileStorage(null) {
                     @Override
@@ -112,24 +112,27 @@ public class LocalFileStorageTest {
                 };
         File jobDir = new File(storage.getStorageParentDirectory() + jobId);
         FileUtils.forceMkdir(jobDir);
-        PipelineState state =
-                PipelineState.builder()
-                        .jobId(jobId)
-                        .pipelineId(1)
-                        .checkpointId(1)
-                        .states(new byte[0])
-                        .build();
+        try {
+            PipelineState state =
+                    PipelineState.builder()
+                            .jobId(jobId)
+                            .pipelineId(1)
+                            .checkpointId(1)
+                            .states(new byte[0])
+                            .build();
 
-        CheckpointStorageException failure =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+            CheckpointStorageException failure =
+                    Assertions.assertThrows(
+                            CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
 
-        Assertions.assertTrue(
-                failure.getMessage().startsWith("Failed to write checkpoint data to file"));
-        Assertions.assertEquals("injected write failure", failure.getCause().getMessage());
-        // No half-written checkpoint is visible to readers.
-        Assertions.assertTrue(storage.getAllCheckpoints(jobId).isEmpty());
-        FileUtils.deleteDirectory(jobDir);
+            Assertions.assertTrue(
+                    failure.getMessage().startsWith("Failed to write checkpoint data to file"));
+            Assertions.assertEquals("injected write failure", failure.getCause().getMessage());
+            // No half-written checkpoint is visible to readers.
+            Assertions.assertTrue(storage.getAllCheckpoints(jobId).isEmpty());
+        } finally {
+            FileUtils.deleteDirectory(jobDir);
+        }
     }
 
     /**
@@ -224,7 +227,7 @@ public class LocalFileStorageTest {
 
     @Test
     public void testFailedWriteDoesNotTruncateAnExistingCheckpoint() throws Exception {
-        String jobId = "same-destination";
+        String jobId = "same-destination-" + System.nanoTime();
         String checkpointName = "fixed-name.ser";
         LocalFileStorage storage =
                 new LocalFileStorage(null) {
@@ -237,33 +240,38 @@ public class LocalFileStorageTest {
                 };
         File jobDir = new File(storage.getStorageParentDirectory() + jobId);
         FileUtils.forceMkdir(jobDir);
-        // A completed checkpoint of another writer already occupies the destination.
-        File existing = new File(jobDir, checkpointName);
-        byte[] completed = new byte[] {4, 2};
-        FileUtils.writeByteArrayToFile(existing, completed);
-        PipelineState state =
-                PipelineState.builder()
-                        .jobId(jobId)
-                        .pipelineId(1)
-                        .checkpointId(1)
-                        .states(new byte[0])
-                        .build();
+        try {
+            // A completed checkpoint of another writer already occupies the destination.
+            File existing = new File(jobDir, checkpointName);
+            byte[] completed = new byte[] {4, 2};
+            FileUtils.writeByteArrayToFile(existing, completed);
+            PipelineState state =
+                    PipelineState.builder()
+                            .jobId(jobId)
+                            .pipelineId(1)
+                            .checkpointId(1)
+                            .states(new byte[0])
+                            .build();
 
-        CheckpointStorageException failure =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+            CheckpointStorageException failure =
+                    Assertions.assertThrows(
+                            CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
 
-        Assertions.assertTrue(failure.getMessage().startsWith("Checkpoint file already exists"));
-        // The occupied destination is neither truncated nor deleted.
-        Assertions.assertArrayEquals(completed, FileUtils.readFileToByteArray(existing));
-        // The failed write leaves no second checkpoint candidate behind.
-        Assertions.assertEquals(1, FileUtils.listFiles(jobDir, new String[] {"ser"}, false).size());
-        FileUtils.deleteDirectory(jobDir);
+            Assertions.assertTrue(
+                    failure.getMessage().startsWith("Checkpoint file already exists"));
+            // The occupied destination is neither truncated nor deleted.
+            Assertions.assertArrayEquals(completed, FileUtils.readFileToByteArray(existing));
+            // The failed write leaves no second checkpoint candidate behind.
+            Assertions.assertEquals(
+                    1, FileUtils.listFiles(jobDir, new String[] {"ser"}, false).size());
+        } finally {
+            FileUtils.deleteDirectory(jobDir);
+        }
     }
 
     @Test
     public void testFailedWriteKeepsEarlierCheckpoints() throws Exception {
-        String jobId = "failed-write-keeps-earlier";
+        String jobId = "failed-write-keeps-earlier-" + System.nanoTime();
         AtomicBoolean failNextWrite = new AtomicBoolean(false);
         LocalFileStorage storage =
                 new LocalFileStorage(null) {
@@ -278,30 +286,34 @@ public class LocalFileStorageTest {
                     }
                 };
         FileUtils.forceMkdir(new File(storage.getStorageParentDirectory() + jobId));
-        PipelineState stored =
-                PipelineState.builder()
-                        .jobId(jobId)
-                        .pipelineId(1)
-                        .checkpointId(1)
-                        .states(new byte[0])
-                        .build();
-        storage.storeCheckPoint(stored);
+        try {
+            PipelineState stored =
+                    PipelineState.builder()
+                            .jobId(jobId)
+                            .pipelineId(1)
+                            .checkpointId(1)
+                            .states(new byte[0])
+                            .build();
+            storage.storeCheckPoint(stored);
 
-        failNextWrite.set(true);
-        PipelineState failed =
-                PipelineState.builder()
-                        .jobId(jobId)
-                        .pipelineId(1)
-                        .checkpointId(2)
-                        .states(new byte[0])
-                        .build();
-        Assertions.assertThrows(
-                CheckpointStorageException.class, () -> storage.storeCheckPoint(failed));
+            failNextWrite.set(true);
+            PipelineState failed =
+                    PipelineState.builder()
+                            .jobId(jobId)
+                            .pipelineId(1)
+                            .checkpointId(2)
+                            .states(new byte[0])
+                            .build();
+            Assertions.assertThrows(
+                    CheckpointStorageException.class, () -> storage.storeCheckPoint(failed));
 
-        List<PipelineState> remaining = storage.getAllCheckpoints(jobId);
-        Assertions.assertEquals(1, remaining.size());
-        Assertions.assertEquals(1, remaining.get(0).getCheckpointId());
-        storage.deleteCheckpoint(jobId);
+            List<PipelineState> remaining = storage.getAllCheckpoints(jobId);
+            Assertions.assertEquals(1, remaining.size());
+            Assertions.assertEquals(1, remaining.get(0).getCheckpointId());
+        } finally {
+            // An aborted run must not leave checkpoints behind in the shared default namespace.
+            storage.deleteCheckpoint(jobId);
+        }
     }
 
     /**
@@ -311,7 +323,7 @@ public class LocalFileStorageTest {
      */
     @Test
     public void testOverlappingWritersKeepOneCompleteCheckpoint() throws Exception {
-        String jobId = "overlapping-publication";
+        String jobId = "overlapping-publication-" + System.nanoTime();
         String checkpointName = "same-name.ser";
         CyclicBarrier bothWroteTheirBytes = new CyclicBarrier(2);
         LocalFileStorage storage =
@@ -334,54 +346,57 @@ public class LocalFileStorageTest {
                 };
         File jobDir = new File(storage.getStorageParentDirectory() + jobId);
         FileUtils.forceMkdir(jobDir);
+        try {
+            AtomicInteger published = new AtomicInteger();
+            AtomicInteger nextPipelineId = new AtomicInteger();
+            AtomicInteger rejected = new AtomicInteger();
+            AtomicReference<String> rejectionMessage = new AtomicReference<>();
+            Runnable writer =
+                    () -> {
+                        PipelineState state =
+                                PipelineState.builder()
+                                        .jobId(jobId)
+                                        .pipelineId(nextPipelineId.incrementAndGet())
+                                        .checkpointId(1)
+                                        .states(new byte[] {1})
+                                        .build();
+                        try {
+                            storage.storeCheckPoint(state);
+                            published.incrementAndGet();
+                        } catch (CheckpointStorageException e) {
+                            rejected.incrementAndGet();
+                            rejectionMessage.set(e.getMessage());
+                        }
+                    };
+            Thread first = new Thread(writer, "overlapping-writer-1");
+            Thread second = new Thread(writer, "overlapping-writer-2");
+            first.setDaemon(true);
+            second.setDaemon(true);
+            first.start();
+            second.start();
+            first.join(TimeUnit.SECONDS.toMillis(60));
+            second.join(TimeUnit.SECONDS.toMillis(60));
 
-        AtomicInteger published = new AtomicInteger();
-        AtomicInteger nextPipelineId = new AtomicInteger();
-        AtomicInteger rejected = new AtomicInteger();
-        AtomicReference<String> rejectionMessage = new AtomicReference<>();
-        Runnable writer =
-                () -> {
-                    PipelineState state =
-                            PipelineState.builder()
-                                    .jobId(jobId)
-                                    .pipelineId(nextPipelineId.incrementAndGet())
-                                    .checkpointId(1)
-                                    .states(new byte[] {1})
-                                    .build();
-                    try {
-                        storage.storeCheckPoint(state);
-                        published.incrementAndGet();
-                    } catch (CheckpointStorageException e) {
-                        rejected.incrementAndGet();
-                        rejectionMessage.set(e.getMessage());
-                    }
-                };
-        Thread first = new Thread(writer, "overlapping-writer-1");
-        Thread second = new Thread(writer, "overlapping-writer-2");
-        first.setDaemon(true);
-        second.setDaemon(true);
-        first.start();
-        second.start();
-        first.join(TimeUnit.SECONDS.toMillis(60));
-        second.join(TimeUnit.SECONDS.toMillis(60));
-
-        Assertions.assertEquals(1, published.get(), "exactly one writer must publish");
-        Assertions.assertEquals(1, rejected.get(), "the other writer must not replace it");
-        Assertions.assertTrue(
-                rejectionMessage.get().startsWith("Checkpoint file already exists"),
-                rejectionMessage.get());
-        Assertions.assertEquals(1, storage.getAllCheckpoints(jobId).size());
-        FileUtils.deleteDirectory(jobDir);
+            Assertions.assertEquals(1, published.get(), "exactly one writer must publish");
+            Assertions.assertEquals(1, rejected.get(), "the other writer must not replace it");
+            Assertions.assertTrue(
+                    rejectionMessage.get().startsWith("Checkpoint file already exists"),
+                    rejectionMessage.get());
+            Assertions.assertEquals(1, storage.getAllCheckpoints(jobId).size());
+        } finally {
+            // An aborted run must not leave a published checkpoint behind for the next one.
+            FileUtils.deleteDirectory(jobDir);
+        }
     }
 
     /**
-     * A filesystem without hard links cannot claim the checkpoint name atomically. The storage must
-     * refuse the publication instead of falling back to a move, because a move checks the target
-     * and renames it in separate steps, so two overlapping writers could still replace each other's
-     * completed checkpoint.
+     * A filesystem without hard links cannot claim the checkpoint name atomically, but refusing the
+     * publication would fail every checkpoint of a namespace that stored them before. The storage
+     * falls back to an atomic move fenced inside this process, so the checkpoint is still published
+     * complete and a second writer of this process still cannot replace it.
      */
     @Test
-    public void testPublicationWithoutHardLinksIsRefused() throws Exception {
+    public void testPublicationWithoutHardLinksFallsBackToAnAtomicMove() throws Exception {
         String jobId = "hard-links-unsupported-" + System.nanoTime();
         String checkpointName = "same-name.ser";
         LocalFileStorage storage =
@@ -399,36 +414,120 @@ public class LocalFileStorageTest {
                 };
         File jobDir = new File(storage.getStorageParentDirectory() + jobId);
         FileUtils.forceMkdir(jobDir);
-        PipelineState state =
-                PipelineState.builder()
-                        .jobId(jobId)
-                        .pipelineId(1)
-                        .checkpointId(1)
-                        .states(new byte[] {1})
-                        .build();
+        try {
+            PipelineState state =
+                    PipelineState.builder()
+                            .jobId(jobId)
+                            .pipelineId(1)
+                            .checkpointId(1)
+                            .states(new byte[] {1})
+                            .build();
 
-        CheckpointStorageException failure =
-                Assertions.assertThrows(
-                        CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+            String stored = storage.storeCheckPoint(state);
 
-        Assertions.assertTrue(
-                failure.getMessage().startsWith("Failed to publish checkpoint data to file"),
-                failure.getMessage());
-        Assertions.assertTrue(
-                failure.getCause() instanceof IOException,
-                "the publication failure must keep the storage cause: " + failure.getCause());
-        Assertions.assertTrue(
-                failure.getCause().getCause() instanceof UnsupportedOperationException,
-                "the original filesystem error must be preserved: "
-                        + failure.getCause().getCause());
-        Assertions.assertTrue(
-                storage.getAllCheckpoints(jobId).isEmpty(),
-                "the refused publication must not leave a readable checkpoint");
+            Assertions.assertTrue(new File(stored).exists());
+            Assertions.assertEquals(1, storage.getAllCheckpoints(jobId).size());
+            Assertions.assertArrayEquals(
+                    new byte[] {1}, storage.getAllCheckpoints(jobId).get(0).getStates());
+            Assertions.assertEquals(0, temporaryFiles(jobDir).length);
+
+            // A second writer of this process that targets the same name is still refused.
+            CheckpointStorageException failure =
+                    Assertions.assertThrows(
+                            CheckpointStorageException.class, () -> storage.storeCheckPoint(state));
+            Assertions.assertTrue(
+                    failure.getMessage().startsWith("Checkpoint file already exists"),
+                    failure.getMessage());
+            Assertions.assertEquals(1, storage.getAllCheckpoints(jobId).size());
+            Assertions.assertArrayEquals(
+                    new byte[] {1}, storage.getAllCheckpoints(jobId).get(0).getStates());
+            Assertions.assertEquals(0, temporaryFiles(jobDir).length);
+        } finally {
+            FileUtils.deleteDirectory(jobDir);
+        }
+    }
+
+    /**
+     * The move fallback is fenced by a striped lock, so two overlapping writers of this process
+     * still cannot both publish the checkpoint name they both consider free.
+     */
+    @Test
+    public void testOverlappingWritersWithoutHardLinksKeepOneCompleteCheckpoint() throws Exception {
+        String jobId = "overlapping-publication-no-links-" + System.nanoTime();
+        String checkpointName = "same-name.ser";
+        CyclicBarrier bothWroteTheirBytes = new CyclicBarrier(2);
+        LocalFileStorage storage =
+                new LocalFileStorage(null) {
+                    @Override
+                    public String getCheckPointName(PipelineState state) {
+                        return checkpointName;
+                    }
+
+                    @Override
+                    void createHardLink(Path tempFile, Path target) {
+                        throw new UnsupportedOperationException(
+                                "this test volume does not support hard links");
+                    }
+
+                    @Override
+                    Path writeCheckPointData(byte[] datas, Path target) throws IOException {
+                        Path tempFile = super.writeCheckPointData(datas, target);
+                        try {
+                            bothWroteTheirBytes.await(30, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new IOException("the writers were not released together", e);
+                        }
+                        return tempFile;
+                    }
+                };
+        File jobDir = new File(storage.getStorageParentDirectory() + jobId);
+        FileUtils.forceMkdir(jobDir);
+        try {
+            AtomicInteger published = new AtomicInteger();
+            AtomicInteger rejected = new AtomicInteger();
+            AtomicReference<String> rejectionMessage = new AtomicReference<>();
+            Runnable writer =
+                    () -> {
+                        PipelineState state =
+                                PipelineState.builder()
+                                        .jobId(jobId)
+                                        .pipelineId(1)
+                                        .checkpointId(1)
+                                        .states(new byte[] {1})
+                                        .build();
+                        try {
+                            storage.storeCheckPoint(state);
+                            published.incrementAndGet();
+                        } catch (CheckpointStorageException e) {
+                            rejected.incrementAndGet();
+                            rejectionMessage.set(e.getMessage());
+                        }
+                    };
+            Thread first = new Thread(writer, "overlapping-move-writer-1");
+            Thread second = new Thread(writer, "overlapping-move-writer-2");
+            first.setDaemon(true);
+            second.setDaemon(true);
+            first.start();
+            second.start();
+            first.join(TimeUnit.SECONDS.toMillis(60));
+            second.join(TimeUnit.SECONDS.toMillis(60));
+
+            Assertions.assertEquals(1, published.get(), "exactly one writer must publish");
+            Assertions.assertEquals(1, rejected.get(), "the other writer must not replace it");
+            Assertions.assertTrue(
+                    rejectionMessage.get().startsWith("Checkpoint file already exists"),
+                    rejectionMessage.get());
+            Assertions.assertEquals(1, storage.getAllCheckpoints(jobId).size());
+            Assertions.assertEquals(0, temporaryFiles(jobDir).length);
+        } finally {
+            FileUtils.deleteDirectory(jobDir);
+        }
+    }
+
+    private static File[] temporaryFiles(File jobDir) {
         File[] leftovers = jobDir.listFiles((dir, name) -> name.endsWith(".tmp"));
         Assertions.assertNotNull(leftovers);
-        Assertions.assertEquals(
-                0, leftovers.length, "the refused publication must not leave a temporary file");
-        FileUtils.deleteDirectory(jobDir);
+        return leftovers;
     }
 
     /**

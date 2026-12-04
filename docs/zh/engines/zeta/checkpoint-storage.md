@@ -41,6 +41,10 @@ seatunnel:
 
 注意: namespace必须以"/"结尾。
 
+#### `localfile` 如何发布 Checkpoint
+
+`localfile` 会先把 Checkpoint 写入与目标名称同目录的临时文件，再通过排他的硬链接发布，因此读取方只会看到完整的 Checkpoint，两个写入方也不会互相覆盖已完成的 Checkpoint。如果 namespace 无法创建硬链接（例如 vfat/exFAT，或部分 SMB、FUSE 挂载），存储不会失败：它会打印一次 WARN 日志，并回退到仅在写入进程内加锁的原子移动。在这种 namespace 上，**不同进程**的两个写入方仍可能互相覆盖 Checkpoint 名称，这与引入临时文件之前 `localfile` 的行为一致；如果需要该保证，请使用支持硬链接的 namespace 或 `hdfs` 插件。
+
 #### 使用环境变量提供凭据
 
 对象存储凭据可以由云 SDK 从环境变量读取。配置对应的凭据 Provider，并且不要在

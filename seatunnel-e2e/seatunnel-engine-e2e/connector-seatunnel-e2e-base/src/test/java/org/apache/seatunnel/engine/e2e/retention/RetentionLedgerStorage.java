@@ -36,8 +36,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * that the coordinator asks storage to delete ever durably written? The engine records completed
  * checkpoint ids in the coordinator's retention queue; if an id is recorded before -- or instead of
  * -- a successful {@link #storeCheckPoint(PipelineState)}, a later retention block will ask storage
- * to delete a checkpoint that never existed. LocalFileStorage tolerates that silently (it logs and
- * returns), so nothing but a storage-level ledger can observe the drift.
+ * to delete a checkpoint that never existed. LocalFileStorage tolerates that silently (it skips the
+ * unknown id without logging, as long as the job directory still holds checkpoint files), so
+ * nothing but a storage-level ledger can observe the drift.
+ *
+ * <p>This fixture is kept separate from {@code storagefail.FailingCheckpointStorage}, which shares
+ * the reject-N-writes budget and the attempt/rejected/stored ledgers but is used by {@code
+ * CheckpointStorageWriteFailureIT} to follow the pipeline restore: the delete-request ledger below
+ * is specific to the retention contract, and adding it to the shared fixture would couple the two
+ * tests' reset and assertion surface.
  */
 public class RetentionLedgerStorage extends LocalFileStorage {
 

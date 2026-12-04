@@ -1463,16 +1463,39 @@ public class CheckpointCoordinator {
                         && completedCheckpointIds.size()
                                         / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
                                 > 1) {
-                    List<String> needDeleteCheckpointId = new ArrayList<>();
-                    for (int i = 0;
-                            i < coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
-                            i++) {
-                        needDeleteCheckpointId.add(completedCheckpointIds.removeFirst());
+                    List<String> needDeleteCheckpointId =
+                            new ArrayList<>(
+                                    completedCheckpointIds.stream()
+                                            .limit(
+                                                    coordinatorConfig
+                                                            .getStorage()
+                                                            .getMaxRetainedCheckpoints())
+                                            .collect(Collectors.toList()));
+                    boolean expiredCheckpointsDeleted = true;
+                    try {
+                        checkpointStorage.deleteCheckpoint(
+                                String.valueOf(completedCheckpoint.getJobId()),
+                                String.valueOf(completedCheckpoint.getPipelineId()),
+                                needDeleteCheckpointId);
+                    } catch (Throwable e) {
+                        // The checkpoint of this cycle is already stored and recorded, so pruning
+                        // old files must not fail it. The ids stay in the ledger because their
+                        // files may still exist, and the next retention cycle retries them.
+                        expiredCheckpointsDeleted = false;
+                        LOG.warn(
+                                "Failed to delete the expired checkpoints {} of job {}, pipeline {}. They stay in the retention ledger and the next retention cycle retries them.",
+                                needDeleteCheckpointId,
+                                completedCheckpoint.getJobId(),
+                                completedCheckpoint.getPipelineId(),
+                                e);
                     }
-                    checkpointStorage.deleteCheckpoint(
-                            String.valueOf(completedCheckpoint.getJobId()),
-                            String.valueOf(completedCheckpoint.getPipelineId()),
-                            needDeleteCheckpointId);
+                    if (expiredCheckpointsDeleted) {
+                        // The ids are dropped from the ledger only after the files are really
+                        // gone, so the ledger keeps describing what is on disk.
+                        for (int i = 0; i < needDeleteCheckpointId.size(); i++) {
+                            completedCheckpointIds.removeFirst();
+                        }
+                    }
                 }
             }
         } catch (Throwable e) {

@@ -102,16 +102,18 @@ import java.util.stream.Stream;
  * <p><b>Why this is a boundary with real regression risk.</b> Appending the id to the retention
  * queue before the storage write returns, as the coordinator did, lets the queue entry survive the
  * failure and be treated as a real recovery point by every later rotation. Nothing about the job's
- * status or the checkpoint overview shows the drift, and {@code LocalFileStorage} treats a delete
- * of an unknown file as a log line. Only a storage-side ledger that compares every delete request
- * against the writes that actually succeeded can catch the divergence.
+ * status or the checkpoint overview shows the drift, and {@code LocalFileStorage} skips a delete of
+ * an unknown id silently while the job directory still holds checkpoint files. Only a storage-side
+ * ledger that compares every delete request against the writes that actually succeeded can catch
+ * the divergence.
  *
  * <p><b>Why the existing coverage does not reach it.</b> {@code
  * CheckpointStorageRetentionPruneTest} observes on-disk pruning while checkpoints are healthy, and
- * {@code FailedJobCheckpointRestoreIT} covers the failure/restore path itself, but neither injects
- * a storage failure and then follows retention across the restore boundary. The coordinator's unit
- * tests build a mocked storage that never rejects a write. No test compares retention delete
- * requests with the set of ids that were durably written.
+ * {@code FailedJobCheckpointRestoreIT} covers the failure/restore path itself. {@code
+ * CheckpointStorageWriteFailureIT} does inject a storage write failure, but it follows the pipeline
+ * restore and does not compare retention delete requests with the ids that were durably written.
+ * The coordinator's unit tests build a mocked storage that never rejects a write. No test compares
+ * retention delete requests with the set of ids that were durably written.
  *
  * <p>FakeSource is unbounded in STREAMING mode and the Console sink discards the rows, so this test
  * exercises only the engine's checkpoint scheduler, persistence and retention bookkeeping; no
@@ -134,8 +136,9 @@ public class CheckpointRetentionLedgerIT {
 
     /**
      * Number of successful writes needed before two retention blocks have been requested. The
-     * coordinator prunes at every {@code max-retained} completions after the first block, so the
-     * second block fires at the fifth persisted checkpoint after the failure.
+     * coordinator prunes when the ledger reaches {@code 2 * max-retained} entries and removes
+     * {@code max-retained} of them, and the rejected id never enters the ledger, so the blocks fire
+     * at the fourth and the sixth persisted checkpoint after the failure.
      */
     private static final int MIN_PERSISTED_CHECKPOINTS = 7;
 

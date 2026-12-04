@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: the checkpoint retention ledger only tracks stored checkpoints and no longer fails a checkpoint on a pruning error
+
+- **Affected component**: `seatunnel-engine-server` (`CheckpointCoordinator#completePendingCheckpoint`).
+- **Description**: A checkpoint id is appended to the retention ledger only after its state was durably stored, and a final `COMPLETED_POINT_TYPE` marker, which is never written to storage, no longer counts toward retention. The ids of an expired block are removed from the ledger only after `deleteCheckpoint` returned successfully; a failed pruning call is logged at WARN, keeps the ids for the next retention cycle and no longer fails the checkpoint that was just stored.
+- **Impact**: A checkpoint whose store failed is never handed to `deleteCheckpoint`, so retention no longer asks the storage to delete a file that was never written. Retention blocks now fire one stored checkpoint later for jobs that end with a `COMPLETED_POINT_TYPE` marker. A transient storage error while pruning old checkpoints no longer cancels and restores the pipeline.
+- **Migration Guide**: No configuration change is required. Deployments that observed a pipeline restore caused by a failed retention delete should expect a WARN log and a retry on the next retention cycle instead.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
