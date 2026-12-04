@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.common.config.server;
 
 import lombok.Data;
 
-import static com.hazelcast.internal.util.Preconditions.checkNotNull;
+import java.util.Objects;
 
 @Data
 public class ConnectorJarStorageConfig {
@@ -45,8 +45,7 @@ public class ConnectorJarStorageConfig {
                     .defaultValue();
 
     public ConnectorJarStorageConfig setStorageMode(ConnectorJarStorageMode storageMode) {
-        checkNotNull(storageMode);
-        this.storageMode = storageMode;
+        this.storageMode = Objects.requireNonNull(storageMode);
         return this;
     }
 }

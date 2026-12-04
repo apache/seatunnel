@@ -21,7 +21,7 @@ import lombok.Data;
 
 import java.io.Serializable;
 
-import static com.hazelcast.internal.util.Preconditions.checkPositive;
+import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 @Data
 public class CoordinatorServiceConfig implements Serializable {
@@ -33,15 +33,15 @@ public class CoordinatorServiceConfig implements Serializable {
             ServerConfigOptions.MasterServerConfigOptions.MAX_THREAD_NUM.defaultValue();
 
     public void setCoreThreadNum(int coreThreadNum) {
-        checkPositive(
-                coreThreadNum,
+        checkArgument(
+                coreThreadNum > 0,
                 ServerConfigOptions.MasterServerConfigOptions.CORE_THREAD_NUM + " must be >= 0");
         this.coreThreadNum = coreThreadNum;
     }
 
     public void setMaxThreadNum(int maxThreadNum) {
-        checkPositive(
-                maxThreadNum,
+        checkArgument(
+                maxThreadNum > 0,
                 ServerConfigOptions.MasterServerConfigOptions.MAX_THREAD_NUM + " must be > 0");
         this.maxThreadNum = maxThreadNum;
     }

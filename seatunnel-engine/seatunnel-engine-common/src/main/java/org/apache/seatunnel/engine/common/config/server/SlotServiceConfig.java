@@ -21,7 +21,7 @@ import lombok.Data;
 
 import java.io.Serializable;
 
-import static com.hazelcast.internal.util.Preconditions.checkPositive;
+import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 @Data
 public class SlotServiceConfig implements Serializable {
@@ -35,8 +35,8 @@ public class SlotServiceConfig implements Serializable {
     private int slotNum = ServerConfigOptions.WorkerServerConfigOptions.SLOT_NUM.defaultValue();
 
     public void setSlotNum(int slotNum) {
-        checkPositive(
-                slotNum, ServerConfigOptions.WorkerServerConfigOptions.SLOT_NUM + " must be > 0");
+        checkArgument(
+                slotNum > 0, ServerConfigOptions.WorkerServerConfigOptions.SLOT_NUM + " must be > 0");
         this.slotNum = slotNum;
     }
 }

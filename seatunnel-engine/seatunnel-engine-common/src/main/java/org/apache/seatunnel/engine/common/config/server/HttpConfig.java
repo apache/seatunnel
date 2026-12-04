@@ -21,7 +21,7 @@ import lombok.Data;
 
 import java.io.Serializable;
 
-import static com.hazelcast.internal.util.Preconditions.checkPositive;
+import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 @Data
 public class HttpConfig implements Serializable {
@@ -102,7 +102,7 @@ public class HttpConfig implements Serializable {
     }
 
     public void setPort(int port) {
-        checkPositive(port, ServerConfigOptions.MasterServerConfigOptions.HTTP + " must be > 0");
+        checkArgument(port > 0, ServerConfigOptions.MasterServerConfigOptions.HTTP + " must be > 0");
         this.port = port;
     }
 }
