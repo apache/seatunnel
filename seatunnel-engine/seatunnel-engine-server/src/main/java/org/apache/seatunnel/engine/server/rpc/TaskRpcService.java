@@ -27,7 +27,9 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
 import com.hazelcast.cluster.Address;
 
@@ -158,6 +160,39 @@ public final class TaskRpcService {
                             });
                     return TaskRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                TaskRpc.CLEAN_LOG,
+                request -> {
+                    long jobId = TaskRpc.decodeJobIdRequest(request);
+                    TaskLogManagerService logManager = server.getTaskLogManagerService();
+                    if (logManager != null) {
+                        logManager.clean(jobId);
+                    }
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                TaskRpc.NOTIFY_TASK_START,
+                request -> {
+                    TaskLocation location = TaskRpc.decodeTaskLocationRequest(request);
+                    RetryUtils.retryWithException(
+                            () -> {
+                                AbstractTask task =
+                                        server.getTaskExecutionService().getTask(location);
+                                task.startCall();
+                                return null;
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    exception ->
+                                            exception instanceof TaskGroupContextNotFoundException
+                                                    || exception instanceof NullPointerException
+                                                            && !server.taskIsEnded(
+                                                                    location
+                                                                            .getTaskGroupLocation()),
+                                    Constant.OPERATION_RETRY_SLEEP));
+                    return TaskRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -173,6 +208,8 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.TASK_GROUP_ADDRESS);
         registry.unregister(TaskRpc.CLOSE_READER);
         registry.unregister(TaskRpc.SOURCE_NO_MORE_ELEMENT);
+        registry.unregister(TaskRpc.CLEAN_LOG);
+        registry.unregister(TaskRpc.NOTIFY_TASK_START);
     }
 
     private static void retryOnTaskContext(

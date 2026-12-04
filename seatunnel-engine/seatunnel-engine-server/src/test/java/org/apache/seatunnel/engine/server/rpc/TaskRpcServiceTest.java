@@ -30,7 +30,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,6 +68,8 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_GROUP_ADDRESS).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLOSE_READER).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_NO_MORE_ELEMENT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
     }
 
     @Test
@@ -85,6 +89,34 @@ class TaskRpcServiceTest {
         Assertions.assertEquals("127.0.0.1", address.getHost());
         Assertions.assertEquals(5801, address.getPort());
         Assertions.assertNull(TaskRpc.decodeAddressResponse(TaskRpc.encodeAddressResponse(null)));
+    }
+
+    @Test
+    void notifyTaskStartHandlerStartsTheTaskCall() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        AbstractTask task = Mockito.mock(AbstractTask.class);
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        Mockito.when(taskExecutionService.getTask(location)).thenReturn(task);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.NOTIFY_TASK_START, TaskRpc.encodeTaskLocationRequest(location)));
+
+        Mockito.verify(task).startCall();
+    }
+
+    @Test
+    void cleanLogHandlerDelegatesToTheLogManager() {
+        TaskLogManagerService logManager = Mockito.mock(TaskLogManagerService.class);
+        Mockito.when(server.getTaskLogManagerService()).thenReturn(logManager);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(TaskRpc.CLEAN_LOG, TaskRpc.encodeJobIdRequest(7L)));
+
+        Mockito.verify(logManager).clean(7L);
     }
 
     @Test

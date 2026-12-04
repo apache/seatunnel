@@ -79,6 +79,12 @@ public final class TaskRpc {
     public static final RpcMethod SOURCE_NO_MORE_ELEMENT =
             new RpcMethod("Task", "sourceNoMoreElement");
 
+    /** Asks a worker to clean the task logs of a finished job. */
+    public static final RpcMethod CLEAN_LOG = new RpcMethod("Task", "cleanLog");
+
+    /** Asks a worker to start the call of a task. */
+    public static final RpcMethod NOTIFY_TASK_START = new RpcMethod("Task", "notifyTaskStart");
+
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
 
@@ -283,6 +289,36 @@ public final class TaskRpc {
                 in -> {
                     readHeader(in);
                     return readTaskLocation(in);
+                });
+    }
+
+    /**
+     * Encodes a request that carries a job identity.
+     *
+     * @param jobId job identity
+     * @return frame bytes
+     */
+    public static byte[] encodeJobIdRequest(long jobId) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeLong(jobId);
+                });
+    }
+
+    /**
+     * Decodes a request that carries a job identity.
+     *
+     * @param payload frame bytes produced by {@link #encodeJobIdRequest}
+     * @return job identity
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static long decodeJobIdRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return in.readLong();
                 });
     }
 
