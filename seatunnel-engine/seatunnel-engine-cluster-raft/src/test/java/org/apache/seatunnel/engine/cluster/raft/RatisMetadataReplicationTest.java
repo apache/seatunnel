@@ -23,6 +23,9 @@ import org.apache.seatunnel.engine.cluster.metadata.MetadataCodec;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataRecords;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataStateMachine;
+import org.apache.seatunnel.engine.cluster.repository.JobSubmission;
+import org.apache.seatunnel.engine.cluster.repository.JobTerminalState;
+import org.apache.seatunnel.engine.cluster.repository.StateMachineJobMetadataRepository;
 
 import org.apache.ratis.statemachine.SnapshotInfo;
 import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
@@ -35,10 +38,12 @@ import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -137,6 +142,41 @@ class RatisMetadataReplicationTest {
             MetadataStateMachine restored = new MetadataStateMachine();
             restored.restore(decoded);
             assertEquals(JobLifecycleState.RUNNING, restored.job(7).get().getState());
+        }
+    }
+
+    @Test
+    void repositoryTransitionsCommitThroughRaft() throws Exception {
+        UUID groupId = UUID.randomUUID();
+        int port = freePort();
+        String address = "127.0.0.1:" + port;
+
+        try (RatisMetadataServer server = newServer(groupId, address);
+                RatisMetadataClient client = newClient(groupId, address)) {
+            await(server::isLeaderReady, 30_000, "single-node Raft leader");
+            StateMachineJobMetadataRepository repository =
+                    new StateMachineJobMetadataRepository(
+                            server.getStateMachine().getMetadata(),
+                            new RaftMetadataCommitter(client, server.getStateMachine()));
+
+            repository.commitJobSubmission(
+                    new JobSubmission(9, "repo-job", 100, JobLifecycleState.CREATED, "digest"));
+            assertEquals(JobLifecycleState.CREATED, repository.job(9).get().getState());
+
+            repository.assignSlot("slot-x", 9, 0);
+            repository.commitJobTerminalState(
+                    new JobTerminalState(
+                            9,
+                            JobLifecycleState.FINISHED,
+                            300,
+                            "vertex",
+                            "metrics",
+                            Collections.singletonList("slot-x")));
+
+            assertEquals(JobLifecycleState.FINISHED, repository.job(9).get().getState());
+            assertEquals(1, server.snapshot().getFinishedJobs().size());
+            assertFalse(repository.slot("slot-x").isPresent());
+            assertTrue(repository.runningJobs().isEmpty());
         }
     }
 

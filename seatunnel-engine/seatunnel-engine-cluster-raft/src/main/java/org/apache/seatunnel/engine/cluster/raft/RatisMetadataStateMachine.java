@@ -158,4 +158,29 @@ public class RatisMetadataStateMachine extends BaseStateMachine {
     public MetadataSnapshot snapshot() {
         return metadata.snapshot();
     }
+
+    /**
+     * Waits until this replica has applied the given log index.
+     *
+     * <p>A coordinator must not answer a submission or read the just-committed state before its
+     * local mirror contains it, otherwise a read-before-write transition could miss an entry that
+     * is already durable.
+     *
+     * @param logIndex committed log index
+     * @param timeoutMillis maximum time to wait
+     * @return true when the local state machine caught up in time
+     * @throws InterruptedException when interrupted while waiting
+     */
+    public boolean awaitApplied(long logIndex, long timeoutMillis) throws InterruptedException {
+        long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
+        while (System.nanoTime() < deadline) {
+            TermIndex lastApplied = getLastAppliedTermIndex();
+            if (lastApplied != null && lastApplied.getIndex() >= logIndex) {
+                return true;
+            }
+            Thread.sleep(2L);
+        }
+        TermIndex lastApplied = getLastAppliedTermIndex();
+        return lastApplied != null && lastApplied.getIndex() >= logIndex;
+    }
 }
