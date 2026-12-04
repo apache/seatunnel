@@ -1125,7 +1125,11 @@ class CalComIT extends TestSuiteBase {
                     ROOT
                             + "/classes:"
                             + ROOT
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     CalComRecoveryProbe.class.getName(),
                     ROOT + "/trusted.pem",
                     mode);
