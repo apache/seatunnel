@@ -37,8 +37,8 @@ public final class HazelcastJoiners {
     private HazelcastJoiners() {}
 
     /**
-     * Selects the active member network's discovery mechanism. The joiner is owned by this
-     * member and retains the join and retry rules of the 3.1.0 deployment.
+     * Selects the active member network's discovery mechanism. The joiner is owned by this member
+     * and retains the join and retry rules of the 3.1.0 deployment.
      *
      * @param node member being started
      * @param config configuration used to start the member

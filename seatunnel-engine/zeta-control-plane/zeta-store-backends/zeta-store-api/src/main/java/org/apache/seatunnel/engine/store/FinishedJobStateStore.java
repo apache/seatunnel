@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.store;
 
-
 import java.util.Map;
 import java.util.Set;
 

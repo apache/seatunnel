@@ -29,7 +29,6 @@ import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -38,15 +37,10 @@ import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
-import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
-import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.internal.serialization.InternalSerializationService;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
 
@@ -69,11 +63,11 @@ public class JobInfoService extends BaseService {
 
     private volatile JobInfoStateStore<JobInfo> runningJobInfoStateStore;
     private volatile JobStateStore runningJobStateStore;
-    private final ConcurrentMap<Long, JobBasicInfo> runningJobBasicInfoCache =
+    private final ConcurrentMap<Long, JobHeader> runningJobHeaderCache =
             new ConcurrentHashMap<>();
 
-    public JobInfoService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public JobInfoService(RestJobGateway jobs) {
+        super(jobs);
     }
 
     public ObjectNode getJobInfoJson(Long jobId) {
@@ -256,17 +250,17 @@ public class JobInfoService extends BaseService {
             jobIds.add(jobId);
 
             long decodeStartNs = System.nanoTime();
-            JobBasicInfo basicInfo =
-                    runningJobBasicInfoCache.computeIfAbsent(
-                            jobId, k -> decodeJobBasicInfo(jobInfo));
+            JobHeader basicInfo =
+                    runningJobHeaderCache.computeIfAbsent(
+                            jobId, k -> jobs.header(jobInfo));
             decodeTotalNs += (System.nanoTime() - decodeStartNs);
 
-            String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.jobName;
+            String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.getJobName();
             String createTime =
                     basicInfo == null
                             ? null
                             : DateTimeUtils.toString(
-                                    basicInfo.createTime,
+                                    basicInfo.getCreateTime(),
                                     DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS);
 
             String jobStatus = JobStatus.UNKNOWABLE.toString();
@@ -289,8 +283,8 @@ public class JobInfoService extends BaseService {
             out.add(summary);
         }
 
-        if (!runningJobBasicInfoCache.isEmpty() && !jobIds.isEmpty()) {
-            runningJobBasicInfoCache.keySet().removeIf(id -> !jobIds.contains(id));
+        if (!runningJobHeaderCache.isEmpty() && !jobIds.isEmpty()) {
+            runningJobHeaderCache.keySet().removeIf(id -> !jobIds.contains(id));
         }
 
         long totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
@@ -339,64 +333,6 @@ public class JobInfoService extends BaseService {
         return local;
     }
 
-    private JobBasicInfo decodeJobBasicInfo(JobInfo jobInfo) {
-        if (jobInfo == null || jobInfo.getJobImmutableInformation() == null) {
-            return null;
-        }
-
-        // Fast path: only read jobName/createTime from the beginning of JobImmutableInformation.
-        // Avoid deserializing the whole JobImmutableInformation which includes LogicalDag and
-        // JobConfig (can be very large).
-        try {
-            InternalSerializationService serializationService =
-                    (InternalSerializationService) nodeEngine.getSerializationService();
-            Data data = jobInfo.getJobImmutableInformation();
-            com.hazelcast.internal.nio.BufferObjectDataInput in =
-                    serializationService.createObjectDataInput(data);
-
-            // IdentifiedDataSerializable header: factoryId + classId.
-            in.readInt();
-            in.readInt();
-            in.readLong(); // jobId
-            String jobName = in.readString();
-            in.readBoolean(); // isStartWithSavePoint
-            long createTime = in.readLong();
-            return new JobBasicInfo(jobName, createTime);
-        } catch (Throwable t) {
-            // Fallback to full deserialization for compatibility.
-            try {
-                Data data = jobInfo.getJobImmutableInformation();
-                JobImmutableInformation obj = nodeEngine.getSerializationService().toObject(data);
-                return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-    }
-
-    private JobImmutableInformation decodeJobImmutableInformation(JobInfo jobInfo) {
-        if (jobInfo == null || jobInfo.getJobImmutableInformation() == null) {
-            return null;
-        }
-        try {
-            Data data = jobInfo.getJobImmutableInformation();
-            return nodeEngine.getSerializationService().toObject(data);
-        } catch (Exception e) {
-            log.debug("Decode JobImmutableInformation failed: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    private static final class JobBasicInfo {
-        private final String jobName;
-        private final long createTime;
-
-        private JobBasicInfo(String jobName, long createTime) {
-            this.jobName = jobName;
-            this.createTime = createTime;
-        }
-    }
-
     private boolean shouldShowAsRunningJob(SeaTunnelServer seaTunnelServer, long jobId) {
         if (seaTunnelServer != null) {
             return seaTunnelServer.getCoordinatorService().shouldShowAsRunningJob(jobId);
@@ -413,12 +349,7 @@ public class JobInfoService extends BaseService {
     }
 
     private JobStatus getRemoteJobStatus(long jobId) {
-        Integer statusOrdinal =
-                (Integer)
-                        NodeEngineUtil.sendOperationToMasterNode(
-                                        nodeEngine, new GetJobStatusOperation(jobId))
-                                .join();
-        return JobStatus.values()[statusOrdinal];
+        return jobs.status(jobId);
     }
 
     /** Shares the existing REST cancellation path with clients using the Zeta protocol. */
@@ -426,13 +357,13 @@ public class JobInfoService extends BaseService {
         Map<String, Object> options = new HashMap<>();
         options.put(RestConstant.JOB_ID, Long.toString(jobId));
         options.put(RestConstant.FORCE, force);
-        handleStopJob(options, getSeaTunnelServer(false), nodeEngine.getNode());
+        handleStopJob(options, getSeaTunnelServer(false));
     }
 
     public ObjectNode stopJob(byte[] requestBody) {
         Map<String, Object> map = JsonUtils.toMap(RestUtil.parseRequestBody(requestBody));
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        handleStopJob(map, seaTunnelServer, nodeEngine.getNode());
+        handleStopJob(map, seaTunnelServer);
         ObjectNode result = JsonUtils.createObjectNode();
         result.put(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
         return result;
@@ -444,7 +375,7 @@ public class JobInfoService extends BaseService {
 
         jobList.forEach(
                 job -> {
-                    handleStopJob(job, getSeaTunnelServer(false), nodeEngine.getNode());
+                    handleStopJob(job, getSeaTunnelServer(false));
                     ObjectNode stopped = JsonUtils.createObjectNode();
                     stopped.put(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID));
                     jsonResponse.add(stopped);
@@ -484,7 +415,7 @@ public class JobInfoService extends BaseService {
 
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
 
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
+        return submitJobInternal(config, requestParams, seaTunnelServer);
     }
 
     public ObjectNode submitJob(Map<String, String> requestParams, Config config) {
@@ -498,7 +429,7 @@ public class JobInfoService extends BaseService {
         }
         validateCheckpointRestoreRequest(requestParams);
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
+        return submitJobInternal(config, requestParams, seaTunnelServer);
     }
 
     public ArrayNode submitJobs(byte[] requestBody) {
@@ -522,8 +453,7 @@ public class JobInfoService extends BaseService {
                             return submitJobInternal(
                                     decryptConfig,
                                     requestParams,
-                                    seaTunnelServer,
-                                    nodeEngine.getNode());
+                                    seaTunnelServer);
                         })
                 .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }

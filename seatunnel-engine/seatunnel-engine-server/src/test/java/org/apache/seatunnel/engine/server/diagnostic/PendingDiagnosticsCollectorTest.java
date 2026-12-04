@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.diagnostic;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -80,10 +82,10 @@ public class PendingDiagnosticsCollectorTest {
                         new SlotProfile[] {fixedAssignedA, fixedAssignedB, fixedAssignedC},
                         new SlotProfile[] {slot(fixedAddress, 3, 0L), slot(fixedAddress, 4, 0L)});
 
-        ConcurrentMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
-        workers.put(fixedAddress, fixedWorker);
-        workers.put(dynamicAddress, dynamicWorker);
-        Mockito.when(resourceManager.getRegisterWorker()).thenReturn(workers);
+        ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+        workers.put(HazelcastClusterMembership.endpoint(fixedAddress), fixedWorker);
+        workers.put(HazelcastClusterMembership.endpoint(dynamicAddress), dynamicWorker);
+        Mockito.when(resourceManager.snapshotRegisteredWorkers()).thenReturn(workers);
 
         WorkerResourceSnapshot snapshot =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(resourceManager);
@@ -128,9 +130,9 @@ public class PendingDiagnosticsCollectorTest {
         worker.setUnassignedSlots(null);
         worker.setAttributes(null);
 
-        ConcurrentMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
-        workers.put(registeredAddress, worker);
-        Mockito.when(resourceManager.getRegisterWorker()).thenReturn(workers);
+        ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+        workers.put(HazelcastClusterMembership.endpoint(registeredAddress), worker);
+        Mockito.when(resourceManager.snapshotRegisteredWorkers()).thenReturn(workers);
 
         WorkerResourceDiagnostic diagnostic =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(resourceManager)
@@ -165,9 +167,9 @@ public class PendingDiagnosticsCollectorTest {
                         new ResourceProfile(CPU.of(4), Memory.of(4096)),
                         new SlotProfile[] {retained, released},
                         new SlotProfile[] {free});
-        ConcurrentMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
-        workers.put(address, worker);
-        Mockito.when(resourceManager.getRegisterWorker()).thenReturn(workers);
+        ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+        workers.put(HazelcastClusterMembership.endpoint(address), worker);
+        Mockito.when(resourceManager.snapshotRegisteredWorkers()).thenReturn(workers);
 
         released.unassigned();
         worker.setAssignedSlots(new SlotProfile[] {retained});
@@ -204,7 +206,7 @@ public class PendingDiagnosticsCollectorTest {
         Assertions.assertTrue(unavailable.getWorkers().isEmpty());
 
         ResourceManager emptyResourceManager = Mockito.mock(ResourceManager.class);
-        Mockito.when(emptyResourceManager.getRegisterWorker())
+        Mockito.when(emptyResourceManager.snapshotRegisteredWorkers())
                 .thenReturn(new ConcurrentHashMap<>());
         WorkerResourceSnapshot empty =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(emptyResourceManager);
@@ -212,7 +214,7 @@ public class PendingDiagnosticsCollectorTest {
         Assertions.assertTrue(empty.getWorkers().isEmpty());
 
         ResourceManager unavailableResourceManager = Mockito.mock(ResourceManager.class);
-        Mockito.when(unavailableResourceManager.getRegisterWorker()).thenReturn(null);
+        Mockito.when(unavailableResourceManager.snapshotRegisteredWorkers()).thenReturn(null);
         WorkerResourceSnapshot missing =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(
                         unavailableResourceManager);

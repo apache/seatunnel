@@ -30,8 +30,7 @@ import java.util.function.BiConsumer;
  * task group lives; after a master failover the new master reuses the recorded slots instead of
  * allocating new ones, so the store is authoritative.
  */
-public interface SlotProfileStateStore<P, T, S>
-        extends IterableStateStore<P, Map<T, S>> {
+public interface SlotProfileStateStore<P, T, S> extends IterableStateStore<P, Map<T, S>> {
 
     /**
      * Visits every pipeline and its owned slots.

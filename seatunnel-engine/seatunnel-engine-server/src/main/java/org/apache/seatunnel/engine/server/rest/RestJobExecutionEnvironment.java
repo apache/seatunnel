@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
+import org.apache.seatunnel.engine.core.job.JobDeployment;
+
+import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
+
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
@@ -32,11 +36,7 @@ import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.operation.GetJobCheckpointOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.instance.impl.Node;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.net.URL;
 import java.util.ArrayList;
@@ -49,7 +49,7 @@ import java.util.Set;
 public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     private final Config seaTunnelJobConfig;
 
-    private final NodeEngineImpl nodeEngine;
+    private final RestJobGateway jobs;
 
     private final Long jobId;
 
@@ -63,14 +63,14 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             SeaTunnelServer seaTunnelServer,
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
-            Node node,
+            RestJobGateway jobs,
             boolean isStartWithSavePoint,
             Long jobId) {
         this(
                 seaTunnelServer,
                 jobConfig,
                 seaTunnelJobConfig,
-                node,
+                jobs,
                 isStartWithSavePoint ? RestoreMode.SAVEPOINT : RestoreMode.NONE,
                 isStartWithSavePoint ? jobId : null,
                 jobId);
@@ -80,14 +80,14 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             SeaTunnelServer seaTunnelServer,
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
-            Node node,
+            RestJobGateway jobs,
             RestoreMode restoreMode,
             Long restoreSourceJobId) {
         this(
                 seaTunnelServer,
                 jobConfig,
                 seaTunnelJobConfig,
-                node,
+                jobs,
                 restoreMode,
                 restoreSourceJobId,
                 null);
@@ -97,14 +97,14 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             SeaTunnelServer seaTunnelServer,
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
-            Node node,
+            RestJobGateway jobs,
             RestoreMode restoreMode,
             Long restoreSourceJobId,
             Long jobId) {
         super(jobConfig, restoreMode);
         this.seaTunnelServer = seaTunnelServer;
         this.seaTunnelJobConfig = seaTunnelJobConfig;
-        this.nodeEngine = node.getNodeEngine();
+        this.jobs = jobs;
         this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
         this.restoreSourceJobId = restoreSourceJobId;
         Long finalJobId = jobId;
@@ -178,16 +178,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
         }
 
         try {
-            Object response =
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine,
-                                    new GetJobCheckpointOperation(restoreSourceJobId, restoreMode))
-                            .join();
-            if (response == null) {
-                return Collections.emptyList();
-            }
-            return (List<JobPipelineCheckpointData>)
-                    nodeEngine.getSerializationService().toObject(response);
+            return jobs.checkpoints(restoreSourceJobId, restoreMode);
         } catch (Exception e) {
             throw new IllegalStateException(
                     "Failed to get checkpoint data from master node, restoreSourceJobId="
@@ -197,14 +188,18 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     }
 
     public JobImmutableInformation build() {
-        return new JobImmutableInformation(
+        return JobImmutableInformation.forWire(buildDeployment());
+    }
+
+    public JobDeployment buildDeployment() {
+        return new JobDeployment(
                 Long.parseLong(jobConfig.getJobContext().getJobId()),
                 jobConfig.getName(),
                 restoreMode,
                 restoreSourceJobId,
-                nodeEngine.getSerializationService(),
                 getLogicalDag(),
                 new ArrayList<>(jarUrls),
-                new ArrayList<>(connectorJarIdentifiers));
+                new ArrayList<>(connectorJarIdentifiers),
+                jobs.payloadCodec());
     }
 }

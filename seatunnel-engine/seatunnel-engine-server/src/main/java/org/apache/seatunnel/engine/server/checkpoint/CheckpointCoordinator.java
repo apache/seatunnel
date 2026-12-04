@@ -23,11 +23,11 @@ import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.Checkpoint;
@@ -660,7 +660,7 @@ public class CheckpointCoordinator {
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
-                            ExceptionUtil::isOperationNeedRetryException,
+                            ClusterFailures::isOperationRetryable,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOG.error(
@@ -1315,7 +1315,7 @@ public class CheckpointCoordinator {
             schemaChanging.set(false);
             // Only remove the persisted ready-to-close state when the coordinator truly ends
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
-            // preserves the IMap entry so restoreCoordinator() can recover from it.
+            // preserves the stored entry so restoreCoordinator() can recover from it.
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
                 controlStore.clearReadyToCloseTasks();
             }
@@ -1598,7 +1598,7 @@ public class CheckpointCoordinator {
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
-                            ExceptionUtil::isOperationNeedRetryException,
+                            ClusterFailures::isOperationRetryable,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOG.warn(

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -121,7 +122,7 @@ public class StateStoreCheckpointIDCounter implements CheckpointIDCounter {
         return new RetryUtils.RetryMaterial(
                 Constant.OPERATION_RETRY_TIME,
                 true,
-                ExceptionUtil::isOperationNeedRetryException,
+                ClusterFailures::isOperationRetryable,
                 Constant.OPERATION_RETRY_SLEEP);
     }
 

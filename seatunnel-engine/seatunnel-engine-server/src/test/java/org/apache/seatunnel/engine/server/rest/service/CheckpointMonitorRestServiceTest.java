@@ -20,13 +20,11 @@ package org.apache.seatunnel.engine.server.rest.service;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointReader;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Optional;
 
@@ -45,32 +43,15 @@ public class CheckpointMonitorRestServiceTest {
 
     private static final long JOB_ID = 852L;
 
-    /**
-     * Overrides the server lookup so the response can be built without a running cluster. {@code
-     * getSeaTunnelServer} is protected for this reason; {@code getMonitorService} below it is
-     * private and reaches the mock through it.
-     */
-    private static CheckpointMonitorRestService serviceReturning(
-            CheckpointMonitorService monitorService) {
-        SeaTunnelServer server = mock(SeaTunnelServer.class);
-        when(server.getCheckpointMonitorService()).thenReturn(monitorService);
-        return new CheckpointMonitorRestService(mock(NodeEngineImpl.class)) {
-            @Override
-            protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
-                return server;
-            }
-        };
-    }
-
     @Test
     public void testGeneratedAtIsStampedAtResponseTime() {
         CheckpointOverview overview = new CheckpointOverview(JOB_ID);
         overview.setUpdatedAt(1_000L);
-        CheckpointMonitorService monitorService = mock(CheckpointMonitorService.class);
+        CheckpointReader monitorService = mock(CheckpointReader.class);
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.of(overview));
 
         long before = System.currentTimeMillis();
-        ObjectNode result = serviceReturning(monitorService).getOverview(JOB_ID);
+        ObjectNode result = new CheckpointMonitorRestService(() -> monitorService).getOverview(JOB_ID);
         long after = System.currentTimeMillis();
 
         long generatedAt = result.path("generatedAt").asLong(-1L);
@@ -89,10 +70,10 @@ public class CheckpointMonitorRestServiceTest {
         // A job the monitor has nothing recorded for: the response carries no
         // pipelines, and a client still needs to know it came from a live
         // server rather than a stale cache.
-        CheckpointMonitorService monitorService = mock(CheckpointMonitorService.class);
+        CheckpointReader monitorService = mock(CheckpointReader.class);
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.empty());
 
-        ObjectNode result = serviceReturning(monitorService).getOverview(JOB_ID);
+        ObjectNode result = new CheckpointMonitorRestService(() -> monitorService).getOverview(JOB_ID);
 
         Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
         Assertions.assertNull(result.get("pipelines"));
@@ -103,7 +84,7 @@ public class CheckpointMonitorRestServiceTest {
         // enable-http without the monitor service running: getMonitorService()
         // returns null and the method returns early, before the branch that
         // adds updatedAt and pipelines.
-        ObjectNode result = serviceReturning(null).getOverview(JOB_ID);
+        ObjectNode result = new CheckpointMonitorRestService(() -> null).getOverview(JOB_ID);
 
         Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
         Assertions.assertEquals(String.valueOf(JOB_ID), result.path("jobId").asText(null));

@@ -25,6 +25,7 @@ package org.apache.seatunnel.engine.cluster;
  */
 @FunctionalInterface
 public interface ClusterRegistration extends AutoCloseable {
+    /** Removes this registration. A notification already being delivered may still finish. */
     @Override
     void close();
 }

@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.dag.execution;
 
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 
 import lombok.NonNull;
 
@@ -27,11 +27,11 @@ public class ExecutionPlan {
 
     private final List<Pipeline> pipelines;
 
-    private final JobImmutableInformation jobImmutableInformation;
+    private final JobDeployment jobImmutableInformation;
 
     public ExecutionPlan(
             @NonNull List<Pipeline> pipelines,
-            @NonNull JobImmutableInformation jobImmutableInformation) {
+            @NonNull JobDeployment jobImmutableInformation) {
         this.pipelines = pipelines;
         this.jobImmutableInformation = jobImmutableInformation;
     }
@@ -40,7 +40,7 @@ public class ExecutionPlan {
         return pipelines;
     }
 
-    public JobImmutableInformation getJobImmutableInformation() {
+    public JobDeployment getJobImmutableInformation() {
         return jobImmutableInformation;
     }
 }

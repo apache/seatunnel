@@ -25,11 +25,7 @@ import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.Mockito;
 
-import com.hazelcast.cluster.Address;
-import com.hazelcast.instance.impl.Node;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.io.File;
 import java.io.IOException;
@@ -50,7 +46,7 @@ public class ClassLoaderServiceTest extends AbstractClassLoaderServiceTest {
         Path jar = jarDirectory.resolve("unchanged.jar");
         createJar(jar);
         URL original = jar.toUri().toURL();
-        DefaultClassLoaderService service = new DefaultClassLoaderService(false, null);
+        JobClassLoaderService service = new JobClassLoaderService(false, null);
         try {
             SeaTunnelChildFirstClassLoader loader =
                     (SeaTunnelChildFirstClassLoader)
@@ -147,14 +143,8 @@ public class ClassLoaderServiceTest extends AbstractClassLoaderServiceTest {
     @Test
     void testPreCheckJar() throws IOException {
 
-        // Mocking Node and NodeEngineImpl for testing
-        Node mockNode = Mockito.mock(Node.class);
-        Mockito.when(mockNode.getThisAddress()).thenReturn(new Address("localhost", 5801));
-        NodeEngineImpl mockNodeEngine = Mockito.mock(NodeEngineImpl.class);
-        Mockito.when(mockNodeEngine.getNode()).thenReturn(mockNode);
-        // Creating DefaultClassLoaderService object for testing
-        DefaultClassLoaderService defaultClassLoaderService =
-                new DefaultClassLoaderService(cacheMode(), mockNodeEngine);
+        JobClassLoaderService defaultClassLoaderService =
+                new JobClassLoaderService(cacheMode(), () -> "localhost");
         // Test case to check ClassLoaderException when file is not found
         Assertions.assertThrows(
                 ClassLoaderException.class,

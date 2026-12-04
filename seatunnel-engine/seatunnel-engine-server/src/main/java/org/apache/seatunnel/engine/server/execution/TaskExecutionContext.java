@@ -17,24 +17,24 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastWorkerTaskGateway;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacyWorkerContext;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.cluster.Address;
-import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
-import com.hazelcast.spi.impl.operationservice.Operation;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
-public class TaskExecutionContext {
+import java.util.Objects;
 
+
+public class TaskExecutionContext extends LegacyWorkerContext {
+
+    private final WorkerTaskGateway taskGateway;
     private final Task task;
-    private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
 
@@ -43,22 +43,25 @@ public class TaskExecutionContext {
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService) {
+        super(task, nodeEngine);
+        this.taskGateway = new HazelcastWorkerTaskGateway(this);
         this.task = task;
-        this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
     }
 
-    public <E> InvocationFuture<E> sendToMaster(Operation operation) {
-        return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+    /** Creates a worker context backed by the supplied task transport. */
+    public TaskExecutionContext(Task task, SeaTunnelEngineContext engineContext, TaskExecutionService taskExecutionService, WorkerTaskGateway taskGateway) {
+        super(task, null);
+        this.task = task;
+        this.engineContext = engineContext;
+        this.taskExecutionService = taskExecutionService;
+        this.taskGateway = Objects.requireNonNull(taskGateway, "taskGateway");
     }
 
-    public <E> InvocationFuture<E> sendToMember(Operation operation, Address memberID) {
-        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
-    }
-
-    public ILogger getLogger() {
-        return nodeEngine.getLogger(task.getClass());
+    /** Returns the task transport bound when this worker was deployed. */
+    public WorkerTaskGateway taskGateway() {
+        return taskGateway;
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {
@@ -84,7 +87,4 @@ public class TaskExecutionContext {
         return taskExecutionService.getClassLoaderService();
     }
 
-    public HazelcastInstance getInstance() {
-        return nodeEngine.getHazelcastInstance();
-    }
 }

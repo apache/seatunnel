@@ -34,10 +34,10 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory
 
 import lombok.extern.slf4j.Slf4j;
 
-
 /** This command is used to execute the SeaTunnel engine job by SeaTunnel API. */
 @Slf4j
-public class ServerExecuteCommand extends ClusterMembersCommandSupport implements Command<ServerCommandArgs> {
+public class ServerExecuteCommand extends ClusterMembersCommandSupport
+        implements Command<ServerCommandArgs> {
 
     private final ServerCommandArgs serverCommandArgs;
 
@@ -64,7 +64,8 @@ public class ServerExecuteCommand extends ClusterMembersCommandSupport implement
                     .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
         }
 
-        SeaTunnelServerStarter.start(seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerFactory());
+        SeaTunnelServerStarter.start(
+                seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerFactory());
     }
 
     /**

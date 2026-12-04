@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.utils;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
@@ -25,7 +27,6 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
-import com.hazelcast.internal.util.StringUtil;
 import scala.Tuple2;
 
 import java.io.IOException;
@@ -50,7 +51,7 @@ public class RestUtil {
     public static void buildRequestParams(Map<String, String> requestParams, String uri) {
         requestParams.put(RestConstant.JOB_ID, null);
         requestParams.put(RestConstant.IS_START_WITH_SAVE_POINT, String.valueOf(false));
-        uri = StringUtil.stripTrailingSlash(uri);
+        uri = StringUtils.removeEnd(uri, "/");
         if (!uri.contains("?")) {
             return;
         }

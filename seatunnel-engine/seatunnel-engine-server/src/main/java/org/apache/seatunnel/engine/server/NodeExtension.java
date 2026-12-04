@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
+import org.apache.seatunnel.engine.hazelcast.compat.TaskGroupMemberOperation;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpGetCommandProcessor;
@@ -42,7 +44,12 @@ import java.util.Map;
 import static com.hazelcast.internal.ascii.TextCommandConstants.TextCommandType.HTTP_GET;
 import static com.hazelcast.internal.ascii.TextCommandConstants.TextCommandType.HTTP_POST;
 
-public class NodeExtension extends DefaultNodeExtension implements LegacyJobOperations.Provider {
+public class NodeExtension extends DefaultNodeExtension implements MemberServices, LegacyJobOperations.Provider, TaskGroupMemberOperation.Handler {
+
+    @Override
+    public byte[] handleTaskGroupQuery(byte[] request) throws Exception {
+        return TaskGroupQueryService.respond(seaTunnelServer, request);
+    }
 
     private final LegacyJobOperations legacyJobOperations = new EngineLegacyJobOperations();
 

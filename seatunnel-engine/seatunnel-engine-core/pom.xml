@@ -30,6 +30,11 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
+            <artifactId>zeta-config</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
             <artifactId>serializer-api</artifactId>
             <version>${project.version}</version>
         </dependency>
@@ -42,10 +47,6 @@
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>zeta-store-api</artifactId>
             <version>${project.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-shade-hazelcast</artifactId>
         </dependency>
         <dependency>
             <groupId>org.apache.commons</groupId>

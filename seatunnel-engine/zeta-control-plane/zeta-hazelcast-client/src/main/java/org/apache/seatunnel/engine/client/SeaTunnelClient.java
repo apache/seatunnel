@@ -22,8 +22,8 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.client.job.JobMetricsRunner.JobMetricsSummary;
-import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -38,13 +38,13 @@ import lombok.NonNull;
 
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.function.Supplier;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
@@ -66,11 +66,14 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
      * @param timeoutMillis maximum cluster connection time in milliseconds
      * @return factory creating a separate caller-owned client on each call
      */
-    public static Supplier<SeaTunnelClient> forApplication(String clusterName, String address, long timeoutMillis) {
+    public static Supplier<SeaTunnelClient> forApplication(
+            String clusterName, String address, long timeoutMillis) {
         ClientConfig config = ConfigProvider.locateAndGetClientConfig();
         config.setClusterName(clusterName);
         config.getNetworkConfig().setAddresses(Collections.singletonList(address));
-        config.getConnectionStrategyConfig().getConnectionRetryConfig().setClusterConnectTimeoutMillis(timeoutMillis);
+        config.getConnectionStrategyConfig()
+                .getConnectionRetryConfig()
+                .setClusterConnectTimeoutMillis(timeoutMillis);
         return () -> new SeaTunnelClient(config);
     }
 

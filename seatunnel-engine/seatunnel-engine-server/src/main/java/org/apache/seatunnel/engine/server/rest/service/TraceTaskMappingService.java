@@ -18,30 +18,24 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import java.util.function.LongFunction;
+import java.util.function.Supplier;
 
-import java.util.Map;
+/** Reads task mappings from the active coordinator. */
+public class TraceTaskMappingService {
+    private final Supplier<SeaTunnelServer> localCoordinator;
+    private final LongFunction<String> remoteMapping;
 
-/** Exposes the task mapping payload used by the stain trace UI and diagnostic endpoints. */
-public class TraceTaskMappingService extends BaseService {
-
-    public TraceTaskMappingService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public TraceTaskMappingService(Supplier<SeaTunnelServer> localCoordinator, LongFunction<String> remoteMapping) {
+        this.localCoordinator = localCoordinator;
+        this.remoteMapping = remoteMapping;
     }
 
-    /** Reads the mapping locally when possible and falls back to a master operation otherwise. */
     public String getJobTaskMappingJson(long jobId) {
-        if (getSeaTunnelServer(true) == null) {
-            return (String)
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine, new GetJobTaskMappingOperation(jobId))
-                            .join();
-        }
-        Map<String, Object> mapping = TaskMappingBuilder.build(getSeaTunnelServer(false), jobId);
-        return JsonUtils.toJsonString(mapping);
+        SeaTunnelServer coordinator = localCoordinator.get();
+        return coordinator == null ? remoteMapping.apply(jobId) : JsonUtils.toJsonString(TaskMappingBuilder.build(coordinator, jobId));
     }
 }

@@ -17,21 +17,29 @@
 
 package org.apache.seatunnel.engine.cluster;
 
-import java.util.Map;
-
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
  * Cluster services for a running engine member.
  *
- * <p>The membership methods inspect the backend's current local view. The view can change between
- * a lookup and a subsequent RPC, so a positive membership check neither reserves a member nor
+ * <p>The membership methods inspect the backend's current local view. The view can change between a
+ * lookup and a subsequent RPC, so a positive membership check neither reserves a member nor
  * guarantees delivery. The launcher owns the underlying node and supplies these services after
  * initialization.
  */
-public interface ZetaClusterBackend {
+public interface ZetaClusterBackend extends ClusterMembership {
+    /**
+     * Creates the failure sent to workers while the elected coordinator is still starting. Its
+     * transport may retry the invocation according to the backend's normal retry budget.
+     *
+     * @param message diagnostic retained on the exception
+     * @return the failure to throw from the coordinator operation
+     */
+    RuntimeException coordinatorUnavailable(String message);
+
     /**
      * Returns the allocator shared with other members and clients of this cluster.
      *
@@ -45,15 +53,6 @@ public interface ZetaClusterBackend {
      * @return true when this member is the coordinator according to the current view
      */
     boolean isLocalCoordinator();
-
-    /**
-     * Looks up an advertised member endpoint without initiating a network connection.
-     *
-     * @param host advertised host of the member, as recorded in its slot assignment
-     * @param port advertised cluster port
-     * @return true when the endpoint is present in this member's view
-     */
-    boolean containsMember(String host, int port);
 
     /**
      * Replaces the attributes advertised by the local member to the scheduler.

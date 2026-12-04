@@ -17,9 +17,9 @@
 
 package org.apache.seatunnel.engine.store;
 
-import java.util.Set;
-
 import org.apache.seatunnel.engine.server.common.statestore.IterableStateStore;
+
+import java.util.Set;
 
 /**
  * Store for the immutable information of every job the cluster has accepted but not yet cleaned up.

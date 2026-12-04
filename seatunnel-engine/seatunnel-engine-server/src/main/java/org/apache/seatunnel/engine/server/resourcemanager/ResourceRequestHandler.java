@@ -24,15 +24,12 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
-import com.hazelcast.cluster.Address;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -47,14 +44,13 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
-
 /** Handle each slot request from resource manager */
+@Slf4j
 public class ResourceRequestHandler {
 
-    private static final ILogger LOGGER = Logger.getLogger(ResourceRequestHandler.class);
     private final CompletableFuture<List<SlotProfile>> completableFuture;
     /*
      * Cache the slot already request successes, and not request success or not request finished will be null.
@@ -62,7 +58,7 @@ public class ResourceRequestHandler {
      * resourceProfile with same index in resourceProfile haven't requested successes yet.
      */
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
-    private final ConcurrentMap<Address, WorkerProfile> registerWorker;
+    private final ConcurrentMap<?, WorkerProfile> registerWorker;
 
     private static final int MAX_RETRY_TIMES = 3;
 
@@ -81,7 +77,7 @@ public class ResourceRequestHandler {
     public ResourceRequestHandler(
             long jobId,
             List<ResourceProfile> resourceProfile,
-            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            ConcurrentMap<?, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
         this.completableFuture = new CompletableFuture<>();
@@ -107,7 +103,7 @@ public class ResourceRequestHandler {
     private CompletableFuture<SlotAndWorkerProfile> requestSlotWithRetry(
             List<Integer> requestIndexes, int retryTimes, Map<String, String> tags) {
         if (retryTimes <= 0) {
-            LOGGER.fine("can't apply resource request with retry times: " + MAX_RETRY_TIMES);
+            log.debug("can't apply resource request with retry times: " + MAX_RETRY_TIMES);
             return CompletableFuture.supplyAsync(
                     () -> {
                         throw new NoEnoughResourceException(
@@ -120,8 +116,7 @@ public class ResourceRequestHandler {
         // all resource preCheck done, also had sent request to worker
         return getAllOfFuture(allRequestFuture)
                 .whenComplete(
-                        withTryCatch(
-                                LOGGER,
+                        logCallbackFailure(
                                 (unused, error) -> {
                                     if (error != null) {
                                         completeRequestWithException(toExternalException(error));
@@ -138,7 +133,7 @@ public class ResourceRequestHandler {
                                                                 tags)
                                                         .get();
                                             } catch (Exception e) {
-                                                LOGGER.warning(
+                                                log.warn(
                                                         "request slot with retry error: "
                                                                 + e.getMessage());
                                                 requestSlotWithRetryError = e;
@@ -160,7 +155,7 @@ public class ResourceRequestHandler {
                                                                     failedIndex,
                                                                     resourceProfile.get(
                                                                             failedIndex));
-                                                    LOGGER.warning(failureMessage);
+                                                    log.warn(failureMessage);
                                                     completeRequestWithException(
                                                             toExternalException(
                                                                     failureMessage,
@@ -206,7 +201,7 @@ public class ResourceRequestHandler {
             } else {
                 // Leave the original index unassigned so retry or dynamic-worker provisioning can
                 // handle it after all in-flight slot requests finish.
-                LOGGER.fine("pre check worker resource failed, can't apply resource request: " + r);
+                log.debug("pre check worker resource failed, can't apply resource request: " + r);
             }
         }
         return allRequestFuture;
@@ -239,7 +234,7 @@ public class ResourceRequestHandler {
                 completableFuture.complete(value);
             }
         } else {
-            LOGGER.fine("no suitable slot found for resource: " + resourceProfile.get(index));
+            log.debug("no suitable slot found for resource: " + resourceProfile.get(index));
         }
     }
 
@@ -247,11 +242,9 @@ public class ResourceRequestHandler {
             int i, ResourceProfile r, WorkerProfile workerProfile) {
         long invocationStartNanos = System.nanoTime();
         CompletableFuture<SlotAndWorkerProfile> future =
-                resourceManager.sendToMember(
-                        new RequestSlotOperation(jobId, r), workerProfile.getAddress());
+                resourceManager.gateway.requestSlot(jobId, r, workerProfile);
         return future.whenComplete(
-                withTryCatch(
-                        LOGGER,
+                logCallbackFailure(
                         (slotAndWorkerProfile, error) -> {
                             long elapsedMillis = elapsedMillisSince(invocationStartNanos);
                             if (error != null) {
@@ -268,6 +261,17 @@ public class ResourceRequestHandler {
                                 addSlotToCacheMap(i, slotAndWorkerProfile.getSlotProfile());
                             }
                         }));
+    }
+
+    private static <T> BiConsumer<T, Throwable> logCallbackFailure(
+            BiConsumer<T, Throwable> callback) {
+        return (value, error) -> {
+            try {
+                callback.accept(value, error);
+            } catch (Throwable failure) {
+                log.error("Exception during slot request callback", failure);
+            }
+        };
     }
 
     private long elapsedMillisSince(long startNanos) {
@@ -327,8 +331,7 @@ public class ResourceRequestHandler {
         resourceManager
                 .applyResources(jobId, needApplyResource, tags)
                 .whenComplete(
-                        withTryCatch(
-                                LOGGER,
+                        logCallbackFailure(
                                 (s, e) -> {
                                     if (e != null) {
                                         completeRequestWithException(e);
@@ -353,7 +356,7 @@ public class ResourceRequestHandler {
                                                 "Slot-%d@%s", slot.getSlotID(), slot.getWorker()))
                         .collect(Collectors.joining(", "));
 
-        LOGGER.warning(
+        log.warn(
                 String.format(
                         "Apply resource not success for job: %d, required: %d slots, applied: %d slots, "
                                 + "releasing slots: [%s], remaining: %d slots not assigned",
@@ -365,7 +368,7 @@ public class ResourceRequestHandler {
                         .collect(Collectors.toList());
         acquiredSlots.forEach(
                 profile ->
-                        LOGGER.fine(
+                        log.debug(
                                 String.format(
                                         "Releasing slot %d for job %d from worker %s",
                                         profile.getSlotID(), jobId, profile.getWorker())));
@@ -394,7 +397,7 @@ public class ResourceRequestHandler {
                     if (error == null) {
                         result.complete(null);
                     } else if (remainingAttempts > 1) {
-                        LOGGER.warning(
+                        log.warn(
                                 String.format(
                                         "Release slot %d for job %d failed, retrying (%d attempts left)",
                                         slotProfile.getSlotID(), jobId, remainingAttempts - 1),

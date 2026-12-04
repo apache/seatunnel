@@ -46,7 +46,7 @@ public final class JobPluginClasspathHelper {
 
     /**
      * Third-party JAR URLs declared in {@code env} ({@link EnvCommonOptions#JARS}), same as {@link
-     * MultipleTableJobConfigParser#fillJobConfigAndCommonJars()} appends to common plugin jars.
+     * JobDefinitionParser#fillJobConfigAndCommonJars()} appends to common plugin jars.
      *
      * @param envOptions the env section of the job config as a {@link ReadonlyConfig}
      * @return list of resolved third-party JAR URLs (may be empty)
@@ -120,7 +120,7 @@ public final class JobPluginClasspathHelper {
 
     /**
      * Merged URL list for source + transform connectors (distinct), as in {@link
-     * MultipleTableJobConfigParser#parse(org.apache.seatunnel.engine.core.classloader.ClassLoaderService)}.
+     * JobDefinitionParser#parse(org.apache.seatunnel.engine.core.classloader.ClassLoaderService)}.
      *
      * @param sourceConnectorJars JAR URLs resolved for source plugins
      * @param transformConnectorJars JAR URLs resolved for transform plugins

@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.core.job;
 
+import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.compat.hazelcast.LegacyJobPayloads;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
@@ -118,12 +120,35 @@ public class JobImmutableInformation extends JobDeployment implements Identified
                 connectorJarIdentifiers);
     }
 
+    /** Builds the 3.1 envelope without decoding or re-encoding the nested connector payloads. */
+    public static JobImmutableInformation forWire(JobDeployment submitted) {
+        JobImmutableInformation legacy = new JobImmutableInformation();
+        legacy.jobId = submitted.getJobId();
+        legacy.jobName = submitted.getJobName();
+        legacy.isStartWithSavePoint = submitted.isStartWithSavePoint();
+        legacy.restoreMode = submitted.getRestoreMode();
+        legacy.restoreSourceJobId = submitted.getRestoreSourceJobId();
+        legacy.createTime = submitted.getCreateTime();
+        legacy.logicalDagPayload = submitted.getLogicalDagPayload();
+        legacy.logicalVertexPayloads.addAll(submitted.getLogicalVertexPayloads());
+        legacy.logicalVertexJarsList.addAll(submitted.getLogicalVertexJarsList());
+        legacy.jobConfig = LegacyJobPayloads.jobConfig(submitted.getJobConfig());
+        legacy.pluginJarsUrls = submitted.getPluginJarsUrls();
+        legacy.connectorJarIdentifiers = submitted.getPluginJarIdentifiers();
+        return legacy;
+    }
+
     public Data getLogicalDag() {
         return HazelcastDeploymentPayloadCodec.data(logicalDagPayload);
     }
 
     public List<Data> getLogicalVertexDataList() {
         return HazelcastDeploymentPayloadCodec.asDataList(logicalVertexPayloads);
+    }
+
+    @Override
+    public JobConfig getJobConfig() {
+        return (JobConfig) super.getJobConfig();
     }
 
     @Override

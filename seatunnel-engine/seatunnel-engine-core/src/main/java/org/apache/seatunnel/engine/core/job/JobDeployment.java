@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.engine.common.config.JobConfig;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.common.config.JobSettings;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 
 import lombok.NonNull;
@@ -54,7 +54,7 @@ public class JobDeployment {
 
     final List<Set<URL>> logicalVertexJarsList = new ArrayList<>();
 
-    JobConfig jobConfig;
+    JobSettings jobConfig;
 
     List<URL> pluginJarsUrls;
 
@@ -79,7 +79,7 @@ public class JobDeployment {
             String jobName,
             RestoreMode restoreMode,
             Long restoreSourceJobId,
-            @NonNull LogicalDag logicalDag,
+            @NonNull JobGraph<?, ?> logicalDag,
             @NonNull List<URL> pluginJarsUrls,
             @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers,
             DeploymentPayloadCodec codec) {
@@ -138,7 +138,7 @@ public class JobDeployment {
         return logicalDagPayload;
     }
 
-    public JobConfig getJobConfig() {
+    public JobSettings getJobConfig() {
         return jobConfig;
     }
 

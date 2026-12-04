@@ -23,6 +23,8 @@ import org.apache.seatunnel.engine.common.runtime.DeployType;
 
 import com.hazelcast.spi.impl.NodeEngine;
 
+import java.util.Objects;
+
 /** Creates the standalone or application resource manager owned by one Engine coordinator. */
 public class ResourceManagerFactory {
     private final DeployType deployType;
@@ -55,8 +57,23 @@ public class ResourceManagerFactory {
 
     /** Creates an uninitialized manager once its node is available; the coordinator owns it. */
     public ResourceManager createResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
+        return createResourceManager(
+                engineConfig, HazelcastResourceManagerGateway.forNode(nodeEngine));
+    }
+
+    /**
+     * Creates an uninitialized manager bound to the coordinator's worker gateway.
+     *
+     * @param engineConfig configuration selecting scheduling policy and execution mode
+     * @param gateway membership observations and worker calls for this coordinator
+     * @return a manager owned by the coordinator and initialized by its caller
+     * @throws IllegalStateException if application deployment dependencies were not supplied
+     */
+    public ResourceManager createResourceManager(
+            EngineConfig engineConfig, ResourceManagerGateway gateway) {
+        Objects.requireNonNull(gateway, "gateway");
         if (DeployType.STANDALONE.equals(deployType)) {
-            return new StandaloneResourceManager(nodeEngine, engineConfig);
+            return new StandaloneResourceManager(engineConfig, gateway);
         }
         if (DeployType.KUBERNETES.equals(deployType)) {
             if (applicationId == null || specification == null || driver == null) {
@@ -64,7 +81,7 @@ public class ResourceManagerFactory {
                         "Application deployment requires an application ID, specification and driver");
             }
             return new ApplicationResourceManager<>(
-                    nodeEngine, engineConfig, applicationId, specification, driver);
+                    null, engineConfig, gateway, applicationId, specification, driver);
         }
         throw new UnsupportedDeployTypeException(deployType);
     }

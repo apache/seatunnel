@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceIDRetrievable;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -82,7 +81,17 @@ public class ApplicationResourceManager<WorkerType extends ResourceIDRetrievable
             String applicationId,
             ApplicationSpecification specification,
             ResourceManagerDriver<WorkerType> driver) {
-        super(nodeEngine, engineConfig);
+        this(nodeEngine, engineConfig, null, applicationId, specification, driver);
+    }
+
+    ApplicationResourceManager(
+            NodeEngine nodeEngine,
+            EngineConfig engineConfig,
+            ResourceManagerGateway gateway,
+            String applicationId,
+            ApplicationSpecification specification,
+            ResourceManagerDriver<WorkerType> driver) {
+        super(nodeEngine, engineConfig, gateway);
         this.applicationId = Objects.requireNonNull(applicationId, "applicationId");
         this.specification = Objects.requireNonNull(specification, "specification");
         this.driver = Objects.requireNonNull(driver, "driver");
@@ -292,9 +301,7 @@ public class ApplicationResourceManager<WorkerType extends ResourceIDRetrievable
     }
 
     private String getMasterAddress() {
-        Address masterAddress = nodeEngine.getThisAddress();
-        String host = masterAddress.getHost();
-        return (host.contains(":") ? "[" + host + "]" : host) + ":" + masterAddress.getPort();
+        return gateway.localEndpoint().toString();
     }
 
     /** Records the first failure without blocking a driver callback on resource cleanup. */

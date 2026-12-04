@@ -19,7 +19,14 @@ package org.apache.seatunnel.engine.server.serializable;
 
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.engine.common.config.JobSettings;
+import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -41,6 +48,7 @@ import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -98,6 +106,37 @@ class DeploymentPayloadCompatibilityTest {
                     ClassCastException.class,
                     () -> codec.decode(taskBytes, LogicalDag.class, pluginLoader));
             assertSame(previous, Thread.currentThread().getContextClassLoader());
+        } finally {
+            service.dispose();
+        }
+    }
+
+    @Test
+    void encodeEngineGraphAndDeploymentWithReleasedSerializerIds() {
+        InternalSerializationService service =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        try {
+            HazelcastDeploymentPayloadCodec codec = new HazelcastDeploymentPayloadCodec(service);
+            JobSettings settings = new JobSettings();
+            settings.setName("engine graph");
+            JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> graph =
+                    new JobGraph<>(settings, new IdGenerator());
+            graph.addEdge(new JobGraphEdge<>(13L, 14L));
+            JobGraphVertex vertex = new JobGraphVertex(13L, null, 2);
+            assertArrayEquals(
+                    service.toData(new LogicalVertex(13L, null, 2)).toByteArray(),
+                    codec.encode(vertex));
+            JobDeployment submitted =
+                    new JobDeployment(42L, "test", RestoreMode.CHECKPOINT, 10L, graph,
+                            Collections.emptyList(), Collections.emptyList(), codec);
+            JobImmutableInformation legacy =
+                    service.toObject(HazelcastDeploymentPayloadCodec.data(codec.encode(submitted)));
+            assertEquals(10L, legacy.getRestoreSourceJobId());
+            assertEquals("engine graph", legacy.getJobConfig().getName());
+            LogicalDag restored = service.toObject(legacy.getLogicalDag());
+            assertEquals("engine graph", restored.getJobConfig().getName());
+            assertEquals(13L, restored.getEdges().iterator().next().getInputVertexId());
+            assertEquals(14L, restored.getEdges().iterator().next().getTargetVertexId());
         } finally {
             service.dispose();
         }

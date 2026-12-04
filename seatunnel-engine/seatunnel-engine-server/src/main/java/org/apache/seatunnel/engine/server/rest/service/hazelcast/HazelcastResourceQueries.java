@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetPendingJo
 
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
 
-import org.apache.seatunnel.engine.server.rest.service.BaseService;
 
 import org.apache.seatunnel.engine.server.rest.service.PendingJobsService;
 
@@ -49,10 +48,16 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import java.util.Collections;
 
 /** Reads scheduler resources locally on the coordinator or uses the legacy member protocol. */
-public class HazelcastResourceQueries extends BaseService implements WorkerResourceService, PendingJobsService {
+public class HazelcastResourceQueries implements WorkerResourceService, PendingJobsService {
+
+    private final NodeEngineImpl nodeEngine;
 
     public HazelcastResourceQueries(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this.nodeEngine = nodeEngine;
+    }
+
+    protected SeaTunnelServer getSeaTunnelServer(boolean coordinatorOnly) {
+        return HazelcastRestServices.findServer(nodeEngine, coordinatorOnly);
     }
 
     @Override

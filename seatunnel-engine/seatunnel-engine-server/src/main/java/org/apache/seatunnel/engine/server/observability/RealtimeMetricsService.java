@@ -26,9 +26,9 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
-import com.hazelcast.internal.metrics.MetricConsumer;
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.internal.metrics.impl.MetricsCompressor;
+import org.apache.seatunnel.engine.protocol.MetricSample;
+import org.apache.seatunnel.engine.hazelcast.compat.V31MetricSamples;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -831,7 +831,7 @@ public class RealtimeMetricsService {
             if (metrics == null || metrics.getBlob() == null) {
                 continue;
             }
-            MetricsCompressor.extractMetrics(metrics.getBlob(), consumer);
+            V31MetricSamples.read(metrics.getBlob(), consumer);
         }
         return consumer.byJobId;
     }
@@ -923,7 +923,7 @@ public class RealtimeMetricsService {
         }
     }
 
-    private static final class RawAggConsumer implements MetricConsumer {
+    private static final class RawAggConsumer implements MetricSample.Receiver {
         private final Set<Long> enabledJobIds;
         private final Map<Long, JobAgg> byJobId = new HashMap<>();
 
@@ -943,11 +943,11 @@ public class RealtimeMetricsService {
             }
         }
 
-        private static MetricId parseMetricId(MetricDescriptor descriptor) {
+        private static MetricId parseMetricId(MetricSample descriptor) {
             if (descriptor == null) {
                 return null;
             }
-            String jobIdStr = descriptor.tagValue(JOB_ID_TAG);
+            String jobIdStr = descriptor.tag(JOB_ID_TAG);
             if (jobIdStr == null) {
                 return null;
             }
@@ -958,7 +958,7 @@ public class RealtimeMetricsService {
                 return null;
             }
 
-            String metricName = descriptor.metric();
+            String metricName = descriptor.name();
             if (metricName == null) {
                 return null;
             }
@@ -977,7 +977,7 @@ public class RealtimeMetricsService {
         }
 
         @Override
-        public void consumeLong(MetricDescriptor descriptor, long value) {
+        public void consumeLong(MetricSample descriptor, long value) {
             MetricId metricId = parseMetricId(descriptor);
             if (metricId == null) {
                 return;
@@ -995,7 +995,7 @@ public class RealtimeMetricsService {
         }
 
         @Override
-        public void consumeDouble(MetricDescriptor descriptor, double value) {
+        public void consumeDouble(MetricSample descriptor, double value) {
             // ignore
         }
     }

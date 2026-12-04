@@ -17,21 +17,18 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.log.LogLevels;
-import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.apache.logging.log4j.Level;
 
-import com.hazelcast.cluster.Member;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayOutputStream;
@@ -50,7 +47,7 @@ import java.util.Map;
  * cluster scope is a convenience for the operator and not a replicated setting.
  */
 @Slf4j
-public class LoggerLevelService extends BaseService {
+public class LoggerLevelService {
 
     public static final String SCOPE = "scope";
     public static final String SCOPE_CLUSTER = "cluster";
@@ -72,8 +69,10 @@ public class LoggerLevelService extends BaseService {
     private static final String NO_OVERRIDE = "NO_OVERRIDE";
     private static final int REQUEST_TIMEOUT_MS = 5000;
 
-    public LoggerLevelService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    private final HttpMemberDirectory members;
+
+    public LoggerLevelService(HttpMemberDirectory members) {
+        this.members = members;
     }
 
     /** Every logger of the running configuration of this node. */
@@ -167,24 +166,19 @@ public class LoggerLevelService extends BaseService {
      * members that were already changed; the per member status makes that visible instead.
      */
     private ObjectNode fanOut(String method, String name, Level level) {
-        HttpConfig httpConfig = httpConfig();
+        HttpConfig httpConfig = members.localConfig();
         ArrayNode nodes = JsonUtils.createArrayNode();
         int reached = 0;
         int failed = 0;
-        for (Member member : nodeEngine.getClusterService().getMembers()) {
-            String memberId = member.getAddress().getHost();
+        for (ExecutionAddress member : members.members()) {
+            String memberId = member.getHostname();
             try {
                 int httpPort =
-                        (int)
-                                NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
-                                                new GetNodeHttpPortOperation(),
-                                                member.getAddress())
-                                        .get();
-                memberId = member.getAddress().getHost() + ":" + httpPort;
+                        members.httpPort(member);
+                memberId = member.getHostname() + ":" + httpPort;
                 String url =
                         "http://"
-                                + member.getAddress().getHost()
+                                + member.getHostname()
                                 + ":"
                                 + httpPort
                                 + httpConfig.getContextPath()
@@ -258,20 +252,9 @@ public class LoggerLevelService extends BaseService {
         return logger;
     }
 
-    private HttpConfig httpConfig() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        if (seaTunnelServer == null) {
-            throw new IllegalStateException("SeaTunnel server is not available on this node.");
-        }
-        return seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
-    }
-
     private String nodeId() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        if (seaTunnelServer == null) {
-            throw new IllegalStateException("SeaTunnel server is not available on this node.");
-        }
-        return nodeEngine.getThisAddress().getHost() + ":" + seaTunnelServer.getHttpPort();
+        ExecutionAddress local = members.localHttpAddress();
+        return local.getHostname() + ":" + local.getPort();
     }
 
     /**

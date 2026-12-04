@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.worker;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
@@ -77,6 +79,13 @@ public class WorkerProfile implements IdentifiedDataSerializable {
 
     public WorkerProfile() {
         address = new Address();
+    }
+
+    /** Returns the advertised endpoint, or null if the profile has no worker address. */
+    public MemberEndpoint endpoint() {
+        return address == null || address.getHost() == null
+                ? null
+                : HazelcastClusterMembership.endpoint(address);
     }
 
     @Override

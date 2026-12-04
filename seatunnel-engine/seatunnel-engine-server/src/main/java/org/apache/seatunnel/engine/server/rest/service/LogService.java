@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
@@ -24,12 +26,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.cluster.Member;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple3;
 
@@ -43,8 +40,10 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOGS
 
 @Slf4j
 public class LogService extends BaseLogService {
-    public LogService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    private final HttpMemberDirectory members;
+
+    public LogService(HttpMemberDirectory members) {
+        this.members = members;
     }
 
     /**
@@ -52,11 +51,7 @@ public class LogService extends BaseLogService {
      * log-response-max-size-mb}. A value <= 0 means unlimited.
      */
     public long maxLogResponseBytes() {
-        return getSeaTunnelServer(false)
-                .getSeaTunnelConfig()
-                .getEngineConfig()
-                .getHttpConfig()
-                .getLogResponseMaxSizeBytes();
+        return members.localConfig().getLogResponseMaxSizeBytes();
     }
 
     public List<String> allLogName() {
@@ -70,26 +65,19 @@ public class LogService extends BaseLogService {
 
     public List<Tuple3<String, String, String>> allLogNameList(String jobId) {
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        HttpConfig httpConfig =
-                seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
+        HttpConfig httpConfig = members.localConfig();
         String contextPath = httpConfig.getContextPath();
 
         List<Tuple3<String, String, String>> allLogNameList = new ArrayList<>();
 
-        for (Member member : nodeEngine.getClusterService().getMembers()) {
-            String host = member.getAddress().getHost();
+        for (ExecutionAddress member : members.members()) {
+            String host = member.getHostname();
             int nodeHttpPort;
             try {
                 nodeHttpPort =
-                        (int)
-                                NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
-                                                new GetNodeHttpPortOperation(),
-                                                member.getAddress())
-                                        .get();
+                        members.httpPort(member);
             } catch (Exception e) {
-                log.warn("Failed to get HTTP port from member {}, skip.", member.getAddress(), e);
+                log.warn("Failed to get HTTP port from member {}, skip.", member, e);
                 continue;
             }
 

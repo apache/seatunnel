@@ -19,16 +19,16 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStateEvent;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.store.JobStateStore;
@@ -58,7 +58,7 @@ public class PhysicalPlan {
 
     private final AtomicInteger failedPipelineNum = new AtomicInteger(0);
 
-    private final JobImmutableInformation jobImmutableInformation;
+    private final JobDeployment jobImmutableInformation;
 
     private final JobStateStore runningJobStateStore;
 
@@ -95,7 +95,7 @@ public class PhysicalPlan {
     public PhysicalPlan(
             @NonNull List<SubPlan> pipelineList,
             @NonNull ExecutorService executorService,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsStore) {
@@ -282,7 +282,7 @@ public class PhysicalPlan {
                 new RetryUtils.RetryMaterial(
                         Constant.OPERATION_RETRY_TIME,
                         true,
-                        ExceptionUtil::isOperationNeedRetryException,
+                        ClusterFailures::isOperationRetryable,
                         Constant.OPERATION_RETRY_SLEEP));
         log.info(
                 String.format("%s turned from state %s to %s.", jobFullName, current, targetState));
@@ -350,7 +350,7 @@ public class PhysicalPlan {
         }
     }
 
-    public JobImmutableInformation getJobImmutableInformation() {
+    public JobDeployment getJobImmutableInformation() {
         return jobImmutableInformation;
     }
 

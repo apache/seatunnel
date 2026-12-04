@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics;
 
-import org.apache.seatunnel.engine.server.NodeExtension;
+import org.apache.seatunnel.engine.server.MemberServices;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.ClusterMetricExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.EngineStateStoreLogicalMetricExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.EngineStateStoreMetricExports;
@@ -37,7 +37,7 @@ public final class ExportsInstanceInitializer {
 
     /** Initializes process-wide JVM metrics and registers SeaTunnel metrics for the node. */
     public static void init(Node node) {
-        NodeExtension nodeExtension = (NodeExtension) node.getNodeExtension();
+        MemberServices nodeExtension = (MemberServices) node.getNodeExtension();
         CollectorRegistry collectorRegistry = nodeExtension.getCollectorRegistry();
 
         // initialize process-wide JVM collectors once

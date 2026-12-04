@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -35,7 +34,8 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.apache.commons.collections4.CollectionUtils;
 
-import com.hazelcast.cluster.Address;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacyWriterRegistration;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
@@ -67,7 +67,7 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 
 @Slf4j
 public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
-        extends CoordinatorTask {
+        extends CoordinatorTask implements LegacyWriterRegistration {
 
     private static final long serialVersionUID = 5906594537520393503L;
 
@@ -80,7 +80,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     private transient Serializer<AggregatedCommitInfoT> aggregatedCommitInfoSerializer;
     @Getter private transient Serializer<CommandInfoT> commitInfoSerializer;
 
-    private Map<Long, Address> writerAddressMap;
+    private Map<Long, MemberEndpoint> writerAddressMap;
 
     private ConcurrentMap<Long, List<CommandInfoT>> commitInfoCache;
 
@@ -121,7 +121,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                 sink.getName());
     }
 
-    public void receivedWriterRegister(TaskLocation writerID, Address address) {
+    public void registerWriterAt(TaskLocation writerID, MemberEndpoint address) {
         this.writerAddressMap.put(writerID.getTaskID(), address);
         if (maxWriterSize <= writerAddressMap.size()) {
             receivedSinkWriter = true;
@@ -239,13 +239,12 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                             checkpointCommitInfoMap.getOrDefault(
                                     barrier.getId(), Collections.emptyList()));
             this.getExecutionContext()
-                    .sendToMaster(
-                            new TaskAcknowledgeOperation(
+                    .taskGateway().acknowledgeCheckpoint(
                                     this.taskLocation,
                                     (CheckpointBarrier) barrier,
                                     Collections.singletonList(
                                             new ActionSubtaskState(
-                                                    ActionStateKey.of(sink), -1, states))))
+                                                    ActionStateKey.of(sink), -1, states)))
                     .join();
         }
 

@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
@@ -58,7 +57,6 @@ import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.jet.impl.LiveOperationRegistry;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.LiveOperations;
@@ -184,7 +182,7 @@ public class SeaTunnelServer
         // type
 
         EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
-        if (!"hazelcast".equals(engineConfig.getStoreBackend())) {
+        if (!engineConfig.getClusterBackend().equals(engineConfig.getStoreBackend())) {
             localCheckpointOverviewProvider = findOverviewStoreProvider(engineConfig.getStoreBackend());
             String member = nodeEngine.getConfig().getClusterName() + "\0" + nodeEngine.getThisAddress();
             String memberDirectory = UUID.nameUUIDFromBytes(member.getBytes(StandardCharsets.UTF_8)).toString();
@@ -279,7 +277,7 @@ public class SeaTunnelServer
                 > ServerConfigOptions.MasterServerConfigOptions
                         .CHECKPOINT_MONITOR_HISTORY_SIZE_WARN_THRESHOLD) {
             // Legal but worth saying out loud: every checkpoint event rewrites
-            // the whole checkpoint overview entry in the IMap, so a large
+            // the whole checkpoint overview entry in the store, so a large
             // window is paid on every trigger and acknowledgement rather than
             // once. Logged here, at the only place the value is read, so the
             // line appears in the master log next to the rest of startup.
@@ -410,7 +408,7 @@ public class SeaTunnelServer
             }
             // Return retryable exception to retry from the worker node, because the coordinator is
             // not ready yet. By this way, we can release the operation thread and retry later.
-            throw new SeaTunnelEngineRetryableException(
+            throw clusterBackend.coordinatorUnavailable(
                     "Can not get coordinator service from an active master node.");
         } else {
             throw new SeaTunnelEngineException(
@@ -427,7 +425,7 @@ public class SeaTunnelServer
      *
      * @param timeoutMillis budget for the coordinator service to become active
      * @return the active coordinator service
-     * @throws SeaTunnelEngineRetryableException if the budget expires before activation
+     * @throws RuntimeException the backend's retryable failure if the budget expires before activation
      * @throws SeaTunnelEngineException if this member stopped being the master
      * @throws InterruptedException if the wait is interrupted
      */
@@ -442,7 +440,7 @@ public class SeaTunnelServer
                 return coordinatorService;
             }
             if (System.nanoTime() >= deadline) {
-                throw new SeaTunnelEngineRetryableException(
+                throw clusterBackend.coordinatorUnavailable(
                         "Can not get coordinator service from an active master node.");
             }
             Thread.sleep(COORDINATOR_ACTIVATION_POLL_MILLIS);

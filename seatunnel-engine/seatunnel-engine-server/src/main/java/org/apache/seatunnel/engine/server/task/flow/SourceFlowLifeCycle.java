@@ -39,15 +39,9 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.context.SourceReaderContext;
-import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceReaderEventOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
-import com.hazelcast.cluster.Address;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -100,7 +94,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     private final SourceAction<T, SplitT, ?> sourceAction;
     private final TaskLocation enumeratorTaskLocation;
 
-    private Address enumeratorTaskAddress;
+    private MemberEndpoint enumeratorTaskAddress;
 
     // Volatile: cancel() reads it from the engine cancel thread while the task thread may still be
     // creating the reader in init().
@@ -232,12 +226,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         }
     }
 
-    private Address getEnumeratorTaskAddress() throws ExecutionException, InterruptedException {
-        return (Address)
-                runningTask
-                        .getExecutionContext()
-                        .sendToMaster(new GetTaskGroupAddressOperation(enumeratorTaskLocation))
-                        .get();
+    private MemberEndpoint getEnumeratorTaskAddress() throws ExecutionException, InterruptedException {
+        return runningTask.getExecutionContext().taskGateway().assignedWorker(enumeratorTaskLocation);
     }
 
     @Override
@@ -331,7 +321,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                     + schemaChangePhase.get());
                 }
                 schemaChangePhase.set(SchemaChangePhase.createBeforePhase());
-                runningTask.triggerSchemaChangeBeforeCheckpoint().get();
+                runningTask.notifySchemaChangeBeforeCheckpoint().get();
                 log.info("triggered schema-change-before checkpoint, stopping collect data");
             } else if (collector.captureSchemaChangeAfterCheckpointSignal()) {
                 if (schemaChangePhase.get() != null) {
@@ -340,7 +330,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                     + schemaChangePhase.get());
                 }
                 schemaChangePhase.set(SchemaChangePhase.createAfterPhase());
-                runningTask.triggerSchemaChangeAfterCheckpoint().get();
+                runningTask.notifySchemaChangeAfterCheckpoint().get();
                 log.info("triggered schema-change-after checkpoint, stopping collect data");
             }
         } else {
@@ -354,8 +344,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     /**
      * Signals that this reader has no more data to produce.
      *
-     * <p>Sets the {@code prepareClose} flag to {@code true} and sends a {@link
-     * SourceNoMoreElementOperation} to the remote enumerator, deregistering this reader from
+     * <p>Sets the {@code prepareClose} flag to {@code true} and sends a an end-of-input notification to the remote enumerator, deregistering this reader from
      * further split assignment.
      *
      * @throws RuntimeException if the deregistration message fails to send
@@ -366,9 +355,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             this.prepareClose = true;
             runningTask
                     .getExecutionContext()
-                    .sendToMember(
-                            new SourceNoMoreElementOperation(
-                                    currentTaskLocation, enumeratorTaskLocation),
+                    .taskGateway().readerFinished(
+                                    currentTaskLocation, enumeratorTaskLocation,
                             enumeratorTaskAddress)
                     .get();
         } catch (Exception e) {
@@ -380,7 +368,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     /**
      * Registers this reader with the remote split enumerator.
      *
-     * <p>Sends a {@link SourceRegisterOperation} to the enumerator at the previously resolved
+     * <p>Sends a a reader registration to the enumerator at the previously resolved
      * address, informing it that this reader subtask is ready to receive splits.
      *
      * @throws RuntimeException if registration fails due to communication errors
@@ -389,9 +377,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .sendToMember(
-                            new SourceRegisterOperation(
-                                    currentTaskLocation, enumeratorTaskLocation),
+                    .taskGateway().registerReader(
+                                    currentTaskLocation, enumeratorTaskLocation,
                             enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
@@ -434,7 +421,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     /**
      * Sends a split request to the remote split enumerator.
      *
-     * <p>Sends a {@link RequestSplitOperation} to the enumerator, requesting new splits to be
+     * <p>Sends a a split request to the enumerator, requesting new splits to be
      * assigned to this reader. The enumerator will respond asynchronously by calling {@link
      * #receivedSplits(List)}.
      *
@@ -444,8 +431,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .sendToMember(
-                            new RequestSplitOperation(currentTaskLocation, enumeratorTaskLocation),
+                    .taskGateway().requestSplit(currentTaskLocation, enumeratorTaskLocation,
                             enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
@@ -458,9 +444,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .sendToMember(
-                            new SourceReaderEventOperation(
-                                    enumeratorTaskLocation, currentTaskLocation, sourceEvent),
+                    .taskGateway().sendReaderEvent(
+                                    enumeratorTaskLocation, currentTaskLocation, sourceEvent,
                             enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
@@ -656,8 +641,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .sendToMember(
-                            new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
+                    .taskGateway().restoreSplits(enumeratorTaskLocation, splits, indexID,
                             enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {

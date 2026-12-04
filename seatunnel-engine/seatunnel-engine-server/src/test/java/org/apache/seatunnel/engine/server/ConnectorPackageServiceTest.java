@@ -158,12 +158,20 @@ public class ConnectorPackageServiceTest {
                     SeaTunnelEngineException.class, server2::getConnectorPackageService);
 
             Address firstAddress = instance1.node.getThisAddress();
-            Assertions.assertTrue(server2.getClusterBackend().containsMember(firstAddress.getHost(), firstAddress.getPort()));
+            Assertions.assertTrue(
+                    server2.getClusterBackend()
+                            .containsMember(firstAddress.getHost(), firstAddress.getPort()));
             Set<Long> allocated = new HashSet<>();
             for (int i = 0; i < 16; i++) {
-                Assertions.assertTrue(allocated.add(instance1.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId()));
-                Assertions.assertTrue(allocated.add(server1.getClusterBackend().idGenerator().newId()));
-                Assertions.assertTrue(allocated.add(server2.getClusterBackend().idGenerator().newId()));
+                Assertions.assertTrue(
+                        allocated.add(
+                                instance1
+                                        .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
+                                        .newId()));
+                Assertions.assertTrue(
+                        allocated.add(server1.getClusterBackend().idGenerator().newId()));
+                Assertions.assertTrue(
+                        allocated.add(server2.getClusterBackend().idGenerator().newId()));
             }
             AtomicReference<String> removed = new AtomicReference<>();
             server2.getClusterBackend().onCoordinatorMemberRemoved(removed::set);
@@ -175,7 +183,11 @@ public class ConnectorPackageServiceTest {
                             () -> {
                                 try {
                                     Assertions.assertTrue(server2.isMasterNode());
-                                    Assertions.assertFalse(server2.getClusterBackend().containsMember(firstAddress.getHost(), firstAddress.getPort()));
+                                    Assertions.assertFalse(
+                                            server2.getClusterBackend()
+                                                    .containsMember(
+                                                            firstAddress.getHost(),
+                                                            firstAddress.getPort()));
                                     Assertions.assertEquals(firstAddress.toString(), removed.get());
                                     Assertions.assertNotNull(server2.getConnectorPackageService());
                                 } catch (SeaTunnelEngineException e) {

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.common.statestore.hazelcast;
 
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
@@ -35,7 +37,6 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastConnectorJarRefCount
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastCleanupStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStore;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
 
 import org.apache.seatunnel.engine.server.common.statestore.AuthoritativeStateStores;
@@ -66,7 +67,7 @@ import java.util.Optional;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_STATE;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_ID;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
@@ -101,11 +102,11 @@ public class HazelcastEngineStateStores implements EngineStateStores {
         Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.nodeEngine = nodeEngine;
         this.metricsPartitionCount = metricsPartitionCount;
-        this.jobStateStore = Suppliers.memoize(() -> new HazelcastJobStateStore(nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE)));
-        this.stateTimestampStateStore = Suppliers.memoize(() -> new HazelcastStateTimestampStateStore(nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS)));
-        this.jobInfoStateStore = Suppliers.memoize(() -> new HazelcastJobInfoStateStore<>(nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO)));
-        this.slotProfileStateStore = Suppliers.memoize(() -> new HazelcastSlotProfileStateStore<>(nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES)));
-        this.connectorJarRefCountStore = Suppliers.memoize(() -> new HazelcastConnectorJarRefCountStore<>(nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS)));
+        this.jobStateStore = Suppliers.memoize(() -> new HazelcastJobStateStore(nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.RUNNING_JOB_STATE)));
+        this.stateTimestampStateStore = Suppliers.memoize(() -> new HazelcastStateTimestampStateStore(nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.STATE_TIMESTAMPS)));
+        this.jobInfoStateStore = Suppliers.memoize(() -> new HazelcastJobInfoStateStore<>(nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.RUNNING_JOB_INFO)));
+        this.slotProfileStateStore = Suppliers.memoize(() -> new HazelcastSlotProfileStateStore<>(nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.OWNED_SLOT_PROFILES)));
+        this.connectorJarRefCountStore = Suppliers.memoize(() -> new HazelcastConnectorJarRefCountStore<>(nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS)));
     }
 
     private void ensureInitialized() {
@@ -136,21 +137,21 @@ public class HazelcastEngineStateStores implements EngineStateStores {
                             checkpointCounterStore,
                             errorHandlerCounterStore,
                             new HazelcastCleanupStateStore<>(
-                                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP)),
+                                    nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.PENDING_JOB_CLEANUP)),
                             new HazelcastCleanupStateStore<>(
-                                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP)));
+                                    nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.PENDING_PIPELINE_CLEANUP)));
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore,
                             coordinatorOverview == null ? () -> ownedOverview : coordinatorOverview,
                             ownedOverview,
                             new HazelcastFinishedJobStateStore<>(
-                                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE),
+                                    nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.FINISHED_JOB_STATE),
                                     JobStatusCountAggregator::new),
                             new HazelcastFinishedJobStore<>(
-                                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_METRICS)),
+                                    nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.FINISHED_JOB_METRICS)),
                             new HazelcastFinishedJobStore<>(
-                                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO)));
+                                    nodeEngine.getHazelcastInstance().getMap(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO)));
         }
     }
 
@@ -158,7 +159,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     public CheckpointControlStore<TaskLocation, TaskGroupLocation> checkpointControlStore(
             long jobId, int pipelineId) {
         return new HazelcastCheckpointControlStore<>(
-                nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE), jobId, pipelineId);
+                nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_STATE), jobId, pipelineId);
     }
 
     @Override

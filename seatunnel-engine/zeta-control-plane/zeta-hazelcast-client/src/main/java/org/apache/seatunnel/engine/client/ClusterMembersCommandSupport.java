@@ -37,9 +37,7 @@ import java.util.function.Supplier;
 public abstract class ClusterMembersCommandSupport {
     private final Supplier<String> requestedClusterName;
 
-    /**
-     * @param requestedClusterName supplies the requested name when the command is executed
-     */
+    /** @param requestedClusterName supplies the requested name when the command is executed */
     protected ClusterMembersCommandSupport(Supplier<String> requestedClusterName) {
         this.requestedClusterName = requestedClusterName;
     }

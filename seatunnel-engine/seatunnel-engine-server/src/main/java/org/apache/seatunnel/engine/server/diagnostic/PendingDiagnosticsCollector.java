@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.diagnostic;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
@@ -31,7 +32,6 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
-import com.hazelcast.cluster.Address;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -280,7 +280,8 @@ public final class PendingDiagnosticsCollector {
             return snapshot;
         }
         try {
-            Map<Address, WorkerProfile> registerWorker = resourceManager.getRegisterWorker();
+            Map<MemberEndpoint, WorkerProfile> registerWorker =
+                    resourceManager.snapshotRegisteredWorkers();
             if (registerWorker == null) {
                 return snapshot;
             }
@@ -299,16 +300,18 @@ public final class PendingDiagnosticsCollector {
     }
 
     private static WorkerResourceDiagnostic convertWorker(
-            Address registeredAddress, WorkerProfile workerProfile) {
+            MemberEndpoint registeredAddress, WorkerProfile workerProfile) {
         if (workerProfile == null) {
             return null;
         }
         WorkerResourceDiagnostic diagnostic = new WorkerResourceDiagnostic();
-        Address address = workerProfile.getAddress();
+        MemberEndpoint address = workerProfile.endpoint();
         if (address == null) {
             address = registeredAddress;
         }
-        diagnostic.setAddress(address == null ? "UNKNOWN" : address.toString());
+        // The diagnostics API has always rendered IPv4 and hostnames inside brackets as well.
+        diagnostic.setAddress(
+                address == null ? "UNKNOWN" : "[" + address.getHost() + "]:" + address.getPort());
         if (workerProfile.getAttributes() != null) {
             diagnostic.setTags(new HashMap<>(workerProfile.getAttributes()));
         } else {

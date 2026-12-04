@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
@@ -53,7 +54,6 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
@@ -96,7 +96,6 @@ import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOper
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.logging.ILogger;
@@ -644,7 +643,7 @@ public class JobMaster {
                         new RetryUtils.RetryMaterial(
                                 Constant.OPERATION_RETRY_TIME,
                                 true,
-                                ExceptionUtil::isOperationNeedRetryException,
+                                ClusterFailures::isOperationRetryable,
                                 Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 LOGGER.warning(
@@ -982,7 +981,7 @@ public class JobMaster {
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
-                            ExceptionUtil::isOperationNeedRetryException,
+                            ClusterFailures::isOperationRetryable,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOGGER.warning(
@@ -1025,7 +1024,7 @@ public class JobMaster {
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
-                            exception -> ExceptionUtil.isOperationNeedRetryException(exception),
+                            ClusterFailures::isOperationRetryable,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOGGER.warning(
@@ -1162,17 +1161,12 @@ public class JobMaster {
                                                     .get();
                             metrics.add(rawJobMetrics);
                         }
-                    }
-                    // HazelcastInstanceNotActiveException. It means that the node is
-                    // offline, so waiting for the taskGroup to restore can be successful
-                    catch (HazelcastInstanceNotActiveException e) {
-                        LOGGER.warning(
-                                String.format(
-                                        "%s get current job metrics with exception: %s.",
-                                        Arrays.toString(taskGroupLocations.toArray()),
-                                        ExceptionUtils.getMessage(e)));
                     } catch (Exception e) {
-                        throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
+                        if (!ClusterFailures.isMemberInactive(e)) {
+                            throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
+                        }
+                        LOGGER.warning(String.format("%s get current job metrics with exception: %s.",
+                                Arrays.toString(taskGroupLocations.toArray()), ExceptionUtils.getMessage(e)));
                     }
                 });
         return metrics;

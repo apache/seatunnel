@@ -23,8 +23,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -32,21 +31,21 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public class BaseServiceHealthMetricsParsingTest {
 
-    private BaseService baseService;
-    private Address memberAddress;
+    private SystemMonitoringService monitoringService;
+    private ExecutionAddress memberAddress;
     private Method parseSystemMonitoringMetricsMethod;
     private Method shouldLogInvalidMetricsMethod;
 
     @BeforeEach
     void setUp() throws Exception {
-        baseService = new JobInfoService(org.mockito.Mockito.mock(NodeEngineImpl.class));
-        memberAddress = new Address("127.0.0.1", 5801);
+        monitoringService = new SystemMonitoringService(java.util.Collections::emptyMap, () -> 1);
+        memberAddress = new ExecutionAddress("127.0.0.1", 5801);
         parseSystemMonitoringMetricsMethod =
-                BaseService.class.getDeclaredMethod(
-                        "parseSystemMonitoringMetrics", String.class, Address.class);
+                SystemMonitoringService.class.getDeclaredMethod(
+                        "parseSystemMonitoringMetrics", String.class, ExecutionAddress.class);
         parseSystemMonitoringMetricsMethod.setAccessible(true);
         shouldLogInvalidMetricsMethod =
-                BaseService.class.getDeclaredMethod("shouldLogInvalidMetrics");
+                SystemMonitoringService.class.getDeclaredMethod("shouldLogInvalidMetrics");
         shouldLogInvalidMetricsMethod.setAccessible(true);
     }
 
@@ -54,7 +53,7 @@ public class BaseServiceHealthMetricsParsingTest {
     void testParseSystemMonitoringMetricsNullInput() throws Exception {
         ObjectNode parsed =
                 (ObjectNode)
-                        parseSystemMonitoringMetricsMethod.invoke(baseService, null, memberAddress);
+                        parseSystemMonitoringMetricsMethod.invoke(monitoringService, null, memberAddress);
         Assertions.assertEquals(0, parsed.size());
     }
 
@@ -63,7 +62,7 @@ public class BaseServiceHealthMetricsParsingTest {
         ObjectNode parsed =
                 (ObjectNode)
                         parseSystemMonitoringMetricsMethod.invoke(
-                                baseService, "a=1, broken, =x, c=", memberAddress);
+                                monitoringService, "a=1, broken, =x, c=", memberAddress);
         Assertions.assertEquals("1", parsed.path("a").asText(null));
         Assertions.assertEquals("", parsed.path("c").asText(null));
         Assertions.assertNull(parsed.get("broken"));
@@ -75,7 +74,7 @@ public class BaseServiceHealthMetricsParsingTest {
         ObjectNode parsed =
                 (ObjectNode)
                         parseSystemMonitoringMetricsMethod.invoke(
-                                baseService,
+                                monitoringService,
                                 "load.process=12,34%, heap.memory.used=1,2GB, connection.count=10",
                                 memberAddress);
         Assertions.assertEquals("12,34%", parsed.path("load.process").asText(null));
@@ -97,7 +96,7 @@ public class BaseServiceHealthMetricsParsingTest {
 
     private static long setLastInvalidMetricsLogTimeMs(long value) {
         try {
-            Field field = BaseService.class.getDeclaredField("LAST_INVALID_METRICS_LOG_TIME_MS");
+            Field field = SystemMonitoringService.class.getDeclaredField("LAST_INVALID_METRICS_LOG_TIME_MS");
             field.setAccessible(true);
             AtomicLong lastInvalidMetricsLogTimeMs = (AtomicLong) field.get(null);
             return lastInvalidMetricsLogTimeMs.getAndSet(value);

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -47,7 +49,7 @@ public class BaseServiceTableMetricsTest {
     void setUp() throws Exception {
         NodeEngineImpl nodeEngine = org.mockito.Mockito.mock(NodeEngineImpl.class);
 
-        jobInfoService = new JobInfoService(nodeEngine);
+        jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
 
         getJobMetricsMethod =
                 BaseService.class.getDeclaredMethod(

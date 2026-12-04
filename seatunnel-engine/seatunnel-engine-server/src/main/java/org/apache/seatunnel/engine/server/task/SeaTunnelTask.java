@@ -33,9 +33,6 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.dag.physical.config.IntermediateQueueConfig;
 import org.apache.seatunnel.engine.server.dag.physical.config.SinkConfig;
 import org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig;
@@ -58,7 +55,7 @@ import org.apache.seatunnel.engine.server.task.group.AbstractTaskGroupWithInterm
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacySchemaChangeTask;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -99,13 +96,13 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
  *
  * <p>Checkpoint coordination is handled by accumulating per-cycle ACKs via {@link #ack(Barrier)}
  * and buffering per-action state snapshots via {@link #addState(Barrier, ActionStateKey, List)}
- * before sending a single {@link TaskAcknowledgeOperation} to the {@code CheckpointCoordinator}.
+ * before sending a single checkpoint acknowledgement to the {@code CheckpointCoordinator}.
  *
  * <p>Subclasses must implement {@link #collect()} (the main data-reading loop) and {@link
  * #createSourceFlowLifeCycle} (factory for the source-specific lifecycle).
  */
 @Slf4j
-public abstract class SeaTunnelTask extends AbstractTask {
+public abstract class SeaTunnelTask extends AbstractTask implements LegacySchemaChangeTask {
     private static final long serialVersionUID = 2604309561613784425L;
 
     protected volatile SeaTunnelTaskState currState;
@@ -483,7 +480,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *   <li>If the barrier carries a {@code prepareClose} signal for this task, {@code
      *       prepareCloseStatus} is set to {@code true} to trigger the {@code RUNNING →
      *       PREPARE_CLOSE} transition.
-     *   <li>If the barrier is a snapshot barrier, a {@link TaskAcknowledgeOperation} containing all
+     *   <li>If the barrier is a snapshot barrier, a checkpoint acknowledgement containing all
      *       buffered {@link ActionSubtaskState}s is sent to the {@code CheckpointCoordinator} on
      *       the master node.
      * </ol>
@@ -502,48 +499,47 @@ public abstract class SeaTunnelTask extends AbstractTask {
             }
             if (barrier.snapshot()) {
                 this.getExecutionContext()
-                        .sendToMaster(
-                                new TaskAcknowledgeOperation(
+                        .taskGateway().acknowledgeCheckpoint(
                                         this.taskLocation,
                                         (CheckpointBarrier) barrier,
-                                        checkpointStates.remove(barrier.getId())))
+                                        checkpointStates.remove(barrier.getId()))
                         .join();
             }
         }
     }
 
     /**
-     * Sends a {@link TriggerSchemaChangeBeforeCheckpointOperation} to the master node.
+     * Sends a schema-change request to the master node.
      *
      * <p>This propagates a DDL-before-checkpoint barrier to the upstream enumerator, signalling
      * that a schema change must be applied before the next checkpoint can proceed.
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
+    public java.util.concurrent.CompletableFuture<Object> notifySchemaChangeBeforeCheckpoint() {
         log.info(
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
         return this.getExecutionContext()
-                .sendToMaster(new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation));
+                .taskGateway().schemaChangeBeforeCheckpoint(taskLocation);
     }
 
     /**
-     * Sends a {@link TriggerSchemaChangeAfterCheckpointOperation} to the master node.
+     * Sends a schema-change completion to the master node.
      *
      * <p>This propagates a DDL-after-checkpoint barrier signalling that the schema change has been
      * committed and downstream tasks can proceed with the new schema.
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeAfterCheckpoint() {
+    public java.util.concurrent.CompletableFuture<Object> notifySchemaChangeAfterCheckpoint() {
         log.info(
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
         return this.getExecutionContext()
-                .sendToMaster(new TriggerSchemaChangeAfterCheckpointOperation(taskLocation));
+                .taskGateway().schemaChangeAfterCheckpoint(taskLocation);
     }
 
     /**

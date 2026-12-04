@@ -30,15 +30,15 @@ import org.apache.seatunnel.engine.server.task.flow.OneOutputFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import lombok.NonNull;
 
 import java.util.Map;
 
 public class TransformSeaTunnelTask extends SeaTunnelTask {
 
-    private static final ILogger LOGGER = Logger.getLogger(TransformSeaTunnelTask.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(TransformSeaTunnelTask.class);
 
     public TransformSeaTunnelTask(
             long jobID,

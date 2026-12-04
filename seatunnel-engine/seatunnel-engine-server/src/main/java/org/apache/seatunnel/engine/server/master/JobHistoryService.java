@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStateStore;
@@ -29,7 +32,6 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.job.JobStatusData;
@@ -50,7 +52,6 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.logging.ILogger;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -187,23 +188,23 @@ public class JobHistoryService implements AutoCloseable {
                     this.finishedJobStateStore.addExpiryListener(
                             (jobId, jobState) ->
                                     incrementFinishedJobCleanupTotal(
-                                            Constant.IMAP_FINISHED_JOB_STATE));
+                                            EngineStateStoreNames.FINISHED_JOB_STATE));
             metricsListenerId =
                     this.finishedJobMetricsStore.addExpiryListener(
                             (jobId, jobMetrics) ->
                                     incrementFinishedJobCleanupTotal(
-                                            Constant.IMAP_FINISHED_JOB_METRICS));
+                                            EngineStateStoreNames.FINISHED_JOB_METRICS));
             dagInfoListenerId =
                     this.finishedJobDAGInfoStore.addExpiryListener(this::onDagInfoExpired);
         } catch (RuntimeException e) {
             // A failed constructor is never published to the coordinator, so it must release
             // registrations already acquired before propagating the original failure.
             removeExpiryListenerQuietly(
-                    this.finishedJobStateStore, stateListenerId, Constant.IMAP_FINISHED_JOB_STATE);
+                    this.finishedJobStateStore, stateListenerId, EngineStateStoreNames.FINISHED_JOB_STATE);
             removeExpiryListenerQuietly(
                     this.finishedJobMetricsStore,
                     metricsListenerId,
-                    Constant.IMAP_FINISHED_JOB_METRICS);
+                    EngineStateStoreNames.FINISHED_JOB_METRICS);
             throw e;
         }
         this.finishedJobStateListenerId = stateListenerId;
@@ -216,7 +217,7 @@ public class JobHistoryService implements AutoCloseable {
      *
      * <p>{@link org.apache.seatunnel.engine.server.CoordinatorService} creates a new
      * JobHistoryService every time this node becomes the active master, while the finished-job
-     * IMaps and their listener registrations are cluster-wide and outlive the coordinator
+     * Finished-job stores and their listener registrations are cluster-wide and outlive the coordinator
      * lifecycle. This method must be called when the coordinator runtime is cleared, otherwise
      * every master role switch leaks the previous listeners, keeps the old service instance
      * reachable from the store listener registry and duplicates expiration side effects such as
@@ -232,15 +233,15 @@ public class JobHistoryService implements AutoCloseable {
         removeExpiryListenerQuietly(
                 finishedJobStateStore,
                 finishedJobStateListenerId,
-                Constant.IMAP_FINISHED_JOB_STATE);
+                EngineStateStoreNames.FINISHED_JOB_STATE);
         removeExpiryListenerQuietly(
                 finishedJobMetricsStore,
                 finishedJobMetricsListenerId,
-                Constant.IMAP_FINISHED_JOB_METRICS);
+                EngineStateStoreNames.FINISHED_JOB_METRICS);
         removeExpiryListenerQuietly(
                 finishedJobDAGInfoStore,
                 finishedJobDAGInfoListenerId,
-                Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO);
     }
 
     /**
@@ -481,23 +482,23 @@ public class JobHistoryService implements AutoCloseable {
 
     public Map<String, Long> getFinishedJobRecordCounts() {
         Map<String, Long> counts = new HashMap<>();
-        counts.put(Constant.IMAP_FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
-        counts.put(Constant.IMAP_FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
-        counts.put(Constant.IMAP_FINISHED_JOB_VERTEX_INFO, (long) finishedJobDAGInfoStore.size());
+        counts.put(EngineStateStoreNames.FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
+        counts.put(EngineStateStoreNames.FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
+        counts.put(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO, (long) finishedJobDAGInfoStore.size());
         return counts;
     }
 
     public Map<String, Long> getFinishedJobCleanupTotals() {
         Map<String, Long> counts = new HashMap<>();
         counts.put(
-                Constant.IMAP_FINISHED_JOB_STATE,
-                getFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_STATE));
+                EngineStateStoreNames.FINISHED_JOB_STATE,
+                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_STATE));
         counts.put(
-                Constant.IMAP_FINISHED_JOB_METRICS,
-                getFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_METRICS));
+                EngineStateStoreNames.FINISHED_JOB_METRICS,
+                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_METRICS));
         counts.put(
-                Constant.IMAP_FINISHED_JOB_VERTEX_INFO,
-                getFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_VERTEX_INFO));
+                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
+                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO));
         return counts;
     }
 
@@ -524,17 +525,14 @@ public class JobHistoryService implements AutoCloseable {
         }
         try {
             store.removeExpiryListener(registrationId);
-        } catch (HazelcastInstanceNotActiveException e) {
-            // The node is already stopping; its event service owns the remaining cleanup.
-            logger.fine(
-                    "Hazelcast stopped while removing finished job listener " + registrationId, e);
         } catch (Exception e) {
-            logger.warning(
-                    "Failed to remove finished job expiration listener "
-                            + registrationId
-                            + " of "
-                            + storeName,
-                    e);
+            if (ClusterFailures.isMemberInactive(e)) {
+                // The stopped member's event service owns the remaining cleanup.
+                logger.fine("Member stopped while removing finished job listener " + registrationId, e);
+            } else {
+                logger.warning("Failed to remove finished job expiration listener " + registrationId
+                        + " of " + storeName, e);
+            }
         }
     }
 
@@ -567,7 +565,7 @@ public class JobHistoryService implements AutoCloseable {
      * @param jobDagInfo expired DAG information
      */
     private void onDagInfoExpired(Long jobId, JobDAGInfo jobDagInfo) {
-        incrementFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        incrementFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO);
         if (jobDagInfo == null) {
             return;
         }

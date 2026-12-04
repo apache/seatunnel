@@ -25,15 +25,17 @@ public final class HazelcastMemberSettings {
     private HazelcastMemberSettings() {}
 
     /**
-     * Replaces inherited session discovery with a TCP cluster dedicated to one application. A worker
-     * must reach its configured master before joining. The master starts without discovery peers.
+     * Replaces inherited session discovery with a TCP cluster dedicated to one application. A
+     * worker must reach its configured master before joining. The master starts without discovery
+     * peers.
      *
      * @param config caller-owned configuration to change before starting the member
      * @param clusterName identity shared by the members of one application
      * @param masterAddress advertised master endpoint for workers, or null for the master
      * @throws IllegalArgumentException if a worker is given an empty master address
      */
-    public static void configureApplication(Config config, String clusterName, String masterAddress) {
+    public static void configureApplication(
+            Config config, String clusterName, String masterAddress) {
         boolean worker = masterAddress != null;
         JoinConfig join = new JoinConfig();
         join.getAutoDetectionConfig().setEnabled(false);

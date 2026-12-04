@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -43,13 +43,7 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
     @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
-        try {
-            response =
-                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
-                            != null;
-        } catch (TaskGroupContextNotFoundException e) {
-            response = false;
-        }
+        response = TaskGroupQueryService.isExecuting(server, taskGroupLocation);
     }
 
     @Override

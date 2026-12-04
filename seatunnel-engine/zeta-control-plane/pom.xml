@@ -27,6 +27,8 @@
     <name>SeaTunnel : Engine : Zeta Control Plane</name>
 
     <modules>
+        <module>zeta-config</module>
+        <module>zeta-hazelcast-config</module>
         <module>zeta-protocol</module>
         <module>zeta-rpc</module>
         <module>zeta-hazelcast-compat</module>

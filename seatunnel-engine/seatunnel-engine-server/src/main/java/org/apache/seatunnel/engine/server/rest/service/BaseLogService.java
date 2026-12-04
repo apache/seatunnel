@@ -20,8 +20,7 @@ package org.apache.seatunnel.engine.server.rest.service;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.common.utils.LogUtil;
 
-import com.hazelcast.internal.util.StringUtil;
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayOutputStream;
@@ -33,11 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 @Slf4j
-public class BaseLogService extends BaseService {
-
-    public BaseLogService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-    }
+public class BaseLogService {
 
     private static final String AUTHORIZATION_HEADER = "Authorization";
     private static final String BASIC_PREFIX = "Basic ";
@@ -131,7 +126,7 @@ public class BaseLogService extends BaseService {
 
     public String getLogParam(String uri, String contextPath) {
         uri = uri.substring(uri.indexOf(contextPath) + contextPath.length());
-        uri = StringUtil.stripTrailingSlash(uri).substring(1);
+        uri = StringUtils.removeEnd(uri, "/").substring(1);
         int indexEnd = uri.indexOf('/');
         if (indexEnd != -1) {
             return uri.substring(indexEnd + 1);

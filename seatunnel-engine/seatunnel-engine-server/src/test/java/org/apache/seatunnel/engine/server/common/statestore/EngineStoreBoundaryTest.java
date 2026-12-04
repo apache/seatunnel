@@ -1,0 +1,112 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.common.statestore;
+
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
+import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
+import org.apache.seatunnel.engine.store.CheckpointControlStore;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
+import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStore;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+class EngineStoreBoundaryTest {
+
+    @Test
+    void engineStoreContractsDoNotLinkToHazelcast() throws IOException {
+        for (Class<?> type :
+                List.of(
+                        EngineStateStores.class,
+                        StateStore.class,
+                        CleanupStateStore.class,
+                        FinishedJobStore.class,
+                        FinishedJobStateStore.class,
+                        JobInfoStateStore.class,
+                        JobStateStore.class,
+                        StateTimestampStateStore.class,
+                        SlotProfileStateStore.class,
+                        ConnectorJarRefCountStore.class,
+                        CheckpointControlStore.class)) {
+            assertNoReference(type, "com/hazelcast/");
+        }
+    }
+
+    @Test
+    void jobManagementAndQueriesUseTheStoreApi() throws IOException {
+        for (Class<?> type :
+                List.of(
+                        CoordinatorService.class,
+                        JobMaster.class,
+                        JobInfoService.class,
+                        JobRuntimeDiagnostics.class,
+                        RealtimeMetricsService.class)) {
+            assertNoReference(type, "com/hazelcast/map/IMap");
+        }
+        for (Class<?> type : List.of(RealtimeMetricsService.class, JobMetricsUtil.class)) {
+            assertNoReference(type, "com/hazelcast/internal/metrics/");
+        }
+    }
+
+    @Test
+    void logicalStoresRetainTheir31PersistenceNames() throws ReflectiveOperationException {
+        for (java.lang.reflect.Field field : Constant.class.getFields()) {
+            if (field.getName().startsWith("IMAP_")) {
+                String name = field.getName().substring("IMAP_".length());
+                assertEquals(
+                        field.get(null),
+                        EngineStateStoreNames.class.getField(name).get(null),
+                        name);
+            }
+        }
+    }
+
+    private static void assertNoReference(Class<?> type, String internalName) throws IOException {
+        String resource = "/" + type.getName().replace('.', '/') + ".class";
+        try (InputStream input = type.getResourceAsStream(resource)) {
+            assertNotNull(input, resource);
+            // Class constants contain internal names for descriptors and invocation targets.
+            String bytecode = new String(input.readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertFalse(
+                    bytecode.contains(internalName),
+                    () -> type.getName() + " references " + internalName);
+        }
+        for (Class<?> nested : type.getDeclaredClasses()) {
+            assertNoReference(nested, internalName);
+        }
+    }
+}

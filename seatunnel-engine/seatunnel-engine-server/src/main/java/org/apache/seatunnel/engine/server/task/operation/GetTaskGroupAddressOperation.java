@@ -17,8 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
@@ -29,7 +28,6 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
-import java.util.Objects;
 
 public class GetTaskGroupAddressOperation extends TracingOperation
         implements IdentifiedDataSerializable {
@@ -47,17 +45,7 @@ public class GetTaskGroupAddressOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        response =
-                RetryUtils.retryWithException(
-                        () ->
-                                server.getCoordinatorService()
-                                        .getJobMaster(taskLocation.getJobId())
-                                        .queryTaskGroupAddress(taskLocation.getTaskGroupLocation()),
-                        new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
-                                true,
-                                Objects::nonNull,
-                                Constant.OPERATION_RETRY_SLEEP));
+        response = TaskGroupQueryService.address(server, taskLocation.getTaskGroupLocation());
     }
 
     @Override

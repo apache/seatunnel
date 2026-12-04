@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Connector;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.ServerConnector;
 
@@ -184,7 +186,7 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         workerServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        workerInstance.node,
+                        new HazelcastRestJobGateway(workerInstance.node.nodeEngine),
                         true,
                         jobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
@@ -210,7 +212,7 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         masterServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        masterInstance.node,
+                        new HazelcastRestJobGateway(masterInstance.node.nodeEngine),
                         true,
                         jobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
@@ -266,7 +268,7 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         workerServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        workerInstance.node,
+                        new HazelcastRestJobGateway(workerInstance.node.nodeEngine),
                         RestoreMode.CHECKPOINT,
                         sourceJobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
@@ -297,7 +299,7 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         workerServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        workerInstance.node,
+                        new HazelcastRestJobGateway(workerInstance.node.nodeEngine),
                         RestoreMode.CHECKPOINT,
                         sourceJobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();

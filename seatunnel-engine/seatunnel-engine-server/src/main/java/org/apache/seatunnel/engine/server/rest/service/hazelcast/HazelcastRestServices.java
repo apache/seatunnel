@@ -17,11 +17,27 @@
 
 package org.apache.seatunnel.engine.server.rest.service.hazelcast;
 
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.LinkedHashMap;
+
+import java.util.concurrent.Future;
+
+import com.hazelcast.cluster.Address;
+
+import com.hazelcast.cluster.Member;
+
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
+import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
+
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+
 import org.apache.seatunnel.engine.common.Constant;
 
 import java.util.Map;
 
-import org.apache.seatunnel.engine.server.NodeExtension;
+import org.apache.seatunnel.engine.server.MemberServices;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
@@ -39,6 +55,7 @@ import org.apache.seatunnel.engine.server.rest.service.UpdateTagsService;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 /** Connects the legacy cluster services to the HTTP API during Hazelcast bootstrap. */
+@Slf4j
 public final class HazelcastRestServices {
     private HazelcastRestServices() {}
 
@@ -47,9 +64,9 @@ public final class HazelcastRestServices {
         try {
             com.hazelcast.instance.impl.NodeExtension nodeExtension =
                     nodeEngine.getNode().getNodeExtension();
-            if (nodeExtension instanceof org.apache.seatunnel.engine.server.NodeExtension) {
+            if (nodeExtension instanceof MemberServices) {
                 seaTunnelServer =
-                        ((org.apache.seatunnel.engine.server.NodeExtension) nodeExtension)
+                        ((MemberServices) nodeExtension)
                                 .getSeaTunnelServer();
             }
         } catch (Throwable ignored) {
@@ -72,20 +89,43 @@ public final class HazelcastRestServices {
         return seaTunnelServer;
     }
 
+    public static SystemMonitoringService systemMonitoring(NodeEngineImpl nodeEngine) {
+        return new SystemMonitoringService(() -> requestHealthMetrics(nodeEngine), () ->
+                findServer(nodeEngine, false).getSeaTunnelConfig().getEngineConfig().getHealthMetricsTimeoutSeconds());
+    }
+
+    private static Map<ExecutionAddress, Future<String>> requestHealthMetrics(NodeEngineImpl nodeEngine) {
+        Map<ExecutionAddress, Future<String>> requests = new LinkedHashMap<>();
+        for (Member member : nodeEngine.getHazelcastInstance().getCluster().getMembers()) {
+            Address address = member.getAddress();
+            ExecutionAddress endpoint = new ExecutionAddress(address.getHost(), address.getPort());
+            try {
+                requests.put(endpoint, NodeEngineUtil.sendOperationToMemberNode(nodeEngine, new GetClusterHealthMetricsOperation(), address));
+            } catch (Exception e) {
+                log.error("Failed to send cluster health metrics request to {}", address, e);
+                requests.put(endpoint, null);
+            }
+        }
+        return requests;
+    }
+
     public static RestServices create(NodeEngineImpl nodeEngine, SeaTunnelServer server) {
-        NodeExtension extension = (NodeExtension) nodeEngine.getNode().getNodeExtension();
+        MemberServices extension = (MemberServices) nodeEngine.getNode().getNodeExtension();
         HazelcastResourceQueries resources = new HazelcastResourceQueries(nodeEngine);
+        HazelcastCheckpointReader remoteCheckpoints = new HazelcastCheckpointReader(nodeEngine);
+        HazelcastHttpMemberDirectory httpMembers = new HazelcastHttpMemberDirectory(nodeEngine);
         return new RestServices(
-                new CheckpointMonitorRestService(nodeEngine),
+                new CheckpointMonitorRestService(() -> server.usesLocalCheckpointOverview() && !server.isMasterNode()
+                        ? remoteCheckpoints : server.getCheckpointMonitorService()),
                 new EncryptConfigService(),
-                new JobInfoService(nodeEngine),
-                new LogService(nodeEngine),
-                new LoggerLevelService(nodeEngine),
+                new JobInfoService(new HazelcastRestJobGateway(nodeEngine)),
+                new LogService(httpMembers),
+                new LoggerLevelService(httpMembers),
                 new OptionRulesService(),
                 new OverviewService(resources::getOverviewInfo),
                 resources,
                 new RunningThreadService(),
-                new SystemMonitoringService(nodeEngine),
+                systemMonitoring(nodeEngine),
                 new ThreadDumpService(),
                 new UpdateTagsService(server.getClusterBackend()::updateLocalTags),
                 resources,

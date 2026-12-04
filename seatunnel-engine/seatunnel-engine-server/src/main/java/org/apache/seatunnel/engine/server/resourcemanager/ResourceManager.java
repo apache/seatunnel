@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -26,6 +28,7 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOp
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -153,6 +156,15 @@ public interface ResourceManager {
     void memberRemoved(MembershipServiceEvent event);
 
     /**
+     * Removes one worker from scheduling after the coordinator observes its departure.
+     *
+     * @param endpoint advertised endpoint reported by the cluster membership callback
+     */
+    default void memberRemoved(MemberEndpoint endpoint) {
+        getRegisterWorker().remove(HazelcastClusterMembership.address(endpoint));
+    }
+
+    /**
      * Ends this manager's coordinator-owned lifecycle.
      *
      * <p>The current implementation marks the manager stopped, allowing local registration waits to
@@ -198,6 +210,24 @@ public interface ResourceManager {
      * @return the manager-owned concurrent registry, not a detached snapshot
      */
     ConcurrentMap<Address, WorkerProfile> getRegisterWorker();
+
+    /**
+     * Copies the current worker registrations for diagnostics. A heartbeat can update a profile
+     * during the copy. The returned map is detached; profile values are shared.
+     *
+     * @return a snapshot keyed by advertised endpoint, or null for an unavailable registry
+     */
+    default Map<MemberEndpoint, WorkerProfile> snapshotRegisteredWorkers() {
+        ConcurrentMap<Address, WorkerProfile> legacy = getRegisterWorker();
+        if (legacy == null) {
+            return null;
+        }
+        Map<MemberEndpoint, WorkerProfile> snapshot = new HashMap<>();
+        legacy.forEach(
+                (address, worker) ->
+                        snapshot.put(HazelcastClusterMembership.endpoint(address), worker));
+        return snapshot;
+    }
 
     /**
      * Captures master-side counters and latency measurements for slot-request operations.

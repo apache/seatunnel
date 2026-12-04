@@ -29,19 +29,16 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
-import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.CloseIdleReaderOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
-import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacyReaderRegistration;
+import java.util.concurrent.CompletableFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -72,7 +69,7 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.WAITING_RESTORE;
 
 @Slf4j
-public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends CoordinatorTask {
+public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends CoordinatorTask implements LegacyReaderRegistration {
 
     private static final long serialVersionUID = -3713701594297977775L;
 
@@ -85,7 +82,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     private int maxReaderSize;
     private Set<Long> unfinishedReaders;
-    private Map<TaskLocation, Address> taskMemberMapping;
+    private Map<TaskLocation, MemberEndpoint> taskMemberMapping;
     private Map<Long, TaskLocation> taskIDToTaskLocationMapping;
     private Map<Integer, TaskLocation> taskIndexToTaskLocationMapping;
 
@@ -165,15 +162,14 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         }
         if (barrier.snapshot()) {
             this.getExecutionContext()
-                    .sendToMaster(
-                            new TaskAcknowledgeOperation(
+                    .taskGateway().acknowledgeCheckpoint(
                                     this.taskLocation,
                                     (CheckpointBarrier) barrier,
                                     Collections.singletonList(
                                             new ActionSubtaskState(
                                                     ActionStateKey.of(source),
                                                     -1,
-                                                    Collections.singletonList(serialize)))))
+                                                    Collections.singletonList(serialize))))
                     .join();
         }
 
@@ -218,14 +214,14 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         getEnumerator().addSplitsBack(splits, subtaskId);
     }
 
-    public void receivedReader(TaskLocation readerId, Address memberAddr)
+    public void registerReaderAt(TaskLocation readerId, MemberEndpoint memberAddr)
             throws InterruptedException, ExecutionException {
         log.info("received reader register, readerID: " + readerId);
 
         SourceSplitEnumerator<SplitT, Serializable> enumerator = getEnumerator();
         int readerIndex = readerId.getTaskIndex();
         boolean needResignalNoMoreSplits;
-        this.addTaskMemberMapping(readerId, memberAddr);
+        this.addReaderEndpoint(readerId, memberAddr);
         synchronized (enumeratorContext) {
             enumerator.registerReader(readerIndex);
             needResignalNoMoreSplits = enumeratorContext.hasNoMoreSplitsSignaled(readerIndex);
@@ -264,14 +260,14 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         getEnumerator().handleSourceEvent(subtaskId, sourceEvent);
     }
 
-    public void addTaskMemberMapping(TaskLocation taskID, Address memberAdder) {
+    public void addReaderEndpoint(TaskLocation taskID, MemberEndpoint memberAdder) {
         taskMemberMapping.put(taskID, memberAdder);
         taskIDToTaskLocationMapping.put(taskID.getTaskID(), taskID);
         taskIndexToTaskLocationMapping.put(taskID.getTaskIndex(), taskID);
         unfinishedReaders.add(taskID.getTaskID());
     }
 
-    public Address getTaskMemberAddress(long taskID) {
+    public MemberEndpoint getReaderEndpoint(long taskID) {
         return taskMemberMapping.get(taskIDToTaskLocationMapping.get(taskID));
     }
 
@@ -279,7 +275,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         return taskIDToTaskLocationMapping.get(taskID);
     }
 
-    public Address getTaskMemberAddressByIndex(int taskIndex) {
+    public MemberEndpoint getReaderEndpointByIndex(int taskIndex) {
         return taskMemberMapping.get(taskIndexToTaskLocationMapping.get(taskIndex));
     }
 
@@ -309,7 +305,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                     taskLocation.getTaskIndex(),
                     taskLocation);
             this.getExecutionContext()
-                    .sendToMaster(new CloseIdleReaderOperation(jobID, taskLocation))
+                    .taskGateway().closeIdleReader(jobID, taskLocation)
                     .join();
         }
     }
@@ -344,7 +340,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                 // The reader closes automatically after reading
                 if (prepareCloseStatus) {
                     this.getExecutionContext()
-                            .sendToMaster(new LastCheckpointNotifyOperation(jobID, taskLocation));
+                            .taskGateway().notifyLastCheckpoint(jobID, taskLocation);
                     currState = PREPARE_CLOSE;
                 } else if (prepareCloseTriggered) {
                     currState = PREPARE_CLOSE;
@@ -379,7 +375,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     private void sendToActiveReader(Barrier barrier) {
-        List<InvocationFuture<?>> futures = new ArrayList<>();
+        List<CompletableFuture<?>> futures = new ArrayList<>();
         taskMemberMapping.forEach(
                 (location, address) -> {
                     if (barrier.closedTasks().contains(location)) {
@@ -392,10 +388,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                             address.toString());
                     futures.add(
                             this.getExecutionContext()
-                                    .sendToMember(
-                                            new BarrierFlowOperation(barrier, location), address));
+                                    .taskGateway().deliverBarrier(barrier, location, address));
                 });
-        futures.forEach(InvocationFuture::join);
+        futures.forEach(CompletableFuture::join);
     }
 
     @Override

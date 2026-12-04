@@ -22,13 +22,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Backend storage capability for full iteration.
+ * A keyed store that supports full scans for history queries and cleanup.
  *
- * <p>Operations that read all values can have very different costs depending on the backend, so
- * this capability is separated from the base {@link StateStore}.
- *
- * <p>This is better treated as a backend SPI used internally by higher-level stores such as history
- * or metrics stores, rather than as an engine-facing contract.
+ * <p>A scan can visit every partition. Its cost and the set of records it observes depend on
+ * concurrent writes. Use a point lookup when only one key is required.
  *
  * @param <K> key type
  * @param <V> value type

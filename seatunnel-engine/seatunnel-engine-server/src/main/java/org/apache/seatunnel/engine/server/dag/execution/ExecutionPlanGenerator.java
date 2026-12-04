@@ -32,7 +32,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
 
 import lombok.NonNull;
@@ -54,14 +54,14 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 @Slf4j
 public class ExecutionPlanGenerator {
     private final LogicalDag logicalPlan;
-    private final JobImmutableInformation jobImmutableInformation;
+    private final JobDeployment jobImmutableInformation;
     private final EngineConfig engineConfig;
     private final IdGenerator idGenerator = new IdGenerator();
     private final ObservabilityConfig observabilityConfig;
 
     public ExecutionPlanGenerator(
             @NonNull LogicalDag logicalPlan,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             @NonNull EngineConfig engineConfig) {
         checkArgument(
                 logicalPlan.getEdges().size() > 0, "ExecutionPlan Builder must have LogicalPlan.");

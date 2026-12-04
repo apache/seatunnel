@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.MemberRpcCapabilities;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -47,9 +48,14 @@ public class SeaTunnelServerStarter {
      * @throws IllegalArgumentException if the selected backend is unavailable
      */
     public static RunningSeaTunnelServer start(
-            SeaTunnelConfig configuration, String instanceName, ResourceManagerFactory resourceManagerFactory) {
-        HazelcastInstanceImpl member = createHazelcastInstance(configuration, instanceName, resourceManagerFactory);
-        return new RunningSeaTunnelServer(member.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME), member::shutdown);
+            SeaTunnelConfig configuration,
+            String instanceName,
+            ResourceManagerFactory resourceManagerFactory) {
+        HazelcastInstanceImpl member =
+                createHazelcastInstance(configuration, instanceName, resourceManagerFactory);
+        return new RunningSeaTunnelServer(
+                member.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME),
+                member::shutdown);
     }
 
     public static HazelcastInstanceImpl createHazelcastInstance(String clusterName) {
@@ -80,6 +86,7 @@ public class SeaTunnelServerStarter {
             String customInstanceName,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         seaTunnelConfig.getEngineConfig().validateBackends();
+        MemberRpcCapabilities.advertise(seaTunnelConfig.getHazelcastConfig());
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 
@@ -136,7 +143,7 @@ public class SeaTunnelServerStarter {
     public static HazelcastInstanceImpl createWorkerHazelcastInstance(
             @NonNull SeaTunnelConfig seaTunnelConfig) {
         seaTunnelConfig.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
-        // in hazelcast lite node will not store IMap data.
+        // a lite member does not own state partitions.
         seaTunnelConfig.getHazelcastConfig().setLiteMember(true);
         return initializeHazelcastInstance(seaTunnelConfig, null);
     }

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
@@ -44,7 +46,7 @@ public class BaseServiceNullSafetyTest {
     @BeforeEach
     void setUp() {
         NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
-        jobInfoService = new JobInfoService(nodeEngine);
+        jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
     }
 
     private JobHistoryService.JobState buildJobState(Long startTime, Long finishTime) {

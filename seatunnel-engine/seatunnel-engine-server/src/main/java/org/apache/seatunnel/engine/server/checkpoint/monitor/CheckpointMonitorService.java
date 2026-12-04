@@ -44,7 +44,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Slf4j
-public class CheckpointMonitorService {
+public class CheckpointMonitorService implements CheckpointReader {
 
     private final SeaTunnelEngineContext engineContext;
     private final int maxHistorySize;
@@ -202,11 +202,13 @@ public class CheckpointMonitorService {
         getOverviewMap().remove(jobId);
     }
 
+    @Override
     public Optional<CheckpointOverview> getOverview(long jobId) {
         CheckpointOverview overview = getOverviewMap().get(jobId);
         return Optional.ofNullable(overview);
     }
 
+    @Override
     public List<CheckpointHistoryEntry> getHistory(
             long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
         CheckpointOverview overview = getOverviewMap().get(jobId);

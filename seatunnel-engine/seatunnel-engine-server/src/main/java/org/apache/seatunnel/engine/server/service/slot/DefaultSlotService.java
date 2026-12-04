@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.MemberRpcCapabilities;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -309,7 +310,7 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotProfile[0]));
         workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotProfile[0]));
         workerProfile.setUnassignedResource(unassignedResource.get());
-        workerProfile.setAttributes(nodeEngine.getLocalMember().getAttributes());
+        workerProfile.setAttributes(MemberRpcCapabilities.slotTags(nodeEngine.getLocalMember().getAttributes()));
         workerProfile.setDynamicSlot(config.isDynamicSlot());
         return workerProfile;
     }

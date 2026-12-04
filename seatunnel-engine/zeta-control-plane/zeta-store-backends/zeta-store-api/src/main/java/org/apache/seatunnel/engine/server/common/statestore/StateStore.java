@@ -18,14 +18,11 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 /**
- * Low-level backend storage SPI.
+ * Keyed storage used by the job, checkpoint and metrics stores.
  *
- * <p>This is not meant to be the public state contract used directly by engine code. Instead, it is
- * the minimal key-value storage contract used to implement real backends such as RocksDB-backed
- * stores.
- *
- * <p>Rather than copying the full Hazelcast {@code IMap} surface, it keeps only the minimum
- * operations that remain meaningful when switching between backend implementations.
+ * <p>An absent key reads as {@code null}. A caller that needs to establish a value once must use
+ * {@link #putIfAbsent(Object, Object)} so competing writers agree on which value was installed.
+ * A sequence of reads and writes does not establish a transaction across keys.
  *
  * @param <K> key type
  * @param <V> value type

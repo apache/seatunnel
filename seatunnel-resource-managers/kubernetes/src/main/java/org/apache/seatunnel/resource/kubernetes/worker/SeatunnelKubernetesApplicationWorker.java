@@ -33,8 +33,8 @@ public final class SeatunnelKubernetesApplicationWorker {
     private SeatunnelKubernetesApplicationWorker() {}
 
     /**
-     * Prepares worker configuration and creates its Engine member. Process termination uses
-     * the member's shutdown hook; application-wide resource cleanup belongs to the master.
+     * Prepares worker configuration and creates its Engine member. Process termination uses the
+     * member's shutdown hook; application-wide resource cleanup belongs to the master.
      *
      * @param args cluster name, master address and fixed slot count
      */
@@ -45,11 +45,18 @@ public final class SeatunnelKubernetesApplicationWorker {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         SeatunnelApplicationConfig.configure(config, args[0], args[1], Integer.parseInt(args[2]));
         config.configureApplicationWorkerProcess();
-        RunningSeaTunnelServer worker = SeaTunnelServerStarter.start(config, null, new ResourceManagerFactory());
-        worker.getServer().getClusterBackend().onCoordinatorMemberRemoved(address -> {
-            log.warn("Application master {} left the cluster; shutting down worker", address);
-            // The master is already gone; waiting for a graceful worker drain cannot make progress.
-            Runtime.getRuntime().halt(1);
-        });
+        RunningSeaTunnelServer worker =
+                SeaTunnelServerStarter.start(config, null, new ResourceManagerFactory());
+        worker.getServer()
+                .getClusterBackend()
+                .onCoordinatorMemberRemoved(
+                        address -> {
+                            log.warn(
+                                    "Application master {} left the cluster; shutting down worker",
+                                    address);
+                            // The master is already gone; waiting for a graceful worker drain
+                            // cannot make progress.
+                            Runtime.getRuntime().halt(1);
+                        });
     }
 }

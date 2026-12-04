@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
-import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -29,12 +27,15 @@ import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
-import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastFinishedJobStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,7 +49,6 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -71,10 +71,10 @@ class JobInfoServiceNullSafetyTest {
     private InternalSerializationService serializationService;
     private EngineStateStores stateStores;
 
-    private IMap<Object, Object> runningJobInfoMap;
-    private IMap<Object, Object> finishedJobStateMap;
-    private IMap<Object, Object> finishedJobMetricsMap;
-    private IMap<Object, Object> finishedJobVertexInfoMap;
+    private IMap<Long, JobInfo> runningJobInfoMap;
+    private IMap<Long, JobState> finishedJobStateMap;
+    private IMap<Long, JobMetrics> finishedJobMetricsMap;
+    private IMap<Long, JobDAGInfo> finishedJobVertexInfoMap;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -92,20 +92,22 @@ class JobInfoServiceNullSafetyTest {
 
         stateStores = mock(EngineStateStores.class);
         when(stateStores.jobInfoStateStore())
-                .thenReturn(new HazelcastJobInfoStateStore((IMap) runningJobInfoMap));
+                .thenReturn(new HazelcastJobInfoStateStore<>(runningJobInfoMap));
         when(stateStores.jobStateStore()).thenReturn(mock(JobStateStore.class));
         when(stateStores.finishedJobStateStore())
-                .thenReturn(new HazelcastFinishedJobStateStore((IMap) finishedJobStateMap, ignored -> new JobStatusCountAggregator((java.util.Set<Long>) ignored)));
+                .thenReturn(
+                        new HazelcastFinishedJobStateStore<>(
+                                finishedJobStateMap, JobStatusCountAggregator::new));
         when(stateStores.finishedJobMetricsStore())
-                .thenReturn(new HazelcastFinishedJobStore<>((IMap) finishedJobMetricsMap));
+                .thenReturn(new HazelcastFinishedJobStore<>(finishedJobMetricsMap));
         when(stateStores.finishedJobDAGInfoStore())
-                .thenReturn(new HazelcastFinishedJobStore<>((IMap) finishedJobVertexInfoMap));
+                .thenReturn(new HazelcastFinishedJobStore<>(finishedJobVertexInfoMap));
 
         jobInfoService = newService();
     }
 
     private JobInfoService newService() {
-        JobInfoService service = spy(new JobInfoService(nodeEngine));
+        JobInfoService service = spy(new JobInfoService(new HazelcastRestJobGateway(nodeEngine)));
         doReturn(stateStores).when(service).stateStores();
         return service;
     }
@@ -133,7 +135,7 @@ class JobInfoServiceNullSafetyTest {
      */
     @Test
     void shouldApplyPageBeforePerJobLookups() {
-        List<Object> storedStates = new ArrayList<>();
+        List<JobState> storedStates = new ArrayList<>();
         for (int index = 0; index < 25; index++) {
             storedStates.add(buildJobState((long) index, 1000L, 2000L + index));
         }
@@ -152,7 +154,7 @@ class JobInfoServiceNullSafetyTest {
     /** Newest finish time first, so that paging over a growing history stays stable. */
     @Test
     void shouldReturnNewestFinishedJobsFirst() {
-        List<Object> storedStates = new ArrayList<>();
+        List<JobState> storedStates = new ArrayList<>();
         for (int index = 0; index < 5; index++) {
             storedStates.add(buildJobState((long) index, 1000L, 2000L + index));
         }
@@ -242,16 +244,17 @@ class JobInfoServiceNullSafetyTest {
         // The full running payload depends on the coordinator and DAG subsystems; stub only the
         // conversion so the test can assert that the running branch adds no marker of its own.
         JobInfoService service =
-                spy(new JobInfoService(nodeEngine) {
-                    @Override
-                    protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
-                        ObjectNode result = JsonUtils.createObjectNode();
-                        result.put(RestConstant.JOB_ID, String.valueOf(id));
-                        result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
-                        return result;
-                    }
-                });
-        doReturn(stateStores).when(jobInfoService).stateStores();
+                spy(
+                        new JobInfoService(new HazelcastRestJobGateway(nodeEngine)) {
+                            @Override
+                            protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
+                                ObjectNode result = JsonUtils.createObjectNode();
+                                result.put(RestConstant.JOB_ID, String.valueOf(id));
+                                result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
+                                return result;
+                            }
+                        });
+        doReturn(stateStores).when(service).stateStores();
 
         ObjectNode result = service.getJobInfoJson(jobId);
 
@@ -266,8 +269,7 @@ class JobInfoServiceNullSafetyTest {
         JobHistoryService.JobState missingFinishTime = buildJobState(jobId, 1000L, null);
         JobHistoryService.JobState completed = buildJobState(jobWithFinishTime, 1000L, 2000L);
 
-        when(finishedJobStateMap.values())
-                .thenReturn((java.util.Collection) Arrays.asList(missingFinishTime, completed));
+        when(finishedJobStateMap.values()).thenReturn(Arrays.asList(missingFinishTime, completed));
         when(finishedJobMetricsMap.getOrDefault(jobId, JobMetrics.empty())).thenReturn(null);
         when(finishedJobMetricsMap.getOrDefault(jobWithFinishTime, JobMetrics.empty()))
                 .thenThrow(new RuntimeException("metrics unavailable"));
@@ -287,9 +289,7 @@ class JobInfoServiceNullSafetyTest {
     }
 
     private Object invokeDecodeJobBasicInfo(JobInfo jobInfo) throws Exception {
-        Method method = JobInfoService.class.getDeclaredMethod("decodeJobBasicInfo", JobInfo.class);
-        method.setAccessible(true);
-        return method.invoke(jobInfoService, jobInfo);
+        return new HazelcastRestJobGateway(nodeEngine).header(jobInfo);
     }
 
     private Object getFieldValue(Object target, String fieldName) throws Exception {

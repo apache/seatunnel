@@ -17,11 +17,15 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import java.util.ServiceLoader;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkNotNull;
 
-public abstract class ConnectorJar implements IdentifiedDataSerializable {
+/**
+ * Contents and identity of a connector or common plugin archive. The packaged transport may
+ * supply a wire-compatible concrete type through {@link ConnectorJarFactory}.
+ */
+public class ConnectorJar {
 
     protected byte[] connectorJarID;
 
@@ -63,20 +67,21 @@ public abstract class ConnectorJar implements IdentifiedDataSerializable {
 
     public static ConnectorJar createConnectorJar(
             ConnectorJarType type, byte[] data, String fileName) {
-        if (type == ConnectorJarType.COMMON_PLUGIN_JAR) {
-            return new CommonPluginJar(data, fileName);
-        } else {
-            return new ConnectorPluginJar(data, fileName);
-        }
+        return FactoryHolder.FACTORY.create(null, type, data, fileName);
     }
 
     public static ConnectorJar createConnectorJar(
             byte[] connectorJarID, ConnectorJarType type, byte[] data, String fileName) {
-        if (type == ConnectorJarType.COMMON_PLUGIN_JAR) {
-            return new CommonPluginJar(connectorJarID, data, fileName);
-        } else {
-            return new ConnectorPluginJar(connectorJarID, data, fileName);
-        }
+        return FactoryHolder.FACTORY.create(checkNotNull(connectorJarID), type, data, fileName);
+    }
+
+    private static final class FactoryHolder {
+        private static final ConnectorJarFactory FACTORY =
+                ServiceLoader.load(ConnectorJarFactory.class, ConnectorJar.class.getClassLoader())
+                        .findFirst()
+                        .orElse((id, type, data, name) -> id == null
+                                ? new ConnectorJar(type, data, name)
+                                : new ConnectorJar(id, type, data, name));
     }
 
     public byte[] getConnectorJarID() {

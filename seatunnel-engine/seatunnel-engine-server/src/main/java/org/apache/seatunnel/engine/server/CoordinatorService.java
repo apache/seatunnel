@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
@@ -54,7 +55,6 @@ import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -100,7 +100,6 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.logging.ILogger;
@@ -654,17 +653,15 @@ public class CoordinatorService {
                     pendingCleanupStore.entrySet()) {
                 processPendingPipelineCleanup(entry.getKey(), entry.getValue());
             }
-        } catch (HazelcastInstanceNotActiveException e) {
-            logger.warning(
-                    String.format(
-                            "Skip pending pipeline cleanup: hazelcast not active: %s",
-                            ExceptionUtils.getMessage(e)));
         } catch (Throwable t) {
-            logger.warning(
-                    String.format(
-                            "Unexpected exception in pending pipeline cleanup: %s",
-                            ExceptionUtils.getMessage(t)),
-                    t);
+            if (ClusterFailures.isMemberInactive(t)) {
+                logger.warning(
+                        "Skip pending pipeline cleanup: member not active: "
+                                + ExceptionUtils.getMessage(t));
+            } else {
+                logger.warning("Unexpected exception in pending pipeline cleanup: "
+                        + ExceptionUtils.getMessage(t), t);
+            }
         }
     }
 
@@ -730,17 +727,14 @@ public class CoordinatorService {
                                         workerAddress)
                                 .get();
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
-                    } catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
-                                String.format(
-                                        "%s clean TaskGroupContext failed: %s",
-                                        taskGroupLocation, ExceptionUtils.getMessage(e)));
                     } catch (Exception e) {
-                        logger.warning(
-                                String.format(
-                                        "%s clean TaskGroupContext failed: %s",
-                                        taskGroupLocation, ExceptionUtils.getMessage(e)),
-                                e);
+                        String message = String.format("%s clean TaskGroupContext failed: %s",
+                                taskGroupLocation, ExceptionUtils.getMessage(e));
+                        if (ClusterFailures.isMemberInactive(e)) {
+                            logger.warning(message);
+                        } else {
+                            logger.warning(message, e);
+                        }
                     }
                 }
             }
@@ -973,7 +967,7 @@ public class CoordinatorService {
                             new RetryUtils.RetryMaterial(
                                     Constant.OPERATION_RETRY_TIME,
                                     true,
-                                    ExceptionUtil::isOperationNeedRetryException,
+                                    ClusterFailures::isOperationRetryable,
                                     Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             throw new SeaTunnelEngineException(
@@ -997,7 +991,7 @@ public class CoordinatorService {
                                 new RetryUtils.RetryMaterial(
                                         Constant.OPERATION_RETRY_TIME,
                                         true,
-                                        ExceptionUtil::isOperationNeedRetryException,
+                                        ClusterFailures::isOperationRetryable,
                                         Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 logger.warning(
@@ -1084,7 +1078,7 @@ public class CoordinatorService {
                             new RetryUtils.RetryMaterial(
                                     Constant.OPERATION_RETRY_TIME,
                                     true,
-                                    ExceptionUtil::isOperationNeedRetryException,
+                                    ClusterFailures::isOperationRetryable,
                                     Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             throw new SeaTunnelEngineException(
@@ -1665,16 +1659,12 @@ public class CoordinatorService {
                                                     .get();
                             metrics.add(rawJobMetrics);
                         }
-                    }
-                    // HazelcastInstanceNotActiveException. It means that the node is
-                    // offline, so waiting for the taskGroup to restore can be successful
-                    catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
-                                String.format(
-                                        "get metrics with exception: %s.",
-                                        ExceptionUtils.getMessage(e)));
                     } catch (Exception e) {
-                        throw new SeaTunnelException(e.getMessage());
+                        if (!ClusterFailures.isMemberInactive(e)) {
+                            throw new SeaTunnelException(e.getMessage());
+                        }
+                        logger.warning(String.format("get metrics with exception: %s.",
+                                ExceptionUtils.getMessage(e)));
                     }
                 });
 
@@ -1732,15 +1722,8 @@ public class CoordinatorService {
                 }
             } catch (TimeoutException e) {
                 logger.warning(String.format("get metrics timeout from worker %s", address));
-            } catch (HazelcastInstanceNotActiveException e) {
-                logger.warning(
-                        String.format(
-                                "get metrics with exception: %s.", ExceptionUtils.getMessage(e)));
             } catch (Exception e) {
-                logger.warning(
-                        String.format(
-                                "get metrics from worker %s failed: %s",
-                                address, ExceptionUtils.getMessage(e)));
+                logMetricsFailure(address, e);
             }
         }
 
@@ -1882,19 +1865,21 @@ public class CoordinatorService {
         } catch (TimeoutException e) {
             logger.warning(String.format("get metrics timeout from worker %s", address));
             return null;
-        } catch (HazelcastInstanceNotActiveException e) {
-            logger.warning(
-                    String.format("get metrics with exception: %s.", ExceptionUtils.getMessage(e)));
-            return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
         } catch (Exception e) {
-            logger.warning(
-                    String.format(
-                            "get metrics from worker %s failed: %s",
-                            address, ExceptionUtils.getMessage(e)));
+            logMetricsFailure(address, e);
             return null;
+        }
+    }
+
+    private void logMetricsFailure(Address address, Exception failure) {
+        if (ClusterFailures.isMemberInactive(failure)) {
+            logger.warning(String.format("get metrics with exception: %s.", ExceptionUtils.getMessage(failure)));
+        } else {
+            logger.warning(String.format("get metrics from worker %s failed: %s",
+                    address, ExceptionUtils.getMessage(failure)));
         }
     }
 

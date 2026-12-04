@@ -38,7 +38,9 @@ public class HazelcastFinishedJobStateStore<V, S> extends HazelcastFinishedJobSt
     private final IMap<Long, V> map;
     private final Function<Set<Long>, Aggregator<Map.Entry<Long, V>, Map<S, Long>>> counter;
 
-    public HazelcastFinishedJobStateStore(IMap<Long, V> map, Function<Set<Long>, Aggregator<Map.Entry<Long, V>, Map<S, Long>>> counter) {
+    public HazelcastFinishedJobStateStore(
+            IMap<Long, V> map,
+            Function<Set<Long>, Aggregator<Map.Entry<Long, V>, Map<S, Long>>> counter) {
         super(map);
         this.map = map;
         this.counter = counter;

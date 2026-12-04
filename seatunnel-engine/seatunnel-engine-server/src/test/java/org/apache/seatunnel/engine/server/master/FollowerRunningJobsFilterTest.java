@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
@@ -78,7 +80,7 @@ class FollowerRunningJobsFilterTest
                                             server.getCoordinatorService().getJobStatus(jobId)));
 
             JobInfoService followerJobInfoService =
-                    new JobInfoService((NodeEngineImpl) follower.node.nodeEngine);
+                    new JobInfoService(new HazelcastRestJobGateway((NodeEngineImpl) follower.node.nodeEngine));
             Awaitility.await()
                     .atMost(60, TimeUnit.SECONDS)
                     .untilAsserted(

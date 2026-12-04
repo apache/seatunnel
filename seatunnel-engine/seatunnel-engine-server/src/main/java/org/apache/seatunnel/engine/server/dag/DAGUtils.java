@@ -33,7 +33,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.Edge;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
@@ -56,7 +56,7 @@ import java.util.stream.Collectors;
 public class DAGUtils {
 
     public static LogicalDag restoreLogicalDag(
-            JobImmutableInformation jobImmutableInformation,
+            JobDeployment jobImmutableInformation,
             SerializationService serializationService,
             List<ClassLoader> classLoaders) {
         return restoreLogicalDag(
@@ -67,7 +67,7 @@ public class DAGUtils {
 
     /** Restores each vertex using the class loader for its own connector jars. */
     public static LogicalDag restoreLogicalDag(
-            JobImmutableInformation jobImmutableInformation,
+            JobDeployment jobImmutableInformation,
             List<ClassLoader> classLoaders,
             DeploymentPayloadCodec codec) {
         LogicalDag dag =
@@ -82,9 +82,14 @@ public class DAGUtils {
     }
 
     public static LogicalDag restoreLogicalDag(
-            JobImmutableInformation jobImmutableInformation,
+            JobDeployment jobImmutableInformation,
             SerializationService serializationService,
             ClassLoaderService classLoaderService) {
+        return restoreLogicalDag(jobImmutableInformation, new HazelcastDeploymentPayloadCodec(serializationService), classLoaderService);
+    }
+
+    public static LogicalDag restoreLogicalDag(
+            JobDeployment jobImmutableInformation, DeploymentPayloadCodec codec, ClassLoaderService classLoaderService) {
         List<Set<URL>> logicalVertexJarsList = jobImmutableInformation.getLogicalVertexJarsList();
         List<ClassLoader> classLoaders = new ArrayList<>();
         try {
@@ -93,7 +98,7 @@ public class DAGUtils {
                         classLoaderService.getClassLoader(
                                 jobImmutableInformation.getJobId(), urls));
             }
-            return restoreLogicalDag(jobImmutableInformation, serializationService, classLoaders);
+            return restoreLogicalDag(jobImmutableInformation, classLoaders, codec);
         } finally {
             for (int i = 0; i < classLoaders.size(); i++) {
                 classLoaderService.releaseClassLoader(
@@ -104,7 +109,7 @@ public class DAGUtils {
 
     public static JobDAGInfo getJobDAGInfo(
             LogicalDag logicalDag,
-            JobImmutableInformation jobImmutableInformation,
+            JobDeployment jobImmutableInformation,
             EngineConfig engineConfig,
             boolean isPhysicalDAGInfo,
             ExecutionAddress master,

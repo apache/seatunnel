@@ -27,8 +27,7 @@ import java.util.function.BiFunction;
  * <p>Every stored jar keeps a counter of the jobs and members that still need it. The cleanup task
  * scans the store and deletes a jar once its counter drops to zero.
  */
-public interface ConnectorJarRefCountStore<K, V>
-        extends IterableStateStore<K, V> {
+public interface ConnectorJarRefCountStore<K, V> extends IterableStateStore<K, V> {
 
     /**
      * Atomically computes a new counter value from the current one.
@@ -40,7 +39,5 @@ public interface ConnectorJarRefCountStore<K, V>
      * @param remappingFunction function receiving the identifier and the current counter
      * @return the new counter, or {@code null} if the entry was removed
      */
-    V compute(
-            K key,
-            BiFunction<K, V, V> remappingFunction);
+    V compute(K key, BiFunction<K, V, V> remappingFunction);
 }

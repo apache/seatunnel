@@ -37,8 +37,7 @@ public class HazelcastSlotProfileStateStore<P, T, S> implements SlotProfileState
 
     private final IMap<P, Map<T, S>> map;
 
-    public HazelcastSlotProfileStateStore(
-            IMap<P, Map<T, S>> map) {
+    public HazelcastSlotProfileStateStore(IMap<P, Map<T, S>> map) {
         this.map = Objects.requireNonNull(map, "map");
     }
 
@@ -53,8 +52,7 @@ public class HazelcastSlotProfileStateStore<P, T, S> implements SlotProfileState
     }
 
     @Override
-    public Map<T, S> putIfAbsent(
-            P key, Map<T, S> value) {
+    public Map<T, S> putIfAbsent(P key, Map<T, S> value) {
         return map.putIfAbsent(key, value);
     }
 

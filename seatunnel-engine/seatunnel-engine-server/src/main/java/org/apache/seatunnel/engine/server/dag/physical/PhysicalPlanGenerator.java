@@ -39,7 +39,7 @@ import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainConfig;
 import org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
@@ -97,7 +97,7 @@ public class PhysicalPlanGenerator {
 
     private final IdGenerator taskGroupIdGenerator = new IdGenerator();
 
-    private final JobImmutableInformation jobImmutableInformation;
+    private final JobDeployment jobImmutableInformation;
 
     private final long initializationTimestamp;
 
@@ -140,7 +140,7 @@ public class PhysicalPlanGenerator {
     public PhysicalPlanGenerator(
             @NonNull ExecutionPlan executionPlan,
             @NonNull NodeEngine nodeEngine,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,
@@ -164,7 +164,7 @@ public class PhysicalPlanGenerator {
     public PhysicalPlanGenerator(
             @NonNull ExecutionPlan executionPlan,
             @NonNull NodeEngine nodeEngine,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,

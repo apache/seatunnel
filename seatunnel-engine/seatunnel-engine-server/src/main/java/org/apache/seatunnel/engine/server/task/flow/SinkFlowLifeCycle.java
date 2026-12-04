@@ -66,17 +66,13 @@ import org.apache.seatunnel.engine.server.task.error.RowErrorClassifier;
 import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
 import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
 import org.apache.seatunnel.engine.server.task.error.SynchronizedErrorSinkRowWriter;
-import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
-import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
-import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
-import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 import org.apache.seatunnel.engine.server.trace.StainTraceUtils;
 
-import com.hazelcast.cluster.Address;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -120,7 +116,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private final TaskLocation taskLocation;
 
-    private Address committerTaskAddress;
+    private MemberEndpoint committerTaskAddress;
 
     private final TaskLocation committerTaskLocation;
 
@@ -257,12 +253,8 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         registerCommitter();
     }
 
-    private Address getCommitterTaskAddress() throws ExecutionException, InterruptedException {
-        return (Address)
-                runningTask
-                        .getExecutionContext()
-                        .sendToMaster(new GetTaskGroupAddressOperation(committerTaskLocation))
-                        .get();
+    private MemberEndpoint getCommitterTaskAddress() throws ExecutionException, InterruptedException {
+        return runningTask.getExecutionContext().taskGateway().assignedWorker(committerTaskLocation);
     }
 
     /**
@@ -286,8 +278,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         if (containAggCommitter) {
             runningTask
                     .getExecutionContext()
-                    .sendToMember(
-                            new SinkRegisterOperation(taskLocation, committerTaskLocation),
+                    .taskGateway().registerWriter(taskLocation, committerTaskLocation,
                             committerTaskAddress)
                     .join();
         }
@@ -838,15 +829,14 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     }
                     runningTask
                             .getExecutionContext()
-                            .sendToMember(
-                                    new SinkPrepareCommitOperation<CommitInfoT>(
+                            .taskGateway().prepareCommit(
                                             barrier,
                                             committerTaskLocation,
                                             commitInfoSerializer.isPresent()
                                                     ? commitInfoSerializer
                                                             .get()
                                                             .serialize(commitInfoT)
-                                                    : null),
+                                                    : null,
                                     committerTaskAddress)
                             .join();
                 }
@@ -858,8 +848,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             if (containAggCommitter) {
                 runningTask
                         .getExecutionContext()
-                        .sendToMember(
-                                new BarrierFlowOperation(barrier, committerTaskLocation),
+                        .taskGateway().deliverBarrier(barrier, committerTaskLocation,
                                 committerTaskAddress)
                         .join();
             }

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.dag.physical;
 
 import com.hazelcast.map.IMap;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
@@ -30,11 +31,10 @@ import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.TaskGroupDeployException;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
@@ -53,7 +53,7 @@ import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
-import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastTaskGroupQueries;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -61,7 +61,6 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.spi.impl.NodeEngine;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -144,7 +143,7 @@ public class PhysicalVertex {
             int totalPipelineNum,
             List<Set<URL>> pluginJarsUrls,
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull NodeEngine nodeEngine,
             @NonNull IMap runningJobStateIMap,
@@ -174,7 +173,7 @@ public class PhysicalVertex {
             int totalPipelineNum,
             List<Set<URL>> pluginJarsUrls,
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull NodeEngine nodeEngine,
             @NonNull JobStateStore runningJobStateStore,
@@ -268,16 +267,8 @@ public class PhysicalVertex {
                         taskGroupLocation);
                 return false;
             }
-            InvocationFuture<Object> invoke =
-                    nodeEngine
-                            .getOperationService()
-                            .createInvocationBuilder(
-                                    SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
-                                    worker)
-                            .invoke();
             try {
-                return (Boolean) invoke.get();
+                return HazelcastTaskGroupQueries.isExecuting(nodeEngine, worker, taskGroupLocation);
             } catch (InterruptedException | ExecutionException e) {
                 log.error(
                         String.format(
@@ -467,7 +458,7 @@ public class PhysicalVertex {
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
-                            ExceptionUtil::isOperationNeedRetryException,
+                            ClusterFailures::isOperationRetryable,
                             Constant.OPERATION_RETRY_SLEEP));
             this.currExecutionState = targetState;
             log.info(
@@ -590,7 +581,7 @@ public class PhysicalVertex {
                         new RetryUtils.RetryMaterial(
                                 Constant.OPERATION_RETRY_TIME,
                                 true,
-                                ExceptionUtil::isOperationNeedRetryException,
+                                ClusterFailures::isOperationRetryable,
                                 Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 log.warn(ExceptionUtils.getMessage(e));

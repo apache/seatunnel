@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.resource;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
@@ -56,6 +58,11 @@ public class SlotProfile implements IdentifiedDataSerializable {
 
     public Address getWorker() {
         return worker;
+    }
+
+    /** Returns the endpoint of the member owning this slot. */
+    public MemberEndpoint workerEndpoint() {
+        return HazelcastClusterMembership.endpoint(worker);
     }
 
     public int getSlotID() {

@@ -24,10 +24,8 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceEnumeratorEventOperation;
 
-import com.hazelcast.cluster.Address;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
@@ -85,10 +83,9 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                         .map(split -> sneaky(() -> task.getSplitSerializer().serialize(split)))
                         .collect(Collectors.toList());
         task.getExecutionContext()
-                .sendToMember(
-                        new AssignSplitOperation<>(
-                                task.getTaskMemberLocationByIndex(subtaskIndex), splitBytes),
-                        task.getTaskMemberAddressByIndex(subtaskIndex))
+                .taskGateway().assignSplits(
+                                task.getTaskMemberLocationByIndex(subtaskIndex), splitBytes,
+                        task.getReaderEndpointByIndex(subtaskIndex))
                 .join();
     }
 
@@ -97,17 +94,16 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
         noMoreSplitsSignaledReaders.add(subtaskIndex);
         List<byte[]> emptySplits = Collections.emptyList();
         task.getExecutionContext()
-                .sendToMember(
-                        new AssignSplitOperation<>(
-                                task.getTaskMemberLocationByIndex(subtaskIndex), emptySplits),
-                        task.getTaskMemberAddressByIndex(subtaskIndex))
+                .taskGateway().assignSplits(
+                                task.getTaskMemberLocationByIndex(subtaskIndex), emptySplits,
+                        task.getReaderEndpointByIndex(subtaskIndex))
                 .join();
     }
 
     @Override
     public void sendEventToSourceReader(int subtaskId, SourceEvent event) {
         TaskLocation targetLocation = task.getTaskMemberLocationByIndex(subtaskId);
-        Address targetAddress = task.getTaskMemberAddressByIndex(subtaskId);
+        MemberEndpoint targetAddress = task.getReaderEndpointByIndex(subtaskId);
         if (targetLocation == null || targetAddress == null) {
             log.warn(
                     "No registered reader for subtask {}, skip sending source event {}",
@@ -120,9 +116,8 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
         // operation system. A lost event is safe to drop: sources that rely on acknowledgements
         // re-send their reports.
         task.getExecutionContext()
-                .sendToMember(
-                        new SourceEnumeratorEventOperation(
-                                targetLocation, task.getTaskLocation(), event),
+                .taskGateway().sendEnumeratorEvent(
+                                targetLocation, task.getTaskLocation(), event,
                         targetAddress);
     }
 

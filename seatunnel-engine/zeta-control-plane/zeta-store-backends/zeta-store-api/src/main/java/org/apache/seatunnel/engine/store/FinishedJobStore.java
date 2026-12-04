@@ -61,9 +61,9 @@ public interface FinishedJobStore<V> extends StateStore<Long, V> {
     Collection<V> values();
 
     /**
-     * Registers a listener for expiration across the cluster. The callback receives the job id
-     * and the old value so the coordinator can locate workers even after the entry disappears.
-     * The registration belongs to the caller and must be removed on coordinator handoff.
+     * Registers a listener for expiration across the cluster. The callback receives the job id and
+     * the old value so the coordinator can locate workers even after the entry disappears. The
+     * registration belongs to the caller and must be removed on coordinator handoff.
      *
      * @param listener consumer of the job id and the expired record
      * @return registration id that can be removed later

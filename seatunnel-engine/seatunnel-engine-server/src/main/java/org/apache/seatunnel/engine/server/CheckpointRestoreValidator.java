@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 
 import java.util.function.LongFunction;
@@ -29,7 +29,7 @@ final class CheckpointRestoreValidator {
     private CheckpointRestoreValidator() {}
 
     static void validate(
-            JobImmutableInformation jobImmutableInformation,
+            JobDeployment jobImmutableInformation,
             long destinationJobId,
             LongFunction<JobStatus> activeSourceJobStatusResolver) {
         if (jobImmutableInformation == null

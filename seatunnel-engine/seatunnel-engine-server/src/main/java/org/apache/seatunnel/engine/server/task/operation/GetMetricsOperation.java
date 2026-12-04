@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.server.metrics.ZetaMetricsCollector;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -35,9 +34,6 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
-
-import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 
 public class GetMetricsOperation extends Operation implements IdentifiedDataSerializable {
     private RawJobMetrics response;
@@ -76,39 +72,9 @@ public class GetMetricsOperation extends Operation implements IdentifiedDataSeri
                             + " because it is not master. Master is: "
                             + masterAddress);
         }
-        Predicate<MetricDescriptor> metricDescriptorPredicate =
-                dis -> {
-                    String jobIdStr = dis.tagValue(JOB_ID);
-                    if (jobIdStr == null) {
-                        return false;
-                    }
-                    long jobId;
-                    try {
-                        jobId = Long.parseLong(jobIdStr);
-                    } catch (Exception e) {
-                        return false;
-                    }
-                    if (!runningJobIds.contains(jobId)) {
-                        return false;
-                    }
-                    if (metricNamePrefixes == null || metricNamePrefixes.length == 0) {
-                        return true;
-                    }
-                    String metricName = dis.metric();
-                    if (metricName == null) {
-                        return false;
-                    }
-                    for (String prefix : metricNamePrefixes) {
-                        if (prefix != null && metricName.startsWith(prefix)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-
         ZetaMetricsCollector metricsRenderer =
-                new ZetaMetricsCollector(
-                        metricDescriptorPredicate, nodeEngine.getLocalMember(), logger);
+                ZetaMetricsCollector.forJobs(
+                        runningJobIds, metricNamePrefixes, nodeEngine.getLocalMember(), logger);
         nodeEngine.getMetricsRegistry().collect(metricsRenderer);
         response = metricsRenderer.getMetrics();
     }

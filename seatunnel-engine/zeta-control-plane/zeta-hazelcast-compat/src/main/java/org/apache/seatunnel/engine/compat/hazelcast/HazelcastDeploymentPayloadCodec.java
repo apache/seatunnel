@@ -39,7 +39,7 @@ public final class HazelcastDeploymentPayloadCodec implements DeploymentPayloadC
 
     @Override
     public byte[] encode(Object value) {
-        return bytes(service.toData(value));
+        return bytes(service.toData(LegacyJobPayloads.wireValue(value)));
     }
 
     @Override

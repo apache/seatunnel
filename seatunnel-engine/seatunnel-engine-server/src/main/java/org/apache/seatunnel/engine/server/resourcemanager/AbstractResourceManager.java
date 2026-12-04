@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberMap;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -24,9 +27,6 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Ra
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -34,7 +34,6 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOp
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -44,6 +43,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -57,9 +57,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
 
+    private final ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+
+    /** Mutable worker registry view retained for callers compiled against SeaTunnel 3.1.0. */
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
 
     protected final NodeEngine nodeEngine;
+
+    final ResourceManagerGateway gateway;
 
     private final ExecutionMode mode;
 
@@ -77,8 +82,17 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private final AtomicLong requestSlotOperationMaxInvocationLatencyMs = new AtomicLong();
 
     public AbstractResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
-        this.registerWorker = new ConcurrentHashMap<>();
+        this(nodeEngine, engineConfig, null);
+    }
+
+    AbstractResourceManager(
+            NodeEngine nodeEngine, EngineConfig engineConfig, ResourceManagerGateway gateway) {
+        this.registerWorker = new HazelcastMemberMap<>(workers);
         this.nodeEngine = nodeEngine;
+        this.gateway =
+                gateway != null
+                        ? gateway
+                        : new HazelcastResourceManagerGateway(nodeEngine, this::sendToMember);
         this.engineConfig = engineConfig;
         this.mode = engineConfig.getMode();
 
@@ -115,32 +129,26 @@ public abstract class AbstractResourceManager implements ResourceManager {
      */
     protected void syncExistingWorkerProfiles() {
         log.info("Synchronizing existing worker profiles");
-        List<Address> aliveNode =
-                nodeEngine.getClusterService().getMembers().stream()
-                        .map(Member::getAddress)
-                        .collect(Collectors.toList());
+        List<MemberEndpoint> aliveNode = gateway.memberEndpoints();
         log.info("init live nodes: {}", aliveNode);
         List<CompletableFuture<Void>> futures =
                 aliveNode.stream()
                         .map(
                                 node ->
-                                        sendToMember(new SyncWorkerProfileOperation(), node)
+                                        gateway.syncWorker(node)
                                                 .thenAccept(
                                                         p -> {
                                                             if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
+                                                                workers.put(node, p);
                                                                 log.info(
                                                                         "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
+                                                                                + p.getAddress());
                                                             }
                                                         }))
                         .collect(Collectors.toList());
         futures.forEach(CompletableFuture::join);
 
-        log.info("registerWorker: {}", registerWorker);
+        log.info("registerWorker: {}", workers);
     }
 
     @Override
@@ -164,7 +172,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (ExecutionMode.LOCAL.equals(mode)) {
             // Local mode, should wait worker(master node) register.
             try {
-                while (registerWorker.isEmpty() && isRunning) {
+                while (workers.isEmpty() && isRunning) {
                     log.info("waiting current worker register to resource manager...");
                     Thread.sleep(DEFAULT_WORKER_CHECK_INTERVAL);
                 }
@@ -176,11 +184,20 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void memberRemoved(MembershipServiceEvent event) {
+        memberRemoved(HazelcastClusterMembership.endpoint(event.getMember().getAddress()));
+    }
+
+    @Override
+    public void memberRemoved(MemberEndpoint endpoint) {
         log.warn(
-                "Node heartbeat timeout, disconnected for resource manager. "
-                        + "Node Address: "
-                        + event.getMember().getAddress());
-        registerWorker.remove(event.getMember().getAddress());
+                "Node heartbeat timeout, disconnected for resource manager. Node Address: {}",
+                endpoint);
+        workers.remove(endpoint);
+    }
+
+    @Override
+    public Map<MemberEndpoint, WorkerProfile> snapshotRegisteredWorkers() {
+        return new HashMap<>(workers);
     }
 
     @Override
@@ -188,7 +205,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        ConcurrentMap<MemberEndpoint, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
             log.error("No matched worker with tag filter {}.", tagFilter);
             throw new NoEnoughResourceException();
@@ -286,9 +303,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
-            CompletableFuture<WorkerProfile> future =
-                    sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
+        MemberEndpoint endpoint = profile.workerEndpoint();
+        if (gateway.containsMember(endpoint.getHost(), endpoint.getPort())) {
+            CompletableFuture<WorkerProfile> future = gateway.releaseSlot(jobId, profile);
             return future.thenAccept(this::heartbeat);
         } else {
             return CompletableFuture.completedFuture(null);
@@ -298,7 +315,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Override
     public boolean slotActiveCheck(SlotProfile profile) {
         boolean active = false;
-        WorkerProfile workerProfile = registerWorker.get(profile.getWorker());
+        WorkerProfile workerProfile = workers.get(profile.workerEndpoint());
         if (workerProfile != null && workerProfile.getAssignedSlots() != null) {
             active =
                     Arrays.stream(workerProfile.getAssignedSlots())
@@ -322,13 +339,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
+        MemberEndpoint endpoint = workerProfile.endpoint();
+        if (!workers.containsKey(endpoint)) {
             log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+            gateway.resetWorker(workerProfile).join();
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
+        workers.put(endpoint, workerProfile);
 
         this.updateWorkerLoad(workerProfile);
     }
@@ -362,11 +380,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
-    private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
+    private ConcurrentMap<MemberEndpoint, WorkerProfile> filterWorkerByTag(
+            Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
-            return registerWorker;
+            return workers;
         }
-        return registerWorker.entrySet().stream()
+        return workers.entrySet().stream()
                 .filter(
                         e -> {
                             Map<String, String> workerAttr = e.getValue().getAttributes();

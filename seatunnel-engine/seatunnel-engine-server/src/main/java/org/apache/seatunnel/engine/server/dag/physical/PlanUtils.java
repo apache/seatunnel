@@ -27,7 +27,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
 
@@ -46,7 +46,7 @@ public class PlanUtils {
     public static Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> fromLogicalDAG(
             @NonNull LogicalDag logicalDag,
             @NonNull NodeEngine nodeEngine,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,
@@ -72,7 +72,7 @@ public class PlanUtils {
     public static Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> fromLogicalDAG(
             @NonNull LogicalDag logicalDag,
             @NonNull NodeEngine nodeEngine,
-            @NonNull JobImmutableInformation jobImmutableInformation,
+            @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,

@@ -17,7 +17,15 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+
+import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
+
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
 import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastResourceQueries;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastHttpMemberDirectory;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
@@ -25,7 +33,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.server.NodeExtension;
+import org.apache.seatunnel.engine.server.MemberServices;
 import org.apache.seatunnel.engine.server.log.FormatType;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
@@ -44,7 +52,6 @@ import com.hazelcast.internal.ascii.rest.HttpCommand;
 import com.hazelcast.internal.ascii.rest.HttpCommandProcessor;
 import com.hazelcast.internal.ascii.rest.HttpGetCommand;
 import com.hazelcast.internal.ascii.rest.RestValue;
-import com.hazelcast.internal.util.StringUtil;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import io.prometheus.client.exporter.common.TextFormat;
 import lombok.extern.slf4j.Slf4j;
@@ -112,12 +119,12 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
         NodeEngineImpl nodeEngine = this.textCommandService.getNode().getNodeEngine();
         HazelcastResourceQueries resources = new HazelcastResourceQueries(nodeEngine);
         this.overviewService = new OverviewService(resources::getOverviewInfo);
-        this.jobInfoService = new JobInfoService(nodeEngine);
-        this.systemMonitoringService = new SystemMonitoringService(nodeEngine);
+        this.jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
+        this.systemMonitoringService = HazelcastRestServices.systemMonitoring(nodeEngine);
         this.threadDumpService = new ThreadDumpService();
         this.runningThreadService = new RunningThreadService();
-        this.logService = new LogService(nodeEngine);
-        this.traceTaskMappingService = new TraceTaskMappingService(nodeEngine);
+        this.logService = new LogService(new HazelcastHttpMemberDirectory(nodeEngine));
+        this.traceTaskMappingService = new TraceTaskMappingService(() -> HazelcastRestServices.findServer(nodeEngine, true), jobId -> NodeEngineUtil.<String>sendOperationToMasterNode(nodeEngine, new GetJobTaskMappingOperation(jobId)).join());
         this.optionRulesService = new OptionRulesService();
         this.workerResourceService = resources;
     }
@@ -184,7 +191,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     }
 
     public void overView(HttpGetCommand command, String uri) {
-        uri = StringUtil.stripTrailingSlash(uri);
+        uri = StringUtils.removeEnd(uri, "/");
         String tagStr;
         if (uri.contains("?")) {
             int index = uri.indexOf("?");
@@ -246,7 +253,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
 
     private void handleFinishedJobsInfo(HttpGetCommand command, String uri) {
 
-        uri = StringUtil.stripTrailingSlash(uri);
+        uri = StringUtils.removeEnd(uri, "/");
 
         int indexEnd = uri.indexOf('/', URI_MAPS.length());
         String state;
@@ -260,7 +267,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     }
 
     private void handleJobInfoById(HttpGetCommand command, String uri) {
-        uri = StringUtil.stripTrailingSlash(uri);
+        uri = StringUtils.removeEnd(uri, "/");
         int indexEnd = uri.indexOf('/', URI_MAPS.length());
         String jobId = uri.substring(indexEnd + 1);
         this.prepareResponse(
@@ -275,7 +282,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
      * Parses the job id from the trace mapping endpoint and returns the current task mapping JSON.
      */
     private void handleTraceTaskMapping(HttpGetCommand command, String uri) {
-        uri = StringUtil.stripTrailingSlash(uri);
+        uri = StringUtils.removeEnd(uri, "/");
         String prefix = CONTEXT_PATH + REST_URL_TRACE_TASK_MAPPING + "/";
         if (!uri.startsWith(prefix)) {
             command.send400();
@@ -289,8 +296,8 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     private void handleMetrics(HttpGetCommand httpGetCommand, String contentType) {
         log.info("Metrics request received");
         StringWriter stringWriter = new StringWriter();
-        NodeExtension nodeExtension =
-                (NodeExtension) textCommandService.getNode().getNodeExtension();
+        MemberServices nodeExtension =
+                (MemberServices) textCommandService.getNode().getNodeExtension();
         try {
             TextFormat.writeFormat(
                     contentType, stringWriter, nodeExtension.getMetricFamilySamples());
@@ -354,7 +361,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     }
 
     private String getParam(String uri) {
-        uri = StringUtil.stripTrailingSlash(uri);
+        uri = StringUtils.removeEnd(uri, "/");
         int indexEnd = uri.indexOf('/', URI_MAPS.length());
         if (indexEnd != -1) {
             String param = uri.substring(indexEnd + 1);

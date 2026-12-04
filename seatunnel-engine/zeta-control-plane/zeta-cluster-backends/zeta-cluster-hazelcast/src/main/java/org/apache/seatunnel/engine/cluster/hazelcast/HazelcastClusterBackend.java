@@ -17,32 +17,29 @@
 
 package org.apache.seatunnel.engine.cluster.hazelcast;
 
-import java.util.Map;
-
-import java.util.HashMap;
-
-import com.hazelcast.cluster.impl.MemberImpl;
-
 import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.cluster.ClusterRegistration;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Cluster;
 import com.hazelcast.cluster.MembershipEvent;
 import com.hazelcast.cluster.MembershipListener;
+import com.hazelcast.cluster.impl.MemberImpl;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;
 import com.hazelcast.internal.metrics.MetricsRegistry;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
 
 /** A view of an already-running SeaTunnel member. Its lifecycle belongs to the launcher. */
-public final class HazelcastClusterBackend implements ZetaClusterBackend {
+public final class HazelcastClusterBackend extends HazelcastClusterMembership
+        implements ZetaClusterBackend {
     private final NodeEngineImpl nodeEngine;
     private final ClusterIdGenerator idGenerator;
 
@@ -53,6 +50,7 @@ public final class HazelcastClusterBackend implements ZetaClusterBackend {
      * @param generatorName cluster-wide generator name used by existing SeaTunnel clients
      */
     public HazelcastClusterBackend(NodeEngineImpl nodeEngine, String generatorName) {
+        super(nodeEngine);
         this.nodeEngine = Objects.requireNonNull(nodeEngine, "nodeEngine");
         this.idGenerator = idGenerator(nodeEngine.getHazelcastInstance(), generatorName);
     }
@@ -74,6 +72,11 @@ public final class HazelcastClusterBackend implements ZetaClusterBackend {
     }
 
     @Override
+    public RuntimeException coordinatorUnavailable(String message) {
+        return new SeaTunnelEngineRetryableException(message);
+    }
+
+    @Override
     public ClusterIdGenerator idGenerator() {
         return idGenerator;
     }
@@ -84,36 +87,38 @@ public final class HazelcastClusterBackend implements ZetaClusterBackend {
     }
 
     @Override
-    public boolean containsMember(String host, int port) {
-        // Hazelcast member addresses compare the original host and port without resolving DNS.
-        return nodeEngine.getClusterService().getMember(Address.createUnresolvedAddress(host, port))
-                != null;
-    }
-
-    @Override
     public void updateLocalTags(Map<String, String> tags) {
         MemberImpl member = nodeEngine.getLocalMember();
-        Map<String, String> previous = new HashMap<>(member.getAttributes());
-        member.updateAttribute(tags);
-        nodeEngine.getLogger(HazelcastClusterBackend.class)
-                .info("Node tags updated: node=" + member.getAddress() + ", " + previous + " -> " + tags);
+        Map<String, String> previous = MemberRpcCapabilities.slotTags(member.getAttributes());
+        member.updateAttribute(MemberRpcCapabilities.replaceTags(member, tags));
+        nodeEngine
+                .getLogger(HazelcastClusterBackend.class)
+                .info(
+                        "Node tags updated: node="
+                                + member.getAddress()
+                                + ", "
+                                + previous
+                                + " -> "
+                                + tags);
     }
 
     @Override
     public ClusterRegistration onCoordinatorMemberRemoved(Consumer<String> listener) {
         Objects.requireNonNull(listener, "listener");
         Cluster cluster = nodeEngine.getHazelcastInstance().getCluster();
-        UUID id = cluster.addMembershipListener(new MembershipListener() {
-            @Override
-            public void memberAdded(MembershipEvent event) {}
+        UUID id =
+                cluster.addMembershipListener(
+                        new MembershipListener() {
+                            @Override
+                            public void memberAdded(MembershipEvent event) {}
 
-            @Override
-            public void memberRemoved(MembershipEvent event) {
-                if (!event.getMember().isLiteMember()) {
-                    listener.accept(event.getMember().getAddress().toString());
-                }
-            }
-        });
+                            @Override
+                            public void memberRemoved(MembershipEvent event) {
+                                if (!event.getMember().isLiteMember()) {
+                                    listener.accept(event.getMember().getAddress().toString());
+                                }
+                            }
+                        });
         return () -> cluster.removeMembershipListener(id);
     }
 

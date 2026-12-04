@@ -23,45 +23,32 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.InternalCompletableFuture;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 
-import java.net.UnknownHostException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Verifies the member-collection contract of {@link
- * BaseService#getSystemMonitoringInformationJsonValues()}: all members share one deadline, and
+ * SystemMonitoringService#getSystemMonitoringInformationJsonValues()}: all members share one deadline, and
  * members whose metrics are not collected are still reported with their address and an error marker
  * instead of an anonymous empty object.
  */
 public class BaseServiceHealthMetricsTest {
 
-    private static Address address(int port) throws UnknownHostException {
-        return new Address("127.0.0.1", port);
+    private static ExecutionAddress address(int port) {
+        return new ExecutionAddress("127.0.0.1", port);
     }
 
-    private static InternalCompletableFuture<Object> future(Object value) {
-        InternalCompletableFuture<Object> future = new InternalCompletableFuture<>();
+    private static CompletableFuture<String> future(String value) {
+        CompletableFuture<String> future = new CompletableFuture<>();
         if (value != null) {
             future.complete(value);
         }
         return future;
-    }
-
-    /** Avoids the live SeaTunnelServer config lookup by pinning a short timeout. */
-    private static final class TestService extends BaseService {
-
-        private TestService() {
-            super(null);
-        }
-
-        @Override
-        int getHealthMetricsTimeoutSeconds() {
-            return 1;
-        }
     }
 
     private static void assertTimeoutEntry(
@@ -73,10 +60,10 @@ public class BaseServiceHealthMetricsTest {
 
     @Test
     public void testTimedOutMemberIsReportedWithAddressAndErrorMarker() throws Exception {
-        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
         futures.put(address(5801), future(null));
 
-        ArrayNode values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
 
         Assertions.assertEquals(1, values.size());
         assertTimeoutEntry((ObjectNode) values.get(0), "127.0.0.1", 5801);
@@ -84,7 +71,7 @@ public class BaseServiceHealthMetricsTest {
 
     @Test
     public void testSharedDeadlineBoundsTotalWaitForAllMembers() throws Exception {
-        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
         futures.put(address(5801), future(null));
         futures.put(address(5802), future(null));
         futures.put(address(5803), future(null));
@@ -93,7 +80,7 @@ public class BaseServiceHealthMetricsTest {
                 future("isMaster=true, host=127.0.0.1, port=5804, heap.memory.used=135.7M"));
 
         long startNanos = System.nanoTime();
-        ArrayNode values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
         Assertions.assertEquals(4, values.size());
@@ -111,14 +98,14 @@ public class BaseServiceHealthMetricsTest {
 
     @Test
     public void testInterruptStopsWaitingForRemainingMembers() throws Exception {
-        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
-        InternalCompletableFuture<Object> hanging = future(null);
+        Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
+        CompletableFuture<String> hanging = future(null);
         futures.put(address(5801), hanging);
         futures.put(address(5802), future("isMaster=true, host=127.0.0.1, port=5802"));
 
         Thread.currentThread().interrupt();
         try {
-            ArrayNode values = new TestService().collectHealthMetrics(futures);
+            ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
             Assertions.assertEquals(0, values.size());
             Assertions.assertTrue(hanging.isDone() && hanging.isCancelled());
         } finally {
@@ -129,12 +116,12 @@ public class BaseServiceHealthMetricsTest {
 
     @Test
     public void testFailedResponseIsReportedWithErrorMarker() throws Exception {
-        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
-        InternalCompletableFuture<Object> failed = future(null);
+        Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
+        CompletableFuture<String> failed = future(null);
         failed.completeExceptionally(new RuntimeException("boom"));
         futures.put(address(5801), failed);
 
-        ArrayNode values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
 
         Assertions.assertEquals(1, values.size());
         ObjectNode entry = (ObjectNode) values.get(0);
@@ -145,10 +132,10 @@ public class BaseServiceHealthMetricsTest {
 
     @Test
     public void testDispatchFailureIsReportedWithErrorMarker() throws Exception {
-        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
         futures.put(address(5801), null);
 
-        ArrayNode values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
 
         Assertions.assertEquals(1, values.size());
         ObjectNode entry = (ObjectNode) values.get(0);

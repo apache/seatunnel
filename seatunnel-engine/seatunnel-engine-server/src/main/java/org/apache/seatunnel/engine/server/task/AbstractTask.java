@@ -23,7 +23,6 @@ import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
@@ -121,7 +120,7 @@ public abstract class AbstractTask implements Task {
 
     protected void reportTaskStatus(SeaTunnelTaskState status) {
         getExecutionContext()
-                .sendToMaster(new TaskReportStatusOperation(taskLocation, status))
+                .taskGateway().reportStatus(taskLocation, status)
                 .join();
     }
 

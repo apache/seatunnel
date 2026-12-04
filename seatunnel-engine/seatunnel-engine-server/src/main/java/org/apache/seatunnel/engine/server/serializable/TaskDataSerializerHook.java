@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.serializable;
 
+import org.apache.seatunnel.engine.hazelcast.compat.TaskGroupMemberOperation;
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
 import org.apache.seatunnel.engine.server.event.JobEventReportOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -73,7 +74,7 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int TASK_LOCATION_TYPE = 9;
 
-    public static final int PROGRESS_TYPE = 10;
+    public static final int PROGRESS_TYPE = Progress.TYPE_ID;
 
     public static final int CLOSE_REQUEST_TYPE = 11;
 
@@ -133,6 +134,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
         @Override
         public IdentifiedDataSerializable create(int typeId) {
             switch (typeId) {
+                case TaskGroupMemberOperation.TYPE:
+                    return new TaskGroupMemberOperation();
                 case SOURCE_REGISTER_TYPE:
                     return new SourceRegisterOperation();
                 case REQUEST_SPLIT_TYPE:

@@ -22,8 +22,8 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.application.ApplicationJobRunner;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -32,7 +32,6 @@ import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConf
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClientFactory;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
-
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -112,8 +111,12 @@ public final class SeatunnelKubernetesApplicationCli {
                 specification.getWorkerSpecification().getSlots());
         SeatunnelApplicationConfig.configureCheckpointRetention(engineConfiguration);
         String host = System.getenv(KubernetesConstants.MASTER_HOST_ENV);
-        String publicAddress = host == null || host.trim().isEmpty() ? null : masterAddress(host, specification.getMasterPort());
-        engineConfiguration.setApplicationMasterEndpoint(specification.getMasterPort(), publicAddress);
+        String publicAddress =
+                host == null || host.trim().isEmpty()
+                        ? null
+                        : masterAddress(host, specification.getMasterPort());
+        engineConfiguration.setApplicationMasterEndpoint(
+                specification.getMasterPort(), publicAddress);
         return engineConfiguration;
     }
 
@@ -179,8 +182,7 @@ public final class SeatunnelKubernetesApplicationCli {
             RunningSeaTunnelServer master,
             KubernetesResourceManagerDriver driver)
             throws Exception {
-        SeaTunnelServer server =
-                master.getServer();
+        SeaTunnelServer server = master.getServer();
         CountDownLatch stopped = new CountDownLatch(1);
         Thread shutdown = shutdownHook(stopped);
         try {

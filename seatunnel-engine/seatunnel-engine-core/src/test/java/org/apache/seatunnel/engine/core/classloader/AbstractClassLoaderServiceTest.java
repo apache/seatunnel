@@ -32,13 +32,13 @@ import java.util.Collections;
 
 public abstract class AbstractClassLoaderServiceTest {
 
-    protected static DefaultClassLoaderService classLoaderService;
+    protected static JobClassLoaderService classLoaderService;
 
     abstract boolean cacheMode();
 
     @BeforeEach
     void setUp() {
-        classLoaderService = new DefaultClassLoaderService(cacheMode(), null);
+        classLoaderService = new JobClassLoaderService(cacheMode(), null);
     }
 
     @Test

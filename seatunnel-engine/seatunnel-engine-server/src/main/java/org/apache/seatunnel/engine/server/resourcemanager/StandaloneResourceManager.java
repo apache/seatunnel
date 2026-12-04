@@ -29,6 +29,10 @@ public class StandaloneResourceManager extends AbstractResourceManager {
         super(nodeEngine, engineConfig);
     }
 
+    StandaloneResourceManager(EngineConfig engineConfig, ResourceManagerGateway gateway) {
+        super(null, engineConfig, gateway);
+    }
+
     /** Synchronizes existing worker slots without creating external worker processes. */
     @Override
     public synchronized void init() {

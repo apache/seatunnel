@@ -88,7 +88,7 @@ void setUp() {
     when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO))
             .thenReturn(finishedJobVertexInfoMap);
 
-    jobInfoService = new JobInfoService(nodeEngine);
+    jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
 }
 
 @Test

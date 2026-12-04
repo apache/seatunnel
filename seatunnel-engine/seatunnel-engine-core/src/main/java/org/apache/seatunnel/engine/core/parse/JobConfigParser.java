@@ -19,8 +19,6 @@ package org.apache.seatunnel.engine.core.parse;
 
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import lombok.Data;
 import lombok.NonNull;
 
@@ -29,16 +27,15 @@ import java.util.List;
 
 @Data
 public class JobConfigParser {
-    private static final ILogger LOGGER = Logger.getLogger(JobConfigParser.class);
     private IdGenerator idGenerator;
     private boolean isStartWithSavePoint;
-    private MultipleTableJobConfigParser multipleTableJobConfigParser;
+    private JobDefinitionParser multipleTableJobConfigParser;
     private List<URL> commonPluginJars;
 
     public JobConfigParser(
             @NonNull IdGenerator idGenerator,
             @NonNull List<URL> commonPluginJars,
-            MultipleTableJobConfigParser multipleTableJobConfigParser,
+            JobDefinitionParser multipleTableJobConfigParser,
             boolean isStartWithSavePoint) {
         this.idGenerator = idGenerator;
         this.commonPluginJars = commonPluginJars;

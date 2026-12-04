@@ -21,8 +21,8 @@ package org.apache.seatunnel.engine.cluster;
  * Allocates identities shared by job submission and task-group deployment in one Zeta cluster.
  *
  * <p>A member and a client of that cluster must use the same allocation domain. Callers may
- * allocate concurrently and must treat the returned values as opaque. Allocation order does
- * not describe job submission or execution order.
+ * allocate concurrently and must treat the returned values as opaque. Allocation order does not
+ * describe job submission or execution order.
  */
 @FunctionalInterface
 public interface ClusterIdGenerator {

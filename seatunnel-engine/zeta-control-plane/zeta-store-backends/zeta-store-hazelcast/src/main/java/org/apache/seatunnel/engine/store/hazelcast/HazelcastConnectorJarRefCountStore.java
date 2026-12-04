@@ -77,9 +77,7 @@ public class HazelcastConnectorJarRefCountStore<K, V> implements ConnectorJarRef
     }
 
     @Override
-    public V compute(
-            K key,
-            BiFunction<K, V, V> remappingFunction) {
+    public V compute(K key, BiFunction<K, V, V> remappingFunction) {
         return map.compute(key, remappingFunction);
     }
 

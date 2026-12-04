@@ -54,7 +54,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -424,7 +423,9 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
         long timeout = options.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS);
         String host = awaitMaster(applicationId, timeout);
         String address = masterAddress(host, options.get(ApplicationOptions.MASTER_PORT));
-        return SeaTunnelClient.forApplication(SeatunnelApplicationConfig.clusterName(applicationId), address, timeout)::get;
+        return SeaTunnelClient.forApplication(
+                        SeatunnelApplicationConfig.clusterName(applicationId), address, timeout)
+                ::get;
     }
 
     private static String masterAddress(String host, int port) {

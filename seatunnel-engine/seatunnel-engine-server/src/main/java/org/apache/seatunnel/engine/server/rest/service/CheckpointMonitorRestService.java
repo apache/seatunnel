@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -29,18 +28,16 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
-import org.apache.seatunnel.engine.server.operation.GetCheckpointHistoryOperation;
-import org.apache.seatunnel.engine.server.operation.GetCheckpointOverviewOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointReader;
+import java.util.function.Supplier;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
-public class CheckpointMonitorRestService extends BaseService {
+public class CheckpointMonitorRestService {
+    private final Supplier<CheckpointReader> reader;
 
-    public CheckpointMonitorRestService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public CheckpointMonitorRestService(Supplier<CheckpointReader> reader) {
+        this.reader = reader;
     }
 
     public ObjectNode getOverview(long jobId) {
@@ -58,18 +55,8 @@ public class CheckpointMonitorRestService extends BaseService {
         ObjectNode result = JsonUtils.createObjectNode();
         result.put("jobId", String.valueOf(jobId));
         result.put("generatedAt", System.currentTimeMillis());
-        Optional<CheckpointOverview> overview;
-        if (readFromActiveCoordinator()) {
-            Object response =
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine, new GetCheckpointOverviewOperation(jobId))
-                            .join();
-            overview = Optional.ofNullable(nodeEngine.getSerializationService().toObject(response));
-        } else {
-            CheckpointMonitorService monitorService = getMonitorService();
-            overview =
-                    monitorService == null ? Optional.empty() : monitorService.getOverview(jobId);
-        }
+        CheckpointReader monitor = reader.get();
+        Optional<CheckpointOverview> overview = monitor == null ? Optional.empty() : monitor.getOverview(jobId);
         overview.ifPresent(
                 snapshot -> {
                     result.put("updatedAt", snapshot.getUpdatedAt());
@@ -86,44 +73,14 @@ public class CheckpointMonitorRestService extends BaseService {
     public ArrayNode getHistory(
             long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
         ArrayNode result = JsonUtils.createArrayNode();
-        List<CheckpointHistoryEntry> entries;
-        if (readFromActiveCoordinator()) {
-            Object response =
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine,
-                                    new GetCheckpointHistoryOperation(
-                                            jobId,
-                                            pipelineId,
-                                            limit,
-                                            status == null ? -1 : status.ordinal()))
-                            .join();
-            entries = nodeEngine.getSerializationService().toObject(response);
-        } else {
-            CheckpointMonitorService monitorService = getMonitorService();
-            entries =
-                    monitorService == null
-                            ? Collections.emptyList()
-                            : monitorService.getHistory(jobId, pipelineId, limit, status);
-        }
+        CheckpointReader monitor = reader.get();
+        List<CheckpointHistoryEntry> entries = monitor == null ? Collections.emptyList() : monitor.getHistory(jobId, pipelineId, limit, status);
         entries.forEach(
                 entry ->
                         result.add(
                                 checkpointHistoryToJson(
                                         entry.getPipelineId(), entry.getCheckpointInfo())));
         return result;
-    }
-
-    private boolean readFromActiveCoordinator() {
-        SeaTunnelServer local = getSeaTunnelServer(false);
-        return local != null && local.usesLocalCheckpointOverview() && !local.isMasterNode();
-    }
-
-    private CheckpointMonitorService getMonitorService() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        if (seaTunnelServer == null) {
-            seaTunnelServer = getSeaTunnelServer(false);
-        }
-        return seaTunnelServer.getCheckpointMonitorService();
     }
 
     private ObjectNode pipelineOverviewToJson(int pipelineId, PipelineCheckpointOverview overview) {
