@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.cluster;
 
+import org.apache.seatunnel.engine.cluster.identity.CoordinatorIdentity;
+
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
@@ -46,5 +48,16 @@ class HazelcastLeadershipSourceTest {
         when(nodeEngine.getMasterAddress()).thenReturn(new Address("localhost", 5802));
 
         assertFalse(new HazelcastLeadershipSource(nodeEngine, () -> true).isLeader());
+    }
+
+    @Test
+    void followsTheQuorumIdentityWithoutAddingARule() {
+        CoordinatorIdentity identity = mock(CoordinatorIdentity.class);
+        when(identity.isCoordinator()).thenReturn(true);
+
+        assertTrue(new CoordinatorIdentityLeadershipSource(identity).isLeader());
+
+        when(identity.isCoordinator()).thenReturn(false);
+        assertFalse(new CoordinatorIdentityLeadershipSource(identity).isLeader());
     }
 }
