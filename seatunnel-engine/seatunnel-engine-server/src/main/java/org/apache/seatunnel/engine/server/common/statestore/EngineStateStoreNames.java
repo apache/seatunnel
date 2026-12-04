@@ -31,4 +31,6 @@ public class EngineStateStoreNames {
     public static final String RUNNING_JOB_METRICS = "engine_runningJobMetrics";
     public static final String CHECKPOINT_MONITOR = "engine_checkpoint_monitor";
     public static final String STATE_TIMESTAMPS = "engine_stateTimestamps";
+    public static final String PENDING_JOB_CLEANUP = "engine_pendingJobCleanup";
+    public static final String PENDING_PIPELINE_CLEANUP = "engine_pendingPipelineCleanup";
 }

@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 
 /**
  * Bundle of authoritative control state that a new leader must trust during leader handoff.
@@ -46,6 +50,20 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      * @return error handler counter store
      */
     CounterStateStore<String> errorHandlerCounterStore();
+
+    /**
+     * Returns the store for deferred job cleanups.
+     *
+     * @return job cleanup store
+     */
+    CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore();
+
+    /**
+     * Returns the store for deferred pipeline cleanups.
+     *
+     * @return pipeline cleanup store
+     */
+    CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore();
 
     /**
      * Releases resources owned by authoritative stores.

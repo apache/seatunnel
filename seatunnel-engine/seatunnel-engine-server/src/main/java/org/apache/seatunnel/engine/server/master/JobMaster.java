@@ -67,6 +67,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
@@ -902,8 +903,8 @@ public class JobMaster {
     private void scheduleRemoveJobStateMaps() {
         Long jobId = getJobImmutableInformation().getJobId();
         JobCleanupRecord cleanupRecord = createJobCleanupRecord();
-        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        CleanupStateStore<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                seaTunnelServer.getEngineContext().getStateStores().jobCleanupStateStore();
         pendingJobCleanupIMap.put(jobId, cleanupRecord);
 
         CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
@@ -1223,8 +1224,8 @@ public class JobMaster {
                             taskGroups.put(taskGroupLocation, slotProfile.getWorker()));
         }
 
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+                seaTunnelServer.getEngineContext().getStateStores().pipelineCleanupStateStore();
         long now = System.currentTimeMillis();
         PipelineCleanupRecord newRecord =
                 new PipelineCleanupRecord(

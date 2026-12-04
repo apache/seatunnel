@@ -54,6 +54,7 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
@@ -224,9 +225,9 @@ public class CoordinatorService {
      */
     private IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap;
 
-    private IMap<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupIMap;
+    private CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupIMap;
 
-    private IMap<Long, JobCleanupRecord> pendingJobCleanupIMap;
+    private CleanupStateStore<Long, JobCleanupRecord> pendingJobCleanupIMap;
 
     /** If this node is a master node */
     private volatile boolean isActive = false;
@@ -635,10 +636,8 @@ public class CoordinatorService {
         runningJobStateTimestampsIMap = engineContext.getStateStores().stateTimestampStateStore();
         ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
-        pendingPipelineCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
-        pendingJobCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        pendingPipelineCleanupIMap = engineContext.getStateStores().pipelineCleanupStateStore();
+        pendingJobCleanupIMap = engineContext.getStateStores().jobCleanupStateStore();
         // Never reuse the previous history view: teardown removes its listener registrations,
         // while requests already holding that view may still finish their reads.
         jobHistoryService =
@@ -693,7 +692,7 @@ public class CoordinatorService {
         if (!isActive) {
             return;
         }
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 this.pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null || pendingCleanupIMap.isEmpty()) {
             return;
@@ -724,7 +723,7 @@ public class CoordinatorService {
         if (pipelineLocation == null || record == null) {
             return;
         }
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null) {
             return;
@@ -1226,7 +1225,7 @@ public class CoordinatorService {
      */
     @VisibleForTesting
     void cleanupPendingPipelineCleanupForRestore(long jobId) {
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null || pendingCleanupIMap.isEmpty()) {
             return;

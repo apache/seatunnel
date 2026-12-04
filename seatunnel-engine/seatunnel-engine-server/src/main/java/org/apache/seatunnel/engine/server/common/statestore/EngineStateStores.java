@@ -18,9 +18,13 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 
 /**
  * Top-level bundle of state stores used directly by the engine.
@@ -93,6 +97,24 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default StateTimestampStateStore stateTimestampStateStore() {
         return auxiliary().stateTimestampStateStore();
+    }
+
+    /**
+     * Returns the store for deferred job cleanups.
+     *
+     * @return job cleanup store
+     */
+    default CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore() {
+        return authoritative().jobCleanupStateStore();
+    }
+
+    /**
+     * Returns the store for deferred pipeline cleanups.
+     *
+     * @return pipeline cleanup store
+     */
+    default CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
+        return authoritative().pipelineCleanupStateStore();
     }
 
     /**
