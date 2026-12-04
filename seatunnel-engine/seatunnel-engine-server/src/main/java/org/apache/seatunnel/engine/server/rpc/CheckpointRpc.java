@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import java.io.ByteArrayInputStream;
@@ -83,6 +84,9 @@ public final class CheckpointRpc {
 
     /** Reports a checkpoint acknowledgement with the state snapshot of one task. */
     public static final RpcMethod TASK_ACKNOWLEDGE = new RpcMethod("Checkpoint", "taskAcknowledge");
+
+    /** Delivers a checkpoint barrier to one task. */
+    public static final RpcMethod TRIGGER_BARRIER = new RpcMethod("Checkpoint", "triggerBarrier");
 
     private static final int MAGIC = 0x53544350;
     private static final int FORMAT_VERSION = 1;
@@ -299,6 +303,47 @@ public final class CheckpointRpc {
                 });
     }
 
+    /**
+     * Encodes a barrier delivery to one task.
+     *
+     * @param taskLocation task to deliver the barrier to
+     * @param barrier barrier to deliver
+     * @return frame bytes
+     * @throws ClusterException when the barrier is not a {@link CheckpointBarrier}
+     */
+    public static byte[] encodeTaskBarrierRequest(TaskLocation taskLocation, Barrier barrier) {
+        if (!(barrier instanceof CheckpointBarrier)) {
+            throw new ClusterException(
+                    "Unsupported barrier implementation: "
+                            + (barrier == null ? "null" : barrier.getClass().getName()));
+        }
+        CheckpointBarrier checkpointBarrier = (CheckpointBarrier) barrier;
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    writeBarrier(out, checkpointBarrier);
+                });
+    }
+
+    /**
+     * Decodes a barrier delivery to one task.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskBarrierRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed, of another version or reports an
+     *     unknown checkpoint type
+     */
+    public static TaskBarrierRequest decodeTaskBarrierRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    return new TaskBarrierRequest(location, readBarrier(in));
+                });
+    }
+
     /** @return frame bytes of a response that carries no field */
     public static byte[] encodeEmptyResponse() {
         return toBytes(CheckpointRpc::writeHeader);
@@ -418,6 +463,36 @@ public final class CheckpointRpc {
          */
         public SeaTunnelTaskState getStatus() {
             return status;
+        }
+    }
+
+    /** Decoded barrier delivery to one task. */
+    public static final class TaskBarrierRequest {
+
+        private final TaskLocation taskLocation;
+        private final CheckpointBarrier barrier;
+
+        private TaskBarrierRequest(TaskLocation taskLocation, CheckpointBarrier barrier) {
+            this.taskLocation = taskLocation;
+            this.barrier = barrier;
+        }
+
+        /**
+         * Returns the task the barrier is delivered to.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the barrier to deliver.
+         *
+         * @return checkpoint barrier
+         */
+        public CheckpointBarrier getBarrier() {
+            return barrier;
         }
     }
 

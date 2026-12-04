@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -77,6 +78,7 @@ class CheckpointRpcServiceTest {
         Assertions.assertTrue(
                 dispatcher.handler(CheckpointRpc.CHECKPOINT_ERROR_REPORT).isPresent());
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.TASK_ACKNOWLEDGE).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CheckpointRpc.TRIGGER_BARRIER).isPresent());
     }
 
     @Test
@@ -133,6 +135,51 @@ class CheckpointRpcServiceTest {
     }
 
     @Test
+    void taskBarrierRoundTripsBarrierAndTask() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(11L, 1234L, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointRpc.TaskBarrierRequest decoded =
+                CheckpointRpc.decodeTaskBarrierRequest(
+                        CheckpointRpc.encodeTaskBarrierRequest(location, barrier));
+
+        Assertions.assertEquals(location, decoded.getTaskLocation());
+        Assertions.assertEquals(11L, decoded.getBarrier().getId());
+        Assertions.assertEquals(1234L, decoded.getBarrier().getTimestamp());
+        Assertions.assertEquals(
+                CheckpointType.CHECKPOINT_TYPE, decoded.getBarrier().getCheckpointType());
+    }
+
+    @Test
+    void triggerBarrierDeliversTheBarrierToTheTask() throws Exception {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        Task task = Mockito.mock(Task.class);
+        TaskExecutionService taskExecutionService = mockRunningTask(location, task);
+        TaskExecutionContext taskContext = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(taskContext);
+        Mockito.when(taskContext.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Mockito.doAnswer(
+                        invocation -> {
+                            invocation.getArgument(1, Runnable.class).run();
+                            return null;
+                        })
+                .when(taskExecutionService)
+                .asyncExecuteFunction(
+                        Mockito.eq(location.getTaskGroupLocation()), Mockito.any(Runnable.class));
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(11L, 1234L, CheckpointType.CHECKPOINT_TYPE);
+        CheckpointRpcService.register(dispatcher, server);
+
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.TRIGGER_BARRIER,
+                        CheckpointRpc.encodeTaskBarrierRequest(location, barrier)));
+
+        Mockito.verify(task).triggerBarrier(Mockito.eq(barrier));
+    }
+
+    @Test
     void taskLocationRoundTripsIdentityFields() {
         TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
 
@@ -147,7 +194,7 @@ class CheckpointRpcServiceTest {
         Assertions.assertEquals(42L, decoded.getTaskGroupLocation().getTaskGroupId());
     }
 
-    private void mockRunningTask(TaskLocation location, Task task) {
+    private TaskExecutionService mockRunningTask(TaskLocation location, Task task) {
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
         TaskGroup taskGroup = Mockito.mock(TaskGroup.class);
@@ -158,6 +205,7 @@ class CheckpointRpcServiceTest {
         Mockito.when(taskGroup.getTask(location.getTaskID())).thenReturn(task);
         Mockito.when(groupContext.getClassLoader(location.getTaskID()))
                 .thenReturn(getClass().getClassLoader());
+        return taskExecutionService;
     }
 
     @Test

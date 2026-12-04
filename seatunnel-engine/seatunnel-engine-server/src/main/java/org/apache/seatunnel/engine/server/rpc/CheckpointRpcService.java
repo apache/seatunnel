@@ -25,10 +25,13 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Objects;
 
@@ -38,6 +41,7 @@ import java.util.Objects;
  * <p>The handlers resolve the job master on every call, so a node that becomes coordinator after a
  * switch serves the methods without being re-registered.
  */
+@Slf4j
 @Experimental
 public final class CheckpointRpcService {
 
@@ -138,6 +142,14 @@ public final class CheckpointRpcService {
                     return CheckpointRpc.encodeEmptyResponse();
                 });
         registry.register(
+                CheckpointRpc.TRIGGER_BARRIER,
+                request -> {
+                    CheckpointRpc.TaskBarrierRequest decoded =
+                            CheckpointRpc.decodeTaskBarrierRequest(request);
+                    triggerBarrier(server, decoded);
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 CheckpointRpc.TASK_REPORT_STATUS,
                 request -> {
                     CheckpointRpc.TaskStatusRequest decoded =
@@ -173,6 +185,43 @@ public final class CheckpointRpcService {
         registry.unregister(CheckpointRpc.CHECKPOINT_ERROR_REPORT);
         registry.unregister(CheckpointRpc.TASK_REPORT_STATUS);
         registry.unregister(CheckpointRpc.TASK_ACKNOWLEDGE);
+        registry.unregister(CheckpointRpc.TRIGGER_BARRIER);
+    }
+
+    private static void triggerBarrier(
+            SeaTunnelServer server, CheckpointRpc.TaskBarrierRequest request) throws Exception {
+        TaskLocation location = request.getTaskLocation();
+        RetryUtils.retryWithException(
+                () -> {
+                    Task task =
+                            server.getTaskExecutionService()
+                                    .getExecutionContext(location.getTaskGroupLocation())
+                                    .getTaskGroup()
+                                    .getTask(location.getTaskID());
+                    task.getExecutionContext()
+                            .getTaskExecutionService()
+                            .asyncExecuteFunction(
+                                    location.getTaskGroupLocation(),
+                                    () -> {
+                                        try {
+                                            log.debug("checkpoint barrier [{}]", location);
+                                            task.triggerBarrier(request.getBarrier());
+                                        } catch (Exception e) {
+                                            task.getExecutionContext()
+                                                    .sendToMaster(
+                                                            new CheckpointErrorReportOperation(
+                                                                    location, e));
+                                        }
+                                    });
+                    return null;
+                },
+                new RetryUtils.RetryMaterial(
+                        Constant.OPERATION_RETRY_TIME,
+                        true,
+                        exception ->
+                                exception instanceof TaskGroupContextNotFoundException
+                                        && !server.taskIsEnded(location.getTaskGroupLocation()),
+                        Constant.OPERATION_RETRY_SLEEP));
     }
 
     private static CheckpointManager checkpointManager(SeaTunnelServer server, long jobId) {
