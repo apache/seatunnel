@@ -31,6 +31,7 @@ public class EngineStateStoreNames {
     public static final String RUNNING_JOB_METRICS = "engine_runningJobMetrics";
     public static final String CHECKPOINT_MONITOR = "engine_checkpoint_monitor";
     public static final String FINISHED_JOB_STATE = "engine_finishedJobState";
+    public static final String CONNECTOR_JAR_REF_COUNTERS = "engine_connectorJarRefCounters";
     public static final String FINISHED_JOB_METRICS = "engine_finishedJobMetrics";
     public static final String FINISHED_JOB_VERTEX_INFO = "engine_finishedJobVertexInfo";
     public static final String OWNED_SLOT_PROFILES = "engine_ownedSlotProfilesIMap";

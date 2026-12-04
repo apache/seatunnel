@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.service.jar;
 
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
@@ -126,18 +125,19 @@ public class ConnectorPackageService {
     }
 
     public int getTrackedConnectorJarCount() {
-        return nodeEngine
-                .getHazelcastInstance()
-                .<ConnectorJarIdentifier, RefCount>getMap(Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS)
+        return seaTunnelServer
+                .getEngineContext()
+                .getStateStores()
+                .connectorJarRefCountStore()
                 .size();
     }
 
     public long getTotalConnectorJarReferences() {
         Collection<RefCount> refCounts =
-                nodeEngine
-                        .getHazelcastInstance()
-                        .<ConnectorJarIdentifier, RefCount>getMap(
-                                Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS)
+                seaTunnelServer
+                        .getEngineContext()
+                        .getStateStores()
+                        .connectorJarRefCountStore()
                         .values();
         long total = 0L;
         for (RefCount refCount : refCounts) {

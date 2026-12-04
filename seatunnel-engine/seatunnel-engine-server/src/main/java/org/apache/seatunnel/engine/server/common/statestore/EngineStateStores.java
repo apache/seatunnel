@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
@@ -175,6 +176,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default FinishedJobDAGInfoStore finishedJobDAGInfoStore() {
         return auxiliary().finishedJobDAGInfoStore();
+    }
+
+    /**
+     * Returns the store for shared connector jar reference counters.
+     *
+     * @return connector jar reference counter store
+     */
+    default ConnectorJarRefCountStore connectorJarRefCountStore() {
+        return auxiliary().connectorJarRefCountStore();
     }
 
     /**

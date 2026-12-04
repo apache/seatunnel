@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
@@ -34,6 +35,7 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     private final FinishedJobStateStore finishedJobStateStore;
     private final FinishedJobMetricsStore finishedJobMetricsStore;
     private final FinishedJobDAGInfoStore finishedJobDAGInfoStore;
+    private final ConnectorJarRefCountStore connectorJarRefCountStore;
 
     public DefaultAuxiliaryStateStores(
             MetricsSnapshotStateStore metricsSnapshotStore,
@@ -41,7 +43,8 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
             StateTimestampStateStore stateTimestampStateStore,
             FinishedJobStateStore finishedJobStateStore,
             FinishedJobMetricsStore finishedJobMetricsStore,
-            FinishedJobDAGInfoStore finishedJobDAGInfoStore) {
+            FinishedJobDAGInfoStore finishedJobDAGInfoStore,
+            ConnectorJarRefCountStore connectorJarRefCountStore) {
         this.metricsSnapshotStore =
                 Objects.requireNonNull(metricsSnapshotStore, "metricsSnapshotStore");
         this.checkpointOverviewStateStore =
@@ -55,6 +58,8 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
                 Objects.requireNonNull(finishedJobMetricsStore, "finishedJobMetricsStore");
         this.finishedJobDAGInfoStore =
                 Objects.requireNonNull(finishedJobDAGInfoStore, "finishedJobDAGInfoStore");
+        this.connectorJarRefCountStore =
+                Objects.requireNonNull(connectorJarRefCountStore, "connectorJarRefCountStore");
     }
 
     @Override
@@ -85,6 +90,11 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     @Override
     public FinishedJobDAGInfoStore finishedJobDAGInfoStore() {
         return finishedJobDAGInfoStore;
+    }
+
+    @Override
+    public ConnectorJarRefCountStore connectorJarRefCountStore() {
+        return connectorJarRefCountStore;
     }
 
     @Override

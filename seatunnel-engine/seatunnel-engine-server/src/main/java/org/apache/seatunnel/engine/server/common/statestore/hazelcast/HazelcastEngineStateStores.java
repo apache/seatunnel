@@ -26,6 +26,8 @@ import org.apache.seatunnel.engine.server.common.statestore.checkpoint.Checkpoin
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.hazelcast.HazelcastCleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.hazelcast.HazelcastConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
@@ -54,6 +56,7 @@ import java.util.Objects;
 
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_ID;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.FINISHED_JOB_METRICS;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.FINISHED_JOB_STATE;
@@ -119,6 +122,9 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             JobStateStore jobStateStore =
                     new HazelcastJobStateStore(
                             nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_STATE));
+            ConnectorJarRefCountStore connectorJarRefCountStore =
+                    new HazelcastConnectorJarRefCountStore(
+                            nodeEngine.getHazelcastInstance().getMap(CONNECTOR_JAR_REF_COUNTERS));
             JobInfoStateStore jobInfoStateStore =
                     new HazelcastJobInfoStateStore(
                             nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_INFO));
@@ -150,7 +156,8 @@ public class HazelcastEngineStateStores implements EngineStateStores {
                             stateTimestampStateStore,
                             finishedJobStateStore,
                             finishedJobMetricsStore,
-                            finishedJobDAGInfoStore);
+                            finishedJobDAGInfoStore,
+                            connectorJarRefCountStore);
         }
     }
 
