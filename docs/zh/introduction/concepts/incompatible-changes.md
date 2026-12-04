@@ -56,6 +56,27 @@
   - **影响**：此前因请求体格式报错的接口现在可以正常接收。专门适配旧格式、把每个元素再按 JSON 字符串解码的接收方，现在收到的是对象，需要修改。
   - **迁移指南**：无需修改配置。如果接收方会把数组的每个元素从字符串解码，请改为直接使用该元素。
 
+### Cassandra：NULL 单元格保持为 NULL
+
+- **影响范围**：使用 Cassandra Source 读取 NULL 单元格，或使用 Cassandra Sink 写入 NULL 值的作业。
+- **行为变化**：Source 以前会把 NULL 的 `tinyint`、`smallint`、`int`、`bigint`、`float`、`double`、
+  `boolean` 读取为 `0` 或 `false`，把 NULL 的 `list`、`set`、`map` 读取为空集合；NULL 的 `decimal`、
+  `varint`、`uuid`、`timeuuid`、`inet`、`blob` 会导致作业失败。现在 Source 对以上类型都输出 NULL。Sink
+  现在把 NULL 值写为 NULL，并覆盖目标行该列已有的值；以前大多数类型会导致作业失败，NULL 的 `inet` 会被写为
+  `127.0.0.1`。主键列为 NULL 时，作业现在会失败并给出表名和列名；对于 `text`、`ascii`、`time` 或 `date` 主键，以前作业会成功但丢失数据行。为此，Sink 在启动时从驱动的 schema 元数据中读取目标表的主键，读取不到时作业失败。
+- **迁移方式**：无需修改配置。依赖 NULL 单元格读取为 `0`、`false` 或空集合的 Transform、Sink 和查询需要
+  改为处理 NULL；目标列声明为 `NOT NULL` 时，这些行现在会被拒绝。请在 Cassandra Sink 之前过滤掉主键为 NULL 的行。
+
+### Cassandra Sink：无法写入的行会导致作业失败
+
+- **影响范围**：使用 Cassandra Sink 的作业，`async_write` 取任意值。
+- **行为变化**：`async_write = true`（默认值）时，被 Cassandra 拒绝或超时的写入以前只会记录日志，作业会在缺少该行的情况下
+  正常结束。`async_write = false` 时，为下一批缓冲的行以前要等下一次 checkpoint 完成后才发送，因此此时的失败会让作业从该
+  checkpoint 恢复并跳过这些行。现在 Sink 在每次 checkpoint、每写入 `batch_size` 行以及关闭时，都会写入缓冲的行并等待正在进行的
+  写入完成；无法写入的行会使作业失败，错误码为 `CASSANDRA-07`，并给出表名和 Cassandra 返回的错误。
+- **迁移方式**：无需修改配置。以前在丢失数据行的情况下仍成功结束的作业，现在会失败；请修正被 Cassandra 拒绝的行或表，例如超过其
+  mutation 大小上限的值。恢复后的作业可能会再次写入上次 checkpoint 之后的行。
+
 ### Doris Source：`case_sensitive = false` 现在会将单表 `database`/`table` 转为小写
 
 - **行为变更：单表 Doris Source 配置 `case_sensitive = false` 时，`database` 与 `table` 名称按小写解析**
@@ -77,6 +98,17 @@
   - **影响**：读取 Databend `DECIMAL` 列的作业现在输出 decimal 值。SeaTunnel 通过 `schema_save_mode` 创建的 Sink 表会得到 decimal 列而不是字符串列，原本期望字符串的 Transform 或 Sink 现在会收到 decimal。
   - **迁移指南**：无需修改配置。如果下游步骤需要文本，请显式转换该列，例如在 SQL Transform 中使用 `CAST(price AS STRING)`。早期运行中已创建为字符串列的 Sink 表会保留原有类型。
 
+### Databend Sink：应用主键最新的 CDC 事件
+
+- **影响范围**：CDC 模式（设置了 `conflict_key`）下的 Databend Sink。
+- **行为变化**：以前如果 INSERT 事件的主键已存在于目标表，该事件会被忽略，目标行保留旧值。现在它会像更新事件一样覆盖该行。
+  这也包括 `enable_delete = false` 丢弃 DELETE 后的重新插入，以及在已有表上重新运行快照。当同一 writer 中同一主键的多个事件进入
+  同一次合并时，现在最新事件生效；以前同一毫秒内的事件可能使该行保留旧值，或删除已重新插入的行。合并按 `add_time` 对事件排序，
+  writer 从自己的时钟按 JVM 的本地时区取得该值。夏令时结束时，本地时间会重复一个小时，因此在这一小时内，同一主键的事件仍可能
+  在同一次合并中输给更早的事件。这个限制并非新引入；使用没有夏令时的 JVM 时区（例如 UTC）时不存在该问题。来自不同 writer 的
+  同一主键事件只按各自 worker 的时钟排序。
+- **迁移方式**：无需修改配置。依赖 INSERT 不改变已有行的作业，需要在 Sink 之前过滤这些事件。
+
 ### JDBC Source：可空的键列不再被选为分片键
 
 - **行为变化：自动选择分片键时跳过可空列**
@@ -95,6 +127,20 @@
   因为仅重试提交无法重放已回滚的事务。此前这些路径可能在记录缺失时仍完成 checkpoint。
 - **升级说明**：无需迁移配置或 checkpoint 格式。受影响的作业可能由批次原地重试或忽略行级错误继续运行，
   转为失败恢复。自动提交连接、未开启 checkpoint 的作业和 XA Writer 保持原有行为。
+
+### JDBC Sink：行级错误只上报 batch 中出错的行
+
+- **影响范围**：配置了 `sink_error_handler`（或全局 `error_handler`）、使用手动提交连接（`auto_commit = false`，
+  或始终使用手动提交的 Oracle）的非 XA JDBC Sink，且 JDBC 驱动支持 savepoint 或未开启 checkpoint。
+- **行为变化**：当一个 batch 因行级错误（`22` 或 `23` 类 SQLState）失败时，Sink 会回滚该 batch，并逐条重新写入
+  其中的记录。只有单独写入时仍然失败的记录会交给错误处理器，batch 中的其它记录会写入目标表。此前失败 batch 中的
+  所有记录都会交给错误处理器，且都不会被写入。开启 checkpoint 时，在已 flush 两个或更多 batch 之后，回滚到最新
+  savepoint 现在能够成功；此前可能因 "no such savepoint" 失败（例如 SQLite 和 PostgreSQL），行级错误会导致作业失败。
+  在多表 Sink 中，共用一个连接的多张表现在也共用这个 savepoint，因此在另一张表移动 savepoint 或提交事务之后，
+  行级错误仍能被正常处理，并且回滚不会再丢弃另一张表已 flush 的 batch。
+- **升级说明**：无需修改配置。错误表和日志现在只包含出错的记录，因此此前从错误表中补写失败 batch 合法记录的流程
+  不再需要。自动提交连接、开启 checkpoint 但驱动不支持 savepoint 的情况、只有一条记录的 batch，以及未配置错误处理器的
+  作业保持原有行为。
 
 ### GraphQL 连接器：响应中带有 GraphQL errors 时作业会失败
 
@@ -378,6 +424,18 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
   使用完整列值的主键。请提前创建目标表，为主键显式选择能够容纳源数据且符合 MySQL 索引限制的有界类型，
   并使用 `schema_save_mode = "ERROR_WHEN_SCHEMA_NOT_EXIST"` 保留该表结构。不要对手动定义的目标表使用
   `RECREATE_SCHEMA`。任意指定索引前缀长度可能拒绝前缀相同但完整值不同的源主键，因此无法保持原有主键语义。
+
+### 作业事件 HTTP 上报
+
+- **行为变更：不再跟随 HTTP 重定向**
+  - **影响范围**：Zeta 作业事件 HTTP 上报（`JobEventHttpReportHandler`）。
+  - **变更说明**：重定向响应被视为上报失败，不再将请求转发到其他地址，避免转发配置的请求头，也避免重定向将事件 POST 请求改为 GET 请求。
+  - **升级指南**：直接配置最终的事件上报 URL，确保该地址接受 POST 请求并返回成功的 2xx 响应。配置项名称不变。
+
+- **行为变更：HTTPS 事件上报要求 TLS 1.2 或更高版本**
+  - **影响范围**：Zeta 作业事件 HTTP 上报（`JobEventHttpReportHandler`）。
+  - **变更说明**：升级后的 HTTP 客户端保留更强的默认 TLS 策略，支持 TLS 1.2 和 TLS 1.3，不再兼容旧客户端支持的 TLS 1.0/1.1。仅支持 TLS 1.0 或 TLS 1.1 的端点将无法接收 HTTPS 事件上报。普通 HTTP 端点不受此 TLS 变更影响。
+  - **升级指南**：升级 HTTPS 收集器或网关以支持 TLS 1.2 或 TLS 1.3，并使用 SeaTunnel JVM 支持的协议和密码套件。不要依赖旧版 TLS 回退；配置项名称不变。
 
 ### JsonPath 转换
 
