@@ -154,6 +154,45 @@ public final class DedicatedHostAllocator {
     }
 
     /**
+     * Records a worker that was launched before this coordinator took the job over.
+     *
+     * <p>The worker already consumes host memory, so adoption records it without a capacity check:
+     * the ledger must show the memory even when the host is already over its limit, otherwise a
+     * replacement would be placed on top of it. Repeating adoption for the same worker is
+     * idempotent and returns the existing reservation.
+     *
+     * @param jobId job that owns the worker
+     * @param hostId host the worker runs on
+     * @param specification resource envelope the worker was launched with
+     * @param resourceId platform identity reported by the agent
+     * @return the reservation that now records this worker
+     */
+    public Reservation adopt(
+            long jobId, String hostId, WorkerSpecification specification, String resourceId) {
+        if (jobId <= 0) {
+            throw new IllegalArgumentException("jobId must be positive");
+        }
+        validateHostId(hostId);
+        Objects.requireNonNull(specification, "specification");
+        if (resourceId == null || resourceId.trim().isEmpty()) {
+            throw new IllegalArgumentException("resourceId must not be empty");
+        }
+        synchronized (lock) {
+            for (Reservation reservation : reservations.values()) {
+                if (reservation.getJobId() == jobId
+                        && resourceId.equals(reservation.getResourceId())) {
+                    return reservation;
+                }
+            }
+            Reservation reservation =
+                    new Reservation(UUID.randomUUID().toString(), jobId, hostId, specification);
+            reservation.resourceId = resourceId;
+            reservations.put(reservation.getReservationId(), reservation);
+            return reservation;
+        }
+    }
+
+    /**
      * Releases one reservation.
      *
      * @param reservationId identity returned by {@link Reservation#getReservationId()}
