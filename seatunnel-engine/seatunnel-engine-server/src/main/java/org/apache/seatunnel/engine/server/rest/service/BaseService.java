@@ -47,6 +47,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
@@ -68,7 +69,6 @@ import com.hazelcast.cluster.Cluster;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
@@ -538,9 +538,10 @@ public abstract class BaseService {
     }
 
     private String getJobStartTime(long jobId) {
-        IMap<Object, Long[]> stateTimestamps =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
-        Long[] jobStateTimestamps = stateTimestamps.get(jobId);
+        Long[] jobStateTimestamps =
+                EngineStateStoresAccess.fromNodeEngine(nodeEngine)
+                        .stateTimestampStateStore()
+                        .get(jobId);
         if (jobStateTimestamps != null) {
             Long startTimestamp = jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
             if (startTimestamp != null) {

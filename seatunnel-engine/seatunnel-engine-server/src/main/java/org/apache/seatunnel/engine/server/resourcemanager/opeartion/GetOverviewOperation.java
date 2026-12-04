@@ -17,16 +17,15 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
-import com.hazelcast.map.IMap;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -84,15 +83,16 @@ public class GetOverviewOperation extends Operation implements IdentifiedDataSer
         List<SlotProfile> assignedSlots = resourceManager.getAssignedSlots(tags);
 
         List<SlotProfile> unassignedSlots = resourceManager.getUnassignedSlots(tags);
-        IMap<Long, JobState> finishedJob =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE);
-        IMap<Long, Object> runningJobInfo =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        FinishedJobStateStore finishedJob =
+                server.getEngineContext().getStateStores().finishedJobStateStore();
+        JobInfoStateStore runningJobInfo =
+                server.getEngineContext().getStateStores().jobInfoStateStore();
         overviewInfo.setTotalSlot(assignedSlots.size() + unassignedSlots.size());
         overviewInfo.setUnassignedSlot(unassignedSlots.size());
         overviewInfo.setWorkers(resourceManager.workerCount(tags));
         overviewInfo.setRunningJobs(
-                runningJobInfo.keySet().stream()
+                runningJobInfo.entrySet().stream()
+                        .map(java.util.Map.Entry::getKey)
                         .filter(server.getCoordinatorService()::shouldShowAsRunningJob)
                         .count());
         overviewInfo.setFailedJobs(
