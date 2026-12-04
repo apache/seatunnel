@@ -18,9 +18,16 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import java.util.Objects;
@@ -80,6 +87,44 @@ public final class CheckpointRpcService {
                             .triggerSchemaChangeAfterCheckpoint(location);
                     return CheckpointRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                CheckpointRpc.CHECKPOINT_END,
+                request -> {
+                    CheckpointRpc.TaskCheckpointRequest decoded =
+                            CheckpointRpc.decodeTaskCheckpointRequest(request);
+                    runOnTask(
+                            server,
+                            decoded.getTaskLocation(),
+                            task -> task.notifyCheckpointEnd(decoded.getCheckpointId()));
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                CheckpointRpc.CHECKPOINT_FINISHED,
+                request -> {
+                    CheckpointRpc.TaskCheckpointRequest decoded =
+                            CheckpointRpc.decodeTaskCheckpointRequest(request);
+                    runOnTask(
+                            server,
+                            decoded.getTaskLocation(),
+                            task -> {
+                                if (decoded.isSuccessful()) {
+                                    task.notifyCheckpointComplete(decoded.getCheckpointId());
+                                } else {
+                                    task.notifyCheckpointAborted(decoded.getCheckpointId());
+                                }
+                            });
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                CheckpointRpc.CHECKPOINT_ERROR_REPORT,
+                request -> {
+                    CheckpointRpc.CheckpointErrorRequest decoded =
+                            CheckpointRpc.decodeCheckpointErrorRequest(request);
+                    checkpointManager(server, decoded.getTaskLocation().getJobId())
+                            .reportCheckpointErrorFromTask(
+                                    decoded.getTaskLocation(), decoded.getErrorMsg());
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -92,9 +137,49 @@ public final class CheckpointRpcService {
         registry.unregister(CheckpointRpc.LAST_CHECKPOINT_NOTIFY);
         registry.unregister(CheckpointRpc.SCHEMA_CHANGE_BEFORE);
         registry.unregister(CheckpointRpc.SCHEMA_CHANGE_AFTER);
+        registry.unregister(CheckpointRpc.CHECKPOINT_END);
+        registry.unregister(CheckpointRpc.CHECKPOINT_FINISHED);
+        registry.unregister(CheckpointRpc.CHECKPOINT_ERROR_REPORT);
     }
 
     private static CheckpointManager checkpointManager(SeaTunnelServer server, long jobId) {
         return server.getCoordinatorService().getJobMaster(jobId).getCheckpointManager();
+    }
+
+    private static void runOnTask(SeaTunnelServer server, TaskLocation location, TaskAction action)
+            throws Exception {
+        RetryUtils.retryWithException(
+                () -> {
+                    try {
+                        TaskGroupContext groupContext =
+                                server.getTaskExecutionService()
+                                        .getExecutionContext(location.getTaskGroupLocation());
+                        Task task = groupContext.getTaskGroup().getTask(location.getTaskID());
+                        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+                        try {
+                            Thread.currentThread()
+                                    .setContextClassLoader(
+                                            groupContext.getClassLoader(location.getTaskID()));
+                            action.run(task);
+                        } finally {
+                            Thread.currentThread().setContextClassLoader(previous);
+                        }
+                    } catch (Exception e) {
+                        throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
+                    }
+                    return null;
+                },
+                new RetryUtils.RetryMaterial(
+                        Constant.OPERATION_RETRY_TIME,
+                        true,
+                        exception ->
+                                exception instanceof TaskGroupContextNotFoundException
+                                        && !server.taskIsEnded(location.getTaskGroupLocation()),
+                        Constant.OPERATION_RETRY_SLEEP));
+    }
+
+    @FunctionalInterface
+    private interface TaskAction {
+        void run(Task task) throws Exception;
     }
 }

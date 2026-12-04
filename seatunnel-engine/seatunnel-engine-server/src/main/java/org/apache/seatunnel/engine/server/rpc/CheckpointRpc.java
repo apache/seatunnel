@@ -28,6 +28,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Wire format of the checkpoint control surface served by the coordinator.
@@ -54,6 +55,17 @@ public final class CheckpointRpc {
     /** Schedules a schema change after the next checkpoint. */
     public static final RpcMethod SCHEMA_CHANGE_AFTER =
             new RpcMethod("Checkpoint", "schemaChangeAfter");
+
+    /** Tells a task that a checkpoint ended. */
+    public static final RpcMethod CHECKPOINT_END = new RpcMethod("Checkpoint", "checkpointEnd");
+
+    /** Tells a task whether a checkpoint completed or was aborted. */
+    public static final RpcMethod CHECKPOINT_FINISHED =
+            new RpcMethod("Checkpoint", "checkpointFinished");
+
+    /** Reports a checkpoint failure of a task to the coordinator. */
+    public static final RpcMethod CHECKPOINT_ERROR_REPORT =
+            new RpcMethod("Checkpoint", "checkpointErrorReport");
 
     private static final int MAGIC = 0x53544350;
     private static final int FORMAT_VERSION = 1;
@@ -123,6 +135,75 @@ public final class CheckpointRpc {
                 });
     }
 
+    /**
+     * Encodes a request that carries one task and one checkpoint.
+     *
+     * @param taskLocation task to address
+     * @param checkpointId checkpoint identity
+     * @param successful whether the checkpoint completed
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskCheckpointRequest(
+            TaskLocation taskLocation, long checkpointId, boolean successful) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    out.writeLong(checkpointId);
+                    out.writeBoolean(successful);
+                });
+    }
+
+    /**
+     * Decodes a request that carries one task and one checkpoint.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskCheckpointRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static TaskCheckpointRequest decodeTaskCheckpointRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    return new TaskCheckpointRequest(location, in.readLong(), in.readBoolean());
+                });
+    }
+
+    /**
+     * Encodes a checkpoint failure report of one task.
+     *
+     * @param taskLocation task that failed
+     * @param errorMsg failure message
+     * @return frame bytes
+     */
+    public static byte[] encodeCheckpointErrorRequest(TaskLocation taskLocation, String errorMsg) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    writeString(out, errorMsg);
+                });
+    }
+
+    /**
+     * Decodes a checkpoint failure report.
+     *
+     * @param payload frame bytes produced by {@link #encodeCheckpointErrorRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static CheckpointErrorRequest decodeCheckpointErrorRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    return new CheckpointErrorRequest(location, readString(in));
+                });
+    }
+
     /** @return frame bytes of a response that carries no field */
     public static byte[] encodeEmptyResponse() {
         return toBytes(CheckpointRpc::writeHeader);
@@ -173,6 +254,78 @@ public final class CheckpointRpc {
         }
     }
 
+    /** Decoded request that carries one task and one checkpoint. */
+    public static final class TaskCheckpointRequest {
+
+        private final TaskLocation taskLocation;
+        private final long checkpointId;
+        private final boolean successful;
+
+        private TaskCheckpointRequest(
+                TaskLocation taskLocation, long checkpointId, boolean successful) {
+            this.taskLocation = taskLocation;
+            this.checkpointId = checkpointId;
+            this.successful = successful;
+        }
+
+        /**
+         * Returns the task to address.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the checkpoint identity.
+         *
+         * @return checkpoint id
+         */
+        public long getCheckpointId() {
+            return checkpointId;
+        }
+
+        /**
+         * Returns whether the checkpoint completed.
+         *
+         * @return whether the checkpoint succeeded
+         */
+        public boolean isSuccessful() {
+            return successful;
+        }
+    }
+
+    /** Decoded checkpoint failure report. */
+    public static final class CheckpointErrorRequest {
+
+        private final TaskLocation taskLocation;
+        private final String errorMsg;
+
+        private CheckpointErrorRequest(TaskLocation taskLocation, String errorMsg) {
+            this.taskLocation = taskLocation;
+            this.errorMsg = errorMsg;
+        }
+
+        /**
+         * Returns the task that failed.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the failure message.
+         *
+         * @return failure message
+         */
+        public String getErrorMsg() {
+            return errorMsg;
+        }
+    }
+
     private static void writeHeader(DataOutputStream out) throws IOException {
         out.writeInt(MAGIC);
         out.writeByte(FORMAT_VERSION);
@@ -216,6 +369,26 @@ public final class CheckpointRpc {
         location.setTaskID(taskId);
         location.setTaskIndex(index);
         return location;
+    }
+
+    private static void writeString(DataOutputStream out, String value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static String readString(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            return null;
+        }
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static byte[] toBytes(Writer writer) {

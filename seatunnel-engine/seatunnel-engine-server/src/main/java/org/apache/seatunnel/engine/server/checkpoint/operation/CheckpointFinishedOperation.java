@@ -17,15 +17,9 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.ExceptionUtils;
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
-import org.apache.seatunnel.engine.server.execution.Task;
-import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
@@ -78,34 +72,11 @@ public class CheckpointFinishedOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    try {
-                        TaskGroupContext groupContext =
-                                server.getTaskExecutionService()
-                                        .getExecutionContext(taskLocation.getTaskGroupLocation());
-                        Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
-                        ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
-                        Thread.currentThread()
-                                .setContextClassLoader(
-                                        groupContext.getClassLoader(taskLocation.getTaskID()));
-                        if (successful) {
-                            task.notifyCheckpointComplete(checkpointId);
-                        } else {
-                            task.notifyCheckpointAborted(checkpointId);
-                        }
-                        Thread.currentThread().setContextClassLoader(classLoader);
-                    } catch (Exception e) {
-                        throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
-                    }
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.CHECKPOINT_FINISHED,
+                                CheckpointRpc.encodeTaskCheckpointRequest(
+                                        taskLocation, checkpointId, successful)));
     }
 }

@@ -20,7 +20,11 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroup;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -57,6 +61,10 @@ class CheckpointRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.LAST_CHECKPOINT_NOTIFY).isPresent());
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.SCHEMA_CHANGE_BEFORE).isPresent());
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.SCHEMA_CHANGE_AFTER).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CheckpointRpc.CHECKPOINT_END).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CheckpointRpc.CHECKPOINT_FINISHED).isPresent());
+        Assertions.assertTrue(
+                dispatcher.handler(CheckpointRpc.CHECKPOINT_ERROR_REPORT).isPresent());
     }
 
     @Test
@@ -72,6 +80,19 @@ class CheckpointRpcServiceTest {
         Assertions.assertEquals(7L, decoded.getTaskGroupLocation().getJobId());
         Assertions.assertEquals(3, decoded.getTaskGroupLocation().getPipelineId());
         Assertions.assertEquals(42L, decoded.getTaskGroupLocation().getTaskGroupId());
+    }
+
+    private void mockRunningTask(TaskLocation location, Task task) {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskGroup taskGroup = Mockito.mock(TaskGroup.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Mockito.when(taskExecutionService.getExecutionContext(location.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getTaskGroup()).thenReturn(taskGroup);
+        Mockito.when(taskGroup.getTask(location.getTaskID())).thenReturn(task);
+        Mockito.when(groupContext.getClassLoader(location.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
     }
 
     @Test
@@ -90,6 +111,44 @@ class CheckpointRpcServiceTest {
 
         Mockito.verify(checkpointManager).readyToCloseIdleTask(Mockito.eq(location));
         Mockito.verify(checkpointManager).readyToClose(Mockito.eq(location));
+    }
+
+    @Test
+    void checkpointNotificationsReachTheTask() throws Exception {
+        Task task = Mockito.mock(Task.class);
+        mockRunningTask(new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2), task);
+        CheckpointRpcService.register(dispatcher, server);
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.CHECKPOINT_END,
+                        CheckpointRpc.encodeTaskCheckpointRequest(location, 11L, true)));
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.CHECKPOINT_FINISHED,
+                        CheckpointRpc.encodeTaskCheckpointRequest(location, 11L, true)));
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.CHECKPOINT_FINISHED,
+                        CheckpointRpc.encodeTaskCheckpointRequest(location, 12L, false)));
+
+        Mockito.verify(task).notifyCheckpointEnd(11L);
+        Mockito.verify(task).notifyCheckpointComplete(11L);
+        Mockito.verify(task).notifyCheckpointAborted(12L);
+    }
+
+    @Test
+    void checkpointErrorReportReachesTheCheckpointManager() {
+        CheckpointRpcService.register(dispatcher, server);
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.CHECKPOINT_ERROR_REPORT,
+                        CheckpointRpc.encodeCheckpointErrorRequest(location, "boom")));
+
+        Mockito.verify(checkpointManager).reportCheckpointErrorFromTask(location, "boom");
     }
 
     @Test
