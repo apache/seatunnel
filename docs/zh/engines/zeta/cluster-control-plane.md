@@ -83,6 +83,9 @@ seatunnel:
 
 当 `backend: hazelcast` 时不校验该节，因此已有配置中无关的 `cluster` 键不受影响。
 
+引擎 RPC 握手还会校验 `worker-mode`：声明不同模式的节点会被拒绝，报错中给出双方的模式，避免混合
+集群把任务静默调度到错误类型的 Worker 上。
+
 ## 查看元数据快照
 
 控制器会把元数据快照写入 `cluster.controller.metadata-dir`。快照可以拷走：从控制器或备份中

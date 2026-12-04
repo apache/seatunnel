@@ -204,6 +204,44 @@ class GrpcRpcTransportTest {
     }
 
     @Test
+    void rejectsAPeerWithADifferentWorkerMode() {
+        GrpcRpcServer server =
+                track(
+                        GrpcRpcServer.builder()
+                                .setClusterId(CLUSTER)
+                                .setHost("127.0.0.1")
+                                .setPort(0)
+                                .setRegistry(dispatcher())
+                                .setWorkerMode("dedicated")
+                                .setCoordinatorDirectory(
+                                        new StaticCoordinatorDirectory(false, null))
+                                .build());
+        try (GrpcRpcClient shared =
+                track(
+                        GrpcRpcClient.builder()
+                                .setClusterId(CLUSTER)
+                                .setWorkerMode("shared")
+                                .setCoordinatorDirectory(
+                                        new StaticCoordinatorDirectory(false, server.getAddress()))
+                                .build())) {
+            ClusterException failure =
+                    assertThrows(
+                            ClusterException.class, () -> shared.handshake(server.getAddress()));
+            assertTrue(failure.getMessage().contains("Worker mode mismatch"));
+        }
+        try (GrpcRpcClient dedicated =
+                track(
+                        GrpcRpcClient.builder()
+                                .setClusterId(CLUSTER)
+                                .setWorkerMode("dedicated")
+                                .setCoordinatorDirectory(
+                                        new StaticCoordinatorDirectory(false, server.getAddress()))
+                                .build())) {
+            assertTrue(dedicated.handshake(server.getAddress()).isAccepted());
+        }
+    }
+
+    @Test
     void reportsAnUnreachablePeerAsRetryable() {
         GrpcRpcServer server = startServer(dispatcher());
         String address = server.getAddress();

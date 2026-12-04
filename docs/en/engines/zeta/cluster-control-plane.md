@@ -95,6 +95,10 @@ With `backend: raft`, startup fails with an actionable message when:
 With `backend: hazelcast` this section is not validated, so an existing configuration that already
 has unrelated keys under `cluster` keeps working.
 
+Nodes also check `worker-mode` in the engine RPC handshake. A node that announces a different mode
+is rejected with a message naming both modes, so a mixed cluster cannot silently place tasks on the
+wrong kind of worker.
+
 ## Inspecting metadata snapshots
 
 A controller writes metadata snapshots under `cluster.controller.metadata-dir`. Snapshots are

@@ -252,6 +252,22 @@ public final class GrpcRpcServer implements AutoCloseable {
                                     + "'")
                     .encode();
         }
+        if (workerMode != null
+                && handshake.getWorkerMode() != null
+                && !workerMode.equals(handshake.getWorkerMode())) {
+            // Worker mode decides whether a node may accept job tasks, so a mixed cluster would
+            // silently place tasks on the wrong kind of worker. Reject the peer at the door, where
+            // the message can name both sides, instead of failing later during scheduling.
+            return HandshakeResponse.rejected(
+                            RpcStatus.INVALID_REQUEST,
+                            "Worker mode mismatch: this node runs '"
+                                    + workerMode
+                                    + "', the peer runs '"
+                                    + handshake.getWorkerMode()
+                                    + "'; every node in a cluster must use the same "
+                                    + "seatunnel.engine.worker-mode")
+                    .encode();
+        }
         if (!RpcProtocol.isCompatible(
                 handshake.getProtocolVersion(), handshake.getFeatureLevel())) {
             return HandshakeResponse.rejected(
