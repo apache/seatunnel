@@ -57,6 +57,27 @@ class JdbcConnectionValidationUtilsTest {
         verify(connection, never()).isValid(anyInt());
     }
 
+    /** Verifies that jTDS (JDBC 3, no Connection.isValid) uses an explicit SQL probe. */
+    @Test
+    void testJtdsValidationUsesSqlProbe() throws SQLException {
+        JdbcConnectionConfig jdbcConnectionConfig =
+                JdbcConnectionConfig.builder()
+                        .driverName(JdbcConnectionValidationUtils.JTDS_DRIVER)
+                        .url("jdbc:jtds:sybase://localhost:5000/testdb")
+                        .build();
+        Connection connection = mock(Connection.class);
+        PreparedStatement preparedStatement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement(JdbcConnectionValidationUtils.JTDS_VALIDATION_QUERY))
+                .thenReturn(preparedStatement);
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+
+        Assertions.assertTrue(
+                JdbcConnectionValidationUtils.isConnectionValid(connection, jdbcConnectionConfig));
+        verify(connection, never()).isValid(anyInt());
+    }
+
     /** Verifies that default drivers still use the standard JDBC validation hook. */
     @Test
     void testDefaultValidationFallsBackToJdbcIsValid() throws SQLException {
