@@ -89,6 +89,27 @@ class DedicatedWorkerResourcesTest {
     }
 
     @Test
+    void wakesSuspendedSlotRequestsWhenAReplacementIsLive() throws Exception {
+        DedicatedHostAllocator allocator = allocator(1, 8192);
+        FakeHostAwareDriver driver = new FakeHostAwareDriver();
+        DedicatedWorkerResources<ResourceID> resources =
+                resources(allocator, driver, ignored -> {});
+        resources.prepare(3, null, null);
+        resources.awaitWorkerRegistration();
+        assertEquals(2, resources.getLiveWorkerCount());
+
+        CompletableFuture<Void> waiter = resources.getWaitQueue().awaitWorker(JOB_ID, 5000);
+        assertFalse(waiter.isDone());
+
+        driver.events.onWorkerTerminated(new ResourceID("worker-1"), "exit code 137");
+
+        await(() -> resources.getLiveWorkerCount() == 2 && waiter.isDone());
+        waiter.get(2, TimeUnit.SECONDS);
+        resources.close();
+        assertEquals(0, allocator.workerCount(JOB_ID));
+    }
+
+    @Test
     void failsWhenNoHostCanPlaceEveryDerivedWorker() throws Exception {
         DedicatedHostAllocator allocator = allocator(1, 4096);
         FakeHostAwareDriver driver = new FakeHostAwareDriver();

@@ -21,6 +21,8 @@ import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
 import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.WorkerGroup;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceIDRetrievable;
@@ -62,6 +64,7 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
     private final ResourceManagerDriverFactory<WorkerType> driverFactory;
     private final Supplier<String> masterAddress;
     private final IntSupplier registeredWorkerCount;
+    private final DedicatedWorkerWaitQueue waitQueue = new DedicatedWorkerWaitQueue();
 
     private volatile ResolvedWorkerPlan plan;
     private volatile WorkerGroup<WorkerType> group;
@@ -153,7 +156,11 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
                             config.getRestartBackoffMaxMillis(),
                             config.getStartupTimeoutMillis(),
                             config.getMaxConsecutiveStartupFailures(),
-                            preparedGroup::onError);
+                            error -> {
+                                waitQueue.failJob(jobId, error);
+                                preparedGroup.onError(error);
+                            },
+                            () -> waitQueue.workerAvailable(jobId));
             preparedRecovery.start(workerCount);
         } catch (RuntimeException e) {
             closeQuietly(driver);
@@ -209,6 +216,23 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
         return current == null ? 0 : current.pendingWorkerCount();
     }
 
+    /** @return queue that suspends this job's slot requests while a worker is replaced */
+    public DedicatedWorkerWaitQueue getWaitQueue() {
+        return waitQueue;
+    }
+
+    /**
+     * Connects the job's replacement wait to the coordinator's resource manager.
+     *
+     * <p>The wait length is the job's startup timeout: a request waits no longer than the
+     * preparation phase itself, after which it fails with the shared-mode exception.
+     *
+     * @param resourceManager manager that serves this job's slot requests
+     */
+    public void enableReplacementWaiting(AbstractResourceManager resourceManager) {
+        resourceManager.enableDedicatedWorkerWait(waitQueue, config.getStartupTimeoutMillis());
+    }
+
     /**
      * Stops the job's workers and releases every placement reservation.
      *
@@ -221,6 +245,12 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
         if (currentRecovery != null) {
             currentRecovery.close();
         }
+        waitQueue.failJob(
+                jobId,
+                new NoEnoughResourceException(
+                        "Dedicated job "
+                                + jobId
+                                + " is stopping; no replacement worker will come"));
         try {
             WorkerGroup<WorkerType> current = group;
             if (current != null) {
@@ -250,6 +280,7 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
             }
         } finally {
             allocator.releaseAll(jobId);
+            waitQueue.close();
         }
     }
 
