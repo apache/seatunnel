@@ -66,9 +66,6 @@ public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecuto
         statementExecutor.clearBatch();
     }
 
-    /**
-     * Closes resources without executing a pending batch, preventing replay after flush failure.
-     */
     @Override
     public boolean supportsTransactionConflictRetry() {
         return true;
@@ -79,6 +76,9 @@ public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecuto
         statementExecutor.clearBatch();
     }
 
+    /**
+     * Closes resources without executing a pending batch, preventing replay after flush failure.
+     */
     @Override
     public void closeStatements() throws SQLException {
         statementExecutor.closeStatements();
