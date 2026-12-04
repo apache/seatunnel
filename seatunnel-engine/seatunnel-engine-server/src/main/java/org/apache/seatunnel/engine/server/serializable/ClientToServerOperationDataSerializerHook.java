@@ -31,9 +31,11 @@ import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
 import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
 import org.apache.seatunnel.engine.server.operation.GetRunningJobMetricsOperation;
+import org.apache.seatunnel.engine.server.operation.GetWorkerGroupEnabledOperation;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.SavePointJobOperation;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.operation.UpdateWorkerGroupsOperation;
 import org.apache.seatunnel.engine.server.operation.UploadConnectorJarOperation;
 import org.apache.seatunnel.engine.server.operation.WaitForJobCompleteOperation;
 
@@ -78,6 +80,8 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
     public static final int GET_NODE_HTTP_PORT_OPERATION = 15;
     public static final int GET_JOB_TASK_MAPPING_OPERATION = 16;
     public static final int GET_JOB_DIAGNOSTICS_OPERATION = 17;
+    public static final int GET_WORKER_GROUP_ENABLED_OPERATION = 18;
+    public static final int UPDATE_WORKER_GROUPS_OPERATION = 19;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -139,6 +143,10 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
                     return new GetJobTaskMappingOperation();
                 case GET_JOB_DIAGNOSTICS_OPERATION:
                     return new GetJobDiagnosticsOperation();
+                case GET_WORKER_GROUP_ENABLED_OPERATION:
+                    return new GetWorkerGroupEnabledOperation();
+                case UPDATE_WORKER_GROUPS_OPERATION:
+                    return new UpdateWorkerGroupsOperation();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }

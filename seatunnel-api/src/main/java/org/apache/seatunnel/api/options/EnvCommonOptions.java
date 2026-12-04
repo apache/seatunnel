@@ -133,6 +133,15 @@ public class EnvCommonOptions {
                     .noDefaultValue()
                     .withDescription("Define the worker where the job runs by tag");
 
+    public static Option<String> WORKER_GROUP =
+            Options.key("worker_group")
+                    .stringType()
+                    .defaultValue("default")
+                    .withDescription(
+                            "The worker group that runs the job. Only workers that are members of the group "
+                                    + "can be chosen. It takes effect on the Zeta engine when the worker group "
+                                    + "feature is enabled on the server, and can be combined with `tag_filter`.");
+
     public static Option<Boolean> METALAKE_ENABLED =
             Options.key("metalake_enabled")
                     .booleanType()

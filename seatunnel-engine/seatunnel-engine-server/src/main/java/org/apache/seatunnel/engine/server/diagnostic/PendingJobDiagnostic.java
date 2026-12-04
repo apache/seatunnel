@@ -33,6 +33,10 @@ import java.util.Map;
 @NoArgsConstructor
 @AllArgsConstructor
 public class PendingJobDiagnostic implements Serializable {
+    // The value this class had before workerGroup was added, so that nodes built without the
+    // field can still exchange diagnostics with nodes that have it.
+    private static final long serialVersionUID = 8223400367052046469L;
+
     private long jobId;
     private String jobName;
     private PendingSourceState pendingSourceState;
@@ -50,4 +54,7 @@ public class PendingJobDiagnostic implements Serializable {
     private List<Long> blockingJobIds = new ArrayList<>();
     private List<PendingPipelineDiagnostic> pipelines = new ArrayList<>();
     private List<PendingTaskGroupDiagnostic> lackingTaskGroupDiagnostics = new ArrayList<>();
+
+    /** Worker group named by the job; only set when worker groups are enabled. */
+    private String workerGroup;
 }

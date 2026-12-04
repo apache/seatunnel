@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.config.server.WorkerGroupConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import lombok.Data;
@@ -136,6 +137,37 @@ public class EngineConfig {
             ServerConfigOptions.STAIN_TRACE_FILE_FLUSH_INTERVAL_SECONDS.defaultValue();
 
     private MetadataConfig metadataConfig = ServerConfigOptions.METADATA.defaultValue();
+
+    /**
+     * Worker group definitions. Every engine config gets its own instance because the definitions
+     * are mutable; they are only consulted on the active master.
+     */
+    private WorkerGroupConfig workerGroupConfig = new WorkerGroupConfig();
+
+    /**
+     * Stable name of this worker for worker groups. {@code null} means the worker is identified by
+     * its address.
+     */
+    private String workerName;
+
+    /**
+     * Sets the stable worker name.
+     *
+     * @param workerName name to publish to the master, or {@code null} to fall back to the address
+     * @throws IllegalArgumentException if the name is not a well-formed worker name
+     */
+    public void setWorkerName(String workerName) {
+        if (workerName != null && !WorkerGroupConfig.isValidName(workerName)) {
+            throw new IllegalArgumentException(
+                    String.format(
+                            "Invalid '%s' value '%s': a name may only contain letters, digits, '-', "
+                                    + "'_' and '.', and must be 1 to %d characters long.",
+                            ServerConfigOptions.WorkerServerConfigOptions.WORKER_NAME.key(),
+                            workerName,
+                            WorkerGroupConfig.NAME_MAX_LENGTH));
+        }
+        this.workerName = workerName;
+    }
 
     public void setBackupCount(int newBackupCount) {
         checkBackupCount(newBackupCount, 0);

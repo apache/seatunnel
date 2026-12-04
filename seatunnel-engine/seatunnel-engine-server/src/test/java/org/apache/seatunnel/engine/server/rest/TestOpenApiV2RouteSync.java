@@ -160,6 +160,9 @@ class TestOpenApiV2RouteSync {
         worker.setCpuUsage(0.25);
         worker.setMemUsage(0.5);
         worker.setRunningJobIds(Collections.singletonList(42L));
+        // Only reported while worker groups are enabled, so neither is a required property.
+        worker.setWorkerName("worker-a");
+        worker.setWorkerGroups(Collections.singletonList("default"));
         JsonNode snapshotBody =
                 JSON.readTree(
                         new Gson()

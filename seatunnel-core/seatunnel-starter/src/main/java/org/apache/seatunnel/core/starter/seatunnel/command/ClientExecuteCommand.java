@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.core.starter.seatunnel.command;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
@@ -49,6 +50,7 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
+import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.core.HazelcastInstance;
@@ -344,7 +346,15 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
         }
     }
 
-    private HazelcastInstance createServerInLocal(
+    /**
+     * Starts the server that runs the job in local mode.
+     *
+     * @param clusterName name of the cluster that only this server belongs to
+     * @param seaTunnelConfig configuration of the server; it is changed to what local mode needs
+     * @return the started server, to be shut down by the caller
+     */
+    @VisibleForTesting
+    static HazelcastInstance createServerInLocal(
             String clusterName, SeaTunnelConfig seaTunnelConfig) {
         seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
         // local mode only support MASTER_AND_WORKER role
@@ -376,6 +386,10 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
 
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
+
+        // This server is not created by SeaTunnelServerStarter, which publishes the name for the
+        // other modes.
+        SeaTunnelServerStarter.publishWorkerName(seaTunnelConfig);
 
         return HazelcastInstanceFactory.newHazelcastInstance(
                 seaTunnelConfig.getHazelcastConfig(),

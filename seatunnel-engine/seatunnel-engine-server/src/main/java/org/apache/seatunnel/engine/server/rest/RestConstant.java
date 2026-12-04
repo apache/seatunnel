@@ -99,6 +99,9 @@ public class RestConstant {
     public static final String REST_URL_SYSTEM_MONITORING_INFORMATION =
             "/system-monitoring-information";
     public static final String REST_URL_WORKER_RESOURCES = "/resource/workers";
+    public static final String REST_URL_WORKER_GROUPS = "/worker-groups";
+    public static final String REST_URL_RECOVER_WORKER_GROUPS = "/recover-worker-groups";
+    public static final String REST_URL_RESUME_WORKER_GROUPS = "/resume-worker-groups";
     public static final String REST_URL_SUBMIT_JOB = "/submit-job";
 
     public static final String REST_URL_SUBMIT_JOB_BY_UPLOAD_FILE = "/submit-job/upload";

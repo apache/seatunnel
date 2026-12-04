@@ -58,6 +58,8 @@ public class ResourceRequestHandler {
     // Keep every acknowledged slot until the whole round succeeds or rollback finishes.
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
     private final Supplier<ConcurrentMap<Address, WorkerProfile>> workerSupplier;
+    /** Worker group of the job, or null when the request was made without one. */
+    private final String workerGroup;
 
     private static final int MAX_RETRY_TIMES = 3;
     private static final long INITIAL_RETRY_BACKOFF_MILLIS = 50L;
@@ -112,7 +114,39 @@ public class ResourceRequestHandler {
                 slotAllocationStrategy,
                 MAX_RETRY_TIMES,
                 INITIAL_RETRY_BACKOFF_MILLIS,
-                MAX_RETRY_BACKOFF_MILLIS);
+                MAX_RETRY_BACKOFF_MILLIS,
+                null);
+    }
+
+    /**
+     * Creates a handler for a job of a worker group.
+     *
+     * @param jobId job that will own the granted slots
+     * @param resourceProfile requested slot resource requirements
+     * @param workerSupplier supplies the workers this request may use, the members of the group
+     *     that match the job's tags; it is read again for every attempt, so a retry asks the
+     *     workers that are members by then
+     * @param resourceManager manager that owns the worker registry and sends the slot operations
+     * @param slotAllocationStrategy strategy that picks one worker among the candidates
+     * @param workerGroup worker group of the job; a request for a new dynamic worker stays in it
+     */
+    ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Supplier<ConcurrentMap<Address, WorkerProfile>> workerSupplier,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            String workerGroup) {
+        this(
+                jobId,
+                resourceProfile,
+                workerSupplier,
+                resourceManager,
+                slotAllocationStrategy,
+                MAX_RETRY_TIMES,
+                INITIAL_RETRY_BACKOFF_MILLIS,
+                MAX_RETRY_BACKOFF_MILLIS,
+                workerGroup);
     }
 
     @VisibleForTesting
@@ -133,7 +167,8 @@ public class ResourceRequestHandler {
                 slotAllocationStrategy,
                 maxRetryTimes,
                 initialRetryBackoffMillis,
-                maxRetryBackoffMillis);
+                maxRetryBackoffMillis,
+                null);
     }
 
     private ResourceRequestHandler(
@@ -144,12 +179,14 @@ public class ResourceRequestHandler {
             SlotAllocationStrategy slotAllocationStrategy,
             int maxRetryTimes,
             long initialRetryBackoffMillis,
-            long maxRetryBackoffMillis) {
+            long maxRetryBackoffMillis,
+            String workerGroup) {
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
         this.resourceProfile = Collections.unmodifiableList(new ArrayList<>(resourceProfile));
         this.workerSupplier = workerSupplier;
+        this.workerGroup = workerGroup;
         this.resourceManager = resourceManager;
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
@@ -608,7 +645,7 @@ public class ResourceRequestHandler {
         resourceManager.findNewWorker(resources, tags);
         checkRunning();
         resourceManager
-                .applyResources(jobId, resources, tags)
+                .applyResources(jobId, resources, tags, workerGroup)
                 .whenComplete(
                         (slots, error) -> {
                             try {
