@@ -37,10 +37,10 @@ import java.util.List;
 /**
  * Builds the {@code diagnostics} block of the job-info REST response.
  *
- * <p>Only signals the engine already tracks are exposed: the per-state entry timestamps kept in
- * {@link Constant#IMAP_STATE_TIMESTAMPS} (job level and pipeline level) and the pipeline restore
- * counter kept in {@link SubPlan}. Nothing here is recorded on the state transition path, so this
- * is a pure read.
+ * <p>Only signals the engine already tracks are exposed: the per-state entry timestamps kept in the
+ * {@link StateTimestampStateStore} (job level and pipeline level) and the pipeline restore counter
+ * kept in {@link SubPlan}. Nothing here is recorded on the state transition path, so this is a pure
+ * read.
  *
  * <p>The pipeline part is only available where the {@link JobMaster} lives, therefore this must be
  * called on the master node (REST callers on other members go through {@code

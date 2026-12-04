@@ -172,17 +172,17 @@ public class CoordinatorService {
     private IMap<Object, Object> runningJobStateIMap;
 
     /**
-     * IMap key is one of jobId {@link
+     * The key is one of jobId {@link
      * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
      * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}
      *
-     * <p>The value of IMap is one of {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan} stateTimestamps {@link
-     * org.apache.seatunnel.engine.server.dag.physical.SubPlan} stateTimestamps {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex} stateTimestamps
+     * <p>The value is one of {@link org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan}
+     * stateTimestamps {@link org.apache.seatunnel.engine.server.dag.physical.SubPlan}
+     * stateTimestamps {@link org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex}
+     * stateTimestamps
      *
-     * <p>This IMap is used to recovery runningJobStateTimestampsIMap in JobMaster when a new master
-     * node active
+     * <p>This store is used to recover the timestamps in JobMaster when a new master node becomes
+     * active
      */
     private StateTimestampStateStore runningJobStateTimestampsIMap;
 
