@@ -184,6 +184,7 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         ResourceRpcService.register(dispatcher, this);
 
         membership = QuorumWorkerMembership.start(discovery, workerAddress, seaTunnelConfig);
+        membership.setIsolationListener(this::stopIsolatedDataPlane);
         discovery.close();
 
         GrpcRpcClient client = membership.getClient();
@@ -204,6 +205,24 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
                 workerAddress,
                 engineConfig.getSlotServiceConfig().getSlotNum(),
                 generation);
+    }
+
+    /**
+     * Stops the data plane after the lease could not be renewed.
+     *
+     * <p>The coordinator will fence this process and reschedule its work, so the local tasks must
+     * stop instead of running beside their replacements. Reporting also stops: retrying against a
+     * coordinator that has already fenced this worker would never succeed.
+     */
+    private void stopIsolatedDataPlane() {
+        LOG.error(
+                "Quorum worker {} isolated itself; cancelling all local task groups",
+                getWorkerId());
+        running = false;
+        TaskExecutionService service = taskExecutionService;
+        if (service != null) {
+            service.cancelAllTaskGroups();
+        }
     }
 
     private static String advertisedHost(ClusterWorkerConfig workerConfig) throws Exception {

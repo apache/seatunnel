@@ -97,6 +97,54 @@ class QuorumWorkerNodeTest {
     }
 
     @Test
+    void isolatesAndStopsWhenTheLeaseCannotBeRenewed() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("isolation");
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+        controllerConfig
+                .getEngineConfig()
+                .getClusterConfig()
+                .getController()
+                .setElectionTimeoutMillis(100L);
+
+        RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+        GrpcRpcServer controllerRpc = null;
+        QuorumWorkerNode node = null;
+        try {
+            controllerRpc = SeaTunnelQuorumController.startRpc(controllerConfig, plane);
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+
+            SeaTunnelConfig workerConfig = workerConfig(controllerConfig);
+            ClusterWorkerConfig worker =
+                    workerConfig.getEngineConfig().getClusterConfig().getWorker();
+            worker.setHeartbeatIntervalMillis(100L);
+            worker.setLeaseTimeoutMillis(600L);
+            node = QuorumWorkerNode.start(workerConfig);
+
+            // Stop the controller's RPC surface so every heartbeat fails from now on.
+            controllerRpc.close();
+            controllerRpc = null;
+            plane.close();
+            plane = null;
+
+            QuorumWorkerNode startedNode = node;
+            await(startedNode::isIsolated, 20_000, "worker isolation");
+            Assertions.assertFalse(startedNode.isRunning());
+        } finally {
+            if (node != null) {
+                node.close();
+            }
+            if (controllerRpc != null) {
+                controllerRpc.close();
+            }
+            if (plane != null) {
+                plane.close();
+            }
+        }
+    }
+
+    @Test
     void refusesAMasterOnlyRole() {
         SeaTunnelConfig config =
                 controllerConfig(

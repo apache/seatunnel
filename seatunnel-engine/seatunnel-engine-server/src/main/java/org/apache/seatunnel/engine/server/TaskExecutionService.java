@@ -901,6 +901,23 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void cancelTaskGroup(TaskGroupLocation taskGroupLocation) {
         logger.info(String.format("Task (%s) need cancel.", taskGroupLocation));
+        cancelActiveDeployment(taskGroupLocation);
+    }
+
+    /**
+     * Cancels every task group this node currently runs.
+     *
+     * <p>A worker that isolates itself calls this before the coordinator fences it: its tasks must
+     * stop instead of continuing beside the coordinator's replacements. Groups that finish while
+     * the loop runs are simply reported as already absent by {@link #cancelTaskGroup}.
+     */
+    public void cancelAllTaskGroups() {
+        for (TaskGroupLocation location : new ArrayList<>(executionContexts.keySet())) {
+            cancelTaskGroup(location);
+        }
+    }
+
+    private void cancelActiveDeployment(TaskGroupLocation taskGroupLocation) {
         TaskGroupContext context = executionContexts.get(taskGroupLocation);
         CompletableFuture<Void> cancellationFuture =
                 context == null ? null : cancellationFutures.get(context);

@@ -80,6 +80,8 @@ public final class QuorumWorkerMembership implements AutoCloseable {
     private final AtomicLong epoch = new AtomicLong(-1L);
     private final AtomicLong lastSuccessfulHeartbeatNanos = new AtomicLong(-1L);
     private volatile boolean isolated;
+    private volatile Runnable isolationListener =
+            () -> LOG.error("The worker isolated itself; no isolation listener is installed");
 
     private QuorumWorkerMembership(
             GrpcRpcClient client,
@@ -338,10 +340,18 @@ public final class QuorumWorkerMembership implements AutoCloseable {
                 scheduler.shutdown();
                 LOG.error(
                         "Worker {} could not renew its lease within {} ms and isolates itself; "
-                                + "stop its tasks before the coordinator fences it",
+                                + "stopping its tasks before the coordinator fences it",
                         workerId,
                         isolationPolicy.isolationTimeoutMillis(),
                         e);
+                try {
+                    isolationListener.run();
+                } catch (RuntimeException listenerFailure) {
+                    LOG.warn(
+                            "The isolation listener of worker {} failed; its tasks may still run",
+                            workerId,
+                            listenerFailure);
+                }
             } else {
                 LOG.warn("Heartbeat for worker {} failed: {}", workerId, e.getMessage());
             }
@@ -356,6 +366,24 @@ public final class QuorumWorkerMembership implements AutoCloseable {
     /** @return whether the worker-side timeout fired and the data plane must stop */
     public boolean isIsolated() {
         return isolated;
+    }
+
+    /**
+     * Installs the action that stops the data plane when the lease cannot be renewed.
+     *
+     * <p>It runs on the heartbeat thread once, after the heartbeat loop has stopped. An exception
+     * is logged and swallowed so it cannot hide the isolation itself.
+     *
+     * @param isolationListener callback that cancels local tasks, or {@code null} to only log
+     */
+    public void setIsolationListener(Runnable isolationListener) {
+        this.isolationListener =
+                isolationListener == null
+                        ? () ->
+                                LOG.error(
+                                        "The worker isolated itself; no isolation listener is "
+                                                + "installed")
+                        : isolationListener;
     }
 
     /** @return cluster id the controllers report in their handshakes */
