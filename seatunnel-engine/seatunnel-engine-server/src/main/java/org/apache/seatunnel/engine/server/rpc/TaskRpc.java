@@ -103,6 +103,12 @@ public final class TaskRpc {
     /** Adds restored splits back to a source enumerator. */
     public static final RpcMethod RESTORED_SPLIT = new RpcMethod("Task", "restoredSplit");
 
+    /** Registers a sink writer with its aggregated committer. */
+    public static final RpcMethod SINK_REGISTER = new RpcMethod("Task", "sinkRegister");
+
+    /** Registers a source reader with its split enumerator. */
+    public static final RpcMethod SOURCE_REGISTER = new RpcMethod("Task", "sourceRegister");
+
     /** Asks a worker to clean the task logs of a finished job. */
     public static final RpcMethod CLEAN_LOG = new RpcMethod("Task", "cleanLog");
 
@@ -630,6 +636,80 @@ public final class TaskRpc {
     }
 
     /**
+     * Encodes a sink writer registration.
+     *
+     * @param writerTask writer that registers
+     * @param committerTask aggregated committer to register with
+     * @param callerAddress member that runs the writer
+     * @return frame bytes
+     */
+    public static byte[] encodeSinkRegisterRequest(
+            TaskLocation writerTask, TaskLocation committerTask, Address callerAddress) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, writerTask);
+                    writeTaskLocation(out, committerTask);
+                    writeAddress(out, callerAddress);
+                });
+    }
+
+    /**
+     * Decodes a sink writer registration.
+     *
+     * @param payload frame bytes produced by {@link #encodeSinkRegisterRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static SinkRegisterRequest decodeSinkRegisterRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation writer = readTaskLocation(in);
+                    TaskLocation committer = readTaskLocation(in);
+                    return new SinkRegisterRequest(writer, committer, readAddress(in));
+                });
+    }
+
+    /**
+     * Encodes a source reader registration.
+     *
+     * @param readerTask reader that registers
+     * @param enumeratorTask enumerator to register with
+     * @param callerAddress member that runs the reader
+     * @return frame bytes
+     */
+    public static byte[] encodeSourceRegisterRequest(
+            TaskLocation readerTask, TaskLocation enumeratorTask, Address callerAddress) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, readerTask);
+                    writeTaskLocation(out, enumeratorTask);
+                    writeAddress(out, callerAddress);
+                });
+    }
+
+    /**
+     * Decodes a source reader registration.
+     *
+     * @param payload frame bytes produced by {@link #encodeSourceRegisterRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static SourceRegisterRequest decodeSourceRegisterRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation reader = readTaskLocation(in);
+                    TaskLocation enumerator = readTaskLocation(in);
+                    return new SourceRegisterRequest(reader, enumerator, readAddress(in));
+                });
+    }
+
+    /**
      * Encodes the member address of a task group. A {@code null} address is encoded as absent.
      *
      * @param address member that runs the task group, or {@code null} when nobody does
@@ -890,6 +970,90 @@ public final class TaskRpc {
          */
         public int getSubtaskIndex() {
             return subtaskIndex;
+        }
+    }
+
+    /** Decoded sink writer registration. */
+    public static final class SinkRegisterRequest {
+
+        private final TaskLocation writerTask;
+        private final TaskLocation committerTask;
+        private final Address callerAddress;
+
+        private SinkRegisterRequest(
+                TaskLocation writerTask, TaskLocation committerTask, Address callerAddress) {
+            this.writerTask = writerTask;
+            this.committerTask = committerTask;
+            this.callerAddress = callerAddress;
+        }
+
+        /**
+         * Returns the writer that registers.
+         *
+         * @return writer task location
+         */
+        public TaskLocation getWriterTask() {
+            return writerTask;
+        }
+
+        /**
+         * Returns the aggregated committer to register with.
+         *
+         * @return committer task location
+         */
+        public TaskLocation getCommitterTask() {
+            return committerTask;
+        }
+
+        /**
+         * Returns the member that runs the writer.
+         *
+         * @return caller address
+         */
+        public Address getCallerAddress() {
+            return callerAddress;
+        }
+    }
+
+    /** Decoded source reader registration. */
+    public static final class SourceRegisterRequest {
+
+        private final TaskLocation readerTask;
+        private final TaskLocation enumeratorTask;
+        private final Address callerAddress;
+
+        private SourceRegisterRequest(
+                TaskLocation readerTask, TaskLocation enumeratorTask, Address callerAddress) {
+            this.readerTask = readerTask;
+            this.enumeratorTask = enumeratorTask;
+            this.callerAddress = callerAddress;
+        }
+
+        /**
+         * Returns the reader that registers.
+         *
+         * @return reader task location
+         */
+        public TaskLocation getReaderTask() {
+            return readerTask;
+        }
+
+        /**
+         * Returns the enumerator to register with.
+         *
+         * @return enumerator task location
+         */
+        public TaskLocation getEnumeratorTask() {
+            return enumeratorTask;
+        }
+
+        /**
+         * Returns the member that runs the reader.
+         *
+         * @return caller address
+         */
+        public Address getCallerAddress() {
+            return callerAddress;
         }
     }
 

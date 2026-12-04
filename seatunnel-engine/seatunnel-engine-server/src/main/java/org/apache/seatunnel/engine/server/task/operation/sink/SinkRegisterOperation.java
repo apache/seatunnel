@@ -17,17 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
@@ -38,7 +32,6 @@ import java.io.IOException;
 
 public class SinkRegisterOperation extends TracingOperation implements IdentifiedDataSerializable {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(SinkRegisterOperation.class);
     private TaskLocation writerTaskID;
     private TaskLocation committerTaskID;
 
@@ -52,21 +45,13 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        Address readerAddress = getCallerAddress();
-        RetryUtils.retryWithException(
-                () -> {
-                    SinkAggregatedCommitterTask<?, ?> task =
-                            server.getTaskExecutionService().getTask(committerTaskID);
-                    task.receivedWriterRegister(writerTaskID, readerAddress);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        e ->
-                                e instanceof TaskGroupContextNotFoundException
-                                        || e instanceof NullPointerException,
-                        Constant.OPERATION_RETRY_SLEEP));
+        Address callerAddress = getCallerAddress();
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.SINK_REGISTER,
+                                TaskRpc.encodeSinkRegisterRequest(
+                                        writerTaskID, committerTaskID, callerAddress)));
     }
 
     @Override

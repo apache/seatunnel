@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -41,6 +42,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
@@ -48,6 +50,7 @@ import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
@@ -87,6 +90,8 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.ASSIGN_SPLIT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.REQUEST_SPLIT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.RESTORED_SPLIT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.SINK_REGISTER).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_REGISTER).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
@@ -445,6 +450,91 @@ class TaskRpcServiceTest {
 
         Mockito.verify(enumeratorTask)
                 .addSplitsBack(Mockito.eq(Collections.singletonList(split)), Mockito.eq(2));
+    }
+
+    @Test
+    void registerRequestsRoundTripTasksAndCallerAddress() {
+        TaskLocation writer = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation committer = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        Address caller = Address.createUnresolvedAddress("127.0.0.1", 5801);
+
+        TaskRpc.SinkRegisterRequest sink =
+                TaskRpc.decodeSinkRegisterRequest(
+                        TaskRpc.encodeSinkRegisterRequest(writer, committer, caller));
+        TaskRpc.SourceRegisterRequest source =
+                TaskRpc.decodeSourceRegisterRequest(
+                        TaskRpc.encodeSourceRegisterRequest(writer, committer, caller));
+
+        Assertions.assertEquals(writer, sink.getWriterTask());
+        Assertions.assertEquals(committer, sink.getCommitterTask());
+        Assertions.assertEquals("127.0.0.1", sink.getCallerAddress().getHost());
+        Assertions.assertEquals(5801, sink.getCallerAddress().getPort());
+        Assertions.assertEquals(writer, source.getReaderTask());
+        Assertions.assertEquals(committer, source.getEnumeratorTask());
+        Assertions.assertEquals("127.0.0.1", source.getCallerAddress().getHost());
+        Assertions.assertEquals(5801, source.getCallerAddress().getPort());
+    }
+
+    @Test
+    void sinkRegisterHandlerRegistersTheWriterWithItsMember() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskLocation writer = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation committer = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        SinkAggregatedCommitterTask<?, ?> committerTask =
+                Mockito.mock(SinkAggregatedCommitterTask.class);
+        Mockito.when(taskExecutionService.getTask(committer)).thenReturn((Task) committerTask);
+        Address caller = Address.createUnresolvedAddress("127.0.0.1", 5801);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.SINK_REGISTER,
+                        TaskRpc.encodeSinkRegisterRequest(writer, committer, caller)));
+
+        ArgumentCaptor<Address> addressCaptor = ArgumentCaptor.forClass(Address.class);
+        Mockito.verify(committerTask)
+                .receivedWriterRegister(Mockito.eq(writer), addressCaptor.capture());
+        Assertions.assertEquals("127.0.0.1", addressCaptor.getValue().getHost());
+        Assertions.assertEquals(5801, addressCaptor.getValue().getPort());
+    }
+
+    @Test
+    void sourceRegisterHandlerRegistersTheReaderWithItsMember() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation reader = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        SourceSplitEnumeratorTask<?> enumeratorTask = Mockito.mock(SourceSplitEnumeratorTask.class);
+        TaskExecutionContext taskContext = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(taskExecutionService.getTask(enumerator)).thenReturn((Task) enumeratorTask);
+        Mockito.when(taskExecutionService.getExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(enumerator.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        Mockito.when(enumeratorTask.getExecutionContext()).thenReturn(taskContext);
+        Mockito.when(taskContext.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Mockito.doAnswer(
+                        invocation -> {
+                            invocation.getArgument(1, Runnable.class).run();
+                            return null;
+                        })
+                .when(taskExecutionService)
+                .asyncExecuteFunction(
+                        Mockito.eq(enumerator.getTaskGroupLocation()), Mockito.any(Runnable.class));
+        Address caller = Address.createUnresolvedAddress("127.0.0.1", 5801);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.SOURCE_REGISTER,
+                        TaskRpc.encodeSourceRegisterRequest(reader, enumerator, caller)));
+
+        ArgumentCaptor<Address> addressCaptor = ArgumentCaptor.forClass(Address.class);
+        Mockito.verify(enumeratorTask).receivedReader(Mockito.eq(reader), addressCaptor.capture());
+        Assertions.assertEquals("127.0.0.1", addressCaptor.getValue().getHost());
+        Assertions.assertEquals(5801, addressCaptor.getValue().getPort());
     }
 
     private static final class TestSourceEvent implements SourceEvent {

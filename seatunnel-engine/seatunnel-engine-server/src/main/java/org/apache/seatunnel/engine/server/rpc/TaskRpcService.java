@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
@@ -247,6 +248,80 @@ public final class TaskRpcService {
                     return TaskRpc.encodeEmptyResponse();
                 });
         registry.register(
+                TaskRpc.SINK_REGISTER,
+                request -> {
+                    TaskRpc.SinkRegisterRequest decoded =
+                            TaskRpc.decodeSinkRegisterRequest(request);
+                    RetryUtils.retryWithException(
+                            () -> {
+                                SinkAggregatedCommitterTask<?, ?> task =
+                                        server.getTaskExecutionService()
+                                                .getTask(decoded.getCommitterTask());
+                                task.receivedWriterRegister(
+                                        decoded.getWriterTask(), decoded.getCallerAddress());
+                                return null;
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    e ->
+                                            e instanceof TaskGroupContextNotFoundException
+                                                    || e instanceof NullPointerException,
+                                    Constant.OPERATION_RETRY_SLEEP));
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                TaskRpc.SOURCE_REGISTER,
+                request -> {
+                    TaskRpc.SourceRegisterRequest decoded =
+                            TaskRpc.decodeSourceRegisterRequest(request);
+                    TaskLocation enumerator = decoded.getEnumeratorTask();
+                    RetryUtils.retryWithException(
+                            () -> {
+                                ClassLoader classLoader =
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(
+                                                        enumerator.getTaskGroupLocation())
+                                                .getClassLoader(enumerator.getTaskID());
+                                ClassLoader oldClassLoader =
+                                        Thread.currentThread().getContextClassLoader();
+                                SourceSplitEnumeratorTask<?> task =
+                                        server.getTaskExecutionService().getTask(enumerator);
+                                task.getExecutionContext()
+                                        .getTaskExecutionService()
+                                        .asyncExecuteFunction(
+                                                enumerator.getTaskGroupLocation(),
+                                                () -> {
+                                                    try {
+                                                        Thread.currentThread()
+                                                                .setContextClassLoader(classLoader);
+                                                        task.receivedReader(
+                                                                decoded.getReaderTask(),
+                                                                decoded.getCallerAddress());
+                                                    } catch (Exception e) {
+                                                        task.getExecutionContext()
+                                                                .sendToMaster(
+                                                                        new CheckpointErrorReportOperation(
+                                                                                enumerator, e));
+                                                    } finally {
+                                                        Thread.currentThread()
+                                                                .setContextClassLoader(
+                                                                        oldClassLoader);
+                                                    }
+                                                });
+                                return null;
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    exception ->
+                                            exception instanceof TaskGroupContextNotFoundException
+                                                    && !server.taskIsEnded(
+                                                            enumerator.getTaskGroupLocation()),
+                                    Constant.OPERATION_RETRY_SLEEP));
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 TaskRpc.CLEAN_LOG,
                 request -> {
                     long jobId = TaskRpc.decodeJobIdRequest(request);
@@ -373,6 +448,8 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.ASSIGN_SPLIT);
         registry.unregister(TaskRpc.REQUEST_SPLIT);
         registry.unregister(TaskRpc.RESTORED_SPLIT);
+        registry.unregister(TaskRpc.SINK_REGISTER);
+        registry.unregister(TaskRpc.SOURCE_REGISTER);
         registry.unregister(TaskRpc.CLEAN_LOG);
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
         registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);
