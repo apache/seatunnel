@@ -54,6 +54,10 @@ class CoordinatorRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_HISTORY).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.HEALTH_METRICS).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.PRINT_MESSAGE).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_TASK_MAPPING).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_DIAGNOSTICS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_METRICS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.RUNNING_JOB_METRICS).isPresent());
     }
 
     @Test

@@ -60,6 +60,19 @@ public final class CoordinatorRpc {
     /** Echoes a message through the server, used as a connectivity probe. */
     public static final RpcMethod PRINT_MESSAGE = new RpcMethod("Node", "printMessage");
 
+    /** Renders the runtime task-to-vertex mapping of one job. */
+    public static final RpcMethod JOB_TASK_MAPPING = new RpcMethod("Coordinator", "jobTaskMapping");
+
+    /** Renders the runtime diagnostics of one job. */
+    public static final RpcMethod JOB_DIAGNOSTICS = new RpcMethod("Coordinator", "jobDiagnostics");
+
+    /** Renders the metrics of one job. */
+    public static final RpcMethod JOB_METRICS = new RpcMethod("Coordinator", "jobMetrics");
+
+    /** Renders the metrics of every running job. */
+    public static final RpcMethod RUNNING_JOB_METRICS =
+            new RpcMethod("Coordinator", "runningJobMetrics");
+
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;
 

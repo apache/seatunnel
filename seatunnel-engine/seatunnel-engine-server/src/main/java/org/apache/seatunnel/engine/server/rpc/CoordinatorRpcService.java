@@ -18,9 +18,13 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
+import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
 import java.util.Objects;
 
@@ -91,6 +95,38 @@ public final class CoordinatorRpcService {
                     String message = CoordinatorRpc.decodeMessageRequest(request);
                     return CoordinatorRpc.encodeTextResponse(server.printMessage(message));
                 });
+        registry.register(
+                CoordinatorRpc.JOB_TASK_MAPPING,
+                request -> {
+                    long jobId = CoordinatorRpc.decodeJobStatusRequest(request);
+                    return CoordinatorRpc.encodeTextResponse(
+                            JsonUtils.toJsonString(TaskMappingBuilder.build(server, jobId)));
+                });
+        registry.register(
+                CoordinatorRpc.JOB_DIAGNOSTICS,
+                request -> {
+                    long jobId = CoordinatorRpc.decodeJobStatusRequest(request);
+                    return CoordinatorRpc.encodeTextResponse(
+                            JobRuntimeDiagnostics.build(server, jobId).toString());
+                });
+        registry.register(
+                CoordinatorRpc.JOB_METRICS,
+                request -> {
+                    long jobId = CoordinatorRpc.decodeJobStatusRequest(request);
+                    return CoordinatorRpc.encodeTextResponse(
+                            JobMetricsUtil.toJsonString(
+                                    server.getCoordinatorService()
+                                            .getJobMetrics(jobId)
+                                            .getMetrics()));
+                });
+        registry.register(
+                CoordinatorRpc.RUNNING_JOB_METRICS,
+                request -> {
+                    CoordinatorRpc.decodeEmptyRequest(request);
+                    return CoordinatorRpc.encodeTextResponse(
+                            JobMetricsUtil.toJsonString(
+                                    server.getCoordinatorService().getRunningJobMetrics()));
+                });
     }
 
     /**
@@ -105,5 +141,9 @@ public final class CoordinatorRpcService {
         registry.unregister(CoordinatorRpc.JOB_HISTORY);
         registry.unregister(CoordinatorRpc.HEALTH_METRICS);
         registry.unregister(CoordinatorRpc.PRINT_MESSAGE);
+        registry.unregister(CoordinatorRpc.JOB_TASK_MAPPING);
+        registry.unregister(CoordinatorRpc.JOB_DIAGNOSTICS);
+        registry.unregister(CoordinatorRpc.JOB_METRICS);
+        registry.unregister(CoordinatorRpc.RUNNING_JOB_METRICS);
     }
 }
