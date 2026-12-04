@@ -21,7 +21,9 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.SeaTunnelHealthMonitor;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.master.JobHistoryService;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,11 +45,15 @@ class CoordinatorRpcServiceTest {
     }
 
     @Test
-    void registersBothControlMethods() {
+    void registersEveryControlMethod() {
         CoordinatorRpcService.register(dispatcher, server);
 
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_STATUS).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.NODE_HTTP_PORT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_DETAIL_STATUS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_HISTORY).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.HEALTH_METRICS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.PRINT_MESSAGE).isPresent());
     }
 
     @Test
@@ -91,6 +97,63 @@ class CoordinatorRpcServiceTest {
                         CoordinatorRpc.NODE_HTTP_PORT, CoordinatorRpc.encodeNodeHttpPortRequest());
 
         Assertions.assertEquals(18085, CoordinatorRpc.decodeNodeHttpPortResponse(response));
+    }
+
+    @Test
+    void jobDetailHandlerAnswersFromTheJobHistoryService() {
+        JobHistoryService historyService = Mockito.mock(JobHistoryService.class);
+        Mockito.when(coordinatorService.getJobHistoryService()).thenReturn(historyService);
+        Mockito.when(historyService.getJobDetailStateAsString(9L)).thenReturn("{\"jobId\":9}");
+        CoordinatorRpcService.register(dispatcher, server);
+
+        byte[] response =
+                dispatcher.invoke(
+                        CoordinatorRpc.JOB_DETAIL_STATUS,
+                        CoordinatorRpc.encodeJobDetailStatusRequest(9L));
+
+        Assertions.assertEquals("{\"jobId\":9}", CoordinatorRpc.decodeTextResponse(response));
+    }
+
+    @Test
+    void jobHistoryHandlerAnswersFromTheJobHistoryService() {
+        JobHistoryService historyService = Mockito.mock(JobHistoryService.class);
+        Mockito.when(coordinatorService.getJobHistoryService()).thenReturn(historyService);
+        Mockito.when(historyService.listAllJob()).thenReturn("[]");
+        CoordinatorRpcService.register(dispatcher, server);
+
+        byte[] response =
+                dispatcher.invoke(CoordinatorRpc.JOB_HISTORY, CoordinatorRpc.encodeEmptyRequest());
+
+        Assertions.assertEquals("[]", CoordinatorRpc.decodeTextResponse(response));
+    }
+
+    @Test
+    void healthMetricsHandlerAnswersFromTheHealthMonitor() {
+        SeaTunnelHealthMonitor monitor = Mockito.mock(SeaTunnelHealthMonitor.class);
+        SeaTunnelHealthMonitor.SeaTunnelHealthMetrics metrics =
+                Mockito.mock(SeaTunnelHealthMonitor.SeaTunnelHealthMetrics.class);
+        Mockito.when(server.getSeaTunnelHealthMonitor()).thenReturn(monitor);
+        Mockito.when(monitor.getHealthMetrics()).thenReturn(metrics);
+        Mockito.when(metrics.render()).thenReturn("heap=ok");
+        CoordinatorRpcService.register(dispatcher, server);
+
+        byte[] response =
+                dispatcher.invoke(
+                        CoordinatorRpc.HEALTH_METRICS, CoordinatorRpc.encodeEmptyRequest());
+
+        Assertions.assertEquals("heap=ok", CoordinatorRpc.decodeTextResponse(response));
+    }
+
+    @Test
+    void printMessageHandlerAnswersFromTheServer() {
+        Mockito.when(server.printMessage("ping")).thenReturn("pong");
+        CoordinatorRpcService.register(dispatcher, server);
+
+        byte[] response =
+                dispatcher.invoke(
+                        CoordinatorRpc.PRINT_MESSAGE, CoordinatorRpc.encodeMessageRequest("ping"));
+
+        Assertions.assertEquals("pong", CoordinatorRpc.decodeTextResponse(response));
     }
 
     @Test

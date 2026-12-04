@@ -60,6 +60,37 @@ public final class CoordinatorRpcService {
                     CoordinatorRpc.decodeNodeHttpPortRequest(request);
                     return CoordinatorRpc.encodeNodeHttpPortResponse(server.getHttpPort());
                 });
+        registry.register(
+                CoordinatorRpc.JOB_DETAIL_STATUS,
+                request -> {
+                    long jobId = CoordinatorRpc.decodeJobDetailStatusRequest(request);
+                    String detail =
+                            server.getCoordinatorService()
+                                    .getJobHistoryService()
+                                    .getJobDetailStateAsString(jobId);
+                    return CoordinatorRpc.encodeTextResponse(detail);
+                });
+        registry.register(
+                CoordinatorRpc.JOB_HISTORY,
+                request -> {
+                    CoordinatorRpc.decodeEmptyRequest(request);
+                    String history =
+                            server.getCoordinatorService().getJobHistoryService().listAllJob();
+                    return CoordinatorRpc.encodeTextResponse(history);
+                });
+        registry.register(
+                CoordinatorRpc.HEALTH_METRICS,
+                request -> {
+                    CoordinatorRpc.decodeEmptyRequest(request);
+                    String metrics = server.getSeaTunnelHealthMonitor().getHealthMetrics().render();
+                    return CoordinatorRpc.encodeTextResponse(metrics);
+                });
+        registry.register(
+                CoordinatorRpc.PRINT_MESSAGE,
+                request -> {
+                    String message = CoordinatorRpc.decodeMessageRequest(request);
+                    return CoordinatorRpc.encodeTextResponse(server.printMessage(message));
+                });
     }
 
     /**
@@ -70,5 +101,9 @@ public final class CoordinatorRpcService {
     public static void unregister(RpcRegistry registry) {
         registry.unregister(CoordinatorRpc.JOB_STATUS);
         registry.unregister(CoordinatorRpc.NODE_HTTP_PORT);
+        registry.unregister(CoordinatorRpc.JOB_DETAIL_STATUS);
+        registry.unregister(CoordinatorRpc.JOB_HISTORY);
+        registry.unregister(CoordinatorRpc.HEALTH_METRICS);
+        registry.unregister(CoordinatorRpc.PRINT_MESSAGE);
     }
 }

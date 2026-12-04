@@ -46,6 +46,40 @@ class CoordinatorRpcTest {
     }
 
     @Test
+    void textPayloadRoundTrips() {
+        String text = "作业状态 unknown 中文 \"quoted\"";
+
+        Assertions.assertEquals(
+                text, CoordinatorRpc.decodeTextResponse(CoordinatorRpc.encodeTextResponse(text)));
+        Assertions.assertEquals(
+                text,
+                CoordinatorRpc.decodeMessageRequest(CoordinatorRpc.encodeMessageRequest(text)));
+    }
+
+    @Test
+    void nullTextPayloadRoundTrips() {
+        Assertions.assertNull(
+                CoordinatorRpc.decodeTextResponse(CoordinatorRpc.encodeTextResponse(null)));
+        Assertions.assertNull(
+                CoordinatorRpc.decodeMessageRequest(CoordinatorRpc.encodeMessageRequest(null)));
+    }
+
+    @Test
+    void textWhoseLengthExceedsTheFrameIsRejected() throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(buffer)) {
+            out.writeInt(0x53544331);
+            out.writeByte(1);
+            out.writeInt(1024);
+            out.write(new byte[] {1, 2, 3});
+        }
+
+        Assertions.assertThrows(
+                ClusterException.class,
+                () -> CoordinatorRpc.decodeTextResponse(buffer.toByteArray()));
+    }
+
+    @Test
     void frameWithAnotherMagicIsRejected() throws IOException {
         byte[] payload = frame(0x12345678, 1);
 

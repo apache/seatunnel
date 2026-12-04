@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Wire format of the coordinator control surface.
@@ -45,6 +46,19 @@ public final class CoordinatorRpc {
 
     /** Reads the REST HTTP port bound by this member. */
     public static final RpcMethod NODE_HTTP_PORT = new RpcMethod("Node", "httpPort");
+
+    /** Reads the persisted detail of one finished job. */
+    public static final RpcMethod JOB_DETAIL_STATUS =
+            new RpcMethod("Coordinator", "jobDetailStatus");
+
+    /** Lists every finished job of this coordinator. */
+    public static final RpcMethod JOB_HISTORY = new RpcMethod("Coordinator", "jobHistory");
+
+    /** Renders the cluster health metrics of this member. */
+    public static final RpcMethod HEALTH_METRICS = new RpcMethod("Health", "metrics");
+
+    /** Echoes a message through the server, used as a connectivity probe. */
+    public static final RpcMethod PRINT_MESSAGE = new RpcMethod("Node", "printMessage");
 
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;
@@ -161,6 +175,116 @@ public final class CoordinatorRpc {
                 });
     }
 
+    /**
+     * Encodes a job detail request.
+     *
+     * @param jobId job identity
+     * @return frame bytes
+     */
+    public static byte[] encodeJobDetailStatusRequest(long jobId) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeLong(jobId);
+                });
+    }
+
+    /**
+     * Decodes a job detail request.
+     *
+     * @param payload frame bytes produced by {@link #encodeJobDetailStatusRequest}
+     * @return job identity
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static long decodeJobDetailStatusRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return in.readLong();
+                });
+    }
+
+    /** @return frame bytes of a request that carries no field */
+    public static byte[] encodeEmptyRequest() {
+        return toBytes(CoordinatorRpc::writeHeader);
+    }
+
+    /**
+     * Validates a request that carries no field.
+     *
+     * @param payload frame bytes produced by {@link #encodeEmptyRequest}
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static void decodeEmptyRequest(byte[] payload) {
+        fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return Boolean.TRUE;
+                });
+    }
+
+    /**
+     * Encodes a message request.
+     *
+     * @param message message to echo, nullable
+     * @return frame bytes
+     */
+    public static byte[] encodeMessageRequest(String message) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeString(out, message);
+                });
+    }
+
+    /**
+     * Decodes a message request.
+     *
+     * @param payload frame bytes produced by {@link #encodeMessageRequest}
+     * @return the message, possibly {@code null}
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static String decodeMessageRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return readString(in);
+                });
+    }
+
+    /**
+     * Encodes a text response.
+     *
+     * @param value response text, nullable
+     * @return frame bytes
+     */
+    public static byte[] encodeTextResponse(String value) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeString(out, value);
+                });
+    }
+
+    /**
+     * Decodes a text response.
+     *
+     * @param payload frame bytes produced by {@link #encodeTextResponse}
+     * @return the response text, possibly {@code null}
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static String decodeTextResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return readString(in);
+                });
+    }
+
     private static void writeHeader(DataOutputStream out) throws IOException {
         out.writeInt(MAGIC);
         out.writeByte(FORMAT_VERSION);
@@ -183,6 +307,34 @@ public final class CoordinatorRpc {
                             + "; this node speaks version "
                             + FORMAT_VERSION);
         }
+    }
+
+    private static void writeString(DataOutputStream out, String value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static String readString(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            return null;
+        }
+        if (length > in.available()) {
+            throw new ClusterException(
+                    "Malformed coordinator frame: string of "
+                            + length
+                            + " bytes exceeds the "
+                            + in.available()
+                            + " remaining bytes");
+        }
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static byte[] toBytes(Writer writer) {
