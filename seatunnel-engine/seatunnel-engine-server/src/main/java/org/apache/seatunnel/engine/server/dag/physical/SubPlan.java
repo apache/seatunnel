@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -39,7 +40,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
-import com.hazelcast.map.IMap;
 import lombok.Data;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
@@ -76,7 +76,7 @@ public class SubPlan {
 
     private final String pipelineFullName;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
     private final Map<String, String> tags;
 
     /**
@@ -153,7 +153,7 @@ public class SubPlan {
             @NonNull List<PhysicalVertex> coordinatorVertexList,
             @NonNull JobImmutableInformation jobImmutableInformation,
             @NonNull ExecutorService executorService,
-            @NonNull IMap runningJobStateIMap,
+            @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             Map<String, String> tags) {
         this.pipelineId = pipelineId;
@@ -189,16 +189,16 @@ public class SubPlan {
             runningJobStateTimestampsIMap.put(pipelineLocation, stateTimestamps);
         }
 
-        if (runningJobStateIMap.get(pipelineLocation) == null) {
+        if (runningJobStateStore.get(pipelineLocation) == null) {
             // we must update runningJobStateTimestampsIMap first and then can update
-            // runningJobStateIMap
+            // runningJobStateStore
             stateTimestamps[PipelineStatus.CREATED.ordinal()] = System.currentTimeMillis();
             runningJobStateTimestampsIMap.put(pipelineLocation, stateTimestamps);
 
-            runningJobStateIMap.put(pipelineLocation, PipelineStatus.CREATED);
+            runningJobStateStore.put(pipelineLocation, PipelineStatus.CREATED);
         }
 
-        this.currPipelineStatus = (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
+        this.currPipelineStatus = (PipelineStatus) runningJobStateStore.get(pipelineLocation);
 
         this.pipelineFullName =
                 String.format(
@@ -207,7 +207,7 @@ public class SubPlan {
                         jobImmutableInformation.getJobId(),
                         pipelineId,
                         totalPipelineNum);
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
         this.executorService = executorService;
         this.tags = tags;
@@ -421,7 +421,7 @@ public class SubPlan {
 
     public synchronized void updatePipelineState(@NonNull PipelineStatus targetState) {
         try {
-            PipelineStatus current = (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
+            PipelineStatus current = (PipelineStatus) runningJobStateStore.get(pipelineLocation);
             if (current == null) {
                 log.warn(
                         "{} current state is null, skip transition to {}",
@@ -451,13 +451,13 @@ public class SubPlan {
 
             // now do the actual state transition
             // we must update runningJobStateTimestampsIMap first and then can update
-            // runningJobStateIMap
+            // runningJobStateStore
             PipelineStatus finalTargetState = targetState;
             RetryUtils.retryWithException(
                     () -> {
                         updateStateTimestamps(finalTargetState);
-                        if (runningJobStateIMap.get(pipelineLocation) != null) {
-                            runningJobStateIMap.set(pipelineLocation, finalTargetState);
+                        if (runningJobStateStore.get(pipelineLocation) != null) {
+                            runningJobStateStore.set(pipelineLocation, finalTargetState);
                         }
                         return null;
                     },
@@ -530,7 +530,7 @@ public class SubPlan {
 
     private void updateStateTimestamps(@NonNull PipelineStatus targetState) {
         // we must update runningJobStateTimestampsIMap first and then can update
-        // runningJobStateIMap
+        // runningJobStateStore
         Long[] stateTimestamps = runningJobStateTimestampsIMap.get(pipelineLocation);
         if (stateTimestamps == null) {
             log.warn(
@@ -560,7 +560,7 @@ public class SubPlan {
                                     "Reset pipeline %s state to %s",
                                     getPipelineFullName(), PipelineStatus.CREATED));
                     updateStateTimestamps(PipelineStatus.CREATED);
-                    runningJobStateIMap.set(pipelineLocation, PipelineStatus.CREATED);
+                    runningJobStateStore.set(pipelineLocation, PipelineStatus.CREATED);
                     this.currPipelineStatus = PipelineStatus.CREATED;
                     log.info(
                             String.format(

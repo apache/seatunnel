@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.flow.PhysicalExecutionFlow;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -197,7 +198,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 jobImmutableInformation,
                 System.currentTimeMillis(),
                 nodeEngine,
-                runningJobStateIMap,
+                new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap));
     }
 }

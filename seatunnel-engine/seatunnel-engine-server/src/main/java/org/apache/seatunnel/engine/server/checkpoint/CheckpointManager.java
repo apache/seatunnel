@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChan
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -51,7 +52,6 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.extern.slf4j.Slf4j;
@@ -104,7 +104,7 @@ public class CheckpointManager {
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
         this(
@@ -119,7 +119,7 @@ public class CheckpointManager {
                 checkpointConfig,
                 checkpointStorage,
                 executorService,
-                runningJobStateIMap,
+                runningJobStateStore,
                 engineContext,
                 checkpointMonitorService);
     }
@@ -142,7 +142,7 @@ public class CheckpointManager {
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
         this.jobId = jobId;
@@ -204,7 +204,7 @@ public class CheckpointManager {
                                                 idCounter,
                                                 pipelineState,
                                                 executorService,
-                                                runningJobStateIMap,
+                                                runningJobStateStore,
                                                 isRestoreJob,
                                                 checkpointMonitorService);
                                     } catch (Exception e) {

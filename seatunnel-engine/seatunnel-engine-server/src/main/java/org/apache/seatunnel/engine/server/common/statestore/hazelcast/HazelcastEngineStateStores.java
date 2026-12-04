@@ -28,6 +28,8 @@ import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupState
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.hazelcast.HazelcastCleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.HazelcastMetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
@@ -46,6 +48,7 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_JOB_CLEANUP;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_PIPELINE_CLEANUP;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_METRICS;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_STATE;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.STATE_TIMESTAMPS;
 
 /**
@@ -98,12 +101,16 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore =
                     new HazelcastCleanupStateStore<>(
                             nodeEngine.getHazelcastInstance().getMap(PENDING_PIPELINE_CLEANUP));
+            JobStateStore jobStateStore =
+                    new HazelcastJobStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_STATE));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
                             checkpointCounterStore,
                             errorHandlerCounterStore,
                             jobCleanupStateStore,
-                            pipelineCleanupStateStore);
+                            pipelineCleanupStateStore,
+                            jobStateStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore,

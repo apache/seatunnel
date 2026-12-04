@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
@@ -274,7 +275,7 @@ class JobHistoryServiceJobCountTest {
         HazelcastInstanceProxy proxy = (HazelcastInstanceProxy) members.get(0);
         return new JobHistoryService(
                 proxy.getOriginal().node.nodeEngine,
-                runningStates,
+                new HazelcastJobStateStore(runningStates),
                 LoggerFactory.getLogger(JobHistoryServiceJobCountTest.class),
                 pendingJobs,
                 runningMasters,

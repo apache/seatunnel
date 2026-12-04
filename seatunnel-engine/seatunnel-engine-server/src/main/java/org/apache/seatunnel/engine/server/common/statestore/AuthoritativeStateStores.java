@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
@@ -64,6 +65,13 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      * @return pipeline cleanup store
      */
     CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore();
+
+    /**
+     * Returns the store for the runtime state of running jobs, pipelines and tasks.
+     *
+     * @return job state store
+     */
+    JobStateStore jobStateStore();
 
     /**
      * Releases resources owned by authoritative stores.

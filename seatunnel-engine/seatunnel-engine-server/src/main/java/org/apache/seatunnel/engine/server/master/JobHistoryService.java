@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
@@ -74,17 +75,17 @@ public class JobHistoryService implements AutoCloseable {
     private final NodeEngine nodeEngine;
 
     /**
-     * IMap key is one of jobId {@link
+     * The key is one of jobId {@link
      * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
-     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}
+     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}.
      *
-     * <p>The value of IMap is one of {@link JobStatus} {@link PipelineStatus} {@link
-     * org.apache.seatunnel.engine.server.execution.ExecutionState}
+     * <p>The value is one of {@link JobStatus} {@link PipelineStatus} {@link
+     * org.apache.seatunnel.engine.server.execution.ExecutionState}.
      *
-     * <p>This IMap is used to recovery runningJobStateIMap in JobMaster when a new master node
-     * active
+     * <p>History queries use it to report the state a job or pipeline had at the moment it
+     * finished.
      */
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     private final Logger logger;
 
@@ -138,7 +139,7 @@ public class JobHistoryService implements AutoCloseable {
 
     public JobHistoryService(
             NodeEngine nodeEngine,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             Logger logger,
             Map<Long, PendingJobInfo> pendingJobMasterMap,
             Map<Long, JobMaster> runningJobMasterMap,
@@ -147,7 +148,7 @@ public class JobHistoryService implements AutoCloseable {
             IMap<Long, JobDAGInfo> finishedJobVertexInfoImap,
             int finishedJobExpireTime) {
         this.nodeEngine = nodeEngine;
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.logger = logger;
         this.pendingJobInfoMap = pendingJobMasterMap;
         this.runningJobMasterMap = runningJobMasterMap;
@@ -394,7 +395,7 @@ public class JobHistoryService implements AutoCloseable {
                                             pipeline.getPipelineLocation();
                                     PipelineStatus pipelineState =
                                             (PipelineStatus)
-                                                    runningJobStateIMap.get(pipelineLocation);
+                                                    runningJobStateStore.get(pipelineLocation);
                                     Map<TaskGroupLocation, ExecutionState> taskStateMap =
                                             new HashMap<>();
                                     pipeline.getCoordinatorVertexList()
@@ -405,7 +406,7 @@ public class JobHistoryService implements AutoCloseable {
                                                         taskStateMap.put(
                                                                 taskGroupLocation,
                                                                 (ExecutionState)
-                                                                        runningJobStateIMap.get(
+                                                                        runningJobStateStore.get(
                                                                                 taskGroupLocation));
                                                     });
                                     pipeline.getPhysicalVertexList()
@@ -416,7 +417,7 @@ public class JobHistoryService implements AutoCloseable {
                                                         taskStateMap.put(
                                                                 taskGroupLocation,
                                                                 (ExecutionState)
-                                                                        runningJobStateIMap.get(
+                                                                        runningJobStateStore.get(
                                                                                 taskGroupLocation));
                                                     });
 
@@ -429,7 +430,7 @@ public class JobHistoryService implements AutoCloseable {
             }
         }
         JobStatus jobStatus =
-                Optional.ofNullable(runningJobStateIMap.get(jobId))
+                Optional.ofNullable(runningJobStateStore.get(jobId))
                         .map(status -> ((JobStatus) status))
                         .orElse(jobMaster.getJobStatus());
         String jobName = jobMaster.getJobImmutableInformation().getJobName();

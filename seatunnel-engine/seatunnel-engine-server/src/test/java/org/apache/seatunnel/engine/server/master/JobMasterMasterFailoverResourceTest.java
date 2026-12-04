@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -185,7 +186,7 @@ public class JobMasterMasterFailoverResourceTest
                 ForkJoinPool.commonPool(),
                 server.getCoordinatorService().getResourceManager(),
                 server.getCoordinatorService().getJobHistoryService(),
-                runningJobStateIMap,
+                new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
                 ownedSlotProfilesIMap,
                 nodeEngine.getHazelcastInstance().getMap("runningJobInfo"),

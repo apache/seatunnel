@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -115,6 +116,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
         return authoritative().pipelineCleanupStateStore();
+    }
+
+    /**
+     * Returns the store for the runtime state of running jobs, pipelines and tasks.
+     *
+     * @return job state store
+     */
+    default JobStateStore jobStateStore() {
+        return authoritative().jobStateStore();
     }
 
     /**

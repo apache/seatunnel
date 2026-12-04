@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -100,7 +101,7 @@ public class PhysicalVertex {
     // including the storage path of the Jar package on the server.
     private final List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     /**
      * When PhysicalVertex status turn to end, complete this future. And then the
@@ -139,7 +140,7 @@ public class PhysicalVertex {
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
             @NonNull NodeEngine nodeEngine,
-            @NonNull IMap runningJobStateIMap,
+            @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap) {
         this.taskGroupLocation = taskGroup.getTaskGroupLocation();
         this.taskGroup = taskGroup;
@@ -153,16 +154,16 @@ public class PhysicalVertex {
             runningJobStateTimestampsIMap.put(taskGroup.getTaskGroupLocation(), stateTimestamps);
         }
 
-        if (runningJobStateIMap.get(taskGroupLocation) == null) {
+        if (runningJobStateStore.get(taskGroupLocation) == null) {
             // we must update runningJobStateTimestampsIMap first and then can update
-            // runningJobStateIMap
+            // runningJobStateStore
             stateTimestamps[ExecutionState.CREATED.ordinal()] = System.currentTimeMillis();
             runningJobStateTimestampsIMap.put(taskGroupLocation, stateTimestamps);
 
-            runningJobStateIMap.put(taskGroupLocation, ExecutionState.CREATED);
+            runningJobStateStore.put(taskGroupLocation, ExecutionState.CREATED);
         }
 
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
 
         this.nodeEngine = nodeEngine;
         this.taskFullName =
@@ -178,13 +179,13 @@ public class PhysicalVertex {
 
         this.taskFuture = new CompletableFuture<>();
 
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
     }
 
     public PassiveCompletableFuture<TaskExecutionState> initStateFuture() {
         this.taskFuture = new CompletableFuture<>();
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
         if (currExecutionState != null) {
             log.info(
                     String.format(
@@ -385,7 +386,7 @@ public class PhysicalVertex {
 
     public synchronized void updateTaskState(@NonNull ExecutionState targetState) {
         try {
-            ExecutionState current = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+            ExecutionState current = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
             if (current == null) {
                 log.warn(
                         "{} current state is null, skip transition to {}. Task execution location: {}",
@@ -418,8 +419,8 @@ public class PhysicalVertex {
             RetryUtils.retryWithException(
                     () -> {
                         updateStateTimestamps(targetState);
-                        if (runningJobStateIMap.get(taskGroupLocation) != null) {
-                            runningJobStateIMap.set(taskGroupLocation, targetState);
+                        if (runningJobStateStore.get(taskGroupLocation) != null) {
+                            runningJobStateStore.set(taskGroupLocation, targetState);
                         }
                         return null;
                     },
@@ -509,7 +510,7 @@ public class PhysicalVertex {
 
     private void updateStateTimestamps(@NonNull ExecutionState targetState) {
         // we must update runningJobStateTimestampsIMap first and then can update
-        // runningJobStateIMap
+        // runningJobStateStore
         Long[] stateTimestamps = runningJobStateTimestampsIMap.get(taskGroupLocation);
         if (stateTimestamps == null) {
             log.warn(
@@ -541,7 +542,7 @@ public class PhysicalVertex {
                 RetryUtils.retryWithException(
                         () -> {
                             updateStateTimestamps(ExecutionState.CREATED);
-                            runningJobStateIMap.set(taskGroupLocation, ExecutionState.CREATED);
+                            runningJobStateStore.set(taskGroupLocation, ExecutionState.CREATED);
                             // reset the errorByPhysicalVertex
                             errorByPhysicalVertex = new AtomicReference<>();
                             return null;

@@ -46,6 +46,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 
@@ -96,7 +97,7 @@ public class CheckpointPlanTest extends AbstractSeaTunnelServerTest {
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
                                 instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
+                                new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
                                 new EngineConfig())

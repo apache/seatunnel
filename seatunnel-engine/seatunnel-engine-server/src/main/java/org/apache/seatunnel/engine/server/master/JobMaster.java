@@ -68,6 +68,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
@@ -165,7 +166,7 @@ public class JobMaster {
      */
     private final IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     private final StateTimestampStateStore runningJobStateTimestampsIMap;
 
@@ -207,7 +208,7 @@ public class JobMaster {
             @NonNull ExecutorService executorService,
             @NonNull ResourceManager resourceManager,
             @NonNull JobHistoryService jobHistoryService,
-            @NonNull IMap runningJobStateIMap,
+            @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull IMap ownedSlotProfilesIMap,
             @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
@@ -224,7 +225,7 @@ public class JobMaster {
         this.ownedSlotProfilesIMap = ownedSlotProfilesIMap;
         this.resourceManager = resourceManager;
         this.jobHistoryService = jobHistoryService;
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
         this.runningJobInfoIMap = runningJobInfoIMap;
         this.engineConfig = engineConfig;
@@ -304,7 +305,7 @@ public class JobMaster {
                             executorService,
                             seaTunnelServer.getClassLoaderService(),
                             flakeIdGenerator,
-                            runningJobStateIMap,
+                            runningJobStateStore,
                             runningJobStateTimestampsIMap,
                             engineConfig.getQueueType(),
                             engineConfig);
@@ -350,7 +351,7 @@ public class JobMaster {
                         jobCheckpointConfig,
                         checkpointStorage,
                         executorService,
-                        runningJobStateIMap,
+                        runningJobStateStore,
                         seaTunnelServer.getEngineContext(),
                         seaTunnelServer.getCheckpointMonitorService());
     }
@@ -1631,7 +1632,7 @@ public class JobMaster {
     }
 
     @VisibleForTesting
-    public IMap<Object, Object> getRunningJobStateIMap() {
-        return runningJobStateIMap;
+    public JobStateStore getRunningJobStateStore() {
+        return runningJobStateStore;
     }
 }

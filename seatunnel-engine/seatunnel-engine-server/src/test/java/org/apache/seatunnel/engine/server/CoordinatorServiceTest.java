@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -1094,7 +1095,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertNotNull(jobMaster);
                             Assertions.assertTrue(
                                     jobMaster
-                                            .getRunningJobStateIMap()
+                                            .getRunningJobStateStore()
                                             .containsKey(jobInformation.jobId));
                         });
 
@@ -1130,7 +1131,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertNotNull(jobMaster);
                             Assertions.assertTrue(
                                     jobMaster
-                                            .getRunningJobStateIMap()
+                                            .getRunningJobStateStore()
                                             .containsKey(jobInformation.jobId));
                         });
 
@@ -1189,8 +1190,8 @@ public class CoordinatorServiceTest {
                         "batch_fake_to_console.conf",
                         "test_cleanup_running_job_state_imap");
         CoordinatorService coordinatorService = jobInformation.coordinatorService;
-        IMap<Object, Object> runningJobStateIMap =
-                coordinatorService.getJobMaster(jobInformation.jobId).getRunningJobStateIMap();
+        JobStateStore runningJobStateIMap =
+                coordinatorService.getJobMaster(jobInformation.jobId).getRunningJobStateStore();
 
         await().atMost(60000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
@@ -1203,7 +1204,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertNotNull(jobMaster);
                             Assertions.assertTrue(
                                     jobMaster
-                                            .getRunningJobStateIMap()
+                                            .getRunningJobStateStore()
                                             .containsKey(jobInformation.jobId));
                         });
 

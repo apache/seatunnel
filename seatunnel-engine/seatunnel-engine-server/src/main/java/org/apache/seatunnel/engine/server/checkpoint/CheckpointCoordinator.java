@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestore
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -53,7 +54,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.Getter;
 import lombok.NonNull;
@@ -198,7 +198,7 @@ public class CheckpointCoordinator {
 
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     private final CheckpointMonitorService checkpointMonitorService;
 
@@ -220,7 +220,7 @@ public class CheckpointCoordinator {
             CheckpointIDCounter checkpointIdCounter,
             PipelineState pipelineState,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             boolean isStartWithSavePoint,
             CheckpointMonitorService checkpointMonitorService) {
 
@@ -231,7 +231,7 @@ public class CheckpointCoordinator {
         this.pipelineId = plan.getPipelineId();
         this.checkpointStateImapKey = "checkpoint_state_" + jobId + "_" + pipelineId;
         this.readyToCloseImapKey = checkpointStateImapKey + "_ready_to_close";
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.plan = plan;
         this.coordinatorConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
@@ -268,7 +268,7 @@ public class CheckpointCoordinator {
 
         // For job restore from master node active switch
         CheckpointCoordinatorStatus checkpointCoordinatorStatus =
-                (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+                (CheckpointCoordinatorStatus) runningJobStateStore.get(checkpointStateImapKey);
 
         // This is not a new job
         if (isStartWithSavePoint) {
@@ -612,7 +612,7 @@ public class CheckpointCoordinator {
 
     private Set<TaskLocation> loadReadyToCloseStartingTask() {
         try {
-            Object stored = runningJobStateIMap.get(readyToCloseImapKey);
+            Object stored = runningJobStateStore.get(readyToCloseImapKey);
             if (stored instanceof Set) {
                 Set<TaskLocation> result = (Set<TaskLocation>) stored;
                 LOG.info(
@@ -640,7 +640,7 @@ public class CheckpointCoordinator {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        runningJobStateIMap.compute(
+                        runningJobStateStore.compute(
                                 readyToCloseImapKey,
                                 (k, exist) -> {
                                     Set<TaskLocation> merged =
@@ -759,7 +759,7 @@ public class CheckpointCoordinator {
                             .filter(
                                     group ->
                                             ExecutionState.FINISHED.equals(
-                                                    runningJobStateIMap.get(group)))
+                                                    runningJobStateStore.get(group)))
                             .collect(Collectors.toSet());
             plan.getPipelineSubtasks().stream()
                     .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
@@ -1314,7 +1314,7 @@ public class CheckpointCoordinator {
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
             // preserves the IMap entry so restoreCoordinator() can recover from it.
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
-                runningJobStateIMap.remove(readyToCloseImapKey);
+                runningJobStateStore.remove(readyToCloseImapKey);
             }
             scheduler.shutdownNow();
             // Non-reset cleanup leaves the scheduler shut down, so late callbacks cannot start
@@ -1541,7 +1541,7 @@ public class CheckpointCoordinator {
             return false;
         }
         CheckpointCoordinatorStatus status =
-                (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+                (CheckpointCoordinatorStatus) runningJobStateStore.get(checkpointStateImapKey);
         return latestCompletedCheckpoint.getCheckpointType().isFinalCheckpoint()
                 && (CheckpointCoordinatorStatus.FINISHED.equals(status)
                         || CheckpointCoordinatorStatus.SUSPEND.equals(status))
@@ -1577,7 +1577,7 @@ public class CheckpointCoordinator {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        Object currentStatus = runningJobStateIMap.get(checkpointStateImapKey);
+                        Object currentStatus = runningJobStateStore.get(checkpointStateImapKey);
                         if (currentStatus == null) {
                             LOG.warn(
                                     String.format(
@@ -1590,7 +1590,7 @@ public class CheckpointCoordinator {
                                 checkpointStateImapKey,
                                 currentStatus,
                                 targetStatus);
-                        runningJobStateIMap.set(checkpointStateImapKey, targetStatus);
+                        runningJobStateStore.set(checkpointStateImapKey, targetStatus);
                         return null;
                     },
                     new RetryUtils.RetryMaterial(

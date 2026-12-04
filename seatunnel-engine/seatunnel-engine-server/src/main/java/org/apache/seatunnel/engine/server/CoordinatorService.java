@@ -55,6 +55,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
@@ -160,17 +161,17 @@ public class CoordinatorService {
     private IMap<Long, JobInfo> runningJobInfoIMap;
 
     /**
-     * IMap key is one of jobId {@link
+     * The key is one of jobId {@link
      * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
-     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}
+     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}.
      *
-     * <p>The value of IMap is one of {@link JobStatus} {@link PipelineStatus} {@link
-     * org.apache.seatunnel.engine.server.execution.ExecutionState}
+     * <p>The value is one of {@link JobStatus} {@link PipelineStatus} {@link
+     * org.apache.seatunnel.engine.server.execution.ExecutionState}.
      *
-     * <p>This IMap is used to recovery runningJobStateIMap in JobMaster when a new master node
-     * active
+     * <p>The store is used to recover running job state in JobMaster when a new master node becomes
+     * active.
      */
-    private IMap<Object, Object> runningJobStateIMap;
+    private JobStateStore runningJobStateStore;
 
     /**
      * The key is one of jobId {@link
@@ -503,7 +504,7 @@ public class CoordinatorService {
                     () -> {
                         try {
                             String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
-                            JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+                            JobStatus jobStatus = (JobStatus) runningJobStateStore.get(jobId);
                             if (pendingSourceState == PendingSourceState.RESTORE
                                     && !jobStatus.isEndState()) {
                                 jobMaster
@@ -631,8 +632,7 @@ public class CoordinatorService {
         coordinatorServiceCleared.set(false);
         runningJobInfoIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        runningJobStateIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        runningJobStateStore = engineContext.getStateStores().jobStateStore();
         runningJobStateTimestampsIMap = engineContext.getStateStores().stateTimestampStateStore();
         ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
@@ -643,7 +643,7 @@ public class CoordinatorService {
         jobHistoryService =
                 new JobHistoryService(
                         nodeEngine,
-                        runningJobStateIMap,
+                        runningJobStateStore,
                         logger,
                         pendingJobQueue.getJobIdMap(),
                         runningJobMasterMap,
@@ -835,7 +835,7 @@ public class CoordinatorService {
 
     private PipelineStatus getPipelineStatusFromIMap(PipelineLocation pipelineLocation) {
         Object state =
-                runningJobStateIMap != null ? runningJobStateIMap.get(pipelineLocation) : null;
+                runningJobStateStore != null ? runningJobStateStore.get(pipelineLocation) : null;
         return state instanceof PipelineStatus ? (PipelineStatus) state : null;
     }
 
@@ -969,20 +969,20 @@ public class CoordinatorService {
                 record.getOwnerInitializationTimestamp())) {
             return false;
         }
-        Object jobState = runningJobStateIMap.get(jobId);
+        Object jobState = runningJobStateStore.get(jobId);
         return jobState instanceof JobStatus && ((JobStatus) jobState).isEndState();
     }
 
     private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
+        removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
     }
 
-    private void removeKeys(IMap<Object, ?> map, Set<Object> keys) {
-        if (map == null || keys == null || keys.isEmpty()) {
+    private void removeKeys(JobStateStore store, Set<Object> keys) {
+        if (store == null || keys == null || keys.isEmpty()) {
             return;
         }
-        keys.forEach(map::remove);
+        keys.forEach(store::remove);
     }
 
     private void removeKeys(StateTimestampStateStore store, Set<Object> keys) {
@@ -1049,7 +1049,7 @@ public class CoordinatorService {
             try {
                 jobState =
                         RetryUtils.retryWithException(
-                                () -> runningJobStateIMap.get(entry.getKey()),
+                                () -> runningJobStateStore.get(entry.getKey()),
                                 new RetryUtils.RetryMaterial(
                                         Constant.OPERATION_RETRY_TIME,
                                         true,
@@ -1138,7 +1138,7 @@ public class CoordinatorService {
         try {
             jobState =
                     RetryUtils.retryWithException(
-                            () -> runningJobStateIMap.get(jobId),
+                            () -> runningJobStateStore.get(jobId),
                             new RetryUtils.RetryMaterial(
                                     Constant.OPERATION_RETRY_TIME,
                                     true,
@@ -1171,7 +1171,7 @@ public class CoordinatorService {
                         MDCTracer.tracing(jobId, executorService),
                         getResourceManager(),
                         getJobHistoryService(),
-                        runningJobStateIMap,
+                        runningJobStateStore,
                         runningJobStateTimestampsIMap,
                         ownedSlotProfilesIMap,
                         runningJobInfoIMap,
@@ -1207,7 +1207,7 @@ public class CoordinatorService {
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
+        removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
         removePendingJobCleanupRecord(jobId, record);
         runningJobInfoIMap.remove(jobId);
@@ -1480,7 +1480,7 @@ public class CoordinatorService {
                                         mdcExecutorService,
                                         getResourceManager(),
                                         getJobHistoryService(),
-                                        runningJobStateIMap,
+                                        runningJobStateStore,
                                         runningJobStateTimestampsIMap,
                                         ownedSlotProfilesIMap,
                                         runningJobInfoIMap,
@@ -1550,7 +1550,7 @@ public class CoordinatorService {
             JobStatus runningStatus = runningSourceJobMaster.getJobStatus();
             return runningStatus == null ? JobStatus.RUNNING : runningStatus;
         }
-        Object state = runningJobStateIMap.get(sourceJobId);
+        Object state = runningJobStateStore.get(sourceJobId);
         return state instanceof JobStatus ? (JobStatus) state : null;
     }
 
@@ -2075,16 +2075,16 @@ public class CoordinatorService {
         return new JobCleanupRecord(
                 jobInfo.getInitializationTimestamp(),
                 finalStatus,
-                collectTerminalZombieKeys(runningJobStateIMap, jobId),
+                collectTerminalZombieKeys(runningJobStateStore, jobId),
                 collectTerminalZombieKeys(runningJobStateTimestampsIMap, jobId),
                 System.currentTimeMillis());
     }
 
-    private Set<Object> collectTerminalZombieKeys(IMap<Object, ?> sourceMap, long jobId) {
-        if (sourceMap == null) {
+    private Set<Object> collectTerminalZombieKeys(JobStateStore store, long jobId) {
+        if (store == null) {
             return Collections.emptySet();
         }
-        return sourceMap.keySet().stream()
+        return store.keys().stream()
                 .filter(key -> belongsToJob(key, jobId))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }

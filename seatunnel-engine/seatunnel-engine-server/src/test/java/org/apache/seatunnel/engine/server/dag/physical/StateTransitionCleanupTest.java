@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -221,7 +222,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                             Collections.emptyList(),
                             jobImmutableInformation,
                             executorService,
-                            runningJobState,
+                            new HazelcastJobStateStore(runningJobState),
                             new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                             Collections.emptyMap());
             JobMaster jobMaster = mock(JobMaster.class);
@@ -338,7 +339,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                 mock(ExecutorService.class),
                 mock(ResourceManager.class),
                 mock(JobHistoryService.class),
-                runningJobState,
+                new HazelcastJobStateStore(runningJobState),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                 ownedSlotProfilesIMap,
                 runningJobInfo,
@@ -396,7 +397,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
                                 instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
+                                new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                                 BLOCKINGQUEUE,
                                 new EngineConfig())

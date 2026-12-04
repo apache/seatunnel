@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
@@ -33,12 +34,14 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     private final CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore;
     private final CleanupStateStore<PipelineLocation, PipelineCleanupRecord>
             pipelineCleanupStateStore;
+    private final JobStateStore jobStateStore;
 
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
             CounterStateStore<String> errorHandlerCounterStore,
             CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore,
-            CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore) {
+            CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore,
+            JobStateStore jobStateStore) {
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
@@ -47,6 +50,7 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
                 Objects.requireNonNull(jobCleanupStateStore, "jobCleanupStateStore");
         this.pipelineCleanupStateStore =
                 Objects.requireNonNull(pipelineCleanupStateStore, "pipelineCleanupStateStore");
+        this.jobStateStore = Objects.requireNonNull(jobStateStore, "jobStateStore");
     }
 
     @Override
@@ -67,5 +71,10 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     @Override
     public CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
         return pipelineCleanupStateStore;
+    }
+
+    @Override
+    public JobStateStore jobStateStore() {
+        return jobStateStore;
     }
 }

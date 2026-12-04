@@ -32,6 +32,8 @@ import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorSe
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -126,7 +128,7 @@ public class CheckpointCoordinatorTest
                                 counter,
                                 null,
                                 executor,
-                                state,
+                                new HazelcastJobStateStore(state),
                                 false,
                                 null));
         Mockito.when(manager.getCheckpointCoordinator(1)).thenReturn(coordinator);
@@ -204,7 +206,8 @@ public class CheckpointCoordinatorTest
                         checkpointConfig,
                         server.getCheckpointService().getCheckpointStorage(),
                         instance.getExecutorService("test"),
-                        nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                        new HazelcastJobStateStore(
+                                nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE)),
                         server.getEngineContext(),
                         null);
         checkpointManager.acknowledgeTask(
@@ -246,7 +249,10 @@ public class CheckpointCoordinatorTest
                             checkpointConfig,
                             server.getCheckpointService().getCheckpointStorage(),
                             executorService,
-                            nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                            new HazelcastJobStateStore(
+                                    nodeEngine
+                                            .getHazelcastInstance()
+                                            .getMap(IMAP_RUNNING_JOB_STATE)),
                             server.getEngineContext(),
                             null) {
 
@@ -296,7 +302,10 @@ public class CheckpointCoordinatorTest
                             checkpointConfig,
                             server.getCheckpointService().getCheckpointStorage(),
                             executorService,
-                            nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                            new HazelcastJobStateStore(
+                                    nodeEngine
+                                            .getHazelcastInstance()
+                                            .getMap(IMAP_RUNNING_JOB_STATE)),
                             server.getEngineContext(),
                             null) {
                         @Override
@@ -373,7 +382,10 @@ public class CheckpointCoordinatorTest
                             checkpointConfig,
                             server.getCheckpointService().getCheckpointStorage(),
                             executorService,
-                            nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                            new HazelcastJobStateStore(
+                                    nodeEngine
+                                            .getHazelcastInstance()
+                                            .getMap(IMAP_RUNNING_JOB_STATE)),
                             server.getEngineContext(),
                             null) {
 
@@ -444,7 +456,8 @@ public class CheckpointCoordinatorTest
                         checkpointConfig,
                         server.getCheckpointService().getCheckpointStorage(),
                         instance.getExecutorService("test"),
-                        nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                        new HazelcastJobStateStore(
+                                nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE)),
                         server.getEngineContext(),
                         null);
 
@@ -483,7 +496,7 @@ public class CheckpointCoordinatorTest
                         null,
                         null,
                         executor,
-                        Mockito.mock(com.hazelcast.map.IMap.class),
+                        new HazelcastJobStateStore(Mockito.mock(com.hazelcast.map.IMap.class)),
                         false,
                         null);
 
@@ -551,7 +564,7 @@ public class CheckpointCoordinatorTest
                             mockIdCounter,
                             null,
                             executorService,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy1 = Mockito.spy(coord1);
@@ -581,7 +594,7 @@ public class CheckpointCoordinatorTest
                             mockIdCounter,
                             null,
                             executorService,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy2 = Mockito.spy(coord2);
@@ -619,7 +632,7 @@ public class CheckpointCoordinatorTest
                             mockIdCounter,
                             null,
                             executorService,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy3 = Mockito.spy(coord3);
@@ -672,7 +685,7 @@ public class CheckpointCoordinatorTest
                             Mockito.mock(CheckpointIDCounter.class),
                             null,
                             executorService,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
@@ -735,7 +748,7 @@ public class CheckpointCoordinatorTest
                             Mockito.mock(CheckpointIDCounter.class),
                             null,
                             executorService,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
@@ -785,7 +798,7 @@ public class CheckpointCoordinatorTest
                             Mockito.mock(CheckpointIDCounter.class),
                             null,
                             executorService,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
@@ -887,7 +900,7 @@ public class CheckpointCoordinatorTest
                             Mockito.mock(CheckpointIDCounter.class),
                             null,
                             coordinatorExecutor,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
@@ -971,7 +984,7 @@ public class CheckpointCoordinatorTest
                             Mockito.mock(CheckpointIDCounter.class),
                             null,
                             coordinatorExecutor,
-                            realIMap,
+                            new HazelcastJobStateStore(realIMap),
                             false,
                             null);
             CheckpointCoordinator restoreSpy = Mockito.spy(restoredCoordinator);
@@ -1032,7 +1045,7 @@ public class CheckpointCoordinatorTest
                 mockIdCounter,
                 null,
                 executorService,
-                mockIMap,
+                new HazelcastJobStateStore(mockIMap),
                 false,
                 null);
     }
@@ -1042,14 +1055,13 @@ public class CheckpointCoordinatorTest
         ExecutorService executorService = Executors.newCachedThreadPool();
         try {
             CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
-            @SuppressWarnings("unchecked")
-            IMap<Object, Object> runningJobStateIMap =
-                    (IMap<Object, Object>)
-                            ReflectionUtils.getField(coordinator, "runningJobStateIMap")
+            JobStateStore runningJobStateStore =
+                    (JobStateStore)
+                            ReflectionUtils.getField(coordinator, "runningJobStateStore")
                                     .orElseThrow(
                                             () ->
                                                     new IllegalStateException(
-                                                            "runningJobStateIMap field not found"));
+                                                            "runningJobStateStore field not found"));
             CheckpointCoordinatorStatus[] states = {
                 null,
                 CheckpointCoordinatorStatus.RUNNING,
@@ -1075,7 +1087,7 @@ public class CheckpointCoordinatorTest
                             coordinator, "latestCompletedCheckpoint", completedCheckpoint);
 
                     for (CheckpointCoordinatorStatus status : states) {
-                        Mockito.when(runningJobStateIMap.get(Mockito.any())).thenReturn(status);
+                        Mockito.when(runningJobStateStore.get(Mockito.any())).thenReturn(status);
                         boolean expected =
                                 checkpointType.isFinalCheckpoint()
                                         && (status == CheckpointCoordinatorStatus.FINISHED
@@ -1489,7 +1501,7 @@ public class CheckpointCoordinatorTest
                         Mockito.mock(CheckpointIDCounter.class),
                         pipelineState,
                         executorService,
-                        mockIMap,
+                        new HazelcastJobStateStore(mockIMap),
                         true,
                         null);
 
@@ -1562,7 +1574,7 @@ class TestCheckpointManager extends CheckpointManager {
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
         super(
@@ -1576,7 +1588,7 @@ class TestCheckpointManager extends CheckpointManager {
                 checkpointConfig,
                 checkpointStorage,
                 executorService,
-                runningJobStateIMap,
+                runningJobStateStore,
                 engineContext,
                 checkpointMonitorService);
     }

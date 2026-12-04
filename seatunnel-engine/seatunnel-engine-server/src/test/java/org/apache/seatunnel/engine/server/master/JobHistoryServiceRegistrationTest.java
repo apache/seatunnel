@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -182,7 +183,7 @@ class JobHistoryServiceRegistrationTest {
     private JobHistoryService newService() {
         return new JobHistoryService(
                 nodeEngine,
-                runningState,
+                new HazelcastJobStateStore(runningState),
                 logger,
                 Collections.emptyMap(),
                 Collections.emptyMap(),
