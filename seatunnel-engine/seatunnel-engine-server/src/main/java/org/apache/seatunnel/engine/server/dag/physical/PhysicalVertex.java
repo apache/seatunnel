@@ -30,7 +30,9 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -53,7 +55,6 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
@@ -61,7 +62,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.net.URL;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -214,10 +214,10 @@ public class PhysicalVertex {
     }
 
     private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
-        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        SlotProfileStateStore ownedSlotProfilesStore =
+                EngineStateStoresAccess.fromNodeEngine(nodeEngine).slotProfileStateStore();
         SlotProfile slotProfile =
-                getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesIMap);
+                getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesStore);
         if (null != slotProfile) {
             Address worker = slotProfile.getWorker();
             List<Address> members =
@@ -253,11 +253,10 @@ public class PhysicalVertex {
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(
-            TaskGroupLocation taskGroupLocation,
-            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap) {
+            TaskGroupLocation taskGroupLocation, SlotProfileStateStore ownedSlotProfilesStore) {
         PipelineLocation pipelineLocation = taskGroupLocation.getPipelineLocation();
         try {
-            return ownedSlotProfilesIMap.get(pipelineLocation).get(taskGroupLocation);
+            return ownedSlotProfilesStore.get(pipelineLocation).get(taskGroupLocation);
         } catch (NullPointerException ignore) {
         }
         return null;

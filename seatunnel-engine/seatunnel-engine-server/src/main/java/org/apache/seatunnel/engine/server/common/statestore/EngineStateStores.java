@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
@@ -135,6 +136,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default JobInfoStateStore jobInfoStateStore() {
         return authoritative().jobInfoStateStore();
+    }
+
+    /**
+     * Returns the store for the slots each pipeline owns.
+     *
+     * @return slot profile store
+     */
+    default SlotProfileStateStore slotProfileStateStore() {
+        return authoritative().slotProfileStateStore();
     }
 
     /**

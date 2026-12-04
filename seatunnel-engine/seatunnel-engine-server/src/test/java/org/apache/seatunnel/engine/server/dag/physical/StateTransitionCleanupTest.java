@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.hazelcast.HazelcastSlotProfileStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -341,7 +342,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                 mock(JobHistoryService.class),
                 new HazelcastJobStateStore(runningJobState),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
-                ownedSlotProfilesIMap,
+                new HazelcastSlotProfileStateStore(ownedSlotProfilesIMap),
                 new EngineConfig(),
                 seaTunnelServer);
     }

@@ -1055,7 +1055,10 @@ public class CoordinatorServiceTest {
     void testCollectRunningWorkerAddressesIgnoresNullOwnedSlotProfiles() throws Exception {
         Set<Long> runningJobIds = Collections.singleton(1L);
         Assertions.assertTrue(
-                CoordinatorService.collectRunningWorkerAddresses(null, runningJobIds).isEmpty());
+                CoordinatorService.collectRunningWorkerAddresses(
+                                (Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>>) null,
+                                runningJobIds)
+                        .isEmpty());
 
         Address worker = new Address("127.0.0.1", 5801);
         Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =

@@ -58,6 +58,7 @@ import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupState
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
@@ -100,7 +101,6 @@ import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.services.MembershipServiceEvent;
-import com.hazelcast.map.IMap;
 import com.hazelcast.ringbuffer.Ringbuffer;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.Getter;
@@ -222,10 +222,10 @@ public class CoordinatorService {
      *
      * <p>The value of IMap is map of {@link TaskGroupLocation} and the {@link SlotProfile} it used.
      *
-     * <p>This IMap is used to recovery ownedSlotProfilesIMap in JobMaster when a new master node
+     * <p>This IMap is used to recovery ownedSlotProfilesStore in JobMaster when a new master node
      * active
      */
-    private IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap;
+    private SlotProfileStateStore ownedSlotProfilesStore;
 
     private CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupIMap;
 
@@ -634,8 +634,7 @@ public class CoordinatorService {
         runningJobInfoStore = engineContext.getStateStores().jobInfoStateStore();
         runningJobStateStore = engineContext.getStateStores().jobStateStore();
         runningJobStateTimestampsIMap = engineContext.getStateStores().stateTimestampStateStore();
-        ownedSlotProfilesIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        ownedSlotProfilesStore = engineContext.getStateStores().slotProfileStateStore();
         pendingPipelineCleanupIMap = engineContext.getStateStores().pipelineCleanupStateStore();
         pendingJobCleanupIMap = engineContext.getStateStores().jobCleanupStateStore();
         // Never reuse the previous history view: teardown removes its listener registrations,
@@ -1173,7 +1172,7 @@ public class CoordinatorService {
                         getJobHistoryService(),
                         runningJobStateStore,
                         runningJobStateTimestampsIMap,
-                        ownedSlotProfilesIMap,
+                        ownedSlotProfilesStore,
                         engineConfig,
                         seaTunnelServer);
 
@@ -1481,7 +1480,7 @@ public class CoordinatorService {
                                         getJobHistoryService(),
                                         runningJobStateStore,
                                         runningJobStateTimestampsIMap,
-                                        ownedSlotProfilesIMap,
+                                        ownedSlotProfilesStore,
                                         engineConfig,
                                         seaTunnelServer);
                         if (!isStartWithSavePoint
@@ -1703,7 +1702,7 @@ public class CoordinatorService {
     public Map<Long, JobMetrics> getRunningJobMetrics() {
         final Set<Long> runningJobIds = runningJobMasterMap.keySet();
         Set<Address> addresses =
-                collectRunningWorkerAddresses(ownedSlotProfilesIMap, runningJobIds);
+                collectRunningWorkerAddresses(ownedSlotProfilesStore, runningJobIds);
 
         List<RawJobMetrics> metrics = new ArrayList<>();
 
@@ -1769,7 +1768,7 @@ public class CoordinatorService {
         }
 
         Set<Address> addresses =
-                collectRunningWorkerAddresses(ownedSlotProfilesIMap, runningJobIds);
+                collectRunningWorkerAddresses(ownedSlotProfilesStore, runningJobIds);
 
         List<RawJobMetrics> metrics = new ArrayList<>();
         for (Address address : addresses) {
@@ -1829,7 +1828,7 @@ public class CoordinatorService {
         }
 
         Set<Address> addresses =
-                collectRunningWorkerAddresses(ownedSlotProfilesIMap, runningJobIds);
+                collectRunningWorkerAddresses(ownedSlotProfilesStore, runningJobIds);
         if (addresses.isEmpty()) {
             return Collections.emptyList();
         }
@@ -1876,29 +1875,49 @@ public class CoordinatorService {
     static Set<Address> collectRunningWorkerAddresses(
             Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles,
             Set<Long> runningJobIds) {
-        if (ownedSlotProfiles == null || runningJobIds == null || runningJobIds.isEmpty()) {
+        if (ownedSlotProfiles == null) {
+            return Collections.emptySet();
+        }
+        return collectRunningWorkerAddresses(ownedSlotProfiles.entrySet(), runningJobIds);
+    }
+
+    static Set<Address> collectRunningWorkerAddresses(
+            SlotProfileStateStore ownedSlotProfiles, Set<Long> runningJobIds) {
+        if (ownedSlotProfiles == null) {
+            return Collections.emptySet();
+        }
+        return collectRunningWorkerAddresses(ownedSlotProfiles.entrySet(), runningJobIds);
+    }
+
+    private static Set<Address> collectRunningWorkerAddresses(
+            Iterable<? extends Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>>>
+                    ownedSlotProfiles,
+            Set<Long> runningJobIds) {
+        if (runningJobIds == null || runningJobIds.isEmpty()) {
             return Collections.emptySet();
         }
 
         Set<Address> addresses = new HashSet<>();
         // Realtime metrics polling can start before coordinator state is fully initialized.
-        ownedSlotProfiles.forEach(
-                (pipelineLocation, pipelineOwnedSlotProfiles) -> {
-                    if (pipelineLocation == null
-                            || pipelineOwnedSlotProfiles == null
-                            || !runningJobIds.contains(pipelineLocation.getJobId())) {
-                        return;
-                    }
-                    pipelineOwnedSlotProfiles
-                            .values()
-                            .forEach(
-                                    ownedSlotProfile -> {
-                                        if (ownedSlotProfile != null
-                                                && ownedSlotProfile.getWorker() != null) {
-                                            addresses.add(ownedSlotProfile.getWorker());
-                                        }
-                                    });
-                });
+        for (Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> entry :
+                ownedSlotProfiles) {
+            PipelineLocation pipelineLocation = entry.getKey();
+            Map<TaskGroupLocation, SlotProfile> pipelineOwnedSlotProfiles = entry.getValue();
+            if (pipelineLocation == null
+                    || pipelineOwnedSlotProfiles == null
+                    || !runningJobIds.contains(pipelineLocation.getJobId())) {
+                continue;
+            }
+            pipelineOwnedSlotProfiles
+                    .values()
+                    .forEach(
+                            ownedSlotProfile -> {
+                                if (ownedSlotProfile != null
+                                        && ownedSlotProfile.getWorker() != null) {
+                                    addresses.add(ownedSlotProfile.getWorker());
+                                }
+                            });
+        }
         return addresses;
     }
 

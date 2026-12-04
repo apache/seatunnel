@@ -34,6 +34,8 @@ import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateSto
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.HazelcastMetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.hazelcast.HazelcastSlotProfileStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -47,6 +49,7 @@ import java.util.Objects;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_ID;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.OWNED_SLOT_PROFILES;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_JOB_CLEANUP;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_PIPELINE_CLEANUP;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_INFO;
@@ -110,6 +113,9 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             JobInfoStateStore jobInfoStateStore =
                     new HazelcastJobInfoStateStore(
                             nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_INFO));
+            SlotProfileStateStore slotProfileStateStore =
+                    new HazelcastSlotProfileStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(OWNED_SLOT_PROFILES));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
                             checkpointCounterStore,
@@ -117,7 +123,8 @@ public class HazelcastEngineStateStores implements EngineStateStores {
                             jobCleanupStateStore,
                             pipelineCleanupStateStore,
                             jobStateStore,
-                            jobInfoStateStore);
+                            jobInfoStateStore,
+                            slotProfileStateStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore,

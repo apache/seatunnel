@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupState
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
@@ -37,6 +38,7 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
             pipelineCleanupStateStore;
     private final JobStateStore jobStateStore;
     private final JobInfoStateStore jobInfoStateStore;
+    private final SlotProfileStateStore slotProfileStateStore;
 
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
@@ -44,7 +46,8 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
             CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore,
             CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore,
             JobStateStore jobStateStore,
-            JobInfoStateStore jobInfoStateStore) {
+            JobInfoStateStore jobInfoStateStore,
+            SlotProfileStateStore slotProfileStateStore) {
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
@@ -55,6 +58,8 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
                 Objects.requireNonNull(pipelineCleanupStateStore, "pipelineCleanupStateStore");
         this.jobStateStore = Objects.requireNonNull(jobStateStore, "jobStateStore");
         this.jobInfoStateStore = Objects.requireNonNull(jobInfoStateStore, "jobInfoStateStore");
+        this.slotProfileStateStore =
+                Objects.requireNonNull(slotProfileStateStore, "slotProfileStateStore");
     }
 
     @Override
@@ -85,5 +90,10 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     @Override
     public JobInfoStateStore jobInfoStateStore() {
         return jobInfoStateStore;
+    }
+
+    @Override
+    public SlotProfileStateStore slotProfileStateStore() {
+        return slotProfileStateStore;
     }
 }
