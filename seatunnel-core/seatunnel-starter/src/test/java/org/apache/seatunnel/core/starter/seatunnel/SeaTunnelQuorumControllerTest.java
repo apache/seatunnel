@@ -1,0 +1,122 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.core.starter.seatunnel;
+
+import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
+import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
+import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SeaTunnelQuorumControllerTest {
+
+    @TempDir Path tempDir;
+
+    @Test
+    void refusesAMultiControllerDirectoryThatWasNotInitialized() {
+        String first = "127.0.0.1:" + freePort();
+        String second = "127.0.0.1:" + freePort();
+        SeaTunnelConfig config =
+                config(
+                        tempDir.resolve("uninitialized"),
+                        "1",
+                        ControllerVoter.parse("1@" + first),
+                        ControllerVoter.parse("2@" + second));
+
+        IllegalStateException error =
+                assertThrows(
+                        IllegalStateException.class, () -> SeaTunnelQuorumController.start(config));
+
+        assertTrue(error.getMessage().contains("is not initialized"));
+        assertTrue(error.getMessage().contains("--cluster-id"));
+    }
+
+    @Test
+    void startsASingleControllerOnAFreshDirectory() throws Exception {
+        String address = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("single");
+        SeaTunnelConfig config =
+                config(metadataDirectory, "1", ControllerVoter.parse("1@" + address));
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config)) {
+            await(plane::isCoordinator, 30_000, "single controller leader");
+            UUID recorded =
+                    UUID.fromString(
+                            MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow());
+            assertEquals(recorded, plane.server().getGroupId().getUuid());
+        }
+    }
+
+    private SeaTunnelConfig config(
+            Path metadataDirectory, String nodeId, ControllerVoter... voters) {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        EngineConfig engine = config.getEngineConfig();
+        engine.setMode(ExecutionMode.CLUSTER);
+        engine.setClusterRole(EngineConfig.ClusterRole.MASTER);
+        ClusterConfig cluster = engine.getClusterConfig();
+        cluster.setBackend(ClusterBackend.RAFT);
+        cluster.setName("prod");
+        cluster.setNodeId(nodeId);
+        ControllerConfig controller = cluster.getController();
+        controller.setVoters(Arrays.asList(voters));
+        controller.setMetadataDirectory(metadataDirectory.toString());
+        return config;
+    }
+
+    private static void await(BooleanSupplier condition, long timeoutMillis, String what) {
+        long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for " + what, e);
+            }
+        }
+        throw new IllegalStateException("Timed out waiting for " + what);
+    }
+
+    private static int freePort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot allocate a free port", e);
+        }
+    }
+}

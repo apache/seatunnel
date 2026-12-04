@@ -22,18 +22,22 @@ import org.apache.seatunnel.core.starter.seatunnel.args.MetadataToolCommandArgs;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataCodec;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
+import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.beust.jcommander.ParameterException;
 
+import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -119,6 +123,37 @@ class MetadataToolCommandTest {
     }
 
     @Test
+    void reportsTheLiveLeaderAndReplicaLagOfARunningQuorum() throws Exception {
+        Path directory = tempDir.resolve("live");
+        int port = freePort();
+        Path output = tempDir.resolve("status.txt");
+
+        try (RatisControlPlane plane =
+                RatisControlPlane.newBuilder()
+                        .setServerId("n1")
+                        .setMetadataDirectory(directory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", "127.0.0.1:" + port)
+                        .setLeaseExpiryIntervalMillis(100L)
+                        .start()) {
+            await(plane::isCoordinator, 30_000, "ready coordinator");
+
+            MetadataToolCommandArgs args = new MetadataToolCommandArgs();
+            args.setParameters(Arrays.asList("quorum", "status"));
+            args.setVoters(Collections.singletonList("n1@127.0.0.1:" + port));
+            args.setMetadataDirectory(directory.toString());
+            args.setOutputPath(output.toString());
+            new MetadataToolCommand(args).execute();
+
+            String status = new String(Files.readAllBytes(output), StandardCharsets.UTF_8);
+            assertTrue(status.contains("leader: n1"));
+            assertTrue(status.contains("term: "));
+            assertTrue(status.contains("n1 127.0.0.1:" + port + " LEADER commit="));
+            assertTrue(status.contains("lag=0"));
+        }
+    }
+
+    @Test
     void refusesToFormatADirectoryFromAnotherCluster() {
         Path directory = tempDir.resolve("metadata");
         MetadataDirectoryFormat.initialize(directory, "prod");
@@ -163,5 +198,27 @@ class MetadataToolCommandTest {
         missingClusterName.setParameters(Collections.singletonList("format"));
         missingClusterName.setMetadataDirectory("/data/metadata");
         assertThrows(ParameterException.class, missingClusterName::validateCommandOptions);
+    }
+
+    private static void await(BooleanSupplier condition, long timeoutMillis, String what) {
+        long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for " + what, e);
+            }
+        }
+        throw new IllegalStateException("Timed out waiting for " + what);
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
     }
 }

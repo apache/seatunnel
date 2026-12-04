@@ -36,10 +36,12 @@ seatunnel:
 
 ## Current availability
 
-`backend: raft` is parsed and validated, but this build still starts the Hazelcast control plane.
-Selecting `raft` therefore fails at startup with an explicit message instead of silently running
-Hazelcast while the operator believes metadata is replicated. Keep `hazelcast` in production until
-the quorum control plane is enabled in a later change.
+`backend: raft` is parsed and validated, but engine nodes still start the Hazelcast control plane.
+Selecting `raft` on an engine node therefore fails at startup with an explicit message instead of
+silently running Hazelcast while the operator believes metadata is replicated. The quorum
+controller is available as its own process (`seatunnel-quorum-controller.sh`, below) and replicates
+metadata, but it does not yet serve the data plane. Keep `hazelcast` in production until the quorum
+control plane is enabled in a later change.
 
 ## Quorum settings
 
@@ -105,6 +107,52 @@ has unrelated keys under `cluster` keeps working.
 Nodes also check `worker-mode` in the engine RPC handshake. A node that announces a different mode
 is rejected with a message naming both modes, so a mixed cluster cannot silently place tasks on the
 wrong kind of worker.
+
+## Running a controller process
+
+A quorum controller runs as its own process: it replicates metadata, elects the coordinator and
+fences stale workers, but never executes data-plane tasks.
+
+```bash
+./bin/seatunnel-quorum-controller.sh
+SEATUNNEL_CONFIG=/etc/seatunnel/seatunnel.yaml ./bin/seatunnel-quorum-controller.sh
+```
+
+The script runs `SeaTunnelQuorumController` against `$SEATUNNEL_CONFIG` (default
+`config/seatunnel.yaml`) with the distribution on the classpath. It needs a `cluster.backend: raft`
+configuration whose `cluster.node-id` is listed in `cluster.controller.voters` and whose
+`cluster.controller.metadata-dir` points at a writable directory. It refuses a local-mode
+configuration, a `hazelcast` backend, a worker-only role, a missing node id, and, for a
+multi-controller cluster, a metadata directory that was not initialized — format every controller
+with the same `--cluster-id` first. The process logs its group id and address and then waits to be
+elected leader; on SIGTERM it closes the Ratis server and releases `controller.lock`.
+
+## Reading quorum status
+
+`seatunnel-metadata.sh quorum status` asks the controllers for their live view:
+
+```bash
+./bin/seatunnel-metadata.sh quorum status \
+  --voters "1@host1:5803,2@host2:5803,3@host3:5803" \
+  --metadata-dir /data/seatunnel/metadata
+```
+
+Pass `--cluster-id <uuid>` instead of `--metadata-dir` when the directory is not on this host. The
+command prints the leader, the current term and one line per replica with its role, commit index
+and lag — how far its commit index is behind the highest commit index in the group:
+
+```text
+leader: 1
+term: 7
+replicas:
+  1 host1:5803 LEADER commit=152 lag=0
+  2 host2:5803 FOLLOWER commit=152 lag=0
+  3 host3:5803 FOLLOWER commit=151 lag=1
+```
+
+It reads through the Raft group-management API, so any reachable voter can answer, and it exits
+non-zero when no controller answers. `leader: none` or a `CANDIDATE` role means an election is in
+progress or the quorum is lost.
 
 ## Converting a Hazelcast configuration
 

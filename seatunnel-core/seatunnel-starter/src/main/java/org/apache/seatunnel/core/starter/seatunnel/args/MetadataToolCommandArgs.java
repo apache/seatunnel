@@ -20,6 +20,7 @@ package org.apache.seatunnel.core.starter.seatunnel.args;
 import org.apache.seatunnel.core.starter.command.Command;
 import org.apache.seatunnel.core.starter.command.CommandArgs;
 import org.apache.seatunnel.core.starter.seatunnel.command.MetadataToolCommand;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 
 import com.beust.jcommander.Parameter;
 import com.beust.jcommander.ParameterException;
@@ -38,6 +39,8 @@ import java.util.List;
  *   <li>{@code seatunnel-metadata.sh inspect --file <snapshot> [--output <text>]}
  *   <li>{@code seatunnel-metadata.sh format --metadata-dir <dir> --cluster-name <name>
  *       [--cluster-id <uuid>]}
+ *   <li>{@code seatunnel-metadata.sh quorum status --voters <id@host:port,...> --metadata-dir <dir>
+ *       | --cluster-id <uuid>}
  * </ul>
  *
  * <p>The operation is a positional argument so the tool reads like the other SeaTunnel launchers; a
@@ -48,7 +51,7 @@ import java.util.List;
 public class MetadataToolCommandArgs extends CommandArgs {
 
     /** Optional operation words, for example {@code metadata inspect}. */
-    @Parameter(description = "[metadata] inspect|format")
+    @Parameter(description = "[metadata] inspect|format|quorum status")
     private List<String> parameters = new ArrayList<>();
 
     @Parameter(
@@ -76,6 +79,12 @@ public class MetadataToolCommandArgs extends CommandArgs {
             description = "Cluster id shared by every controller (format); generated when omitted")
     private String clusterId;
 
+    @Parameter(
+            names = {"--voters"},
+            description = "Controllers as id@host:port, comma separated (quorum status)",
+            splitter = com.beust.jcommander.converters.CommaParameterSplitter.class)
+    private List<String> voters = new ArrayList<>();
+
     @Override
     public Command<?> buildCommand() {
         return new MetadataToolCommand(this);
@@ -84,10 +93,13 @@ public class MetadataToolCommandArgs extends CommandArgs {
     /**
      * Returns the requested operation, dropping an optional leading {@code metadata} word.
      *
-     * @return {@code inspect} or {@code format}
+     * @return {@code inspect}, {@code format} or {@code quorum-status}
      */
     public String getOperation() {
         List<String> words = operationWords();
+        if (!words.isEmpty() && "quorum".equalsIgnoreCase(words.get(0))) {
+            return "quorum-status";
+        }
         return words.isEmpty() ? "inspect" : words.get(0);
     }
 
@@ -99,11 +111,35 @@ public class MetadataToolCommandArgs extends CommandArgs {
      */
     public void validateCommandOptions() {
         List<String> words = operationWords();
+        boolean quorumStatus = !words.isEmpty() && "quorum".equalsIgnoreCase(words.get(0));
+        if (quorumStatus) {
+            if (words.size() != 2 || !"status".equalsIgnoreCase(words.get(1))) {
+                throw new ParameterException(
+                        "unsupported quorum command " + words + ", supported: [quorum status]");
+            }
+            if (voters == null || voters.isEmpty()) {
+                throw new ParameterException("--voters is required for quorum status");
+            }
+            for (String voter : voters) {
+                try {
+                    ControllerVoter.parse(voter);
+                } catch (IllegalArgumentException e) {
+                    throw new ParameterException(e.getMessage());
+                }
+            }
+            boolean hasId = clusterId != null && !clusterId.trim().isEmpty();
+            boolean hasDirectory = metadataDirectory != null && !metadataDirectory.trim().isEmpty();
+            if (!hasId && !hasDirectory) {
+                throw new ParameterException(
+                        "--cluster-id or --metadata-dir is required for quorum status");
+            }
+            return;
+        }
         if (words.size() > 1) {
             throw new ParameterException(
                     "unexpected arguments "
                             + words.subList(1, words.size())
-                            + ", supported: [inspect, format]");
+                            + ", supported: [inspect, format, quorum status]");
         }
         String operation = words.isEmpty() ? "inspect" : words.get(0);
         if ("inspect".equalsIgnoreCase(operation)) {
@@ -119,7 +155,9 @@ public class MetadataToolCommandArgs extends CommandArgs {
             }
         } else {
             throw new ParameterException(
-                    "unsupported command '" + operation + "', supported: [inspect, format]");
+                    "unsupported command '"
+                            + operation
+                            + "', supported: [inspect, format, quorum status]");
         }
     }
 

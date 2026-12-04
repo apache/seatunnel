@@ -22,12 +22,17 @@ import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.args.MetadataToolCommandArgs;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshotDump;
+import org.apache.seatunnel.engine.cluster.raft.QuorumStatus;
+import org.apache.seatunnel.engine.cluster.raft.RatisMetadataClient;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
+import java.util.UUID;
 
 /**
  * Operator entry point for controller metadata.
@@ -48,9 +53,70 @@ public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
     public void execute() throws CommandExecuteException {
         if ("format".equalsIgnoreCase(args.getOperation())) {
             format();
+        } else if ("quorum-status".equalsIgnoreCase(args.getOperation())) {
+            quorumStatus();
         } else {
             inspect();
         }
+    }
+
+    /** Reads the live quorum view through the controllers. */
+    private void quorumStatus() throws CommandExecuteException {
+        String clusterId = args.getClusterId();
+        if (clusterId == null || clusterId.trim().isEmpty()) {
+            Path directory = Paths.get(args.getMetadataDirectory());
+            clusterId =
+                    MetadataDirectoryFormat.readClusterId(directory)
+                            .orElseThrow(
+                                    () ->
+                                            new CommandExecuteException(
+                                                    "Metadata directory "
+                                                            + directory.toAbsolutePath()
+                                                            + " is not initialized; pass "
+                                                            + "--cluster-id or run format first"));
+        }
+        List<String> voters = args.getVoters();
+        RatisMetadataClient.Builder builder = RatisMetadataClient.newBuilder();
+        try {
+            builder.setGroupId(UUID.fromString(clusterId.trim()));
+        } catch (IllegalArgumentException e) {
+            throw new CommandExecuteException("Cluster id '" + clusterId + "' is not a UUID", e);
+        }
+        for (String voter : voters) {
+            ControllerVoter parsed = ControllerVoter.parse(voter);
+            builder.addPeer(parsed.getId(), parsed.address());
+        }
+
+        try (RatisMetadataClient client = builder.build()) {
+            writeOrPrint(describe(client.readStatus()));
+        } catch (RuntimeException e) {
+            throw new CommandExecuteException("Failed to read the quorum status from " + voters, e);
+        }
+    }
+
+    private static String describe(QuorumStatus status) {
+        StringBuilder text = new StringBuilder();
+        text.append("leader: ")
+                .append(status.getLeaderId().orElse("none"))
+                .append('\n')
+                .append("term: ")
+                .append(status.getTerm())
+                .append('\n')
+                .append("replicas:\n");
+        for (QuorumStatus.Replica replica : status.getReplicas()) {
+            text.append("  ")
+                    .append(replica.getId())
+                    .append(' ')
+                    .append(replica.getAddress())
+                    .append(' ')
+                    .append(replica.getRole())
+                    .append(" commit=")
+                    .append(replica.getCommitIndex())
+                    .append(" lag=")
+                    .append(replica.getLag())
+                    .append('\n');
+        }
+        return text.toString();
     }
 
     /** Records the cluster identity in a controller metadata directory. */

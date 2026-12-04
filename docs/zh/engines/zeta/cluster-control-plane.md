@@ -33,7 +33,7 @@ seatunnel:
 
 ## 当前可用性
 
-`backend: raft` 会被解析并校验，但当前版本仍然启动 Hazelcast 控制面。因此选择 `raft` 会在启动时明确报错，而不是在运维人员以为元数据已复制的情况下静默运行 Hazelcast。在后续变更把仲裁控制面接入引擎之前，生产环境请保持 `hazelcast`。
+`backend: raft` 会被解析并校验，但引擎节点仍然启动 Hazelcast 控制面。因此引擎节点选择 `raft` 会在启动时明确报错，而不是在运维人员以为元数据已复制的情况下静默运行 Hazelcast。仲裁控制器已可作为独立进程运行（见下文 `seatunnel-quorum-controller.sh`），并会复制元数据，但尚未承载数据面。在后续变更把仲裁控制面接入引擎之前，生产环境请保持 `hazelcast`。
 
 ## 仲裁配置
 
@@ -90,6 +90,47 @@ Leader 身份的控制器同时停止接受写入和评估租约。已结束作�
 
 引擎 RPC 握手还会校验 `worker-mode`：声明不同模式的节点会被拒绝，报错中给出双方的模式，避免混合
 集群把任务静默调度到错误类型的 Worker 上。
+
+## 运行控制器进程
+
+仲裁控制器作为独立进程运行：它复制元数据、选举协调者并围栏失联 Worker，但不执行数据面任务。
+
+```bash
+./bin/seatunnel-quorum-controller.sh
+SEATUNNEL_CONFIG=/etc/seatunnel/seatunnel.yaml ./bin/seatunnel-quorum-controller.sh
+```
+
+脚本以发行包为 classpath 启动 `SeaTunnelQuorumController`，配置取自 `$SEATUNNEL_CONFIG`（默认
+`config/seatunnel.yaml`）。它要求 `cluster.backend: raft`，且 `cluster.node-id` 出现在
+`cluster.controller.voters` 中、`cluster.controller.metadata-dir` 指向可写目录。以下情况会被拒绝：
+本地模式配置、`hazelcast` 后端、仅 Worker 角色、缺少 node-id，以及多控制器集群中尚未初始化的元数据
+目录 —— 这种情况下先用同一个 `--cluster-id` 格式化每个控制器。进程会打印组 ID 与地址，然后等待被
+选举为 Leader；收到 SIGTERM 时关闭 Ratis 服务并释放 `controller.lock`。
+
+## 查看仲裁状态
+
+`seatunnel-metadata.sh quorum status` 向控制器查询实时视图：
+
+```bash
+./bin/seatunnel-metadata.sh quorum status \
+  --voters "1@host1:5803,2@host2:5803,3@host3:5803" \
+  --metadata-dir /data/seatunnel/metadata
+```
+
+目录不在本机时可用 `--cluster-id <uuid>` 代替 `--metadata-dir`。命令输出 Leader、当前任期，以及每个
+副本的角色、提交位置和落后量 —— 落后量是副本提交位置与组内最高提交位置之差：
+
+```text
+leader: 1
+term: 7
+replicas:
+  1 host1:5803 LEADER commit=152 lag=0
+  2 host2:5803 FOLLOWER commit=152 lag=0
+  3 host3:5803 FOLLOWER commit=151 lag=1
+```
+
+命令通过 Raft 的组管理 API 读取，因此任一可达的 voter 都能回答；没有控制器响应时以非零状态退出。
+`leader: none` 或 `CANDIDATE` 角色表示正在选举或已失去多数派。
 
 ## 转换 Hazelcast 配置
 
