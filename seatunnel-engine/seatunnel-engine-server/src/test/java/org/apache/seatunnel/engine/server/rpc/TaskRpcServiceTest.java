@@ -24,11 +24,13 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,6 +64,8 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CANCEL_TASK_GROUP).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_TASK_GROUP_CONTEXT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_GROUP_ADDRESS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.CLOSE_READER).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_NO_MORE_ELEMENT).isPresent());
     }
 
     @Test
@@ -81,6 +85,59 @@ class TaskRpcServiceTest {
         Assertions.assertEquals("127.0.0.1", address.getHost());
         Assertions.assertEquals(5801, address.getPort());
         Assertions.assertNull(TaskRpc.decodeAddressResponse(TaskRpc.encodeAddressResponse(null)));
+    }
+
+    @Test
+    void sourceNoMoreElementRequestRoundTripsBothTasks() {
+        TaskLocation current = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+
+        TaskRpc.SourceNoMoreElementRequest decoded =
+                TaskRpc.decodeSourceNoMoreElementRequest(
+                        TaskRpc.encodeSourceNoMoreElementRequest(current, enumerator));
+
+        Assertions.assertEquals(current.getTaskID(), decoded.getCurrentTask().getTaskID());
+        Assertions.assertEquals(enumerator.getTaskID(), decoded.getEnumeratorTask().getTaskID());
+        Assertions.assertEquals(1, decoded.getCurrentTask().getTaskIndex());
+    }
+
+    @Test
+    void closeReaderHandlerClosesTheTask() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Task task = Mockito.mock(Task.class);
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        Mockito.when(taskExecutionService.getTask(location)).thenReturn(task);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.CLOSE_READER, TaskRpc.encodeTaskLocationRequest(location)));
+
+        Mockito.verify(task).close();
+    }
+
+    @Test
+    void sourceNoMoreElementHandlerNotifiesTheEnumerator() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation current = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        SourceSplitEnumeratorTask<?> enumeratorTask = Mockito.mock(SourceSplitEnumeratorTask.class);
+        Mockito.when(taskExecutionService.getExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(enumerator.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        Mockito.when(taskExecutionService.getTask(enumerator)).thenReturn(enumeratorTask);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.SOURCE_NO_MORE_ELEMENT,
+                        TaskRpc.encodeSourceNoMoreElementRequest(current, enumerator)));
+
+        Mockito.verify(enumeratorTask).readerFinished(current);
     }
 
     @Test

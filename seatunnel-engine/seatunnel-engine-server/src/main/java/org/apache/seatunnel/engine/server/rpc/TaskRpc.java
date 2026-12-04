@@ -72,6 +72,13 @@ public final class TaskRpc {
     /** Asks the coordinator which member currently runs one task group. */
     public static final RpcMethod TASK_GROUP_ADDRESS = new RpcMethod("Task", "taskGroupAddress");
 
+    /** Asks a worker to close a source reader. */
+    public static final RpcMethod CLOSE_READER = new RpcMethod("Task", "closeReader");
+
+    /** Tells a source enumerator that a reader reached the end of its splits. */
+    public static final RpcMethod SOURCE_NO_MORE_ELEMENT =
+            new RpcMethod("Task", "sourceNoMoreElement");
+
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
 
@@ -280,6 +287,40 @@ public final class TaskRpc {
     }
 
     /**
+     * Encodes a request that names the current reader and the enumerator it reports to.
+     *
+     * @param currentTask reader that reached the end of its splits
+     * @param enumeratorTask enumerator to notify
+     * @return frame bytes
+     */
+    public static byte[] encodeSourceNoMoreElementRequest(
+            TaskLocation currentTask, TaskLocation enumeratorTask) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, currentTask);
+                    writeTaskLocation(out, enumeratorTask);
+                });
+    }
+
+    /**
+     * Decodes a request that names the current reader and the enumerator it reports to.
+     *
+     * @param payload frame bytes produced by {@link #encodeSourceNoMoreElementRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static SourceNoMoreElementRequest decodeSourceNoMoreElementRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return new SourceNoMoreElementRequest(
+                            readTaskLocation(in), readTaskLocation(in));
+                });
+    }
+
+    /**
      * Encodes the member address of a task group. A {@code null} address is encoded as absent.
      *
      * @param address member that runs the task group, or {@code null} when nobody does
@@ -307,6 +348,36 @@ public final class TaskRpc {
                     readHeader(in);
                     return readAddress(in);
                 });
+    }
+
+    /** Decoded request that carries a reader and its enumerator. */
+    public static final class SourceNoMoreElementRequest {
+
+        private final TaskLocation currentTask;
+        private final TaskLocation enumeratorTask;
+
+        private SourceNoMoreElementRequest(TaskLocation currentTask, TaskLocation enumeratorTask) {
+            this.currentTask = currentTask;
+            this.enumeratorTask = enumeratorTask;
+        }
+
+        /**
+         * Returns the reader that reached the end of its splits.
+         *
+         * @return reader task location
+         */
+        public TaskLocation getCurrentTask() {
+            return currentTask;
+        }
+
+        /**
+         * Returns the enumerator to notify.
+         *
+         * @return enumerator task location
+         */
+        public TaskLocation getEnumeratorTask() {
+            return enumeratorTask;
+        }
     }
 
     /** Decoded request for one task group. */

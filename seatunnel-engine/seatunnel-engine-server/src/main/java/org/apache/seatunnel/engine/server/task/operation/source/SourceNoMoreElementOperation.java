@@ -17,13 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -48,28 +45,12 @@ public class SourceNoMoreElementOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    ClassLoader classLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    Thread.currentThread().setContextClassLoader(classLoader);
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.readerFinished(currentTaskID);
-                    Thread.currentThread().setContextClassLoader(oldClassLoader);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(
-                                                enumeratorTaskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.SOURCE_NO_MORE_ELEMENT,
+                                TaskRpc.encodeSourceNoMoreElementRequest(
+                                        currentTaskID, enumeratorTaskID)));
     }
 
     @Override

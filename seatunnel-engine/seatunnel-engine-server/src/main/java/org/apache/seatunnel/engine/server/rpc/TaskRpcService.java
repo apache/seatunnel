@@ -24,8 +24,10 @@ import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 
 import com.hazelcast.cluster.Address;
 
@@ -114,6 +116,48 @@ public final class TaskRpcService {
                                             Constant.OPERATION_RETRY_SLEEP));
                     return TaskRpc.encodeAddressResponse(address);
                 });
+        registry.register(
+                TaskRpc.CLOSE_READER,
+                request -> {
+                    TaskLocation location = TaskRpc.decodeTaskLocationRequest(request);
+                    retryOnTaskContext(
+                            server,
+                            location,
+                            () -> {
+                                Task task = server.getTaskExecutionService().getTask(location);
+                                task.close();
+                            });
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                TaskRpc.SOURCE_NO_MORE_ELEMENT,
+                request -> {
+                    TaskRpc.SourceNoMoreElementRequest decoded =
+                            TaskRpc.decodeSourceNoMoreElementRequest(request);
+                    TaskLocation current = decoded.getCurrentTask();
+                    TaskLocation enumerator = decoded.getEnumeratorTask();
+                    retryOnTaskContext(
+                            server,
+                            enumerator,
+                            () -> {
+                                ClassLoader classLoader =
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(
+                                                        enumerator.getTaskGroupLocation())
+                                                .getClassLoader(enumerator.getTaskID());
+                                ClassLoader previous =
+                                        Thread.currentThread().getContextClassLoader();
+                                try {
+                                    Thread.currentThread().setContextClassLoader(classLoader);
+                                    SourceSplitEnumeratorTask<?> task =
+                                            server.getTaskExecutionService().getTask(enumerator);
+                                    task.readerFinished(current);
+                                } finally {
+                                    Thread.currentThread().setContextClassLoader(previous);
+                                }
+                            });
+                    return TaskRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -127,6 +171,29 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.CANCEL_TASK_GROUP);
         registry.unregister(TaskRpc.CLEAN_TASK_GROUP_CONTEXT);
         registry.unregister(TaskRpc.TASK_GROUP_ADDRESS);
+        registry.unregister(TaskRpc.CLOSE_READER);
+        registry.unregister(TaskRpc.SOURCE_NO_MORE_ELEMENT);
+    }
+
+    private static void retryOnTaskContext(
+            SeaTunnelServer server, TaskLocation location, TaskAction action) throws Exception {
+        RetryUtils.retryWithException(
+                () -> {
+                    action.run();
+                    return null;
+                },
+                new RetryUtils.RetryMaterial(
+                        Constant.OPERATION_RETRY_TIME,
+                        true,
+                        exception ->
+                                exception instanceof TaskGroupContextNotFoundException
+                                        && !server.taskIsEnded(location.getTaskGroupLocation()),
+                        Constant.OPERATION_RETRY_SLEEP));
+    }
+
+    @FunctionalInterface
+    private interface TaskAction {
+        void run() throws Exception;
     }
 
     private static boolean isExecuting(SeaTunnelServer server, TaskGroupLocation location) {
