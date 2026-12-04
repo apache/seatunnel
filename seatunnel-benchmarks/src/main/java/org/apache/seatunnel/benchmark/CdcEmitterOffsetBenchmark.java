@@ -44,17 +44,24 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 
-import org.openjdk.jmh.Main;
 import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.OperationsPerInvocation;
 import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.Threads;
+import org.openjdk.jmh.runner.Runner;
+import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.CommandLineOptionException;
+import org.openjdk.jmh.runner.options.CommandLineOptions;
+import org.openjdk.jmh.runner.options.Options;
+import org.openjdk.jmh.runner.options.OptionsBuilder;
+import org.openjdk.jmh.runner.options.VerboseMode;
 
 import io.debezium.data.Envelope;
 import io.debezium.relational.TableId;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -71,6 +78,18 @@ import java.util.Map;
  * the snapshot split high watermark, which is the window in which the record offset is needed
  * twice.
  */
+@Threads(1)
+@Fork(
+        value = 3,
+        jvmArgsAppend = {
+            "-Xms4g",
+            "-Xmx4g",
+            "-XX:+UseG1GC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:+DisableExplicitGC",
+            "-XX:ActiveProcessorCount=4",
+            "-Djava.net.preferIPv4Stack=true"
+        })
 public class CdcEmitterOffsetBenchmark extends BenchmarkBase {
 
     private static final int BATCH_EVENTS = 256;
@@ -93,11 +112,15 @@ public class CdcEmitterOffsetBenchmark extends BenchmarkBase {
     private SourceRecords records;
     private CountingCollector collector;
 
-    public static void main(String[] args) throws IOException {
-        String[] options = new String[args.length + 1];
-        options[0] = CdcEmitterOffsetBenchmark.class.getCanonicalName();
-        System.arraycopy(args, 0, options, 1, args.length);
-        Main.main(options);
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(CdcEmitterOffsetBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
     }
 
     @Setup(Level.Trial)

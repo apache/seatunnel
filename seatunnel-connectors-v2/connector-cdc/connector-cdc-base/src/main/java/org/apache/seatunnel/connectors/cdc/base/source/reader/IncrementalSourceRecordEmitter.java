@@ -151,11 +151,10 @@ public class IncrementalSourceRecordEmitter<T>
             SourceRecord element, Collector<T> output, SourceSplitStateBase splitState)
             throws Exception {
         if (isWatermarkEvent(element)) {
-            Offset watermark = resolvePosition(element);
             if (isLowWatermarkEvent(element) && splitState.isSnapshotSplitState()) {
-                splitState.asSnapshotSplitState().setLowWatermark(watermark);
+                splitState.asSnapshotSplitState().setLowWatermark(getWatermark(element));
             } else if (isHighWatermarkEvent(element) && splitState.isSnapshotSplitState()) {
-                splitState.asSnapshotSplitState().setHighWatermark(watermark);
+                splitState.asSnapshotSplitState().setHighWatermark(getWatermark(element));
             } else if ((isSchemaChangeBeforeWatermarkEvent(element)
                             || isSchemaChangeAfterWatermarkEvent(element))
                     && splitState.isIncrementalSplitState()) {
@@ -197,6 +196,18 @@ public class IncrementalSourceRecordEmitter<T>
                 context.sendSourceEventToEnumerator(completedSnapshotPhaseEvent);
             }
         }
+    }
+
+    /**
+     * Resolves the {@link Offset} of a snapshot low or high watermark from its Debezium offset map.
+     *
+     * <p>A watermark signal carries no row fields: its value only holds the split id and the
+     * watermark kind. It must therefore keep the offset-map dispatch instead of going through the
+     * overridable {@link #getOffsetPosition(SourceRecord)}, which a custom emitter may implement by
+     * reading ordinary row fields the watermark does not have.
+     */
+    private Offset getWatermark(SourceRecord watermarkEvent) {
+        return getOffsetPosition(watermarkEvent.sourceOffset());
     }
 
     public Offset getOffsetPosition(SourceRecord dataRecord) {

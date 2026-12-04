@@ -51,6 +51,7 @@ import io.debezium.relational.TableId;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -232,6 +233,65 @@ class IncrementalSourceRecordEmitterTest {
         assertNoResolvedRecordRetained(emitter);
     }
 
+    @Test
+    void testSnapshotWatermarksKeepTheOffsetMapDispatch() throws Exception {
+        CountingOffsetFactory offsetFactory = new CountingOffsetFactory();
+        SnapshotSplitState splitState =
+                new SnapshotSplitState(
+                        new SnapshotSplit(
+                                "split-1", TABLE_ID, SPLIT_KEY_TYPE, null, null, null, null));
+        List<SourceRecord> watermarks =
+                Arrays.asList(
+                        WatermarkEvent.create(
+                                PARTITION, TOPIC, "split-1", WatermarkKind.LOW, new TestOffset(1)),
+                        WatermarkEvent.create(
+                                PARTITION,
+                                TOPIC,
+                                "split-1",
+                                WatermarkKind.HIGH,
+                                new TestOffset(2)));
+        SourceFieldReadingEmitter emitter =
+                new SourceFieldReadingEmitter(
+                        new CountingDeserializationSchema(), offsetFactory, mockContext());
+
+        emitter.emitRecord(new SourceRecords(watermarks), new CountingCollector(), splitState);
+
+        Assertions.assertEquals(
+                0,
+                emitter.recordOverloadCalls,
+                "A snapshot watermark carries no row fields, so it must not reach the overridable "
+                        + "getOffsetPosition(SourceRecord)");
+        Assertions.assertEquals(new TestOffset(1), splitState.getLowWatermark());
+        Assertions.assertEquals(new TestOffset(2), splitState.getHighWatermark());
+        Assertions.assertEquals(
+                2, offsetFactory.specificCalls, "Both watermarks resolve their offset map");
+    }
+
+    @Test
+    void testIncrementalRecordsStillUseTheRecordOverload() throws Exception {
+        CountingOffsetFactory offsetFactory = new CountingOffsetFactory();
+        IncrementalSplitState splitState =
+                new IncrementalSplitState(
+                        incrementalSplit(
+                                new ArrayList<>(
+                                        Collections.singletonList(
+                                                completedSplitInfo(
+                                                        new TestOffset(Long.MAX_VALUE))))));
+        List<SourceRecord> records = dataRecords(3);
+        SourceFieldReadingEmitter emitter =
+                new SourceFieldReadingEmitter(
+                        new CountingDeserializationSchema(), offsetFactory, mockContext());
+
+        emitter.emitRecord(new SourceRecords(records), new CountingCollector(), splitState);
+
+        Assertions.assertEquals(
+                records.size(),
+                emitter.recordOverloadCalls,
+                "An incremental record still resolves its position once through the overridable "
+                        + "getOffsetPosition(SourceRecord)");
+        Assertions.assertEquals(new TestOffset(3), splitState.getStartupOffset());
+    }
+
     private static void assertNoResolvedRecordRetained(IncrementalSourceRecordEmitter<?> emitter)
             throws Exception {
         for (String fieldName : new String[] {"resolvedPositionRecord", "resolvedPosition"}) {
@@ -316,6 +376,31 @@ class IncrementalSourceRecordEmitterTest {
             OffsetFactory offsetFactory, SourceReader.Context context) {
         return new IncrementalSourceRecordEmitter<>(
                 new CountingDeserializationSchema(), offsetFactory, context);
+    }
+
+    /**
+     * A custom emitter that resolves the position of an ordinary record from its Debezium row
+     * source block, which is exactly the extension point a connector may override. A watermark
+     * signal value has no such field, so reaching this overload with a watermark fails.
+     */
+    private static final class SourceFieldReadingEmitter
+            extends IncrementalSourceRecordEmitter<Long> {
+
+        private int recordOverloadCalls;
+
+        private SourceFieldReadingEmitter(
+                DebeziumDeserializationSchema<Long> deserializationSchema,
+                OffsetFactory offsetFactory,
+                SourceReader.Context context) {
+            super(deserializationSchema, offsetFactory, context);
+        }
+
+        @Override
+        public Offset getOffsetPosition(SourceRecord dataRecord) {
+            recordOverloadCalls++;
+            Struct source = ((Struct) dataRecord.value()).getStruct(Envelope.FieldName.SOURCE);
+            return new TestOffset(source.getInt64("pos"));
+        }
     }
 
     private static final class CountingDeserializationSchema
