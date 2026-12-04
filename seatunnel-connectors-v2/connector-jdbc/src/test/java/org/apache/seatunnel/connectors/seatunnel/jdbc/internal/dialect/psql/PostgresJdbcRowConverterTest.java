@@ -622,6 +622,16 @@ public class PostgresJdbcRowConverterTest {
         assertPostgresTypedObject("uuid", "550e8400-e29b-41d4-a716-446655440000");
     }
 
+    @Test
+    public void testIncomingUuidWithoutMatchingTargetColumnUsesStringBinding() throws SQLException {
+        String uuid = "550e8400-e29b-41d4-a716-446655440000";
+        TableSchema input = createTableSchema("source_id", BasicType.STRING_TYPE, "uuid");
+        TableSchema target = createTableSchema("other_id", BasicType.STRING_TYPE, "uuid");
+        PreparedStatement statement = mock(PreparedStatement.class);
+        converter.toExternal(input, target, new SeaTunnelRow(new Object[] {1, uuid}), statement);
+        verify(statement).setString(2, uuid);
+    }
+
     private void assertPostgresTypedObject(String sourceType, String value) throws SQLException {
         TableSchema tableSchema = createTableSchema("value", BasicType.STRING_TYPE, null);
         TableSchema databaseTableSchema =

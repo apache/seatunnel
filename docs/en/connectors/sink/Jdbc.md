@@ -8,7 +8,7 @@ The JDBC Sink connector writes SeaTunnel rows to databases through a JDBC driver
 
 If this is your first JDBC Sink job, start with [Choose a write mode](#choose-a-write-mode) and the [Quick start](#quick-start-postgresql). The complete option reference follows those sections.
 
-For native PostgreSQL targets, `json`, `jsonb`, and `uuid` values use the PostgreSQL driver's native typed binding. Greenplum's native driver and the OpenGauss, DSQL, and HighGo drivers retain string binding for these types.
+For generated SQL, the native PostgreSQL driver binds a value as `json`, `jsonb`, or `uuid` when the destination catalog confirms that type for the matching column. With a custom `query` or a missing destination column, incoming strings of these types keep their string binding. Greenplum's native driver and the OpenGauss, DSQL, and HighGo drivers retain string binding for these types.
 
 ### DB2 upsert NULL handling
 

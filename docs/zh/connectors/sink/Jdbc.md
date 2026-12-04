@@ -61,7 +61,7 @@ sh bin/install-plugin.sh
 
 常用驱动类名和下载地址见[驱动参考](#驱动参考)。
 
-写入原生 PostgreSQL 的 `json`、`jsonb`、`uuid` 目标列时，连接器使用 PostgreSQL 驱动的原生类型绑定；使用 Greenplum 原生驱动或 OpenGauss、DSQL、HighGo 驱动时，这些类型保持字符串绑定。
+使用自动生成的 SQL 时，如果目标表元数据确认匹配列为 `json`、`jsonb` 或 `uuid`，连接器会使用 PostgreSQL 驱动的原生类型绑定。使用自定义 `query` 或找不到匹配的目标列时，这些类型的输入字符串仍按字符串绑定。使用 Greenplum 原生驱动或 OpenGauss、DSQL、HighGo 驱动时，这些类型保持字符串绑定。
 
 ## CockroachDB
 

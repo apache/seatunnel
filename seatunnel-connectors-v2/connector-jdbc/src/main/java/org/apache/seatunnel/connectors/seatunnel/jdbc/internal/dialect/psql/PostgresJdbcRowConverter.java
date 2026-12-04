@@ -361,9 +361,13 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                             networkTypeObject.setType(sourceType);
                             networkTypeObject.setValue(String.valueOf(row.getField(fieldIndex)));
                             statement.setObject(statementIndex, networkTypeObject);
-                        } else if (PG_JSON.equalsIgnoreCase(sourceType)
-                                || PG_JSONB.equalsIgnoreCase(sourceType)
-                                || PG_UUID.equalsIgnoreCase(sourceType)) {
+                        } else if ((PG_JSON.equalsIgnoreCase(sourceType)
+                                        || PG_JSONB.equalsIgnoreCase(sourceType)
+                                        || PG_UUID.equalsIgnoreCase(sourceType))
+                                && databaseTableSchema != null
+                                && databaseTableSchema.contains(rowType.getFieldName(fieldIndex))) {
+                            // Only destination metadata establishes the SQL parameter's native
+                            // type.
                             setJsonOrUuid(
                                     statement,
                                     statementIndex,

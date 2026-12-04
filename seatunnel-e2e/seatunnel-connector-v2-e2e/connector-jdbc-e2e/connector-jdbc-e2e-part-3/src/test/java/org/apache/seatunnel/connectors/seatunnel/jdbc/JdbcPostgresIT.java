@@ -1041,6 +1041,41 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    @Test
+    public void testCustomQueryAcceptsUuidSourceAsText() throws Exception {
+        try (Connection connection = getJdbcConnection();
+                Statement query = connection.createStatement();
+                ResultSet source =
+                        query.executeQuery(
+                                "SELECT '123e4567-e89b-12d3-a456-426614174000'::uuid AS id");
+                PreparedStatement customQuery =
+                        connection.prepareStatement("SELECT char_length(?)")) {
+            Assertions.assertTrue(source.next());
+            TableSchema input =
+                    TableSchema.builder()
+                            .column(
+                                    PhysicalColumn.builder()
+                                            .name("id")
+                                            .dataType(BasicType.STRING_TYPE)
+                                            .sourceType(source.getMetaData().getColumnTypeName(1))
+                                            .build())
+                            .build();
+            JdbcDialect dialect =
+                    JdbcDialectLoader.load(
+                            POSTGRESQL_CONTAINER.getJdbcUrl(), "postgres", null, "", null);
+            dialect.getRowConverter()
+                    .toExternal(
+                            input,
+                            null,
+                            new SeaTunnelRow(new Object[] {source.getString(1)}),
+                            customQuery);
+            try (ResultSet result = customQuery.executeQuery()) {
+                Assertions.assertTrue(result.next());
+                Assertions.assertEquals(36, result.getInt(1));
+            }
+        }
+    }
+
     @TestTemplate
     public void testAutoGenerateSQL(TestContainer container)
             throws IOException, InterruptedException {
