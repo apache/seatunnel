@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
 import com.hazelcast.cluster.impl.MemberImpl;
@@ -25,6 +27,7 @@ import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -65,11 +68,34 @@ public class UpdateTagsService extends BaseService {
     }
 
     private JsonObject updateTags(Map<String, Object> tagParams, MemberImpl localMember) {
-        Map<String, String> tags = toStringTags(tagParams);
+        // A copy, because the worker name may be added to the requested tags below.
+        Map<String, String> tags = new HashMap<>(toStringTags(tagParams));
         // updateAttribute replaces the whole tag set, so the previous size is read first. Only
         // counts are logged on purpose: tag keys and values are arbitrary operator input and may
         // carry secrets, so their content must never reach the server log.
         int previousTagCount = localMember.getAttributes().size();
+        EngineConfig engineConfig =
+                getSeaTunnelServer(false).getSeaTunnelConfig().getEngineConfig();
+        // The worker name identifies this node in worker groups and is not a tag, but it is
+        // carried in the same attribute set. On a node that takes part in worker groups, because
+        // it has a `worker-name` or has worker groups enabled, the name must survive the
+        // replacement and cannot be set from here. On every other node the key is an ordinary
+        // tag, as it was before worker groups existed. Both request formats come through here.
+        if (engineConfig.getWorkerName() != null
+                || engineConfig.getWorkerGroupConfig().isEnabled()) {
+            String workerName = localMember.getAttribute(Constant.WORKER_NAME_ATTRIBUTE);
+            if (tags.containsKey(Constant.WORKER_NAME_ATTRIBUTE)
+                    && !tags.get(Constant.WORKER_NAME_ATTRIBUTE).equals(workerName)) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "The tag '%s' is reserved for the worker name and can only be set "
+                                        + "with `worker-name` in seatunnel.yaml.",
+                                Constant.WORKER_NAME_ATTRIBUTE));
+            }
+            if (workerName != null) {
+                tags.put(Constant.WORKER_NAME_ATTRIBUTE, workerName);
+            }
+        }
         localMember.updateAttribute(tags);
         log.info(
                 "Node tags updated: node={}, previousTags={}, tags={}",

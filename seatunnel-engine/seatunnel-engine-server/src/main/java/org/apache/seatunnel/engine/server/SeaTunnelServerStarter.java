@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -67,6 +68,8 @@ public class SeaTunnelServerStarter {
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 
+        publishWorkerName(seaTunnelConfig);
+
         boolean condition = checkTelemetryConfig(seaTunnelConfig);
         String instanceName =
                 customInstanceName != null
@@ -88,6 +91,27 @@ public class SeaTunnelServerStarter {
         }
 
         return original;
+    }
+
+    /**
+     * Publishes the configured worker name next to the worker tags, so that the master receives it
+     * with the worker profile and can match it against the worker groups. Without a configured name
+     * nothing is published, and the worker is identified by its address.
+     *
+     * <p>Every way of starting a member has to call this before the member is created, the server
+     * that a job starts for itself in local mode included.
+     *
+     * @param seaTunnelConfig configuration of the member that is about to be created; the name is
+     *     added to its member attributes
+     */
+    public static void publishWorkerName(@NonNull SeaTunnelConfig seaTunnelConfig) {
+        String workerName = seaTunnelConfig.getEngineConfig().getWorkerName();
+        if (workerName != null) {
+            seaTunnelConfig
+                    .getHazelcastConfig()
+                    .getMemberAttributeConfig()
+                    .setAttribute(Constant.WORKER_NAME_ATTRIBUTE, workerName);
+        }
     }
 
     public static HazelcastInstanceImpl createMasterAndWorkerHazelcastInstance(
