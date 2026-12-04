@@ -107,6 +107,10 @@
                     <groupId>mysql</groupId>
                     <artifactId>mysql-connector-java</artifactId>
                 </exclusion>
+                <exclusion>
+                    <groupId>com.zendesk</groupId>
+                    <artifactId>mysql-binlog-connector-java</artifactId>
+                </exclusion>
             </exclusions>
         </dependency>
         <dependency>
