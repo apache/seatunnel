@@ -88,6 +88,10 @@ public final class CheckpointRpc {
     /** Delivers a checkpoint barrier to one task. */
     public static final RpcMethod TRIGGER_BARRIER = new RpcMethod("Checkpoint", "triggerBarrier");
 
+    /** Prepares a sink commit on the aggregated committer task of a checkpoint. */
+    public static final RpcMethod SINK_PREPARE_COMMIT =
+            new RpcMethod("Checkpoint", "sinkPrepareCommit");
+
     private static final int MAGIC = 0x53544350;
     private static final int FORMAT_VERSION = 1;
 
@@ -312,12 +316,7 @@ public final class CheckpointRpc {
      * @throws ClusterException when the barrier is not a {@link CheckpointBarrier}
      */
     public static byte[] encodeTaskBarrierRequest(TaskLocation taskLocation, Barrier barrier) {
-        if (!(barrier instanceof CheckpointBarrier)) {
-            throw new ClusterException(
-                    "Unsupported barrier implementation: "
-                            + (barrier == null ? "null" : barrier.getClass().getName()));
-        }
-        CheckpointBarrier checkpointBarrier = (CheckpointBarrier) barrier;
+        CheckpointBarrier checkpointBarrier = toCheckpointBarrier(barrier);
         return toBytes(
                 out -> {
                     writeHeader(out);
@@ -341,6 +340,45 @@ public final class CheckpointRpc {
                     readHeader(in);
                     TaskLocation location = readTaskLocation(in);
                     return new TaskBarrierRequest(location, readBarrier(in));
+                });
+    }
+
+    /**
+     * Encodes a sink commit preparation for the aggregated committer task.
+     *
+     * @param taskLocation aggregated committer task of the checkpoint
+     * @param barrier barrier the commit belongs to
+     * @param commitInfos serialized commit information of the writer, may be {@code null}
+     * @return frame bytes
+     * @throws ClusterException when the barrier is not a {@link CheckpointBarrier}
+     */
+    public static byte[] encodeSinkPrepareCommitRequest(
+            TaskLocation taskLocation, Barrier barrier, byte[] commitInfos) {
+        CheckpointBarrier checkpointBarrier = toCheckpointBarrier(barrier);
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    writeBarrier(out, checkpointBarrier);
+                    writeBytes(out, commitInfos);
+                });
+    }
+
+    /**
+     * Decodes a sink commit preparation.
+     *
+     * @param payload frame bytes produced by {@link #encodeSinkPrepareCommitRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed, of another version or reports an
+     *     unknown checkpoint type
+     */
+    public static SinkPrepareCommitRequest decodeSinkPrepareCommitRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    return new SinkPrepareCommitRequest(location, readBarrier(in), readBytes(in));
                 });
     }
 
@@ -496,6 +534,48 @@ public final class CheckpointRpc {
         }
     }
 
+    /** Decoded sink commit preparation. */
+    public static final class SinkPrepareCommitRequest {
+
+        private final TaskLocation taskLocation;
+        private final CheckpointBarrier barrier;
+        private final byte[] commitInfos;
+
+        private SinkPrepareCommitRequest(
+                TaskLocation taskLocation, CheckpointBarrier barrier, byte[] commitInfos) {
+            this.taskLocation = taskLocation;
+            this.barrier = barrier;
+            this.commitInfos = commitInfos;
+        }
+
+        /**
+         * Returns the aggregated committer task of the checkpoint.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the barrier the commit belongs to.
+         *
+         * @return checkpoint barrier
+         */
+        public CheckpointBarrier getBarrier() {
+            return barrier;
+        }
+
+        /**
+         * Returns the serialized commit information of the writer.
+         *
+         * @return commit information bytes, {@code null} when the writer sent none
+         */
+        public byte[] getCommitInfos() {
+            return commitInfos;
+        }
+    }
+
     /** Decoded checkpoint acknowledgement of one task. */
     public static final class TaskAcknowledgeRequest {
 
@@ -613,6 +693,34 @@ public final class CheckpointRpc {
         location.setTaskID(taskId);
         location.setTaskIndex(index);
         return location;
+    }
+
+    private static CheckpointBarrier toCheckpointBarrier(Barrier barrier) {
+        if (!(barrier instanceof CheckpointBarrier)) {
+            throw new ClusterException(
+                    "Unsupported barrier implementation: "
+                            + (barrier == null ? "null" : barrier.getClass().getName()));
+        }
+        return (CheckpointBarrier) barrier;
+    }
+
+    private static void writeBytes(DataOutputStream out, byte[] value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(value.length);
+        out.write(value);
+    }
+
+    private static byte[] readBytes(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            return null;
+        }
+        byte[] value = new byte[length];
+        in.readFully(value);
+        return value;
     }
 
     private static void writeBarrier(DataOutputStream out, CheckpointBarrier barrier)

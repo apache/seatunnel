@@ -24,12 +24,14 @@ import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -150,6 +152,14 @@ public final class CheckpointRpcService {
                     return CheckpointRpc.encodeEmptyResponse();
                 });
         registry.register(
+                CheckpointRpc.SINK_PREPARE_COMMIT,
+                request -> {
+                    CheckpointRpc.SinkPrepareCommitRequest decoded =
+                            CheckpointRpc.decodeSinkPrepareCommitRequest(request);
+                    prepareSinkCommit(server, decoded);
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 CheckpointRpc.TASK_REPORT_STATUS,
                 request -> {
                     CheckpointRpc.TaskStatusRequest decoded =
@@ -186,6 +196,36 @@ public final class CheckpointRpcService {
         registry.unregister(CheckpointRpc.TASK_REPORT_STATUS);
         registry.unregister(CheckpointRpc.TASK_ACKNOWLEDGE);
         registry.unregister(CheckpointRpc.TRIGGER_BARRIER);
+        registry.unregister(CheckpointRpc.SINK_PREPARE_COMMIT);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void prepareSinkCommit(
+            SeaTunnelServer server, CheckpointRpc.SinkPrepareCommitRequest request)
+            throws Exception {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        SinkAggregatedCommitterTask committerTask =
+                taskExecutionService.getTask(request.getTaskLocation());
+        ClassLoader taskClassLoader =
+                taskExecutionService
+                        .getExecutionContext(request.getTaskLocation().getTaskGroupLocation())
+                        .getClassLoader(committerTask.getTaskID());
+        ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
+        if (request.getCommitInfos() != null) {
+            Object deserializeCommitInfo;
+            try {
+                Thread.currentThread().setContextClassLoader(taskClassLoader);
+                deserializeCommitInfo =
+                        committerTask
+                                .getCommitInfoSerializer()
+                                .deserialize(request.getCommitInfos());
+            } finally {
+                Thread.currentThread().setContextClassLoader(mainClassLoader);
+            }
+            committerTask.receivedWriterCommitInfo(
+                    request.getBarrier().getId(), deserializeCommitInfo);
+        }
+        committerTask.triggerBarrier(request.getBarrier());
     }
 
     private static void triggerBarrier(

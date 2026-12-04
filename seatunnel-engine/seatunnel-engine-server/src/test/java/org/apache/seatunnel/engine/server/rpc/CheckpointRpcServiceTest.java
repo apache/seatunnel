@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.server.CoordinatorService;
@@ -33,6 +34,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
@@ -79,6 +81,7 @@ class CheckpointRpcServiceTest {
                 dispatcher.handler(CheckpointRpc.CHECKPOINT_ERROR_REPORT).isPresent());
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.TASK_ACKNOWLEDGE).isPresent());
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.TRIGGER_BARRIER).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CheckpointRpc.SINK_PREPARE_COMMIT).isPresent());
     }
 
     @Test
@@ -177,6 +180,53 @@ class CheckpointRpcServiceTest {
                         CheckpointRpc.encodeTaskBarrierRequest(location, barrier)));
 
         Mockito.verify(task).triggerBarrier(Mockito.eq(barrier));
+    }
+
+    @Test
+    void sinkPrepareCommitRoundTripsBarrierAndCommitInfos() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(11L, 1234L, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointRpc.SinkPrepareCommitRequest decoded =
+                CheckpointRpc.decodeSinkPrepareCommitRequest(
+                        CheckpointRpc.encodeSinkPrepareCommitRequest(
+                                location, barrier, new byte[] {9, 8, 7}));
+
+        Assertions.assertEquals(location, decoded.getTaskLocation());
+        Assertions.assertEquals(11L, decoded.getBarrier().getId());
+        Assertions.assertArrayEquals(new byte[] {9, 8, 7}, decoded.getCommitInfos());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void sinkPrepareCommitReachesTheCommitterTask() throws Exception {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        SinkAggregatedCommitterTask committerTask = Mockito.mock(SinkAggregatedCommitterTask.class);
+        Serializer<Object> serializer = Mockito.mock(Serializer.class);
+        Object commitInfo = new Object();
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Mockito.when(taskExecutionService.getTask(location)).thenReturn((Task) committerTask);
+        Mockito.when(taskExecutionService.getExecutionContext(location.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(committerTask.getTaskID()).thenReturn(5L);
+        Mockito.when(groupContext.getClassLoader(5L)).thenReturn(getClass().getClassLoader());
+        Mockito.when(committerTask.getCommitInfoSerializer()).thenReturn(serializer);
+        Mockito.when(serializer.deserialize(Mockito.any())).thenReturn(commitInfo);
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(11L, 1234L, CheckpointType.CHECKPOINT_TYPE);
+        CheckpointRpcService.register(dispatcher, server);
+
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.SINK_PREPARE_COMMIT,
+                        CheckpointRpc.encodeSinkPrepareCommitRequest(
+                                location, barrier, new byte[] {9})));
+
+        Mockito.verify(committerTask).receivedWriterCommitInfo(11L, commitInfo);
+        Mockito.verify(committerTask).triggerBarrier(barrier);
     }
 
     @Test
