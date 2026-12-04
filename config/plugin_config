@@ -72,6 +72,7 @@ connector-hive
 connector-http-base
 connector-mem0
 connector-http-asana
+connector-http-ding-connect
 connector-http-intercom
 connector-http-typeform
 connector-http-matomo
