@@ -25,8 +25,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -86,6 +88,33 @@ class RatisControlPlaneTest {
                         .setLeaseExpiryIntervalMillis(100L)
                         .start()) {
             await(restarted::isCoordinator, 30_000, "restart after close");
+        }
+    }
+
+    @Test
+    void reportsTheLeaderTermAndReplicaCommitPositions() throws Exception {
+        Path metadataDirectory = tempDir.resolve("status");
+        String address = "127.0.0.1:" + freePort();
+
+        try (RatisControlPlane plane =
+                RatisControlPlane.newBuilder()
+                        .setServerId("n1")
+                        .setMetadataDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .setLeaseExpiryIntervalMillis(100L)
+                        .start()) {
+            await(plane::isCoordinator, 30_000, "ready coordinator");
+
+            QuorumStatus status = plane.client().readStatus();
+            assertEquals(Optional.of("n1"), status.getLeaderId());
+            assertTrue(status.getTerm() >= 1L);
+            assertEquals(1, status.getReplicas().size());
+            QuorumStatus.Replica replica = status.getReplicas().get(0);
+            assertEquals("n1", replica.getId());
+            assertEquals(address, replica.getAddress());
+            assertEquals(QuorumStatus.Role.LEADER, replica.getRole());
+            assertEquals(0L, replica.getLag());
         }
     }
 

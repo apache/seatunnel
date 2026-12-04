@@ -33,6 +33,7 @@ import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftGroup;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeer;
+import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.rpc.SupportedRpcType;
@@ -59,10 +60,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class RatisMetadataClient implements Closeable {
 
     private final RaftClient client;
+    private final RaftPeerId firstPeer;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private RatisMetadataClient(RaftClient client) {
+    private RatisMetadataClient(RaftClient client, RaftPeerId firstPeer) {
         this.client = client;
+        this.firstPeer = firstPeer;
     }
 
     public static Builder newBuilder() {
@@ -95,6 +98,24 @@ public final class RatisMetadataClient implements Closeable {
             return new MetadataCommit(reply.getLogIndex());
         } catch (IOException e) {
             throw new ClusterUnavailableException("Failed to commit metadata batch", e);
+        }
+    }
+
+    /**
+     * Reads the leader, term and commit positions through the group.
+     *
+     * @return a point-in-time quorum view
+     * @throws ClusterUnavailableException when no peer answers
+     */
+    public QuorumStatus readStatus() {
+        if (closed.get()) {
+            throw new ClusterUnavailableException("Metadata client is closed");
+        }
+        try {
+            return QuorumStatus.from(
+                    client.getGroupManagementApi(firstPeer).info(client.getGroupId()));
+        } catch (IOException e) {
+            throw new ClusterUnavailableException("Failed to read the quorum status", e);
         }
     }
 
@@ -199,7 +220,7 @@ public final class RatisMetadataClient implements Closeable {
                             .setRaftGroup(group)
                             .setProperties(clientProperties)
                             .build();
-            return new RatisMetadataClient(client);
+            return new RatisMetadataClient(client, raftPeers.get(0).getId());
         }
     }
 }
