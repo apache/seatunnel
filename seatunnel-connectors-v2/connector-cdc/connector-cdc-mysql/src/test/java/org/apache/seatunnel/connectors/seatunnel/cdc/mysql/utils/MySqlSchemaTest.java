@@ -151,6 +151,108 @@ public class MySqlSchemaTest {
         Assertions.assertEquals("DATETIME", table.columnWithName("ts").typeName());
     }
 
+    /**
+     * A table that matches the table filter but was created after the job was planned has no
+     * catalog table. The binlog reader still needs its schema.
+     */
+    @Test
+    public void testReadSchemaOfTableWithoutCatalogTable() {
+        TableId tableId = TableId.parse("db1.shard_2");
+        MySqlSchema schema = createSchema(TableId.parse("db1.shard_1"));
+        MockJdbcConnection jdbcConnection =
+                new MockJdbcConnection(
+                        "CREATE TABLE `shard_2` (\n"
+                                + "    `id` bigint NOT NULL,\n"
+                                + "    `name` varchar(20) DEFAULT NULL,\n"
+                                + "    PRIMARY KEY (`id`)\n"
+                                + ")",
+                        Collections.<DescTableField>emptyIterator());
+
+        TableChanges.TableChange tableChange = schema.getTableSchema(jdbcConnection, tableId);
+
+        Assertions.assertEquals(tableId, tableChange.getId());
+        Table table = tableChange.getTable();
+        Assertions.assertEquals(Arrays.asList("id"), table.primaryKeyColumnNames());
+        Assertions.assertEquals("VARCHAR", table.columnWithName("name").typeName());
+    }
+
+    /** The failure of `SHOW CREATE TABLE` must stay visible when the fallback finds no schema. */
+    @Test
+    public void testSchemaLoadFailureKeepsShowCreateTableCause() {
+        TableId tableId = TableId.parse("db1.shard_1");
+        MySqlSchema schema = createSchema(tableId);
+        SQLException denied = new SQLException("SHOW command denied");
+        JdbcConnection jdbcConnection =
+                new MockJdbcConnection(null, Collections.<DescTableField>emptyIterator()) {
+                    @Override
+                    public JdbcConnection query(String query, ResultSetConsumer resultConsumer)
+                            throws SQLException {
+                        if (query.startsWith("SHOW CREATE TABLE ")) {
+                            throw denied;
+                        }
+                        return this;
+                    }
+                };
+
+        RuntimeException exception =
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () -> schema.getTableSchema(jdbcConnection, tableId));
+        Assertions.assertEquals(
+                "Can't obtain schema for table db1.shard_1", exception.getMessage());
+        Assertions.assertSame(denied, exception.getCause());
+    }
+
+    /** When `DESC` fails as well, both failures are reported. */
+    @Test
+    public void testSchemaLoadFailureKeepsBothFailures() {
+        TableId tableId = TableId.parse("db1.shard_1");
+        MySqlSchema schema = createSchema(tableId);
+        SQLException showDenied = new SQLException("SHOW command denied");
+        SQLException descDenied = new SQLException("DESC command denied");
+        JdbcConnection jdbcConnection =
+                new MockJdbcConnection(null, Collections.<DescTableField>emptyIterator()) {
+                    @Override
+                    public JdbcConnection query(String query, ResultSetConsumer resultConsumer)
+                            throws SQLException {
+                        throw query.startsWith("SHOW CREATE TABLE ") ? showDenied : descDenied;
+                    }
+                };
+
+        RuntimeException exception =
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () -> schema.getTableSchema(jdbcConnection, tableId));
+        Assertions.assertSame(descDenied, exception.getCause());
+        Assertions.assertArrayEquals(new Throwable[] {showDenied}, exception.getSuppressed());
+    }
+
+    private static MySqlSchema createSchema(TableId catalogTableId) {
+        MySqlSourceConfigFactory factory = new MySqlSourceConfigFactory();
+        factory.hostname("localhost");
+        factory.username("test");
+        factory.password("test");
+        CatalogTable catalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of(
+                                "test",
+                                TablePath.of(catalogTableId.catalog(), catalogTableId.table())),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.builder()
+                                                .name("id")
+                                                .dataType(BasicType.LONG_TYPE)
+                                                .build())
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        null);
+        return new MySqlSchema(
+                factory.create(0),
+                false,
+                CatalogTableUtils.convertTables(Collections.singletonList(catalogTable)));
+    }
+
     @Test
     public void testNullableUniqueKeyColumnStaysOptionalWithoutPrimaryKey() {
         Table table =

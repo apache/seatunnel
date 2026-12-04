@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.ConstraintKey;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
@@ -41,15 +43,19 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseI
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.relational.TableId;
 import io.debezium.relational.history.TableChanges;
+import lombok.extern.slf4j.Slf4j;
 
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils.MySqlConnectionUtils.isTableIdCaseSensitive;
 
 /** The {@link JdbcDataSourceDialect} implementation for MySQL datasource. */
+@Slf4j
 public class MySqlDialect implements JdbcDataSourceDialect {
     private static final String QUOTED_CHARACTER = "`";
     private static final long serialVersionUID = 1L;
@@ -90,8 +96,60 @@ public class MySqlDialect implements JdbcDataSourceDialect {
         return new MySqlChunkSplitter(sourceConfig, this);
     }
 
+    /**
+     * The catalog tables of a job are resolved once, when the job is planned. A table that matches
+     * the table filter but was created later has no catalog table, so its rows cannot be converted.
+     * It is not captured until the job is submitted again, and is then read from its snapshot like
+     * any other new table.
+     */
     @Override
     public List<TableId> discoverDataCollections(JdbcSourceConfig sourceConfig) {
+        return retainCapturedTables(listTables(sourceConfig));
+    }
+
+    @VisibleForTesting
+    List<TableId> retainCapturedTables(List<TableId> tables) {
+        if (tableMap.isEmpty()) {
+            return tables;
+        }
+        List<TableId> tablesWithoutCatalogTable = retainTables(tables, false);
+        if (tablesWithoutCatalogTable.isEmpty()) {
+            return tables;
+        }
+        List<TableId> tablesWithCatalogTable = retainTables(tables, true);
+        if (tablesWithCatalogTable.isEmpty()) {
+            // Not a table that was added later: the ids of the catalog tables and of the
+            // database do not match at all, and skipping would capture nothing.
+            throw new SeaTunnelException(
+                    String.format(
+                            "None of the tables %s that match the table filter is a catalog table of the job %s",
+                            tables, tableMap.keySet()));
+        }
+        log.warn(
+                "Tables {} match the table filter but are not catalog tables of the job. "
+                        + "They are not captured until the job is submitted again",
+                tablesWithoutCatalogTable);
+        return tablesWithCatalogTable;
+    }
+
+    /**
+     * Tables that match the table filter but are not captured, see {@link
+     * #discoverDataCollections(JdbcSourceConfig)}. The binlog still carries their changes.
+     */
+    public List<TableId> discoverTablesWithoutCatalogTable(JdbcSourceConfig sourceConfig) {
+        if (tableMap.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return retainTables(listTables(sourceConfig), false);
+    }
+
+    private List<TableId> retainTables(List<TableId> tables, boolean withCatalogTable) {
+        return tables.stream()
+                .filter(tableId -> tableMap.containsKey(tableId) == withCatalogTable)
+                .collect(Collectors.toList());
+    }
+
+    private List<TableId> listTables(JdbcSourceConfig sourceConfig) {
         MySqlSourceConfig mySqlSourceConfig = (MySqlSourceConfig) sourceConfig;
         try (JdbcConnection jdbcConnection = openJdbcConnection(sourceConfig)) {
             return TableDiscoveryUtils.listTables(
