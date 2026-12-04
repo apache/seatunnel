@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -38,7 +40,7 @@ import java.io.IOException;
 @AllArgsConstructor
 @NoArgsConstructor
 public class TriggerSchemaChangeBeforeCheckpointOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation taskLocation;
 
@@ -63,14 +65,26 @@ public class TriggerSchemaChangeBeforeCheckpointOperation extends TracingOperati
     }
 
     @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.SCHEMA_CHANGE_BEFORE;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskLocationRequest(taskLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
+    }
+
+    @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
         log.debug("call TriggerSchemaChangeBeforeCheckpointOperation {}", taskLocation);
-        CheckpointRpc.decodeEmptyResponse(
-                server.getRpcDispatcher()
-                        .invoke(
-                                CheckpointRpc.SCHEMA_CHANGE_BEFORE,
-                                CheckpointRpc.encodeTaskLocationRequest(taskLocation)));
+        decodeResponse(server.getRpcDispatcher().invoke(rpcMethod(), encodeRequest()));
         log.debug("call SchemaChangeBeforeCheckpoint finished {}", taskLocation);
     }
 }

@@ -17,11 +17,14 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpcTransport;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.slf4j.Logger;
@@ -31,7 +34,8 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
+import java.util.concurrent.CompletableFuture;
 
 public class TaskExecutionContext {
 
@@ -39,23 +43,92 @@ public class TaskExecutionContext {
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
+    private final TaskRpcTransport rpcTransport;
 
     public TaskExecutionContext(
             Task task,
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService) {
+        this(task, nodeEngine, engineContext, taskExecutionService, null);
+    }
+
+    /**
+     * Creates a context that may run without a Hazelcast node.
+     *
+     * @param task executing task
+     * @param nodeEngine Hazelcast node engine, or {@code null} when the task runs on the quorum
+     *     control plane
+     * @param engineContext engine services
+     * @param taskExecutionService task execution service
+     * @param rpcTransport transport for coordinator-directed operations; when {@code null} they
+     *     take the Hazelcast path
+     */
+    public TaskExecutionContext(
+            Task task,
+            NodeEngineImpl nodeEngine,
+            SeaTunnelEngineContext engineContext,
+            TaskExecutionService taskExecutionService,
+            TaskRpcTransport rpcTransport) {
         this.task = task;
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
+        this.rpcTransport = rpcTransport;
     }
 
-    public <E> InvocationFuture<E> sendToMaster(Operation operation) {
+    /**
+     * Sends an operation to the coordinator.
+     *
+     * <p>An operation that is already an {@link RpcOperation} goes over the configured transport;
+     * everything else, and every operation when no transport is configured, keeps using the
+     * Hazelcast operation service. The return type is the common future type both paths produce, so
+     * callers do not change when the transport does.
+     *
+     * @param operation operation to send
+     * @param <E> response type
+     * @return future of the response
+     */
+    @SuppressWarnings("unchecked")
+    public <E> CompletableFuture<E> sendToMaster(Operation operation) {
+        TaskRpcTransport transport = this.rpcTransport;
+        if (transport != null && operation instanceof RpcOperation) {
+            return (CompletableFuture<E>) transport.callCoordinator((RpcOperation) operation);
+        }
+        if (nodeEngine == null) {
+            throw new ClusterUnavailableException(
+                    "Task "
+                            + task
+                            + " has no Hazelcast node and no RPC transport; cannot send operation "
+                            + operation.getClass().getSimpleName()
+                            + " to the coordinator");
+        }
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
     }
 
-    public <E> InvocationFuture<E> sendToMember(Operation operation, Address memberID) {
+    /**
+     * Sends an operation to another member.
+     *
+     * <p>Member-directed routing on the quorum control plane is not wired yet, so this path still
+     * needs the Hazelcast node. It fails with a control-plane error instead of a null pointer when
+     * a quorum worker reaches it.
+     *
+     * @param operation operation to send
+     * @param memberID target member
+     * @param <E> response type
+     * @return future of the response
+     */
+    public <E> CompletableFuture<E> sendToMember(Operation operation, Address memberID) {
+        if (nodeEngine == null) {
+            throw new ClusterUnavailableException(
+                    "Task "
+                            + task
+                            + " cannot send operation "
+                            + operation.getClass().getSimpleName()
+                            + " to member "
+                            + memberID
+                            + ": member-directed routing is only available on the Hazelcast control plane");
+        }
         return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
     }
 

@@ -65,7 +65,6 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.spi.impl.NodeEngineImpl;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -546,7 +545,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
+    public java.util.concurrent.CompletableFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
         log.info(
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
@@ -563,7 +562,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeAfterCheckpoint() {
+    public java.util.concurrent.CompletableFuture<Object> triggerSchemaChangeAfterCheckpoint() {
         log.info(
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,

@@ -110,6 +110,20 @@ Nodes also check `worker-mode` in the engine RPC handshake. A node that announce
 is rejected with a message naming both modes, so a mixed cluster cannot silently place tasks on the
 wrong kind of worker.
 
+## Task-plane transport
+
+Checkpoint acknowledgements, task state reports and schema-change triggers leave a task for the
+coordinator. They are reduced to operations whose body is an engine RPC frame, so the execution
+context can send that frame through the engine gRPC transport instead of the Hazelcast operation
+service. When no transport is configured the same operations keep using the Hazelcast path, and
+their serialized form is unchanged.
+
+Member-directed operations, such as split delivery from an enumerator to a reader on another
+worker, still need the Hazelcast operation service; a task that runs without a Hazelcast node
+fails such a send with a control-plane error instead of a null pointer. This is one of the pieces
+still missing before `backend: raft` can carry the data plane, as described in
+[Current availability](#current-availability).
+
 ## Running a controller process
 
 A quorum controller runs as its own process: it replicates metadata, elects the coordinator and

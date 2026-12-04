@@ -17,11 +17,13 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -39,7 +41,7 @@ import java.util.List;
 @AllArgsConstructor
 @Slf4j
 public class TaskAcknowledgeOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation taskLocation;
 
@@ -76,15 +78,26 @@ public class TaskAcknowledgeOperation extends TracingOperation
     }
 
     @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.TASK_ACKNOWLEDGE;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskAcknowledgeRequest(taskLocation, barrier, states);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         log.debug("TaskAcknowledgeOperation {}", taskLocation);
         SeaTunnelServer server = getService();
-        CheckpointRpc.decodeEmptyResponse(
-                server.getRpcDispatcher()
-                        .invoke(
-                                CheckpointRpc.TASK_ACKNOWLEDGE,
-                                CheckpointRpc.encodeTaskAcknowledgeRequest(
-                                        taskLocation, barrier, states)));
+        decodeResponse(server.getRpcDispatcher().invoke(rpcMethod(), encodeRequest()));
         log.debug("task ack finished {}", taskLocation);
     }
 }
