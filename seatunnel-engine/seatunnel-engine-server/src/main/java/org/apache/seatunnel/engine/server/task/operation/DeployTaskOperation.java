@@ -20,7 +20,9 @@ package org.apache.seatunnel.engine.server.task.operation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.Data;
@@ -48,11 +50,16 @@ public class DeployTaskOperation extends TracingOperation implements IdentifiedD
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
+        // The envelope keeps the Hazelcast-serialized group so the wire format does not change;
+        // the deployment itself is served by the transport-neutral handler.
+        TaskGroupImmutableInformation group =
+                getNodeEngine().getSerializationService().toObject(taskImmutableInformation);
         state =
-                server.getSlotService()
-                        .getSlotContext(slotProfile)
-                        .getTaskExecutionService()
-                        .deployTask(taskImmutableInformation);
+                TaskRpc.decodeTaskDeployStateResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        TaskRpc.DEPLOY_TASK,
+                                        TaskRpc.encodeDeployTaskRequest(group, slotProfile)));
     }
 
     @Override

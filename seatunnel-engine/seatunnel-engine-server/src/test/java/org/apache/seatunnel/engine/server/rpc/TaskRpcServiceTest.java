@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
@@ -34,17 +35,24 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
 import org.junit.jupiter.api.Assertions;
@@ -55,9 +63,12 @@ import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 
+import java.net.URL;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 class TaskRpcServiceTest {
@@ -97,6 +108,9 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.DELETE_CONNECTOR_JAR).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_RESTORE).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.DEPLOY_TASK).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.COLLECT_JOB_METRICS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.COLLECT_TASK_GROUP_METRICS).isPresent());
     }
 
     @Test
@@ -688,6 +702,127 @@ class TaskRpcServiceTest {
         dispatcher.invoke(TaskRpc.TASK_GROUP_EXECUTING, request);
 
         Assertions.assertEquals("11/22/33", traceId.get());
+    }
+
+    @Test
+    void deployTaskRoundTripsAndReachesTheTaskExecutionService() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        SlotContext slotContext = Mockito.mock(SlotContext.class);
+        Mockito.when(slotContext.getTaskExecutionService()).thenReturn(taskExecutionService);
+        SlotService slotService = Mockito.mock(SlotService.class);
+        Mockito.when(slotService.getSlotContext(Mockito.any())).thenReturn(slotContext);
+        Mockito.when(server.getSlotService()).thenReturn(slotService);
+        Mockito.when(
+                        taskExecutionService.deployTask(
+                                Mockito.any(TaskGroupImmutableInformation.class)))
+                .thenReturn(TaskDeployState.success());
+
+        TaskGroupLocation location = new TaskGroupLocation(11L, 1, 2L);
+        TaskGroupImmutableInformation group =
+                new TaskGroupImmutableInformation(
+                        11L,
+                        3L,
+                        TaskGroupType.INTERMEDIATE_BLOCKING_QUEUE,
+                        location,
+                        "deploy-group",
+                        Collections.singletonList(new byte[] {1, 2, 3}),
+                        Collections.singletonList(
+                                Collections.singleton(new URL("file:///tmp/task.jar"))),
+                        Collections.singletonList(
+                                Collections.singleton(
+                                        ConnectorJarIdentifier.of(
+                                                ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                                                "connector.jar",
+                                                "/tmp/connector.jar"))));
+        SlotProfile slot = new SlotProfile(new Address("localhost", 5701), 7, null, "sequence");
+
+        byte[] request = TaskRpc.encodeDeployTaskRequest(group, slot);
+        TaskRpc.DeployTaskRequest decoded = TaskRpc.decodeDeployTaskRequest(request);
+        Assertions.assertEquals(11L, decoded.getGroup().getJobId());
+        Assertions.assertEquals(3L, decoded.getGroup().getExecutionId());
+        Assertions.assertEquals(
+                TaskGroupType.INTERMEDIATE_BLOCKING_QUEUE, decoded.getGroup().getTaskGroupType());
+        Assertions.assertArrayEquals(
+                new byte[] {1, 2, 3}, decoded.getGroup().getTasksData().get(0));
+        Assertions.assertEquals(
+                new URL("file:///tmp/task.jar"),
+                decoded.getGroup().getJars().get(0).iterator().next());
+        Assertions.assertEquals(5701, decoded.getWorker().getPort());
+        Assertions.assertEquals(7, decoded.getSlotId());
+
+        TaskRpcService.register(dispatcher, server);
+        TaskDeployState response =
+                TaskRpc.decodeTaskDeployStateResponse(
+                        dispatcher.invoke(TaskRpc.DEPLOY_TASK, request));
+
+        Assertions.assertTrue(response.isSuccess());
+        ArgumentCaptor<TaskGroupImmutableInformation> captor =
+                ArgumentCaptor.forClass(TaskGroupImmutableInformation.class);
+        Mockito.verify(taskExecutionService).deployTask(captor.capture());
+        Assertions.assertEquals(11L, captor.getValue().getJobId());
+        Assertions.assertEquals("deploy-group", captor.getValue().getTaskGroupName());
+        Assertions.assertArrayEquals(new byte[] {1, 2, 3}, captor.getValue().getTasksData().get(0));
+    }
+
+    @Test
+    void deployTaskResponseKeepsAFailureMessage() {
+        TaskDeployState failed = new TaskDeployState(false, "boom");
+
+        TaskDeployState decoded =
+                TaskRpc.decodeTaskDeployStateResponse(
+                        TaskRpc.encodeTaskDeployStateResponse(failed));
+
+        Assertions.assertFalse(decoded.isSuccess());
+        Assertions.assertEquals("boom", decoded.getThrowableMsg());
+    }
+
+    @Test
+    void jobMetricsRequestRoundTripsAndReachesTheMetricsSource() throws Exception {
+        TaskMetricsSource source = Mockito.mock(TaskMetricsSource.class);
+        Mockito.when(source.collectJobMetrics(Mockito.anySet(), Mockito.any()))
+                .thenReturn(RawJobMetrics.of(new byte[] {4, 5, 6}));
+        Mockito.when(server.getTaskMetricsSource()).thenReturn(source);
+
+        Set<Long> jobIds = new HashSet<>(Arrays.asList(1L, 2L));
+        String[] prefixes = {"intermediate_queue_", null};
+        byte[] request = TaskRpc.encodeCollectJobMetricsRequest(jobIds, prefixes);
+
+        TaskRpc.CollectJobMetricsRequest decoded = TaskRpc.decodeCollectJobMetricsRequest(request);
+        Assertions.assertEquals(jobIds, decoded.getRunningJobIds());
+        Assertions.assertArrayEquals(prefixes, decoded.getMetricNamePrefixes());
+        Assertions.assertNull(
+                TaskRpc.decodeCollectJobMetricsRequest(
+                                TaskRpc.encodeCollectJobMetricsRequest(jobIds, null))
+                        .getMetricNamePrefixes());
+
+        TaskRpcService.register(dispatcher, server);
+        RawJobMetrics metrics =
+                TaskRpc.decodeRawJobMetricsResponse(
+                        dispatcher.invoke(TaskRpc.COLLECT_JOB_METRICS, request));
+
+        Assertions.assertArrayEquals(new byte[] {4, 5, 6}, metrics.getBlob());
+        Mockito.verify(source).collectJobMetrics(jobIds, prefixes);
+    }
+
+    @Test
+    void taskGroupMetricsRequestRoundTripsAndReachesTheMetricsSource() throws Exception {
+        TaskMetricsSource source = Mockito.mock(TaskMetricsSource.class);
+        Mockito.when(source.collectTaskGroupMetrics(Mockito.anyList()))
+                .thenReturn(RawJobMetrics.of(new byte[] {7, 8}));
+        Mockito.when(server.getTaskMetricsSource()).thenReturn(source);
+
+        List<TaskGroupLocation> locations =
+                Arrays.asList(new TaskGroupLocation(5L, 1, 2L), new TaskGroupLocation(6L, 3, 4L));
+        byte[] request = TaskRpc.encodeCollectTaskGroupMetricsRequest(locations);
+        Assertions.assertEquals(locations, TaskRpc.decodeCollectTaskGroupMetricsRequest(request));
+
+        TaskRpcService.register(dispatcher, server);
+        RawJobMetrics metrics =
+                TaskRpc.decodeRawJobMetricsResponse(
+                        dispatcher.invoke(TaskRpc.COLLECT_TASK_GROUP_METRICS, request));
+
+        Assertions.assertArrayEquals(new byte[] {7, 8}, metrics.getBlob());
+        Mockito.verify(source).collectTaskGroupMetrics(locations);
     }
 
     private boolean invokeExecutingCheck(TaskGroupLocation location) {

@@ -42,7 +42,9 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.HazelcastTaskMetricsSource;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.operation.LiveOperationRegistry;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -137,6 +139,7 @@ public class SeaTunnelServer
     @Getter private EventService eventService;
     @Getter private EventBufferFactory eventBufferFactory;
     @Getter private TaskPayloadSerializer taskPayloadSerializer;
+    @Getter private TaskMetricsSource taskMetricsSource;
 
     /**
      * Constructs an uninitialized server.
@@ -189,6 +192,7 @@ public class SeaTunnelServer
                 new HazelcastEventBufferFactory(nodeEngine.getHazelcastInstance());
         this.taskPayloadSerializer =
                 new HazelcastTaskPayloadSerializer(nodeEngine.getSerializationService());
+        this.taskMetricsSource = new HazelcastTaskMetricsSource(nodeEngine);
         BaseService.retainRunningJobDagJsonCache();
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type

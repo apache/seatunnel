@@ -31,9 +31,11 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
@@ -81,6 +83,42 @@ public final class TaskRpcService {
                                 isExecuting(server, decoded.getLocation()));
                     }
                 });
+        registry.register(
+                TaskRpc.DEPLOY_TASK,
+                request -> {
+                    TaskRpc.DeployTaskRequest decoded = TaskRpc.decodeDeployTaskRequest(request);
+                    MDCContext context = decoded.getContext();
+                    try (MDCContext ignored = context == null ? null : context.activate()) {
+                        SlotProfile slotProfile =
+                                new SlotProfile(
+                                        decoded.getWorker(), decoded.getSlotId(), null, null);
+                        TaskDeployState state =
+                                server.getSlotService()
+                                        .getSlotContext(slotProfile)
+                                        .getTaskExecutionService()
+                                        .deployTask(decoded.getGroup());
+                        return TaskRpc.encodeTaskDeployStateResponse(state);
+                    }
+                });
+        registry.register(
+                TaskRpc.COLLECT_JOB_METRICS,
+                request -> {
+                    TaskRpc.CollectJobMetricsRequest decoded =
+                            TaskRpc.decodeCollectJobMetricsRequest(request);
+                    return TaskRpc.encodeRawJobMetricsResponse(
+                            server.getTaskMetricsSource()
+                                    .collectJobMetrics(
+                                            decoded.getRunningJobIds(),
+                                            decoded.getMetricNamePrefixes()));
+                });
+        registry.register(
+                TaskRpc.COLLECT_TASK_GROUP_METRICS,
+                request ->
+                        TaskRpc.encodeRawJobMetricsResponse(
+                                server.getTaskMetricsSource()
+                                        .collectTaskGroupMetrics(
+                                                TaskRpc.decodeCollectTaskGroupMetricsRequest(
+                                                        request))));
         registry.register(
                 TaskRpc.TASK_STATUS_UPDATE,
                 request -> {
@@ -467,6 +505,9 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
         registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);
         registry.unregister(TaskRpc.DELETE_CONNECTOR_JAR);
+        registry.unregister(TaskRpc.DEPLOY_TASK);
+        registry.unregister(TaskRpc.COLLECT_JOB_METRICS);
+        registry.unregister(TaskRpc.COLLECT_TASK_GROUP_METRICS);
         registry.unregister(TaskRpc.NOTIFY_TASK_RESTORE);
     }
 

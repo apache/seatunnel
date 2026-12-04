@@ -18,18 +18,15 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.metrics.JobMetricsCollector;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
@@ -49,11 +46,8 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
 
     @Override
     public void run() {
-        Logger logger = LoggerFactory.getLogger(getClass());
-
         Address callerAddress = getCallerAddress();
 
-        NodeEngineImpl nodeEngine = (NodeEngineImpl) getNodeEngine();
         Address masterAddress = getNodeEngine().getMasterAddress();
         if (!callerAddress.equals(masterAddress)) {
             throw new IllegalStateException(
@@ -65,10 +59,16 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
                             + masterAddress);
         }
 
-        JobMetricsCollector metricsRenderer =
-                new JobMetricsCollector(taskGroupLocations, nodeEngine.getLocalMember(), logger);
-        nodeEngine.getMetricsRegistry().collect(metricsRenderer);
-        response = metricsRenderer.getMetrics();
+        // The registry lookup lives in the metrics source so the quorum control plane can serve
+        // the same handler from its own registry.
+        SeaTunnelServer server = getService();
+        response =
+                TaskRpc.decodeRawJobMetricsResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        TaskRpc.COLLECT_TASK_GROUP_METRICS,
+                                        TaskRpc.encodeCollectTaskGroupMetricsRequest(
+                                                taskGroupLocations)));
     }
 
     @Override

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
@@ -27,9 +28,13 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import com.hazelcast.cluster.Address;
 
@@ -38,10 +43,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Wire format of the task-group control surface served by a worker.
@@ -124,6 +132,21 @@ public final class TaskRpc {
     /** Removes a connector jar from a worker that no longer runs a task needing it. */
     public static final RpcMethod DELETE_CONNECTOR_JAR =
             new RpcMethod("Task", "deleteConnectorJar");
+
+    /**
+     * Deploys a task group to the worker that owns the target slot.
+     *
+     * <p>The request carries the task payloads as opaque bytes, so the transport never has to know
+     * how the active control plane serializes connector objects.
+     */
+    public static final RpcMethod DEPLOY_TASK = new RpcMethod("Task", "deployTask");
+
+    /** Asks a node for the metrics of the running jobs it hosts. */
+    public static final RpcMethod COLLECT_JOB_METRICS = new RpcMethod("Task", "collectJobMetrics");
+
+    /** Asks a node for the metrics of the given task groups. */
+    public static final RpcMethod COLLECT_TASK_GROUP_METRICS =
+            new RpcMethod("Task", "collectTaskGroupMetrics");
 
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
@@ -1170,6 +1193,362 @@ public final class TaskRpc {
          */
         public TaskGroupLocation getLocation() {
             return location;
+        }
+
+        /**
+         * Returns the tracing context of the caller, or {@code null} when none was sent.
+         *
+         * @return tracing context
+         */
+        public MDCContext getContext() {
+            return context;
+        }
+    }
+
+    /**
+     * Encodes a task-group deployment.
+     *
+     * @param group task group to deploy
+     * @param slotProfile slot the coordinator scheduled the deployment on
+     * @return frame bytes
+     */
+    public static byte[] encodeDeployTaskRequest(
+            TaskGroupImmutableInformation group, SlotProfile slotProfile) {
+        MDCContext context = MDCContext.current();
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeLong(group.getJobId());
+                    out.writeLong(group.getExecutionId());
+                    out.writeInt(group.getTaskGroupType().ordinal());
+                    writeTaskGroupLocation(out, group.getTaskGroupLocation());
+                    writeString(out, group.getTaskGroupName());
+                    out.writeInt(group.getTasksData().size());
+                    for (byte[] taskData : group.getTasksData()) {
+                        writeBytes(out, taskData);
+                    }
+                    out.writeInt(group.getJars().size());
+                    for (Set<URL> taskJars : group.getJars()) {
+                        out.writeInt(taskJars.size());
+                        for (URL jar : taskJars) {
+                            writeString(out, jar.toExternalForm());
+                        }
+                    }
+                    out.writeInt(group.getConnectorJarIdentifiers().size());
+                    for (Set<ConnectorJarIdentifier> identifiers :
+                            group.getConnectorJarIdentifiers()) {
+                        out.writeInt(identifiers.size());
+                        for (ConnectorJarIdentifier identifier : identifiers) {
+                            writeConnectorJarIdentifier(out, identifier);
+                        }
+                    }
+                    writeAddress(out, slotProfile.getWorker());
+                    out.writeInt(slotProfile.getSlotID());
+                    writeString(out, context.toString());
+                });
+    }
+
+    /**
+     * Decodes a task-group deployment.
+     *
+     * @param payload frame bytes produced by {@link #encodeDeployTaskRequest}
+     * @return the task group, the slot it targets and the caller's tracing context
+     * @throws ClusterException when the frame is malformed, of another version or names an unknown
+     *     task group type
+     */
+    public static DeployTaskRequest decodeDeployTaskRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    long jobId = in.readLong();
+                    long executionId = in.readLong();
+                    int typeOrdinal = in.readInt();
+                    if (typeOrdinal < 0 || typeOrdinal >= TaskGroupType.values().length) {
+                        throw new ClusterException(
+                                "Task deployment names an unknown task group type: " + typeOrdinal);
+                    }
+                    TaskGroupType taskGroupType = TaskGroupType.values()[typeOrdinal];
+                    TaskGroupLocation location = readTaskGroupLocation(in);
+                    String taskGroupName = readString(in);
+                    int taskCount = in.readInt();
+                    List<byte[]> tasksData = new ArrayList<>(Math.max(taskCount, 0));
+                    for (int i = 0; i < taskCount; i++) {
+                        tasksData.add(readBytes(in));
+                    }
+                    int jarGroupCount = in.readInt();
+                    List<Set<URL>> jars = new ArrayList<>(Math.max(jarGroupCount, 0));
+                    for (int i = 0; i < jarGroupCount; i++) {
+                        int jarCount = in.readInt();
+                        Set<URL> taskJars = new HashSet<>(Math.max(jarCount, 0));
+                        for (int j = 0; j < jarCount; j++) {
+                            taskJars.add(new URL(readString(in)));
+                        }
+                        jars.add(taskJars);
+                    }
+                    int identifierGroupCount = in.readInt();
+                    List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers =
+                            new ArrayList<>(Math.max(identifierGroupCount, 0));
+                    for (int i = 0; i < identifierGroupCount; i++) {
+                        int identifierCount = in.readInt();
+                        Set<ConnectorJarIdentifier> identifiers =
+                                new HashSet<>(Math.max(identifierCount, 0));
+                        for (int j = 0; j < identifierCount; j++) {
+                            identifiers.add(readConnectorJarIdentifier(in));
+                        }
+                        connectorJarIdentifiers.add(identifiers);
+                    }
+                    Address worker = readAddress(in);
+                    int slotId = in.readInt();
+                    String context = readString(in);
+                    TaskGroupImmutableInformation group =
+                            new TaskGroupImmutableInformation(
+                                    jobId,
+                                    executionId,
+                                    taskGroupType,
+                                    location,
+                                    taskGroupName,
+                                    tasksData,
+                                    jars,
+                                    connectorJarIdentifiers);
+                    return new DeployTaskRequest(
+                            group,
+                            worker,
+                            slotId,
+                            context == null ? null : MDCContext.valueOf(context));
+                });
+    }
+
+    /**
+     * Encodes the outcome of a deployment.
+     *
+     * @param state outcome reported by the worker
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskDeployStateResponse(TaskDeployState state) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeBoolean(state.isSuccess());
+                    writeString(out, state.getThrowableMsg());
+                });
+    }
+
+    /**
+     * Decodes the outcome of a deployment.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskDeployStateResponse}
+     * @return the reported outcome
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static TaskDeployState decodeTaskDeployStateResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return new TaskDeployState(in.readBoolean(), readString(in));
+                });
+    }
+
+    /**
+     * Encodes a request for the metrics of the running jobs.
+     *
+     * @param runningJobIds jobs to collect
+     * @param metricNamePrefixes optional metric name prefixes; {@code null} keeps every metric
+     * @return frame bytes
+     */
+    public static byte[] encodeCollectJobMetricsRequest(
+            Set<Long> runningJobIds, String[] metricNamePrefixes) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeInt(runningJobIds.size());
+                    for (Long jobId : runningJobIds) {
+                        out.writeLong(jobId);
+                    }
+                    if (metricNamePrefixes == null) {
+                        out.writeInt(-1);
+                        return;
+                    }
+                    out.writeInt(metricNamePrefixes.length);
+                    for (String prefix : metricNamePrefixes) {
+                        writeString(out, prefix);
+                    }
+                });
+    }
+
+    /**
+     * Decodes a request for the metrics of the running jobs.
+     *
+     * @param payload frame bytes produced by {@link #encodeCollectJobMetricsRequest}
+     * @return the jobs and the optional metric name prefixes
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static CollectJobMetricsRequest decodeCollectJobMetricsRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    int jobCount = in.readInt();
+                    Set<Long> runningJobIds = new HashSet<>(Math.max(jobCount, 0));
+                    for (int i = 0; i < jobCount; i++) {
+                        runningJobIds.add(in.readLong());
+                    }
+                    int prefixCount = in.readInt();
+                    String[] prefixes = null;
+                    if (prefixCount >= 0) {
+                        prefixes = new String[prefixCount];
+                        for (int i = 0; i < prefixCount; i++) {
+                            prefixes[i] = readString(in);
+                        }
+                    }
+                    return new CollectJobMetricsRequest(runningJobIds, prefixes);
+                });
+    }
+
+    /**
+     * Encodes a request for the metrics of the given task groups.
+     *
+     * @param taskGroupLocations task groups to collect
+     * @return frame bytes
+     */
+    public static byte[] encodeCollectTaskGroupMetricsRequest(
+            List<TaskGroupLocation> taskGroupLocations) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeInt(taskGroupLocations.size());
+                    for (TaskGroupLocation location : taskGroupLocations) {
+                        writeTaskGroupLocation(out, location);
+                    }
+                });
+    }
+
+    /**
+     * Decodes a request for the metrics of the given task groups.
+     *
+     * @param payload frame bytes produced by {@link #encodeCollectTaskGroupMetricsRequest}
+     * @return the task groups to collect
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static List<TaskGroupLocation> decodeCollectTaskGroupMetricsRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    int count = in.readInt();
+                    List<TaskGroupLocation> locations = new ArrayList<>(Math.max(count, 0));
+                    for (int i = 0; i < count; i++) {
+                        locations.add(readTaskGroupLocation(in));
+                    }
+                    return locations;
+                });
+    }
+
+    /**
+     * Encodes a metrics collection result.
+     *
+     * @param metrics compressed metrics collected by the node
+     * @return frame bytes
+     */
+    public static byte[] encodeRawJobMetricsResponse(RawJobMetrics metrics) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeBytes(out, metrics.getBlob());
+                });
+    }
+
+    /**
+     * Decodes a metrics collection result.
+     *
+     * @param payload frame bytes produced by {@link #encodeRawJobMetricsResponse}
+     * @return the compressed metrics
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static RawJobMetrics decodeRawJobMetricsResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return RawJobMetrics.of(readBytes(in));
+                });
+    }
+
+    /** Decoded request for the metrics of the running jobs. */
+    public static final class CollectJobMetricsRequest {
+
+        private final Set<Long> runningJobIds;
+        private final String[] metricNamePrefixes;
+
+        private CollectJobMetricsRequest(Set<Long> runningJobIds, String[] metricNamePrefixes) {
+            this.runningJobIds = runningJobIds;
+            this.metricNamePrefixes = metricNamePrefixes;
+        }
+
+        /**
+         * Returns the jobs to collect.
+         *
+         * @return job ids
+         */
+        public Set<Long> getRunningJobIds() {
+            return runningJobIds;
+        }
+
+        /**
+         * Returns the optional metric name prefixes.
+         *
+         * @return prefixes, or {@code null} when every metric is requested
+         */
+        public String[] getMetricNamePrefixes() {
+            return metricNamePrefixes;
+        }
+    }
+
+    /** Decoded task-group deployment. */
+    public static final class DeployTaskRequest {
+
+        private final TaskGroupImmutableInformation group;
+        private final Address worker;
+        private final int slotId;
+        private final MDCContext context;
+
+        private DeployTaskRequest(
+                TaskGroupImmutableInformation group,
+                Address worker,
+                int slotId,
+                MDCContext context) {
+            this.group = group;
+            this.worker = worker;
+            this.slotId = slotId;
+            this.context = context;
+        }
+
+        /**
+         * Returns the task group to deploy.
+         *
+         * @return task group
+         */
+        public TaskGroupImmutableInformation getGroup() {
+            return group;
+        }
+
+        /**
+         * Returns the worker that owns the target slot.
+         *
+         * @return worker address
+         */
+        public Address getWorker() {
+            return worker;
+        }
+
+        /**
+         * Returns the slot the coordinator scheduled the deployment on.
+         *
+         * @return slot id
+         */
+        public int getSlotId() {
+            return slotId;
         }
 
         /**
