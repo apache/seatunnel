@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -32,6 +34,7 @@ import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Wire format of the coordinator control surface.
@@ -81,6 +84,9 @@ public final class CoordinatorRpc {
     /** Reports job lifecycle events to the event processor of the coordinator. */
     public static final RpcMethod REPORT_JOB_EVENTS =
             new RpcMethod("Coordinator", "reportJobEvents");
+
+    /** Reports the runtime metrics snapshots of tasks to the coordinator. */
+    public static final RpcMethod REPORT_METRICS = new RpcMethod("Coordinator", "reportMetrics");
 
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;
@@ -287,17 +293,7 @@ public final class CoordinatorRpc {
         return toBytes(
                 out -> {
                     writeHeader(out);
-                    if (events == null) {
-                        out.writeInt(-1);
-                        return;
-                    }
-                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                    try (ObjectOutputStream objectOut = new ObjectOutputStream(buffer)) {
-                        objectOut.writeObject(events);
-                    }
-                    byte[] serialized = buffer.toByteArray();
-                    out.writeInt(serialized.length);
-                    out.write(serialized);
+                    writeSerialized(out, events);
                 });
     }
 
@@ -315,18 +311,42 @@ public final class CoordinatorRpc {
                 payload,
                 in -> {
                     readHeader(in);
-                    int length = in.readInt();
-                    if (length < 0) {
-                        return Collections.emptyList();
-                    }
-                    byte[] serialized = new byte[length];
-                    in.readFully(serialized);
-                    try (ObjectInputStream objectIn =
-                            new ObjectInputStream(new ByteArrayInputStream(serialized))) {
-                        return (List<Event>) objectIn.readObject();
-                    } catch (ClassNotFoundException e) {
-                        throw new ClusterException("Unable to decode job events", e);
-                    }
+                    List<Event> events = (List<Event>) readSerialized(in);
+                    return events == null ? Collections.emptyList() : events;
+                });
+    }
+
+    /**
+     * Encodes runtime task metrics snapshots.
+     *
+     * @param snapshot metrics snapshots by task, may be {@code null}
+     * @return frame bytes
+     */
+    public static byte[] encodeMetricsSnapshotRequest(
+            Map<TaskLocation, SeaTunnelMetricsContext> snapshot) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeSerialized(out, snapshot);
+                });
+    }
+
+    /**
+     * Decodes runtime task metrics snapshots.
+     *
+     * @param payload frame bytes produced by {@link #encodeMetricsSnapshotRequest}
+     * @return metrics snapshots by task, or {@code null} when the frame carried none
+     * @throws ClusterException when the frame is malformed, of another version or carries an
+     *     unreadable snapshot map
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<TaskLocation, SeaTunnelMetricsContext> decodeMetricsSnapshotRequest(
+            byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return (Map<TaskLocation, SeaTunnelMetricsContext>) readSerialized(in);
                 });
     }
 
@@ -430,6 +450,35 @@ public final class CoordinatorRpc {
         byte[] bytes = new byte[length];
         in.readFully(bytes);
         return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static void writeSerialized(DataOutputStream out, Object value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (ObjectOutputStream objectOut = new ObjectOutputStream(buffer)) {
+            objectOut.writeObject(value);
+        }
+        byte[] serialized = buffer.toByteArray();
+        out.writeInt(serialized.length);
+        out.write(serialized);
+    }
+
+    private static Object readSerialized(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            return null;
+        }
+        byte[] serialized = new byte[length];
+        in.readFully(serialized);
+        try (ObjectInputStream objectIn =
+                new ObjectInputStream(new ByteArrayInputStream(serialized))) {
+            return objectIn.readObject();
+        } catch (ClassNotFoundException e) {
+            throw new ClusterException("Unable to decode a serialized frame value", e);
+        }
     }
 
     private static byte[] toBytes(Writer writer) {

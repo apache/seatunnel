@@ -26,15 +26,21 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelHealthMonitor;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 class CoordinatorRpcServiceTest {
 
@@ -65,6 +71,7 @@ class CoordinatorRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_METRICS).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.RUNNING_JOB_METRICS).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.REPORT_JOB_EVENTS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.REPORT_METRICS).isPresent());
     }
 
     @Test
@@ -86,6 +93,37 @@ class CoordinatorRpcServiceTest {
                         CoordinatorRpc.encodeJobEventsRequest(events)));
 
         Mockito.verify(processor, Mockito.times(2)).process(Mockito.any(Event.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void metricsSnapshotRoundTripAndReachTheServer() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 1, 3L), 0, 0);
+        SeaTunnelMetricsContext context = new SeaTunnelMetricsContext();
+        context.counter("records").inc(5);
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+        snapshot.put(location, context);
+
+        Map<TaskLocation, SeaTunnelMetricsContext> decoded =
+                CoordinatorRpc.decodeMetricsSnapshotRequest(
+                        CoordinatorRpc.encodeMetricsSnapshotRequest(snapshot));
+        Assertions.assertEquals(1, decoded.size());
+        Assertions.assertEquals(
+                5L, decoded.values().iterator().next().counter("records").getCount());
+
+        CoordinatorRpcService.register(dispatcher, server);
+        CoordinatorRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CoordinatorRpc.REPORT_METRICS,
+                        CoordinatorRpc.encodeMetricsSnapshotRequest(snapshot)));
+
+        ArgumentCaptor<Map<TaskLocation, SeaTunnelMetricsContext>> captor =
+                ArgumentCaptor.forClass(Map.class);
+        Mockito.verify(server).updateMetrics(captor.capture());
+        Map<TaskLocation, SeaTunnelMetricsContext> received = captor.getValue();
+        Assertions.assertEquals(1, received.size());
+        Assertions.assertEquals(
+                5L, received.values().iterator().next().counter("records").getCount());
     }
 
     @Test

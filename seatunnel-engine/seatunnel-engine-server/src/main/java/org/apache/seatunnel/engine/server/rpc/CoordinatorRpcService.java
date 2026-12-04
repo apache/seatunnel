@@ -25,10 +25,13 @@ import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -140,6 +143,16 @@ public final class CoordinatorRpcService {
                     }
                     return CoordinatorRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                CoordinatorRpc.REPORT_METRICS,
+                request -> {
+                    Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
+                            CoordinatorRpc.decodeMetricsSnapshotRequest(request);
+                    if (snapshot != null) {
+                        server.updateMetrics(snapshot);
+                    }
+                    return CoordinatorRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -159,5 +172,6 @@ public final class CoordinatorRpcService {
         registry.unregister(CoordinatorRpc.JOB_METRICS);
         registry.unregister(CoordinatorRpc.RUNNING_JOB_METRICS);
         registry.unregister(CoordinatorRpc.REPORT_JOB_EVENTS);
+        registry.unregister(CoordinatorRpc.REPORT_METRICS);
     }
 }
