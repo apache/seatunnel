@@ -17,20 +17,35 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.core.job.JobRegistration;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.event.JobEventReporter;
-import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.rest.service.RestServices;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.master.JobHistory;
+import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
+import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
+import org.apache.seatunnel.engine.server.rest.service.RestServices;
+import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
+import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
+import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
+import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
 import java.util.ServiceLoader;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -40,6 +55,70 @@ import java.util.function.Supplier;
  * and message delivery reuse the binding.
  */
 public interface MemberBindings {
+    /**
+     * Wraps the encoded submission in the representation accepted by this member's job store.
+     * The coordinator persists the returned record before making the job visible to the scheduler.
+     *
+     * @param timestamp original submission time in epoch milliseconds
+     * @param deployment bytes produced by the member's payload codec
+     * @return the recoverable record for this submission
+     */
+    JobRegistration registerDeployment(long timestamp, byte[] deployment);
+
+    /** Creates the job controller that owns one submission on the active coordinator. */
+    JobController createJobController(
+            long jobId,
+            byte[] deployment,
+            ExecutorService executor,
+            WorkerResourceManager resources,
+            JobHistory history,
+            EngineStateStores stores,
+            EngineConfig config,
+            EngineMember member);
+
+    /** Factory for scheduled task groups of this coordinator. */
+    org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex.Factory planVertices();
+
+    /** Returns the event buffers bound to this member's cluster. */
+    EventBufferFactory eventBuffers();
+
+    /**
+     * Releases a terminal task group's execution context on its assigned worker.
+     *
+     * @param worker endpoint captured in the pipeline cleanup record
+     * @param taskGroup task group whose context can be discarded
+     * @return completion of the worker's cleanup request; a failed request leaves the task group
+     *     pending for the next cleanup pass
+     */
+    CompletableFuture<Void> clearTaskGroup(MemberEndpoint worker, TaskGroupLocation taskGroup);
+
+    /** Returns the cluster services bound to this member. */
+    ZetaClusterBackend clusterBackend();
+
+    /** Returns a stable per-cluster, per-member namespace for local monitoring storage. */
+    String storageIdentity();
+
+    /** Creates the class-loader service for deployed tasks. */
+    ClassLoaderService classLoaderService(boolean cacheMode);
+
+    /** Creates the scheduler's slot service for a worker. The member initializes it once. */
+    WorkerSlots slotService(WorkerTaskExecutor worker, SlotServiceConfig config);
+
+    /** Creates the worker execution service before it starts accepting tasks. */
+    WorkerTaskExecutor taskExecutionService(EngineMember member);
+
+    /** Creates the coordinator service for a master-capable member. */
+    JobDispatcher coordinatorService(EngineMember member);
+
+    /** Creates the metrics service for this term of the active coordinator. */
+    RealtimeJobMetrics realtimeMetricsService(JobDispatcher coordinator);
+
+    /** Creates history records with the wire layout selected for this member. */
+    org.apache.seatunnel.engine.server.master.JobHistory.Factory jobHistoryFactory();
+
+    /** Binds collection of and decoding of this cluster's worker metrics. */
+    WorkerMetricQueries workerMetrics();
+
     /** Attaches the HTTP endpoints to the services and member transport selected at startup. */
     RestServices restServices();
 
@@ -52,8 +131,16 @@ public interface MemberBindings {
     /** Returns the cluster transport for the elected coordinator's slot allocator. */
     ResourceManagerGateway resourceManagerGateway();
 
+    /** Creates an uninitialized scheduler for this member and deployment. The coordinator owns its lifecycle. */
+    WorkerResourceManager createResourceManager(
+        EngineConfig config,
+        ResourceManagerDeployment deployment);
+
     /** Returns the transport for one worker task, owned by its execution context. */
-    WorkerTaskGateway workerTaskGateway(TaskExecutionContext context);
+    WorkerTaskGateway workerTaskGateway();
+
+    /** Returns the worker's task execution reporting transport. */
+    WorkerExecutionGateway workerExecutionGateway();
 
     /** Returns a checkpoint transport that resolves each task's current owner before dispatch. */
     CheckpointTaskGateway checkpointTasks(Function<TaskGroupLocation, MemberEndpoint> taskOwners);
@@ -74,7 +161,7 @@ public interface MemberBindings {
         String identifier();
 
         /** Attaches to the initialized member without creating another cluster connection. */
-        MemberBindings bind(SeaTunnelServer server);
+        MemberBindings bind(EngineMember server);
     }
 
     /**
@@ -85,7 +172,7 @@ public interface MemberBindings {
      * @return services for this member
      * @throws IllegalArgumentException if the identifier is absent or ambiguous
      */
-    static MemberBindings open(String identifier, SeaTunnelServer server) {
+    static MemberBindings open(String identifier, EngineMember server) {
         Factory selected = null;
         for (Factory candidate :
                 ServiceLoader.load(Factory.class, MemberBindings.class.getClassLoader())) {

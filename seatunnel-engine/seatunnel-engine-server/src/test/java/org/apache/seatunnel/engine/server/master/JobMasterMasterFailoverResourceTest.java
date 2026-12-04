@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
@@ -28,13 +29,14 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Assertions;
@@ -178,7 +180,7 @@ public class JobMasterMasterFailoverResourceTest
                 nodeEngine.getHazelcastInstance().getMap("runningJobState");
         IMap<Object, Long[]> runningJobStateTimestampsIMap =
                 nodeEngine.getHazelcastInstance().getMap("stateTimestamps");
-        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotAllocation>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
 
         return new JobMaster(
@@ -190,7 +192,7 @@ public class JobMasterMasterFailoverResourceTest
                 server.getCoordinatorService().getJobHistoryService(),
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
-                new HazelcastSlotProfileStateStore<>(ownedSlotProfilesIMap),
+                new HazelcastSlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>(ownedSlotProfilesIMap, HazelcastEngineStateStores::wireSlots),
                 new HazelcastJobInfoStateStore<>(nodeEngine.getHazelcastInstance().getMap("runningJobInfo")),
                 loadSeaTunnelConfig().getEngineConfig(),
                 server);
@@ -198,11 +200,11 @@ public class JobMasterMasterFailoverResourceTest
 
     private void persistPreAppliedSlots(JobMaster jobMaster) {
         for (SubPlan subPlan : jobMaster.getPhysicalPlan().getPipelineList()) {
-            Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
-            for (PhysicalVertex coordinator : subPlan.getCoordinatorVertexList()) {
+            Map<TaskGroupLocation, SlotAllocation> slotProfiles = new HashMap<>();
+            for (TaskGroupVertex coordinator : subPlan.getCoordinatorVertexList()) {
                 addPreAppliedSlot(jobMaster, slotProfiles, coordinator);
             }
-            for (PhysicalVertex task : subPlan.getPhysicalVertexList()) {
+            for (TaskGroupVertex task : subPlan.getPhysicalVertexList()) {
                 addPreAppliedSlot(jobMaster, slotProfiles, task);
             }
             jobMaster.setOwnedSlotProfiles(subPlan.getPipelineLocation(), slotProfiles);
@@ -211,8 +213,8 @@ public class JobMasterMasterFailoverResourceTest
 
     private void addPreAppliedSlot(
             JobMaster jobMaster,
-            Map<TaskGroupLocation, SlotProfile> slotProfiles,
-            PhysicalVertex vertex) {
+            Map<TaskGroupLocation, SlotAllocation> slotProfiles,
+            TaskGroupVertex vertex) {
         TaskGroupLocation location = vertex.getTaskGroupLocation();
         slotProfiles.put(
                 location,

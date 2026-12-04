@@ -60,17 +60,25 @@ public class CheckpointBarrierTriggerErrorTest extends AbstractSeaTunnelServerTe
                                         server.getCoordinatorService().getJobStatus(jobId),
                                         JobStatus.RUNNING));
 
-        CheckpointManager spiedCheckpointManager = spy(getCheckpointManager(jobId));
-        CheckpointTaskGateway gateway = Mockito.mock(CheckpointTaskGateway.class,
-                org.mockito.AdditionalAnswers.delegatesTo(spiedCheckpointManager.taskGateway()));
+        JobCheckpointManager spiedCheckpointManager = spy(getCheckpointManager(jobId));
+        CheckpointTaskGateway gateway =
+                Mockito.mock(
+                        CheckpointTaskGateway.class,
+                        org.mockito.AdditionalAnswers.delegatesTo(
+                                spiedCheckpointManager.taskGateway()));
         Mockito.doReturn(gateway).when(spiedCheckpointManager).taskGateway();
-        doAnswer(invocation -> {
-            if (COUNTER.incrementAndGet() == 1) {
-                throw new RuntimeException("An exception occurred while sending the checkpoint barrier.");
-            }
-            return getCheckpointManager(jobId).taskGateway().trigger(
-                    invocation.getArgument(0), invocation.getArgument(1));
-        }).when(gateway).trigger(Mockito.any(), Mockito.any());
+        doAnswer(
+                        invocation -> {
+                            if (COUNTER.incrementAndGet() == 1) {
+                                throw new RuntimeException(
+                                        "An exception occurred while sending the checkpoint barrier.");
+                            }
+                            return getCheckpointManager(jobId)
+                                    .taskGateway()
+                                    .trigger(invocation.getArgument(0), invocation.getArgument(1));
+                        })
+                .when(gateway)
+                .trigger(Mockito.any(), Mockito.any());
         setCheckpointManager(spiedCheckpointManager);
 
         await().atMost(120000, TimeUnit.MILLISECONDS)
@@ -103,19 +111,20 @@ public class CheckpointBarrierTriggerErrorTest extends AbstractSeaTunnelServerTe
         voidPassiveCompletableFuture.join();
     }
 
-    private CheckpointManager getCheckpointManager(Long jobId)
+    private JobCheckpointManager getCheckpointManager(Long jobId)
             throws NoSuchFieldException, IllegalAccessException {
         JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
         Field checkpointManagerField = JobMaster.class.getDeclaredField("checkpointManager");
         checkpointManagerField.setAccessible(true);
-        return (CheckpointManager) checkpointManagerField.get(jobMaster);
+        return (JobCheckpointManager) checkpointManagerField.get(jobMaster);
     }
 
-    private void setCheckpointManager(CheckpointManager checkpointManager)
+    private void setCheckpointManager(JobCheckpointManager checkpointManager)
             throws NoSuchFieldException, IllegalAccessException {
-        CheckpointCoordinator checkpointCoordinator = checkpointManager.getCheckpointCoordinator(1);
+        PipelineCheckpointCoordinator checkpointCoordinator =
+                checkpointManager.getCheckpointCoordinator(1);
         Field checkpointManagerField =
-                CheckpointCoordinator.class.getDeclaredField("checkpointManager");
+                PipelineCheckpointCoordinator.class.getDeclaredField("checkpointManager");
         checkpointManagerField.setAccessible(true);
         checkpointManagerField.set(checkpointCoordinator, checkpointManager);
     }

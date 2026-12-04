@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.compat.hazelcast;
 
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
+import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.SerializationService;
@@ -50,6 +52,9 @@ public final class HazelcastDeploymentPayloadCodec implements DeploymentPayloadC
                         ? service.toObject(data)
                         : CustomClassLoadedObject.deserializeWithCustomClassLoader(
                                 service, classLoader, data);
+        if (type == TaskGroupDeployment.class && value instanceof TaskGroupImmutableInformation) {
+            return type.cast(((TaskGroupImmutableInformation) value).deployment());
+        }
         return type.cast(value);
     }
 

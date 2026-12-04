@@ -33,7 +33,7 @@ import java.util.function.Predicate;
  * data in the pending queue. This solution still had performance drawbacks, so it was changed to
  * use peek blocking, which allows tasks to be scheduled more efficiently.
  *
- * <p>Application scenario: In CoordinatorService, the following process needs to be executed: <br>
+ * <p>Application scenario: In JobDispatcher, the following process needs to be executed: <br>
  * 1. Peek data from the queue. <br>
  * 2. Check if resources are sufficient. <br>
  * 3. If resources are sufficient, take() the data; otherwise, do not take data from the queue.
@@ -78,7 +78,7 @@ public class PeekBlockingQueue<E> {
      * queue to become non-empty. No-op when the queue is empty; a thread waiting on an
      * actually-empty queue still relies on the caller's {@code shutdownNow}/{@code interrupt} to
      * unblock, so do not remove the {@code shutdownNow} call in {@code
-     * CoordinatorService.clearCoordinatorService} assuming this method is sufficient on its own.
+     * JobDispatcher.clearCoordinatorService} assuming this method is sufficient on its own.
      */
     public void release() {
         lock.lock();

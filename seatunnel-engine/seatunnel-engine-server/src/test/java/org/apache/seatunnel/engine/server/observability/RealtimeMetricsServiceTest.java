@@ -81,7 +81,7 @@ public class RealtimeMetricsServiceTest {
     }
 
     private static Object newJobStore(long bucketMs, int retentionMinutes) throws Exception {
-        Class<?> cls = Class.forName(RealtimeMetricsService.class.getName() + "$JobStore");
+        Class<?> cls = Class.forName(RealtimeJobMetrics.class.getName() + "$JobStore");
         Constructor<?> c = cls.getDeclaredConstructor(long.class, int.class);
         c.setAccessible(true);
         return c.newInstance(bucketMs, retentionMinutes);
@@ -102,7 +102,7 @@ public class RealtimeMetricsServiceTest {
     }
 
     private static Object newJobAgg() throws Exception {
-        Class<?> cls = Class.forName(RealtimeMetricsService.class.getName() + "$JobAgg");
+        Class<?> cls = Class.forName(RealtimeJobMetrics.class.getName() + "$JobAgg");
         Constructor<?> c = cls.getDeclaredConstructor();
         c.setAccessible(true);
         return c.newInstance();
@@ -115,7 +115,7 @@ public class RealtimeMetricsServiceTest {
     }
 
     private static Class<?> jobAggParamClass() throws Exception {
-        return Class.forName(RealtimeMetricsService.class.getName() + "$JobAgg");
+        return Class.forName(RealtimeJobMetrics.class.getName() + "$JobAgg");
     }
 
     private static void invokeAggAdd(Object aggById, long id, long value) throws Exception {

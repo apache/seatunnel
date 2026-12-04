@@ -22,7 +22,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -46,7 +46,7 @@ public final class SeatunnelKubernetesApplicationWorker {
         SeatunnelApplicationConfig.configure(config, args[0], args[1], Integer.parseInt(args[2]));
         config.configureApplicationWorkerProcess();
         RunningSeaTunnelServer worker =
-                ZetaMemberLauncher.start(config, null, new ResourceManagerFactory());
+                ZetaMemberLauncher.start(config, null, new ResourceManagerDeployment());
         worker.getServer()
                 .getClusterBackend()
                 .onCoordinatorMemberRemoved(

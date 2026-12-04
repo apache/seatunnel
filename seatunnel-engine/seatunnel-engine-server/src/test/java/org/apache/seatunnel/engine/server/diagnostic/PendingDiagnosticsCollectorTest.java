@@ -23,19 +23,21 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.PendingSourceState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -55,7 +57,7 @@ public class PendingDiagnosticsCollectorTest {
 
     @Test
     public void testCollectWorkerResourceSnapshot() throws UnknownHostException {
-        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        WorkerResourceManager resourceManager = Mockito.mock(WorkerResourceManager.class);
         Address dynamicAddress = new Address("localhost", 5801);
         Address fixedAddress = new Address("localhost", 5802);
 
@@ -82,10 +84,10 @@ public class PendingDiagnosticsCollectorTest {
                         new SlotProfile[] {fixedAssignedA, fixedAssignedB, fixedAssignedC},
                         new SlotProfile[] {slot(fixedAddress, 3, 0L), slot(fixedAddress, 4, 0L)});
 
-        ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+        ConcurrentMap<MemberEndpoint, WorkerResources> workers = new ConcurrentHashMap<>();
         workers.put(HazelcastClusterMembership.endpoint(fixedAddress), fixedWorker);
         workers.put(HazelcastClusterMembership.endpoint(dynamicAddress), dynamicWorker);
-        Mockito.when(resourceManager.snapshotRegisteredWorkers()).thenReturn(workers);
+        Mockito.when(resourceManager.snapshotWorkers()).thenReturn(workers);
 
         WorkerResourceSnapshot snapshot =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(resourceManager);
@@ -120,7 +122,7 @@ public class PendingDiagnosticsCollectorTest {
     @Test
     public void testCollectWorkerResourceSnapshotWithIncompleteProfile()
             throws UnknownHostException {
-        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        WorkerResourceManager resourceManager = Mockito.mock(WorkerResourceManager.class);
         Address registeredAddress = new Address("localhost", 5801);
         WorkerProfile worker = new WorkerProfile();
         worker.setAddress(null);
@@ -130,9 +132,9 @@ public class PendingDiagnosticsCollectorTest {
         worker.setUnassignedSlots(null);
         worker.setAttributes(null);
 
-        ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+        ConcurrentMap<MemberEndpoint, WorkerResources> workers = new ConcurrentHashMap<>();
         workers.put(HazelcastClusterMembership.endpoint(registeredAddress), worker);
-        Mockito.when(resourceManager.snapshotRegisteredWorkers()).thenReturn(workers);
+        Mockito.when(resourceManager.snapshotWorkers()).thenReturn(workers);
 
         WorkerResourceDiagnostic diagnostic =
                 PendingDiagnosticsCollector.collectWorkerResourceSnapshot(resourceManager)
@@ -154,7 +156,7 @@ public class PendingDiagnosticsCollectorTest {
     @Test
     public void testCollectWorkerResourceSnapshotAfterSlotReleaseAndReuse()
             throws UnknownHostException {
-        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        WorkerResourceManager resourceManager = Mockito.mock(WorkerResourceManager.class);
         Address address = new Address("localhost", 5801);
         SlotProfile retained = slot(address, 0, 100L);
         SlotProfile released = slot(address, 1, 200L);
@@ -167,9 +169,9 @@ public class PendingDiagnosticsCollectorTest {
                         new ResourceProfile(CPU.of(4), Memory.of(4096)),
                         new SlotProfile[] {retained, released},
                         new SlotProfile[] {free});
-        ConcurrentMap<MemberEndpoint, WorkerProfile> workers = new ConcurrentHashMap<>();
+        ConcurrentMap<MemberEndpoint, WorkerResources> workers = new ConcurrentHashMap<>();
         workers.put(HazelcastClusterMembership.endpoint(address), worker);
-        Mockito.when(resourceManager.snapshotRegisteredWorkers()).thenReturn(workers);
+        Mockito.when(resourceManager.snapshotWorkers()).thenReturn(workers);
 
         released.unassigned();
         worker.setAssignedSlots(new SlotProfile[] {retained});
@@ -239,17 +241,17 @@ public class PendingDiagnosticsCollectorTest {
         Mockito.when(subPlan.getPipelineId()).thenReturn(1);
         Mockito.when(subPlan.getPipelineFullName()).thenReturn("pipeline-1");
 
-        PhysicalVertex vertexSuccess = Mockito.mock(PhysicalVertex.class);
+        TaskGroupVertex vertexSuccess = Mockito.mock(TaskGroupVertex.class);
         TaskGroupLocation locationSuccess = new TaskGroupLocation(1000L, 1, 1L);
         Mockito.when(vertexSuccess.getTaskGroupLocation()).thenReturn(locationSuccess);
         Mockito.when(vertexSuccess.getTaskFullName()).thenReturn("task-success");
 
-        PhysicalVertex vertexFailA = Mockito.mock(PhysicalVertex.class);
+        TaskGroupVertex vertexFailA = Mockito.mock(TaskGroupVertex.class);
         TaskGroupLocation locationFailA = new TaskGroupLocation(1000L, 1, 2L);
         Mockito.when(vertexFailA.getTaskGroupLocation()).thenReturn(locationFailA);
         Mockito.when(vertexFailA.getTaskFullName()).thenReturn("task-fail-a");
 
-        PhysicalVertex vertexFailB = Mockito.mock(PhysicalVertex.class);
+        TaskGroupVertex vertexFailB = Mockito.mock(TaskGroupVertex.class);
         TaskGroupLocation locationFailB = new TaskGroupLocation(1000L, 1, 3L);
         Mockito.when(vertexFailB.getTaskGroupLocation()).thenReturn(locationFailB);
         Mockito.when(vertexFailB.getTaskFullName()).thenReturn("task-fail-b");
@@ -259,16 +261,16 @@ public class PendingDiagnosticsCollectorTest {
                 .thenReturn(Arrays.asList(vertexSuccess, vertexFailA, vertexFailB));
         Mockito.when(physicalPlan.getPipelineList()).thenReturn(Collections.singletonList(subPlan));
 
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures = new HashMap<>();
-        CompletableFuture<SlotProfile> successFuture =
+        Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> futures = new HashMap<>();
+        CompletableFuture<SlotAllocation> successFuture =
                 CompletableFuture.completedFuture(Mockito.mock(SlotProfile.class));
         futures.put(locationSuccess, successFuture);
 
-        CompletableFuture<SlotProfile> failFutureA = new CompletableFuture<>();
+        CompletableFuture<SlotAllocation> failFutureA = new CompletableFuture<>();
         failFutureA.completeExceptionally(new RuntimeException("no slot available"));
         futures.put(locationFailA, failFutureA);
 
-        CompletableFuture<SlotProfile> failFutureB = new CompletableFuture<>();
+        CompletableFuture<SlotAllocation> failFutureB = new CompletableFuture<>();
         failFutureB.completeExceptionally(new RuntimeException("worker busy"));
         futures.put(locationFailB, failFutureB);
 
@@ -276,10 +278,10 @@ public class PendingDiagnosticsCollectorTest {
 
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster);
 
-        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        WorkerResourceManager resourceManager = Mockito.mock(WorkerResourceManager.class);
         SlotProfile blockingSlot = Mockito.mock(SlotProfile.class);
         Mockito.when(blockingSlot.getOwnerJobID()).thenReturn(2000L);
-        Mockito.when(resourceManager.getAssignedSlots(Mockito.anyMap()))
+        Mockito.when(resourceManager.assignedSlots(Mockito.anyMap()))
                 .thenReturn(Collections.singletonList(blockingSlot));
 
         PendingJobDiagnostic diagnostic =

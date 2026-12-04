@@ -60,7 +60,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
         Task transformTask = mock(Task.class);
         when(transformTask.getTaskID()).thenReturn(12L);
 
-        PhysicalVertex physicalVertex =
+        TaskGroupVertex physicalVertex =
                 newPhysicalVertex(
                         ExecutionState.FINISHED, "idle-source", sourceTask, transformTask);
 
@@ -75,7 +75,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
         when(sourceTask.getTaskID()).thenReturn(21L);
         when(sourceTask.isUnboundedSourceTask()).thenReturn(false);
 
-        PhysicalVertex physicalVertex =
+        TaskGroupVertex physicalVertex =
                 newPhysicalVertex(ExecutionState.FINISHED, "bounded-source", sourceTask);
 
         Assertions.assertFalse(
@@ -88,7 +88,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
         Task transformTask = mock(Task.class);
         when(transformTask.getTaskID()).thenReturn(31L);
 
-        PhysicalVertex physicalVertex =
+        TaskGroupVertex physicalVertex =
                 newPhysicalVertex(ExecutionState.FINISHED, "transform", transformTask);
 
         Assertions.assertFalse(
@@ -102,7 +102,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
         when(sourceTask.getTaskID()).thenReturn(41L);
         when(sourceTask.isUnboundedSourceTask()).thenReturn(true);
 
-        PhysicalVertex physicalVertex =
+        TaskGroupVertex physicalVertex =
                 newPhysicalVertex(ExecutionState.RUNNING, "running-source", sourceTask);
 
         Assertions.assertFalse(
@@ -158,7 +158,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 Collections.emptyMap());
     }
 
-    private PhysicalVertex newPhysicalVertex(
+    private TaskGroupVertex newPhysicalVertex(
             ExecutionState executionState, String taskGroupName, Task... tasks) {
         TaskGroupLocation taskGroupLocation =
                 new TaskGroupLocation(1L, 1, taskGroupName.hashCode() & Integer.MAX_VALUE);
@@ -186,7 +186,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                         .getHazelcastInstance()
                         .getFlakeIdGenerator("physical-vertex-test-" + UUID.randomUUID());
 
-        return new PhysicalVertex(
+        return new TaskGroupVertex(
                 0,
                 1,
                 taskGroup,
@@ -197,7 +197,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 Collections.emptyList(),
                 jobImmutableInformation,
                 System.currentTimeMillis(),
-                nodeEngine,
+                new HazelcastTaskGroupPlacement(nodeEngine),
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap));
     }

@@ -30,7 +30,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -65,7 +65,7 @@ public class ServerExecuteCommand extends ClusterMembersCommandSupport
         }
 
         ZetaMemberLauncher.start(
-                seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerFactory());
+                seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerDeployment());
     }
 
     /**

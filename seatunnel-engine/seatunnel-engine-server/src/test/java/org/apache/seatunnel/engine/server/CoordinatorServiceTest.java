@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
@@ -65,6 +67,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -1086,17 +1089,17 @@ public class CoordinatorServiceTest {
         Set<Long> runningJobIds = Collections.singleton(1L);
         Assertions.assertTrue(
                 CoordinatorService.collectRunningWorkerAddresses(
-                                (Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>>) null,
+                                (Map<PipelineLocation, Map<TaskGroupLocation, SlotAllocation>>) null,
                                 runningJobIds)
                         .isEmpty());
 
         Address worker = new Address("127.0.0.1", 5801);
-        Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
+        Map<PipelineLocation, Map<TaskGroupLocation, SlotAllocation>> ownedSlotProfiles =
                 new HashMap<>();
         ownedSlotProfiles.put(null, Collections.emptyMap());
         ownedSlotProfiles.put(new PipelineLocation(1L, 1), null);
 
-        Map<TaskGroupLocation, SlotProfile> pipelineOwnedSlotProfiles = new HashMap<>();
+        Map<TaskGroupLocation, SlotAllocation> pipelineOwnedSlotProfiles = new HashMap<>();
         pipelineOwnedSlotProfiles.put(new TaskGroupLocation(1L, 1, 1L), null);
         pipelineOwnedSlotProfiles.put(
                 new TaskGroupLocation(1L, 1, 2L), new SlotProfile(worker, 1, null, "slot-1"));
@@ -1106,7 +1109,7 @@ public class CoordinatorServiceTest {
         ownedSlotProfiles.put(new PipelineLocation(2L, 1), pipelineOwnedSlotProfiles);
 
         Assertions.assertEquals(
-                Collections.singleton(worker),
+                Collections.singleton(new MemberEndpoint(worker.getHost(), worker.getPort())),
                 CoordinatorService.collectRunningWorkerAddresses(ownedSlotProfiles, runningJobIds));
     }
 

@@ -38,6 +38,14 @@ public interface MetricSample {
      */
     Map<String, String> tags();
 
+    /**
+     * Decodes a worker's encoded samples without materializing intermediate measurement objects.
+     */
+    @FunctionalInterface
+    interface Reader {
+        void read(byte[] encoded, Receiver receiver);
+    }
+
     /** Receives each sample in the order encoded, preserving its numeric type and precision. */
     interface Receiver {
         /**

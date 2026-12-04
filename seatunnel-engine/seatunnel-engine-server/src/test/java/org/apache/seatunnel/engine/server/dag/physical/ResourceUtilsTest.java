@@ -21,7 +21,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 
 import org.junit.jupiter.api.Test;
 
@@ -44,9 +44,9 @@ class ResourceUtilsTest {
         JobMaster jobMaster = mock(JobMaster.class);
         PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
         SubPlan subPlan = mock(SubPlan.class);
-        PhysicalVertex vertex = mock(PhysicalVertex.class);
+        TaskGroupVertex vertex = mock(TaskGroupVertex.class);
         TaskGroupLocation taskLocation = new TaskGroupLocation(1L, 2, 3L);
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplied = new HashMap<>();
+        Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> preApplied = new HashMap<>();
         preApplied.put(taskLocation, null);
 
         configure(jobMaster, physicalPlan, subPlan, Collections.singletonList(vertex), preApplied);
@@ -54,7 +54,7 @@ class ResourceUtilsTest {
 
         assertThrows(
                 NoEnoughResourceException.class,
-                () -> ResourceUtils.applyResourceForPipeline(jobMaster, subPlan));
+                () -> PipelineSlotAllocator.applyResourceForPipeline(jobMaster, subPlan));
     }
 
     @Test
@@ -71,19 +71,19 @@ class ResourceUtilsTest {
         JobMaster jobMaster = mock(JobMaster.class);
         PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
         SubPlan subPlan = mock(SubPlan.class);
-        PhysicalVertex successfulVertex = mock(PhysicalVertex.class);
-        PhysicalVertex failedVertex = mock(PhysicalVertex.class);
+        TaskGroupVertex successfulVertex = mock(TaskGroupVertex.class);
+        TaskGroupVertex failedVertex = mock(TaskGroupVertex.class);
         TaskGroupLocation successfulLocation = new TaskGroupLocation(1L, 2, 3L);
         TaskGroupLocation failedLocation = new TaskGroupLocation(1L, 2, 4L);
         PipelineLocation pipelineLocation = new PipelineLocation(1L, 2);
-        SlotProfile successfulSlot = mock(SlotProfile.class);
-        CompletableFuture<SlotProfile> failedFuture = new CompletableFuture<>();
+        SlotAllocation successfulSlot = mock(SlotAllocation.class);
+        CompletableFuture<SlotAllocation> failedFuture = new CompletableFuture<>();
         if (cancelFuture) {
             failedFuture.cancel(false);
         } else {
             failedFuture.completeExceptionally(new RuntimeException("slot request failed"));
         }
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplied = new HashMap<>();
+        Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> preApplied = new HashMap<>();
         preApplied.put(successfulLocation, CompletableFuture.completedFuture(successfulSlot));
         preApplied.put(failedLocation, failedFuture);
 
@@ -99,7 +99,7 @@ class ResourceUtilsTest {
 
         assertThrows(
                 NoEnoughResourceException.class,
-                () -> ResourceUtils.applyResourceForPipeline(jobMaster, subPlan));
+                () -> PipelineSlotAllocator.applyResourceForPipeline(jobMaster, subPlan));
 
         verify(jobMaster)
                 .setOwnedSlotProfiles(
@@ -111,8 +111,8 @@ class ResourceUtilsTest {
             JobMaster jobMaster,
             PhysicalPlan physicalPlan,
             SubPlan subPlan,
-            List<PhysicalVertex> vertices,
-            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplied) {
+            List<TaskGroupVertex> vertices,
+            Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> preApplied) {
         when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
         when(physicalPlan.getPreApplyResourceFutures()).thenReturn(preApplied);
         when(subPlan.getCoordinatorVertexList()).thenReturn(Collections.emptyList());

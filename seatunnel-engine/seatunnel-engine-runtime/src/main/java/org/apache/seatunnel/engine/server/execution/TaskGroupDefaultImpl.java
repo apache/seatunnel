@@ -33,7 +33,7 @@ public class TaskGroupDefaultImpl implements TaskGroup {
         this.taskGroupLocation = taskGroupLocation;
         this.taskGroupName = taskGroupName;
         // keep the order of tasks, make sure the order of tasks is the same as the jars order in
-        // {@link PhysicalVertex::pluginJarsUrls}
+        // {@link TaskGroupVertex::pluginJarsUrls}
         this.tasks = new LinkedHashMap<>();
         tasks.forEach(t -> this.tasks.put(t.getTaskID(), t));
     }

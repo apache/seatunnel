@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 
 
 import javax.servlet.ServletException;
@@ -35,7 +35,7 @@ import java.util.function.Supplier;
  * REST entry point for active-master realtime observability snapshots.
  *
  * <p>The servlet only serves requests on the current master. It validates the realtime metrics
- * path, delegates aggregation reads to {@link RealtimeMetricsService}, and keeps the HTTP contract
+ * path, delegates aggregation reads to {@link RealtimeJobMetrics}, and keeps the HTTP contract
  * small: job summaries, vertex busy windows, edge backpressure windows, and collector status.
  */
 public class RealtimeMetricsServlet extends BaseServlet {
@@ -44,9 +44,9 @@ public class RealtimeMetricsServlet extends BaseServlet {
     private static final long MAX_WINDOW_MS = TimeUnit.MINUTES.toMillis(10);
 
     private final BooleanSupplier masterNode;
-    private final Supplier<RealtimeMetricsService> realtimeMetrics;
+    private final Supplier<RealtimeJobMetrics> realtimeMetrics;
 
-    public RealtimeMetricsServlet(BooleanSupplier masterNode, Supplier<RealtimeMetricsService> realtimeMetrics) {
+    public RealtimeMetricsServlet(BooleanSupplier masterNode, Supplier<RealtimeJobMetrics> realtimeMetrics) {
         this.masterNode = masterNode;
         this.realtimeMetrics = realtimeMetrics;
     }
@@ -59,7 +59,7 @@ public class RealtimeMetricsServlet extends BaseServlet {
             resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Not a master node");
             return;
         }
-        RealtimeMetricsService service = realtimeMetrics.get();
+        RealtimeJobMetrics service = realtimeMetrics.get();
         if (service == null) {
             resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
             return;

@@ -39,6 +39,7 @@ import java.util.Map;
 
 import org.apache.seatunnel.engine.server.MemberServices;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
@@ -65,9 +66,10 @@ public final class HazelcastRestServices {
             com.hazelcast.instance.impl.NodeExtension nodeExtension =
                     nodeEngine.getNode().getNodeExtension();
             if (nodeExtension instanceof MemberServices) {
-                seaTunnelServer =
-                        ((MemberServices) nodeExtension)
-                                .getSeaTunnelServer();
+                EngineMember member = ((MemberServices) nodeExtension).getSeaTunnelServer();
+                if (member instanceof SeaTunnelServer) {
+                    seaTunnelServer = (SeaTunnelServer) member;
+                }
             }
         } catch (Throwable ignored) {
             // ignore

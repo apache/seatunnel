@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
-import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -30,9 +30,9 @@ public class TaskCallTimer extends Thread {
     long nextExecutionTime;
     long delay;
 
-    TaskExecutionService.CooperativeTaskWorker cooperativeTaskWorker;
+    WorkerTaskExecutor.CooperativeTaskWorker cooperativeTaskWorker;
     AtomicBoolean keep;
-    TaskExecutionService.RunBusWorkSupplier runBusWorkSupplier;
+    WorkerTaskExecutor.RunBusWorkSupplier runBusWorkSupplier;
 
     TaskTracker taskTracker;
 
@@ -43,8 +43,8 @@ public class TaskCallTimer extends Thread {
     public TaskCallTimer(
             long delay,
             AtomicBoolean keep,
-            TaskExecutionService.RunBusWorkSupplier runBusWorkSupplier,
-            TaskExecutionService.CooperativeTaskWorker cooperativeTaskWorker) {
+            WorkerTaskExecutor.RunBusWorkSupplier runBusWorkSupplier,
+            WorkerTaskExecutor.CooperativeTaskWorker cooperativeTaskWorker) {
         this.delay = delay;
         this.keep = keep;
         this.runBusWorkSupplier = runBusWorkSupplier;

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.serializable;
 
+import org.apache.seatunnel.engine.hazelcast.compat.TaskCommandMemberOperation;
 import org.apache.seatunnel.engine.hazelcast.compat.TaskGroupMemberOperation;
 import org.apache.seatunnel.engine.server.event.JobEventReportOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -64,7 +65,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int SOURCE_UNREGISTER_TYPE = LegacyTaskTypeIds.SOURCE_UNREGISTER_TYPE;
 
-    public static final int GET_TASKGROUP_ADDRESS_TYPE = LegacyTaskTypeIds.GET_TASKGROUP_ADDRESS_TYPE;
+    public static final int GET_TASKGROUP_ADDRESS_TYPE =
+            LegacyTaskTypeIds.GET_TASKGROUP_ADDRESS_TYPE;
 
     public static final int SINK_REGISTER_TYPE = LegacyTaskTypeIds.SINK_REGISTER_TYPE;
 
@@ -82,25 +84,32 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int RESTORED_SPLIT_OPERATOR = LegacyTaskTypeIds.RESTORED_SPLIT_OPERATOR;
 
-    public static final int NOTIFY_TASK_STATUS_OPERATOR = LegacyTaskTypeIds.NOTIFY_TASK_STATUS_OPERATOR;
+    public static final int NOTIFY_TASK_STATUS_OPERATOR =
+            LegacyTaskTypeIds.NOTIFY_TASK_STATUS_OPERATOR;
 
     public static final int BARRIER_FLOW_OPERATOR = LegacyTaskTypeIds.BARRIER_FLOW_OPERATOR;
 
     public static final int LAST_CHECKPOINT_NOTIFY = LegacyTaskTypeIds.LAST_CHECKPOINT_NOTIFY;
 
-    public static final int GET_TASKGROUP_METRICS_OPERATION = LegacyTaskTypeIds.GET_TASKGROUP_METRICS_OPERATION;
+    public static final int GET_TASKGROUP_METRICS_OPERATION =
+            LegacyTaskTypeIds.GET_TASKGROUP_METRICS_OPERATION;
 
-    public static final int CLEAN_TASKGROUP_CONTEXT_OPERATION = LegacyTaskTypeIds.CLEAN_TASKGROUP_CONTEXT_OPERATION;
+    public static final int CLEAN_TASKGROUP_CONTEXT_OPERATION =
+            LegacyTaskTypeIds.CLEAN_TASKGROUP_CONTEXT_OPERATION;
 
-    public static final int SOURCE_READER_EVENT_OPERATOR = LegacyTaskTypeIds.SOURCE_READER_EVENT_OPERATOR;
+    public static final int SOURCE_READER_EVENT_OPERATOR =
+            LegacyTaskTypeIds.SOURCE_READER_EVENT_OPERATOR;
 
-    public static final int CHECK_TASKGROUP_IS_EXECUTING = LegacyTaskTypeIds.CHECK_TASKGROUP_IS_EXECUTING;
+    public static final int CHECK_TASKGROUP_IS_EXECUTING =
+            LegacyTaskTypeIds.CHECK_TASKGROUP_IS_EXECUTING;
 
     public static final int GET_METRICS_OPERATION = LegacyTaskTypeIds.GET_METRICS_OPERATION;
 
-    public static final int SEND_CONNECTOR_JAR_TO_MEMBER_NODE_OPERATION = LegacyTaskTypeIds.SEND_CONNECTOR_JAR_TO_MEMBER_NODE_OPERATION;
+    public static final int SEND_CONNECTOR_JAR_TO_MEMBER_NODE_OPERATION =
+            LegacyTaskTypeIds.SEND_CONNECTOR_JAR_TO_MEMBER_NODE_OPERATION;
 
-    public static final int DELETE_CONNECTOR_JAR_IN_EXECUTION_NODE = LegacyTaskTypeIds.DELETE_CONNECTOR_JAR_IN_EXECUTION_NODE;
+    public static final int DELETE_CONNECTOR_JAR_IN_EXECUTION_NODE =
+            LegacyTaskTypeIds.DELETE_CONNECTOR_JAR_IN_EXECUTION_NODE;
 
     public static final int REPORT_JOB_EVENT = LegacyTaskTypeIds.REPORT_JOB_EVENT;
 
@@ -110,7 +119,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int REPORT_METRICS_OPERATION = LegacyTaskTypeIds.REPORT_METRICS_OPERATION;
 
-    public static final int SOURCE_ENUMERATOR_EVENT_TYPE = LegacyTaskTypeIds.SOURCE_ENUMERATOR_EVENT_TYPE;
+    public static final int SOURCE_ENUMERATOR_EVENT_TYPE =
+            LegacyTaskTypeIds.SOURCE_ENUMERATOR_EVENT_TYPE;
 
     public static final int FACTORY_ID = LegacyTaskTypeIds.FACTORY_ID;
 
@@ -129,6 +139,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
         @Override
         public IdentifiedDataSerializable create(int typeId) {
             switch (typeId) {
+                case TaskCommandMemberOperation.TYPE:
+                    return new TaskCommandMemberOperation();
                 case TaskGroupMemberOperation.TYPE:
                     return new TaskGroupMemberOperation();
                 case SOURCE_REGISTER_TYPE:

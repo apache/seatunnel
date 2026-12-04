@@ -39,7 +39,7 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -345,7 +345,7 @@ public class SplitClusterFaultToleranceIT {
      * Regression test for the CANCELING-stuck-forever bug fixed by <a
      * href="https://github.com/apache/seatunnel/pull/10729">#10729</a> ("[Fix][Zeta] prevent cancel
      * stuck and downgrade tmp cleanup failure"). Before that fix, {@code
-     * PhysicalVertex#noticeTaskExecutionServiceCancel} sent a {@code CancelTaskOperation} to the
+     * TaskGroupVertex#noticeTaskExecutionServiceCancel} sent a {@code CancelTaskOperation} to the
      * worker owning the task and retried while that worker remained a cluster member, but once the
      * worker actually left the cluster before acking the cancel, the retry loop simply exited
      * without ever resolving the task's state: the vertex - and therefore its pipeline and job -
@@ -354,7 +354,7 @@ public class SplitClusterFaultToleranceIT {
      * missing and the vertex is still CANCELING, mark it CANCELED locally.
      *
      * <p>{@code CoordinatorService#failedTaskOnMemberRemoved} also matches CANCELING tasks when a
-     * member is lost, but it cannot be the one to save this race: {@code PhysicalVertex#cancel},
+     * member is lost, but it cannot be the one to save this race: {@code TaskGroupVertex#cancel},
      * {@code #updateTaskState} and {@code #stateProcess} are all {@code synchronized} on the vertex
      * itself, and the whole call chain down into {@code noticeTaskExecutionServiceCancel} runs
      * without releasing that lock. A competing {@code failedTaskOnMemberRemoved} call has to go
@@ -370,7 +370,7 @@ public class SplitClusterFaultToleranceIT {
      * cluster, and {@link #testStreamJobRestoreInWorkerDown()} kills a worker on a job that is
      * simply RUNNING with no cancel in flight, then cancels only after restore has completed. This
      * test constructs the narrow race directly: it white-box polls {@code
-     * PhysicalVertex#getExecutionState()} (same in-JVM technique as {@code
+     * TaskGroupVertex#getExecutionState()} (same in-JVM technique as {@code
      * SplitClusterPendingJobLifecycleFailoverIT#getJobMaster}) in a tight loop right after issuing
      * the cancel, and shuts the worker down the instant a task vertex is first observed CANCELING -
      * landing squarely inside the RPC-in-flight window instead of guessing at timing.
@@ -499,7 +499,7 @@ public class SplitClusterFaultToleranceIT {
         subPlan.getPhysicalVertexList().forEach(SplitClusterFaultToleranceIT::assertRunningVertex);
     }
 
-    private static void assertRunningVertex(PhysicalVertex physicalVertex) {
+    private static void assertRunningVertex(TaskGroupVertex physicalVertex) {
         Assertions.assertEquals(ExecutionState.RUNNING, physicalVertex.getExecutionState());
     }
 
@@ -530,8 +530,8 @@ public class SplitClusterFaultToleranceIT {
         return false;
     }
 
-    private static boolean isAnyVertexCanceling(List<PhysicalVertex> vertices) {
-        for (PhysicalVertex vertex : vertices) {
+    private static boolean isAnyVertexCanceling(List<TaskGroupVertex> vertices) {
+        for (TaskGroupVertex vertex : vertices) {
             if (ExecutionState.CANCELING.equals(vertex.getExecutionState())) {
                 return true;
             }
@@ -966,17 +966,17 @@ public class SplitClusterFaultToleranceIT {
      * {@code executionContexts}, i.e. a task that is genuinely still executing on this worker.
      *
      * <p>That collision is reachable through only one narrow window. On master failover, {@code
-     * PhysicalVertex#initStateFuture()} restores each vertex's persisted {@link ExecutionState}
+     * TaskGroupVertex#initStateFuture()} restores each vertex's persisted {@link ExecutionState}
      * from the running-job IMap and, for a persisted state of RUNNING or DEPLOYING, pings the
      * worker via {@code checkTaskGroupIsExecuting} to self-heal a state that no longer matches
      * reality. The restored state is then replayed per vertex through {@code
-     * PhysicalVertex#restoreExecutionState()}, which calls {@code PhysicalVertex#stateProcess()} —
+     * TaskGroupVertex#restoreExecutionState()}, which calls {@code TaskGroupVertex#stateProcess()} —
      * the vertex-level switch on {@link ExecutionState}, not the pipeline-level one in {@code
      * SubPlan}. For RUNNING, a confirmed-alive task is simply left as RUNNING and {@code
-     * PhysicalVertex#stateProcess}'s {@code case RUNNING} does nothing, so no redeploy call is ever
+     * TaskGroupVertex#stateProcess}'s {@code case RUNNING} does nothing, so no redeploy call is ever
      * made. For DEPLOYING, that same confirmation still leaves the state as DEPLOYING (the check
      * only ever downgrades to FAILING, it never upgrades to RUNNING), and {@code
-     * PhysicalVertex#stateProcess}'s {@code case DEPLOYING} unconditionally calls {@code deploy()}
+     * TaskGroupVertex#stateProcess}'s {@code case DEPLOYING} unconditionally calls {@code deploy()}
      * again — this is the exact pre-fix crash site. DEPLOYING only persists in the IMap for the
      * duration of one worker deploy RPC round trip (typically low single-digit milliseconds), so
      * hitting it needs a deliberately constructed trigger rather than a blind sleep.
@@ -987,7 +987,7 @@ public class SplitClusterFaultToleranceIT {
      * master's own in-JVM {@link JobMaster#getPhysicalPlan()} for any vertex reporting {@link
      * ExecutionState#DEPLOYING}. {@code SubPlan#stateProcess}'s {@code case DEPLOYING} drives that
      * fan-out one vertex at a time on a single thread — each vertex's {@code makeTaskGroupDeploy()}
-     * synchronously runs {@code PhysicalVertex#stateProcess} and its deploy RPC before the next
+     * synchronously runs {@code TaskGroupVertex#stateProcess} and its deploy RPC before the next
      * vertex is touched. A vertex therefore becomes visibly DEPLOYING just before its RPC to the
      * worker goes out, and stays that way until the ack returns, so raising the parallelism does
      * not widen any single vertex's window — it multiplies how many independent windows the watcher
@@ -999,7 +999,7 @@ public class SplitClusterFaultToleranceIT {
      * does not control. That asymmetry, not luck, is what makes the trigger reliable.
      *
      * <p>Observing DEPLOYING at kill time guarantees the persisted state driving restore is
-     * DEPLOYING, which is necessary to reach {@code PhysicalVertex#stateProcess}'s redeploy branch,
+     * DEPLOYING, which is necessary to reach {@code TaskGroupVertex#stateProcess}'s redeploy branch,
      * but it does not by itself guarantee the worker had already finished deploying that vertex —
      * the other ingredient the pre-fix crash needs. Both sub-cases are legitimate outcomes of this
      * trigger, and this test's assertions are written to hold cleanly on either one: if the worker
@@ -1817,7 +1817,7 @@ public class SplitClusterFaultToleranceIT {
         subPlan.getPhysicalVertexList().forEach(SplitClusterFaultToleranceIT::assertVertexRunning);
     }
 
-    private static void assertVertexRunning(PhysicalVertex physicalVertex) {
+    private static void assertVertexRunning(TaskGroupVertex physicalVertex) {
         Assertions.assertEquals(ExecutionState.RUNNING, physicalVertex.getExecutionState());
     }
 

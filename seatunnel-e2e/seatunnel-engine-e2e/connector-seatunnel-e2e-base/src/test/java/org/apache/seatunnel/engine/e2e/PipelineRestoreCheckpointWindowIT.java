@@ -34,7 +34,7 @@ import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.e2e.restorewindow.RestoreWindowGate;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
@@ -498,7 +498,7 @@ public class PipelineRestoreCheckpointWindowIT {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
         Assertions.assertNotNull(jobMaster, "the job master must exist while the job is running");
-        CheckpointCoordinator coordinator =
+        PipelineCheckpointCoordinator coordinator =
                 jobMaster.getCheckpointManager().getCheckpointCoordinator(pipelineId);
         Assertions.assertNotNull(coordinator, "the checkpoint coordinator must exist");
         return coordinator.getCheckpointIdCounter().get();

@@ -44,6 +44,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
+import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacySchemaChangeTask;
 import org.apache.seatunnel.engine.server.task.flow.ActionFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
@@ -96,7 +97,7 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
  *
  * <p>Checkpoint coordination is handled by accumulating per-cycle ACKs via {@link #ack(Barrier)}
  * and buffering per-action state snapshots via {@link #addState(Barrier, ActionStateKey, List)}
- * before sending a single checkpoint acknowledgement to the {@code CheckpointCoordinator}.
+ * before sending a single checkpoint acknowledgement to the {@code PipelineCheckpointCoordinator}.
  *
  * <p>Subclasses must implement {@link #collect()} (the main data-reading loop) and {@link
  * #createSourceFlowLifeCycle} (factory for the source-specific lifecycle).
@@ -481,8 +482,8 @@ public abstract class SeaTunnelTask extends AbstractTask implements LegacySchema
      *       prepareCloseStatus} is set to {@code true} to trigger the {@code RUNNING →
      *       PREPARE_CLOSE} transition.
      *   <li>If the barrier is a snapshot barrier, a checkpoint acknowledgement containing all
-     *       buffered {@link ActionSubtaskState}s is sent to the {@code CheckpointCoordinator} on
-     *       the master node.
+     *       buffered {@link ActionSubtaskState}s is sent to the {@code
+     *       PipelineCheckpointCoordinator} on the master node.
      * </ol>
      *
      * @param barrier the checkpoint or prepare-close barrier being acknowledged
@@ -498,8 +499,7 @@ public abstract class SeaTunnelTask extends AbstractTask implements LegacySchema
                 this.prepareCloseBarrierId.set(barrier.getId());
             }
             if (barrier.snapshot()) {
-                this.getExecutionContext()
-                        .taskGateway()
+                getWorkerTaskGateway()
                         .acknowledgeCheckpoint(
                                 this.taskLocation,
                                 (CheckpointBarrier) barrier,
@@ -507,6 +507,12 @@ public abstract class SeaTunnelTask extends AbstractTask implements LegacySchema
                         .join();
             }
         }
+    }
+
+    /** Returns the worker transport used for checkpoint and schema notifications. */
+    @Override
+    public WorkerTaskGateway getWorkerTaskGateway() {
+        return getExecutionContext().taskGateway();
     }
 
     /**
@@ -522,7 +528,7 @@ public abstract class SeaTunnelTask extends AbstractTask implements LegacySchema
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
-        return this.getExecutionContext().taskGateway().schemaChangeBeforeCheckpoint(taskLocation);
+        return getWorkerTaskGateway().schemaChangeBeforeCheckpoint(taskLocation);
     }
 
     /**
@@ -538,15 +544,15 @@ public abstract class SeaTunnelTask extends AbstractTask implements LegacySchema
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
-        return this.getExecutionContext().taskGateway().schemaChangeAfterCheckpoint(taskLocation);
+        return getWorkerTaskGateway().schemaChangeAfterCheckpoint(taskLocation);
     }
 
     /**
      * Buffers a per-action checkpoint state snapshot for the given barrier.
      *
      * <p>Each action in the task chain serializes its state as a list of byte arrays and registers
-     * it here. The accumulated states are later sent to the {@code CheckpointCoordinator} when all
-     * cycles have ACKed via {@link #ack(Barrier)}.
+     * it here. The accumulated states are later sent to the {@code PipelineCheckpointCoordinator}
+     * when all cycles have ACKed via {@link #ack(Barrier)}.
      *
      * @param barrier the checkpoint barrier this state belongs to
      * @param stateKey identifies the action that produced the state

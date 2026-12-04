@@ -29,7 +29,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
@@ -339,7 +339,7 @@ public class BackpressureSlowSinkIT {
                         .getJobMaster(jobId)
                         .getPhysicalPlan()
                         .getPipelineList()) {
-            for (PhysicalVertex vertex : pipeline.getPhysicalVertexList()) {
+            for (TaskGroupVertex vertex : pipeline.getPhysicalVertexList()) {
                 for (Task template : vertex.getTaskGroup().getTasks()) {
                     if (template instanceof SourceSeaTunnelTask) {
                         SourceSeaTunnelTask<?, ?> source =

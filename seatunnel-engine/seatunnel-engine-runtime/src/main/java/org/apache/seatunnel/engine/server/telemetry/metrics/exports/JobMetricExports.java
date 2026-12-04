@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
-import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
@@ -38,7 +38,7 @@ public class JobMetricExports extends AbstractCollector {
         List<MetricFamilySamples> mfs = new ArrayList();
         // Report metrics only when the local node is ACTIVE and the master is available.
         if (isMaster() && isCoordinatorReady()) {
-            CoordinatorService coordinatorService = getReadyCoordinatorService();
+            JobDispatcher coordinatorService = getReadyCoordinatorService();
             if (coordinatorService == null) {
                 return mfs;
             }

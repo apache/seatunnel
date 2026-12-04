@@ -17,10 +17,10 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
-import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
@@ -29,7 +29,7 @@ import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
@@ -163,12 +163,12 @@ public interface EngineStateStores extends AutoCloseable {
     }
 
     /** Submitted definitions and initialization times used to reconstruct active jobs. */
-    default JobInfoStateStore<JobInfo> jobInfoStateStore() {
+    default JobInfoStateStore<JobRegistration> jobInfoStateStore() {
         throw new UnsupportedOperationException("This backend does not provide jobInfoStateStore");
     }
 
     /** Slot assignments persisted per pipeline so a subsequent coordinator can release or reuse them. */
-    default SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotProfile> slotProfileStateStore() {
+    default SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> slotProfileStateStore() {
         throw new UnsupportedOperationException("This backend does not provide slotProfileStateStore");
     }
 

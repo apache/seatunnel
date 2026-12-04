@@ -21,12 +21,15 @@ import org.apache.seatunnel.engine.cluster.ClusterMembership;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
-import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
+import org.apache.seatunnel.engine.server.service.slot.SlotAllocationResult;
 
 /** Member observations and worker calls used by the coordinator's resource manager. */
 public interface ResourceManagerGateway extends ClusterMembership {
+    /** Reports this member's slot inventory to the coordinator observed at dispatch time. */
+    CompletableFuture<Void> heartbeat(WorkerResources worker);
+
     /**
      * Asks one existing member for its current worker resources.
      *
@@ -34,7 +37,7 @@ public interface ResourceManagerGateway extends ClusterMembership {
      * @return the remote profile or null for a member without a worker service; communication
      *     failures complete the future exceptionally
      */
-    CompletableFuture<WorkerProfile> syncWorker(MemberEndpoint endpoint);
+    CompletableFuture<WorkerResources> syncWorker(MemberEndpoint endpoint);
 
     /**
      * Resets a newly registered worker's resource state before accepting its first heartbeat.
@@ -42,7 +45,7 @@ public interface ResourceManagerGateway extends ClusterMembership {
      * @param worker profile identifying the reporting worker
      * @return future completed by the worker's response
      */
-    CompletableFuture<Void> resetWorker(WorkerProfile worker);
+    CompletableFuture<Void> resetWorker(WorkerResources worker);
 
     /**
      * Requests a slot on a worker selected by the allocation strategy.
@@ -52,8 +55,8 @@ public interface ResourceManagerGateway extends ClusterMembership {
      * @param worker current profile of the selected worker
      * @return allocation result and updated worker profile, or an exceptional completion on failure
      */
-    CompletableFuture<SlotAndWorkerProfile> requestSlot(
-            long jobId, ResourceProfile resource, WorkerProfile worker);
+    CompletableFuture<SlotAllocationResult> requestSlot(
+            long jobId, ResourceProfile resource, WorkerResources worker);
 
     /**
      * Asks the owning worker to release one slot allocation.
@@ -62,5 +65,5 @@ public interface ResourceManagerGateway extends ClusterMembership {
      * @param slot slot assignment, including allocation sequence and worker identity
      * @return the refreshed worker profile after release, or an exceptional completion on failure
      */
-    CompletableFuture<WorkerProfile> releaseSlot(long jobId, SlotProfile slot);
+    CompletableFuture<WorkerResources> releaseSlot(long jobId, SlotAllocation slot);
 }

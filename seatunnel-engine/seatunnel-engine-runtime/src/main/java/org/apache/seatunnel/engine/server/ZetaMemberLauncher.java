@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 import java.util.ServiceLoader;
 
@@ -36,7 +36,7 @@ public final class ZetaMemberLauncher {
      * @return a handle that the caller closes to stop the member
      * @throws IllegalArgumentException if the selected provider is unavailable or ambiguous
      */
-    public static RunningSeaTunnelServer start(MemberConfiguration configuration, String instanceName, ResourceManagerFactory resourceManagerFactory) {
+    public static RunningSeaTunnelServer start(MemberConfiguration configuration, String instanceName, ResourceManagerDeployment resourceManagerFactory) {
         EngineConfig engine = configuration.getEngineConfig();
         engine.validateBackends();
         String selected = engine.getClusterBackend();

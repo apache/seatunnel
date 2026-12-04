@@ -17,17 +17,17 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
-import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class TaskTracker {
     public final AtomicInteger expiredTimes = new AtomicInteger(0);
-    public final TaskExecutionService.TaskGroupExecutionTracker taskGroupExecutionTracker;
+    public final WorkerTaskExecutor.TaskGroupExecutionTracker taskGroupExecutionTracker;
     public final Task task;
 
     public TaskTracker(
-            Task task, TaskExecutionService.TaskGroupExecutionTracker taskGroupExecutionTracker) {
+            Task task, WorkerTaskExecutor.TaskGroupExecutionTracker taskGroupExecutionTracker) {
         this.task = task;
         this.taskGroupExecutionTracker = taskGroupExecutionTracker;
     }

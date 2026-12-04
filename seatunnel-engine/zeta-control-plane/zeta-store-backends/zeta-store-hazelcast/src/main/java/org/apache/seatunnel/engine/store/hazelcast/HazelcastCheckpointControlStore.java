@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.store.hazelcast;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
+import org.apache.seatunnel.engine.store.CheckpointStateKeys;
 
 import com.hazelcast.map.IMap;
 
@@ -42,11 +43,11 @@ public final class HazelcastCheckpointControlStore<T, G> implements CheckpointCo
     }
 
     public static String statusKey(long jobId, int pipelineId) {
-        return "checkpoint_state_" + jobId + "_" + pipelineId;
+        return CheckpointStateKeys.status(jobId, pipelineId);
     }
 
     public static String readyToCloseKey(long jobId, int pipelineId) {
-        return statusKey(jobId, pipelineId) + "_ready_to_close";
+        return CheckpointStateKeys.readyToClose(jobId, pipelineId);
     }
 
     @Override

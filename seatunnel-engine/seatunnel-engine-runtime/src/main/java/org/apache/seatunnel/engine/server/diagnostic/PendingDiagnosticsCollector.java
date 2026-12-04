@@ -21,16 +21,16 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -60,11 +60,11 @@ public final class PendingDiagnosticsCollector {
     public static PendingJobDiagnostic collectJobDiagnostic(
             PendingJobInfo pendingJobInfo,
             Map<String, String> tagFilter,
-            ResourceManager resourceManager) {
+            WorkerResourceManager resourceManager) {
         if (pendingJobInfo == null) {
             return null;
         }
-        JobMaster jobMaster = pendingJobInfo.getJobMaster();
+        JobController jobMaster = pendingJobInfo.getJobMaster();
         PendingJobDiagnostic diagnostic = new PendingJobDiagnostic();
         diagnostic.setJobId(jobMaster.getJobId());
         diagnostic.setJobName(jobMaster.getJobImmutableInformation().getJobName());
@@ -76,7 +76,7 @@ public final class PendingDiagnosticsCollector {
                 diagnostic.getCheckTime() - pendingJobInfo.getEnqueueTimestamp());
         diagnostic.setTagFilter(
                 tagFilter == null ? Collections.emptyMap() : new HashMap<>(tagFilter));
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> requestFutures =
+        Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> requestFutures =
                 Optional.ofNullable(jobMaster.getPhysicalPlan())
                         .map(PhysicalPlan::getPreApplyResourceFutures)
                         .map(HashMap::new)
@@ -104,8 +104,8 @@ public final class PendingDiagnosticsCollector {
     }
 
     private static void buildPipelineDiagnostics(
-            JobMaster jobMaster,
-            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> requestFutures,
+            JobController jobMaster,
+            Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> requestFutures,
             PendingJobDiagnostic diagnostic) {
         PhysicalPlan plan = jobMaster.getPhysicalPlan();
         if (plan == null) {
@@ -118,13 +118,13 @@ public final class PendingDiagnosticsCollector {
             pipelineDiagnostic.setPipelineId(subPlan.getPipelineId());
             pipelineDiagnostic.setPipelineName(subPlan.getPipelineFullName());
 
-            List<PhysicalVertex> vertices = new ArrayList<>();
+            List<TaskGroupVertex> vertices = new ArrayList<>();
             vertices.addAll(subPlan.getCoordinatorVertexList());
             vertices.addAll(subPlan.getPhysicalVertexList());
 
             int allocated = 0;
             int lacking = 0;
-            for (PhysicalVertex vertex : vertices) {
+            for (TaskGroupVertex vertex : vertices) {
                 TaskGroupLocation location = vertex.getTaskGroupLocation();
                 PendingTaskGroupDiagnostic taskDiagnostic =
                         buildTaskDiagnostic(
@@ -148,7 +148,7 @@ public final class PendingDiagnosticsCollector {
     private static PendingTaskGroupDiagnostic buildTaskDiagnostic(
             TaskGroupLocation location,
             String taskFullName,
-            CompletableFuture<SlotProfile> future) {
+            CompletableFuture<SlotAllocation> future) {
         PendingTaskGroupDiagnostic diagnostic = new PendingTaskGroupDiagnostic();
         diagnostic.setTaskGroupLocation(location);
         diagnostic.setTaskFullName(taskFullName);
@@ -174,7 +174,7 @@ public final class PendingDiagnosticsCollector {
             return diagnostic;
         }
         try {
-            SlotProfile slotProfile = future.join();
+            SlotAllocation slotProfile = future.join();
             if (slotProfile != null) {
                 diagnostic.setAllocated(true);
                 return diagnostic;
@@ -221,20 +221,20 @@ public final class PendingDiagnosticsCollector {
     }
 
     private static List<Long> collectBlockingJobs(
-            ResourceManager resourceManager, long jobId, Map<String, String> tagFilter) {
+            WorkerResourceManager resourceManager, long jobId, Map<String, String> tagFilter) {
         if (resourceManager == null) {
             return Collections.emptyList();
         }
         Map<String, String> tags =
                 tagFilter == null ? Collections.emptyMap() : new HashMap<>(tagFilter);
-        List<SlotProfile> assignedSlots = Collections.emptyList();
+        List<SlotAllocation> assignedSlots = Collections.emptyList();
         try {
-            assignedSlots = resourceManager.getAssignedSlots(tags);
+            assignedSlots = resourceManager.assignedSlots(tags);
         } catch (Exception e) {
             log.warn("Collect assigned slots failed: {}", ExceptionUtils.getMessage(e));
         }
         Set<Long> blocking = new HashSet<>();
-        for (SlotProfile slotProfile : assignedSlots) {
+        for (SlotAllocation slotProfile : assignedSlots) {
             long ownerId = slotProfile.getOwnerJobID();
             if (ownerId > 0 && ownerId != jobId) {
                 blocking.add(ownerId);
@@ -244,18 +244,18 @@ public final class PendingDiagnosticsCollector {
     }
 
     public static PendingClusterSnapshot collectClusterSnapshot(
-            ResourceManager resourceManager, Map<String, String> tagFilter) {
+            WorkerResourceManager resourceManager, Map<String, String> tagFilter) {
         PendingClusterSnapshot snapshot = new PendingClusterSnapshot();
         if (resourceManager == null) {
             return snapshot;
         }
         Map<String, String> tags =
                 tagFilter == null ? Collections.emptyMap() : new HashMap<>(tagFilter);
-        List<SlotProfile> assignedSlots = Collections.emptyList();
-        List<SlotProfile> unassignedSlots = Collections.emptyList();
+        List<SlotAllocation> assignedSlots = Collections.emptyList();
+        List<SlotAllocation> unassignedSlots = Collections.emptyList();
         try {
-            assignedSlots = resourceManager.getAssignedSlots(tags);
-            unassignedSlots = resourceManager.getUnassignedSlots(tags);
+            assignedSlots = resourceManager.assignedSlots(tags);
+            unassignedSlots = resourceManager.unassignedSlots(tags);
         } catch (Exception e) {
             log.warn("Collect slots info failed: {}", ExceptionUtils.getMessage(e));
         }
@@ -273,15 +273,15 @@ public final class PendingDiagnosticsCollector {
 
     /** Collects a point-in-time projection of the resources registered by the master. */
     public static WorkerResourceSnapshot collectWorkerResourceSnapshot(
-            ResourceManager resourceManager) {
+            WorkerResourceManager resourceManager) {
         WorkerResourceSnapshot snapshot = new WorkerResourceSnapshot();
         snapshot.setCollectedAt(System.currentTimeMillis());
         if (resourceManager == null) {
             return snapshot;
         }
         try {
-            Map<MemberEndpoint, WorkerProfile> registerWorker =
-                    resourceManager.snapshotRegisteredWorkers();
+            Map<MemberEndpoint, WorkerResources> registerWorker =
+                    resourceManager.snapshotWorkers();
             if (registerWorker == null) {
                 return snapshot;
             }
@@ -300,7 +300,7 @@ public final class PendingDiagnosticsCollector {
     }
 
     private static WorkerResourceDiagnostic convertWorker(
-            MemberEndpoint registeredAddress, WorkerProfile workerProfile) {
+            MemberEndpoint registeredAddress, WorkerResources workerProfile) {
         if (workerProfile == null) {
             return null;
         }
@@ -341,7 +341,7 @@ public final class PendingDiagnosticsCollector {
                         ? Collections.emptyList()
                         : Arrays.stream(workerProfile.getAssignedSlots())
                                 .filter(slot -> slot != null && slot.getOwnerJobID() > 0)
-                                .map(SlotProfile::getOwnerJobID)
+                                .map(SlotAllocation::getOwnerJobID)
                                 .distinct()
                                 .sorted()
                                 .collect(Collectors.toList());

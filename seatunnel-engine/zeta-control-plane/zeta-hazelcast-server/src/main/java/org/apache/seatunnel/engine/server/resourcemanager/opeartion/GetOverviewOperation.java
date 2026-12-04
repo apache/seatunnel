@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
-import org.apache.seatunnel.engine.core.job.JobInfo;
-import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
@@ -87,7 +87,7 @@ public class GetOverviewOperation extends Operation implements IdentifiedDataSer
         List<SlotProfile> unassignedSlots = resourceManager.getUnassignedSlots(tags);
         FinishedJobStateStore<JobState, JobStatus> finishedJob =
                 server.getEngineContext().getStateStores().finishedJobStateStore();
-        JobInfoStateStore<JobInfo> runningJobInfo =
+        JobInfoStateStore<JobRegistration> runningJobInfo =
                 server.getEngineContext().getStateStores().jobInfoStateStore();
         overviewInfo.setTotalSlot(assignedSlots.size() + unassignedSlots.size());
         overviewInfo.setUnassignedSlot(unassignedSlots.size());

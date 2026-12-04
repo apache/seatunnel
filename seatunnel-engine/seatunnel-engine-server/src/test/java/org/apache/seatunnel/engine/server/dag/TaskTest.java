@@ -52,7 +52,7 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -273,7 +273,7 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
             int pipelineId = subPlan.getPipelineId();
 
             for (int j = 0; j < subPlan.getCoordinatorVertexList().size(); j++) {
-                PhysicalVertex physicalVertex = subPlan.getCoordinatorVertexList().get(j);
+                TaskGroupVertex physicalVertex = subPlan.getCoordinatorVertexList().get(j);
                 TaskGroupLocation taskGroupLocation = physicalVertex.getTaskGroupLocation();
                 List<Task> physicalTasks =
                         new ArrayList<>(physicalVertex.getTaskGroup().getTasks());
@@ -290,7 +290,7 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
             }
 
             for (int j = 0; j < subPlan.getPhysicalVertexList().size(); j++) {
-                PhysicalVertex physicalVertex = subPlan.getPhysicalVertexList().get(j);
+                TaskGroupVertex physicalVertex = subPlan.getPhysicalVertexList().get(j);
                 TaskGroupLocation taskGroupLocation = physicalVertex.getTaskGroupLocation();
                 List<Task> physicalTasks =
                         new ArrayList<>(physicalVertex.getTaskGroup().getTasks());

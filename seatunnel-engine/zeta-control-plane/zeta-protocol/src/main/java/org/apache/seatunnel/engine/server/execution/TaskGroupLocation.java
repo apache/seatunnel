@@ -50,7 +50,9 @@ public class TaskGroupLocation implements Serializable {
 
         TaskGroupLocation that = (TaskGroupLocation) o;
 
-        return jobId == that.jobId && pipelineId == that.pipelineId && taskGroupId == that.taskGroupId;
+        return jobId == that.jobId
+                && pipelineId == that.pipelineId
+                && taskGroupId == that.taskGroupId;
     }
 
     @Override

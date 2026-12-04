@@ -38,6 +38,7 @@ import com.hazelcast.core.HazelcastInstance;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.function.Supplier;
 
 /** Opens distributed state using the physical names and data types understood by 3.1.0 members. */
@@ -71,6 +72,12 @@ public final class HazelcastStoreFactory {
     public <P, T, S> SlotProfileStateStore<P, T, S> slots() {
         return new HazelcastSlotProfileStateStore<>(
                 member.get().getMap(EngineStateStoreNames.OWNED_SLOT_PROFILES));
+    }
+
+    /** Encodes each pipeline's allocation map for compatibility with existing cluster members. */
+    public <P, T, S> SlotProfileStateStore<P, T, S> slots(UnaryOperator<Map<T, S>> wireSlots) {
+        return new HazelcastSlotProfileStateStore<>(
+                member.get().getMap(EngineStateStoreNames.OWNED_SLOT_PROFILES), wireSlots);
     }
 
     /** Distributed reference counts for connector artifacts still needed by jobs. */

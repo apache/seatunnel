@@ -44,7 +44,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.lang.reflect.Field;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -202,34 +201,7 @@ public class RestApiSubmitJobContentTypeTest {
     }
 
     private int getHttpPort(SeaTunnelServer seaTunnelServer) throws Exception {
-        Field jettyServiceField = SeaTunnelServer.class.getDeclaredField("jettyService");
-        jettyServiceField.setAccessible(true);
-        Awaitility.await()
-                .atMost(30, TimeUnit.SECONDS)
-                .until(() -> jettyServiceField.get(seaTunnelServer) != null);
-        Object jettyService = jettyServiceField.get(seaTunnelServer);
-
-        Field serverField = jettyService.getClass().getDeclaredField("server");
-        serverField.setAccessible(true);
-        org.apache.seatunnel.shade.org.eclipse.jetty.server.Server jettyServer =
-                (org.apache.seatunnel.shade.org.eclipse.jetty.server.Server)
-                        serverField.get(jettyService);
-
-        return Awaitility.await()
-                .atMost(30, TimeUnit.SECONDS)
-                .until(
-                        () -> {
-                            for (Connector connector : jettyServer.getConnectors()) {
-                                if (connector instanceof ServerConnector) {
-                                    int port = ((ServerConnector) connector).getLocalPort();
-                                    if (port > 0) {
-                                        return port;
-                                    }
-                                }
-                            }
-                            return -1;
-                        },
-                        port -> port > 0);
+        return seaTunnelServer.getHttpPort();
     }
 
     private void awaitRestReady(int port) {

@@ -26,7 +26,7 @@ import java.util.Enumeration;
 public interface MemberServices {
 
     /** Returns the engine instance that owns the member's execution and coordination services. */
-    SeaTunnelServer getSeaTunnelServer();
+    EngineMember getSeaTunnelServer();
 
     /** Returns the registry used to install and remove collectors for this member. */
     CollectorRegistry getCollectorRegistry();

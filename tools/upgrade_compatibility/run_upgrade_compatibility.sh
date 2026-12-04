@@ -453,7 +453,11 @@ verify_release_sdk() {
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_classpath}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/ZetaDistributionProbe.java" "${CURRENT_DIST_DIR}"
     "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
-        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java"
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySlotProfileProbe.java"
+    local slot_fixture="${classes}/release-slot-allocation.bin"
+    "${java_bin}java" -cp "${classes}:${old_classpath}" LegacySlotProfileProbe write "${slot_fixture}"
+    "${java_bin}java" -cp "${classes}:${current_classpath}" LegacySlotProfileProbe verify "${slot_fixture}"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
         LegacySdkProbe "${CURRENT_DIST_DIR}/config/hazelcast-client.yaml" "${JOB_ID}"
 }

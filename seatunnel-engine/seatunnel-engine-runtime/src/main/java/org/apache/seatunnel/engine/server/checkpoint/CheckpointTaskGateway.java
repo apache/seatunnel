@@ -24,18 +24,18 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * Sends checkpoint commands from a job's coordinator to the worker currently owning a task.
- * Implementations resolve ownership at invocation time because failover may move a task group.
- * Each future completes after its individual worker invocation and carries its failure. The
- * coordinator owns scheduling, checkpoint deadlines and retries.
+ * Implementations resolve ownership at invocation time because failover may move a task group. Each
+ * future completes after its individual worker invocation and carries its failure. The coordinator
+ * owns scheduling, checkpoint deadlines and retries.
  */
 public interface CheckpointTaskGateway {
-    CompletableFuture<Void> start(TaskLocation task);
+    CompletableFuture<?> start(TaskLocation task);
 
-    CompletableFuture<Void> restore(TaskLocation task, List<ActionSubtaskState> states);
+    CompletableFuture<?> restore(TaskLocation task, List<ActionSubtaskState> states);
 
-    CompletableFuture<Void> trigger(TaskLocation task, CheckpointBarrier barrier);
+    CompletableFuture<?> trigger(TaskLocation task, CheckpointBarrier barrier);
 
-    CompletableFuture<Void> completed(TaskLocation task, long checkpointId);
+    CompletableFuture<?> completed(TaskLocation task, long checkpointId);
 
-    CompletableFuture<Void> ended(TaskLocation task, long checkpointId);
+    CompletableFuture<?> ended(TaskLocation task, long checkpointId);
 }

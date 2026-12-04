@@ -23,11 +23,11 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
-import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.JobController;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -42,7 +42,7 @@ import java.util.List;
  * kept in {@link SubPlan}. Nothing here is recorded on the state transition path, so this is a pure
  * read.
  *
- * <p>The pipeline part is only available where the {@link JobMaster} lives, therefore this must be
+ * <p>The pipeline part is only available where the {@link JobController} lives, therefore this must be
  * called on the master node (REST callers on other members go through the coordinator diagnostics request).
  */
 @Slf4j
@@ -62,7 +62,7 @@ public final class JobRuntimeDiagnostics {
     private JobRuntimeDiagnostics() {}
 
     /** Collects the diagnostics of one job from the state timestamps map and the physical plan. */
-    public static ObjectNode build(SeaTunnelServer server, long jobId) {
+    public static ObjectNode build(EngineMember server, long jobId) {
         ObjectNode root = JsonUtils.createObjectNode();
         root.put(JOB_ID, String.valueOf(jobId));
         root.put(GENERATED_AT, System.currentTimeMillis());
@@ -105,9 +105,9 @@ public final class JobRuntimeDiagnostics {
      * Returns the pipelines of a running job, or an empty list when the job is no longer
      * coordinated by this member (finished job, master switch in progress).
      */
-    private static List<SubPlan> pipelineList(SeaTunnelServer server, long jobId) {
+    private static List<SubPlan> pipelineList(EngineMember server, long jobId) {
         try {
-            JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+            JobController jobMaster = server.getCoordinatorService().getJobMaster(jobId);
             if (jobMaster == null) {
                 return Collections.emptyList();
             }

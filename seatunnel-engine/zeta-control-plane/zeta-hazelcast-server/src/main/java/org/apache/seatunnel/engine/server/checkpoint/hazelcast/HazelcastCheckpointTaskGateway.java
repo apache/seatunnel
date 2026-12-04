@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.checkpoint.hazelcast;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.protocol.TaskCommandProtocol.Command;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
@@ -29,53 +30,93 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestore
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastTaskCommands;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** Sends each command using the operation type, factory ID and arguments supported by 3.1. */
 public final class HazelcastCheckpointTaskGateway implements CheckpointTaskGateway {
     private final NodeEngine node;
     private final Function<TaskGroupLocation, MemberEndpoint> taskOwners;
 
-    public HazelcastCheckpointTaskGateway(NodeEngine node, Function<TaskGroupLocation, MemberEndpoint> taskOwners) {
+    private final boolean legacyOnly;
+
+    public HazelcastCheckpointTaskGateway(
+            NodeEngine node, Function<TaskGroupLocation, MemberEndpoint> taskOwners) {
+        this(node, taskOwners, false);
+    }
+
+    private HazelcastCheckpointTaskGateway(
+            NodeEngine node,
+            Function<TaskGroupLocation, MemberEndpoint> taskOwners,
+            boolean legacyOnly) {
         this.node = node;
         this.taskOwners = taskOwners;
+        this.legacyOnly = legacyOnly;
+    }
+
+    /** Uses original invocation futures for callers linked to the 3.1 Java return descriptors. */
+    public CheckpointTaskGateway legacyProtocol() {
+        return legacyOnly ? this : new HazelcastCheckpointTaskGateway(node, taskOwners, true);
     }
 
     @Override
-    public CompletableFuture<Void> start(TaskLocation task) {
-        return send(new NotifyTaskStartOperation(task));
+    public CompletableFuture<?> start(TaskLocation task) {
+        return sendCommand(Command.START_TASK, task, 0, () -> new NotifyTaskStartOperation(task));
     }
 
     @Override
-    public CompletableFuture<Void> restore(TaskLocation task, List<ActionSubtaskState> states) {
+    public CompletableFuture<?> restore(TaskLocation task, List<ActionSubtaskState> states) {
         return send(new NotifyTaskRestoreOperation(task, states));
     }
 
     @Override
-    public CompletableFuture<Void> trigger(TaskLocation task, CheckpointBarrier barrier) {
+    public CompletableFuture<?> trigger(TaskLocation task, CheckpointBarrier barrier) {
         return send(new CheckpointBarrierTriggerOperation(barrier, task));
     }
 
     @Override
-    public CompletableFuture<Void> completed(TaskLocation task, long checkpointId) {
-        return send(new CheckpointFinishedOperation(task, checkpointId, true));
+    public CompletableFuture<?> completed(TaskLocation task, long checkpointId) {
+        return sendCommand(
+                Command.CHECKPOINT_COMPLETE,
+                task,
+                checkpointId,
+                () -> new CheckpointFinishedOperation(task, checkpointId, true));
     }
 
     @Override
-    public CompletableFuture<Void> ended(TaskLocation task, long checkpointId) {
-        return send(new CheckpointEndOperation(task, checkpointId, true));
+    public CompletableFuture<?> ended(TaskLocation task, long checkpointId) {
+        return sendCommand(
+                Command.CHECKPOINT_END,
+                task,
+                checkpointId,
+                () -> new CheckpointEndOperation(task, checkpointId, true));
     }
 
-    private CompletableFuture<Void> send(TaskOperation operation) {
+    private CompletableFuture<?> sendCommand(
+            Command command, TaskLocation task, long argument, Supplier<Operation> legacy) {
+        MemberEndpoint owner = taskOwners.apply(task.getTaskGroupLocation());
+        return HazelcastTaskCommands.send(
+                node,
+                HazelcastClusterMembership.address(owner),
+                legacyOnly,
+                command,
+                task,
+                argument,
+                legacy);
+    }
+
+    private CompletableFuture<?> send(TaskOperation operation) {
         MemberEndpoint owner = taskOwners.apply(operation.getTaskLocation().getTaskGroupLocation());
         return NodeEngineUtil.sendOperationToMemberNode(
-                node, operation, HazelcastClusterMembership.address(owner)).thenApply(ignored -> null);
+                node, operation, HazelcastClusterMembership.address(owner));
     }
 }

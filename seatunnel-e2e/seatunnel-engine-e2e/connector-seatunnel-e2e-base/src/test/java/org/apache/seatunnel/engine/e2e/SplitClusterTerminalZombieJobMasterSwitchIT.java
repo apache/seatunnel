@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.engine.server.master.JobHistory;
+
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
@@ -398,7 +400,7 @@ public class SplitClusterTerminalZombieJobMasterSwitchIT {
 
             // History is reconstructed from the zombie footprint before the state keys are removed,
             // so the rebuilt entry must carry the real job name and the real state timestamps.
-            JobHistoryService.JobState rebuiltHistory =
+            JobHistory.JobState rebuiltHistory =
                     standbyCoordinator.getJobHistoryService().getJobDetailState(jobId);
             Assertions.assertNotNull(rebuiltHistory);
             Assertions.assertEquals(JobStatus.FAILED, rebuiltHistory.getJobStatus());

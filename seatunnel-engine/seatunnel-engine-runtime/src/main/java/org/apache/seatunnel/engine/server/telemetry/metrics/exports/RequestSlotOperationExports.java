@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
-import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.JobDispatcher;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
@@ -42,12 +42,12 @@ public class RequestSlotOperationExports extends AbstractCollector {
             return mfs;
         }
 
-        CoordinatorService coordinatorService = getReadyCoordinatorService();
+        JobDispatcher coordinatorService = getReadyCoordinatorService();
         if (coordinatorService == null) {
             return mfs;
         }
 
-        ResourceManager resourceManager = coordinatorService.getInitializedResourceManager();
+        WorkerResourceManager resourceManager = coordinatorService.getInitializedResourceManager();
         if (resourceManager == null) {
             return mfs;
         }

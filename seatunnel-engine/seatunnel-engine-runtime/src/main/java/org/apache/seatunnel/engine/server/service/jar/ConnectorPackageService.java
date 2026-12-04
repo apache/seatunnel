@@ -26,7 +26,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 
 import java.util.Collection;
@@ -40,7 +40,7 @@ public class ConnectorPackageService extends LegacyConnectorUpload {
     private final DeploymentPayloadCodec uploadCodec;
     private final ConnectorJarStorageStrategy connectorJarStorageStrategy;
 
-    public ConnectorPackageService(SeaTunnelServer seaTunnelServer) {
+    public ConnectorPackageService(EngineMember seaTunnelServer) {
         this.connectorJarStorageConfig =
                 seaTunnelServer
                         .getSeaTunnelConfig()

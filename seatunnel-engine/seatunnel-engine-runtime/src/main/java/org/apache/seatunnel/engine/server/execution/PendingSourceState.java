@@ -23,7 +23,7 @@ package org.apache.seatunnel.engine.server.execution;
  * different tasks.
  */
 public enum PendingSourceState {
-    // Task submitted through CoordinatorService.submitJob, set to SUBMIT
+    // Task submitted through JobDispatcher.submitJob, set to SUBMIT
     SUBMIT,
     // Task restored through restoreAllRunningJobFromMasterNodeSwitch, set to RESTORE
     RESTORE;

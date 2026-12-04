@@ -24,7 +24,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -60,13 +60,13 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldKeepCheckpointCoordinatorStartedWithFinishedIdlePhysicalTask() {
-        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
 
-        PhysicalVertex coordinator = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex incrementalReader = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex idleReader = mockPhysicalVertex(ExecutionState.FINISHED);
+        TaskGroupVertex coordinator = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex incrementalReader = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex idleReader = mockPhysicalVertex(ExecutionState.FINISHED);
         when(idleReader.isRecoverableFinishedStateForRunningPipelineRestore(
                         ExecutionState.FINISHED))
                 .thenReturn(true);
@@ -91,13 +91,13 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldResetCheckpointCoordinatorWithFinishedNonIdlePhysicalTask() {
-        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
 
-        PhysicalVertex coordinator = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex incrementalReader = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex finishedTransform = mockPhysicalVertex(ExecutionState.FINISHED);
+        TaskGroupVertex coordinator = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex incrementalReader = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex finishedTransform = mockPhysicalVertex(ExecutionState.FINISHED);
         when(finishedTransform.isRecoverableFinishedStateForRunningPipelineRestore(
                         ExecutionState.FINISHED))
                 .thenReturn(false);
@@ -122,13 +122,13 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldRejectFailedPhysicalTaskDuringRunningRestore() {
-        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
 
-        PhysicalVertex coordinator = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex incrementalReader = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex failedReader = mockPhysicalVertex(ExecutionState.FAILED);
+        TaskGroupVertex coordinator = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex incrementalReader = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex failedReader = mockPhysicalVertex(ExecutionState.FAILED);
 
         ExecutorService executorService = Executors.newSingleThreadExecutor();
         try {
@@ -150,8 +150,8 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldTreatUnknownCoordinatorStateAsNotStarted() {
-        PhysicalVertex coordinator = mockPhysicalVertex(null);
-        PhysicalVertex runningReader = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex coordinator = mockPhysicalVertex(null);
+        TaskGroupVertex runningReader = mockPhysicalVertex(ExecutionState.RUNNING);
 
         ExecutorService executorService = Executors.newSingleThreadExecutor();
         try {
@@ -169,16 +169,16 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldOnlyTreatRunningOrRecoverableFinishedPhysicalVertexAsReady() {
-        PhysicalVertex runningReader = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex idleReader = mockPhysicalVertex(ExecutionState.FINISHED);
+        TaskGroupVertex runningReader = mockPhysicalVertex(ExecutionState.RUNNING);
+        TaskGroupVertex idleReader = mockPhysicalVertex(ExecutionState.FINISHED);
         when(idleReader.isRecoverableFinishedStateForRunningPipelineRestore(
                         ExecutionState.FINISHED))
                 .thenReturn(true);
-        PhysicalVertex finishedTransform = mockPhysicalVertex(ExecutionState.FINISHED);
+        TaskGroupVertex finishedTransform = mockPhysicalVertex(ExecutionState.FINISHED);
         when(finishedTransform.isRecoverableFinishedStateForRunningPipelineRestore(
                         ExecutionState.FINISHED))
                 .thenReturn(false);
-        PhysicalVertex failedReader = mockPhysicalVertex(ExecutionState.FAILED);
+        TaskGroupVertex failedReader = mockPhysicalVertex(ExecutionState.FAILED);
 
         Assertions.assertTrue(SubPlan.isRecoverableRunningState(runningReader));
         Assertions.assertTrue(SubPlan.isRecoverableRunningState(idleReader));
@@ -188,7 +188,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     @Test
     void shouldReadPhysicalStateOnceAndRejectFinishedCoordinator() {
-        PhysicalVertex idleReader = mockPhysicalVertex(ExecutionState.FINISHED);
+        TaskGroupVertex idleReader = mockPhysicalVertex(ExecutionState.FINISHED);
         when(idleReader.getExecutionState())
                 .thenReturn(ExecutionState.FINISHED, ExecutionState.FAILED);
         when(idleReader.isRecoverableFinishedStateForRunningPipelineRestore(
@@ -331,7 +331,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         // the callback does nothing, so moving the capture below it would still pass here while
         // in production every entry would become the placeholder. Wiring it up means this covers
         // the reordering as well as the deletion.
-        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
         PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
         JobMaster jobMaster = mock(JobMaster.class);
         when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
@@ -344,7 +344,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                 .when(physicalPlan)
                 .addPipelineEndCallback(any(SubPlan.class));
 
-        PhysicalVertex vertex = mockPhysicalVertex(ExecutionState.FAILED);
+        TaskGroupVertex vertex = mockPhysicalVertex(ExecutionState.FAILED);
         when(vertex.initStateFuture())
                 .thenReturn(new PassiveCompletableFuture<>(new CompletableFuture<>()));
 
@@ -378,7 +378,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
     }
 
     /**
-     * Seed the field a failing PhysicalVertex would have set. Reflection is used only to stand in
+     * Seed the field a failing TaskGroupVertex would have set. Reflection is used only to stand in
      * for that callback; the behaviour under test is reached through the real method below.
      */
     @SuppressWarnings("unchecked")
@@ -396,8 +396,8 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
 
     private SubPlan newSubPlan(
             ExecutorService executorService,
-            List<PhysicalVertex> physicalVertexList,
-            List<PhysicalVertex> coordinatorVertexList) {
+            List<TaskGroupVertex> physicalVertexList,
+            List<TaskGroupVertex> coordinatorVertexList) {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("test");
         // prepareRestorePipeline really sleeps for job.retry.interval.seconds, which defaults to
@@ -431,8 +431,8 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                 Collections.emptyMap());
     }
 
-    private PhysicalVertex mockPhysicalVertex(ExecutionState executionState) {
-        PhysicalVertex physicalVertex = mock(PhysicalVertex.class);
+    private TaskGroupVertex mockPhysicalVertex(ExecutionState executionState) {
+        TaskGroupVertex physicalVertex = mock(TaskGroupVertex.class);
         when(physicalVertex.getExecutionState()).thenReturn(executionState);
         return physicalVertex;
     }

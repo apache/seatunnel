@@ -23,7 +23,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.core.job.RefCount;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 
 import java.io.File;
@@ -48,7 +48,7 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     private final Timer cleanupTimer;
 
     public SharedConnectorJarStorageStrategy(
-            ConnectorJarStorageConfig connectorJarStorageConfig, SeaTunnelServer seaTunnelServer) {
+            ConnectorJarStorageConfig connectorJarStorageConfig, EngineMember seaTunnelServer) {
         super(connectorJarStorageConfig, seaTunnelServer);
         this.readWriteLock = new ReentrantReadWriteLock();
         this.connectorJarRefCounters =

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -34,7 +35,7 @@ import java.util.concurrent.ExecutionException;
  * Completion carries the acknowledgement or failure of the original invocation. The gateway must
  * not resend a mutation on a different transport after an ambiguous failure.
  */
-public interface WorkerTaskGateway {
+public interface WorkerTaskGateway extends SchemaChangeGateway<TaskLocation> {
     /** Resolves a task's current worker, or returns null until it has an assignment. */
     MemberEndpoint assignedWorker(TaskLocation task)
             throws InterruptedException, ExecutionException;
@@ -45,12 +46,6 @@ public interface WorkerTaskGateway {
     /** Acknowledges a snapshot with all locally collected subtask states. */
     CompletableFuture<Object> acknowledgeCheckpoint(
             TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states);
-
-    /** Requests the checkpoint that precedes a schema change. */
-    CompletableFuture<Object> schemaChangeBeforeCheckpoint(TaskLocation task);
-
-    /** Requests the checkpoint that follows a schema change. */
-    CompletableFuture<Object> schemaChangeAfterCheckpoint(TaskLocation task);
 
     /** Tells the coordinator that an unbounded source reader became idle. */
     CompletableFuture<Object> closeIdleReader(long jobId, TaskLocation task);

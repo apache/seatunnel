@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -89,10 +90,10 @@ public class BarrierFlowOperation extends TaskOperation {
                                                     taskLocation);
                                             task.triggerBarrier(barrier);
                                         } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    taskLocation, e));
+                                            NodeEngineUtil.sendOperationToMasterNode(
+                                                    getNodeEngine(),
+                                                    new CheckpointErrorReportOperation(
+                                                            taskLocation, e));
                                         }
                                     });
                     return null;

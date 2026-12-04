@@ -19,13 +19,13 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.protocol.TaskCommandProtocol.Command;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
-import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
@@ -42,8 +42,11 @@ import org.apache.seatunnel.engine.server.task.operation.source.SourceReaderEven
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -53,61 +56,82 @@ import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpo
 import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toEndpoint;
 
 /** Sends worker mutations using the operation classes and serialization IDs of 3.1.0. */
-public final class HazelcastWorkerTaskGateway implements WorkerTaskGateway {
-    private final TaskExecutionContext context;
+public final class HazelcastWorkerTaskGateway
+        implements WorkerTaskGateway, LegacySchemaChangeTask.Transport {
+    private final NodeEngine nodeEngine;
 
-    public HazelcastWorkerTaskGateway(TaskExecutionContext context) {
-        this.context = context;
+    public HazelcastWorkerTaskGateway(NodeEngine nodeEngine) {
+        this.nodeEngine = nodeEngine;
     }
 
     @Override
     public MemberEndpoint assignedWorker(TaskLocation task)
             throws InterruptedException, ExecutionException {
-        Address address = context.getTaskGroupAddress(task);
+        Address address = HazelcastTaskGroupQueries.address(nodeEngine, task);
         return address == null ? null : toEndpoint(address);
     }
 
     @Override
     public CompletableFuture<Object> reportStatus(TaskLocation task, SeaTunnelTaskState status) {
-        return context.sendToMaster(new TaskReportStatusOperation(task, status));
+        return NodeEngineUtil.sendOperationToMasterNode(
+                nodeEngine, new TaskReportStatusOperation(task, status));
     }
 
     @Override
     public CompletableFuture<Object> acknowledgeCheckpoint(
             TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
-        return context.sendToMaster(new TaskAcknowledgeOperation(task, barrier, states));
+        return NodeEngineUtil.sendOperationToMasterNode(
+                nodeEngine, new TaskAcknowledgeOperation(task, barrier, states));
     }
 
     @Override
-    public CompletableFuture<Object> schemaChangeBeforeCheckpoint(TaskLocation task) {
-        return context.sendToMaster(new TriggerSchemaChangeBeforeCheckpointOperation(task));
+    public InvocationFuture<Object> schemaChangeBeforeCheckpoint(TaskLocation task) {
+        return NodeEngineUtil.sendOperationToMasterNode(
+                nodeEngine, new TriggerSchemaChangeBeforeCheckpointOperation(task));
     }
 
     @Override
-    public CompletableFuture<Object> schemaChangeAfterCheckpoint(TaskLocation task) {
-        return context.sendToMaster(new TriggerSchemaChangeAfterCheckpointOperation(task));
+    public InvocationFuture<Object> schemaChangeAfterCheckpoint(TaskLocation task) {
+        return NodeEngineUtil.sendOperationToMasterNode(
+                nodeEngine, new TriggerSchemaChangeAfterCheckpointOperation(task));
     }
 
     @Override
     public CompletableFuture<Object> closeIdleReader(long jobId, TaskLocation task) {
-        return context.sendToMaster(new CloseIdleReaderOperation(jobId, task));
+        return HazelcastTaskCommands.send(
+                nodeEngine,
+                nodeEngine.getMasterAddress(),
+                false,
+                Command.CLOSE_IDLE_READER,
+                task,
+                jobId,
+                () -> new CloseIdleReaderOperation(jobId, task));
     }
 
     @Override
     public CompletableFuture<Object> notifyLastCheckpoint(long jobId, TaskLocation task) {
-        return context.sendToMaster(new LastCheckpointNotifyOperation(jobId, task));
+        return HazelcastTaskCommands.send(
+                nodeEngine,
+                nodeEngine.getMasterAddress(),
+                false,
+                Command.READY_TO_CLOSE,
+                task,
+                jobId,
+                () -> new LastCheckpointNotifyOperation(jobId, task));
     }
 
     @Override
     public CompletableFuture<Object> deliverBarrier(
             Barrier barrier, TaskLocation target, MemberEndpoint member) {
-        return context.sendToMember(new BarrierFlowOperation(barrier, target), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine, new BarrierFlowOperation(barrier, target), toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> assignSplits(
             TaskLocation reader, List<byte[]> splits, MemberEndpoint member) {
-        return context.sendToMember(new AssignSplitOperation<>(reader, splits), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine, new AssignSplitOperation<>(reader, splits), toAddress(member));
     }
 
     @Override
@@ -116,29 +140,33 @@ public final class HazelcastWorkerTaskGateway implements WorkerTaskGateway {
             TaskLocation enumerator,
             SourceEvent event,
             MemberEndpoint member) {
-        return context.sendToMember(
-                new SourceEnumeratorEventOperation(reader, enumerator, event), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine,
+                new SourceEnumeratorEventOperation(reader, enumerator, event),
+                toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> readerFinished(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member) {
-        return context.sendToMember(
-                new SourceNoMoreElementOperation(reader, enumerator), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine,
+                new SourceNoMoreElementOperation(reader, enumerator),
+                toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> registerReader(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member) {
-        return context.sendToMember(
-                new SourceRegisterOperation(reader, enumerator), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine, new SourceRegisterOperation(reader, enumerator), toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> requestSplit(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member) {
-        return context.sendToMember(
-                new RequestSplitOperation(reader, enumerator), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine, new RequestSplitOperation(reader, enumerator), toAddress(member));
     }
 
     @Override
@@ -147,28 +175,33 @@ public final class HazelcastWorkerTaskGateway implements WorkerTaskGateway {
             TaskLocation reader,
             SourceEvent event,
             MemberEndpoint member) {
-        return context.sendToMember(
-                new SourceReaderEventOperation(enumerator, reader, event), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine,
+                new SourceReaderEventOperation(enumerator, reader, event),
+                toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> restoreSplits(
             TaskLocation enumerator, List<byte[]> splits, int index, MemberEndpoint member) {
-        return context.sendToMember(
-                new RestoredSplitOperation(enumerator, splits, index), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine,
+                new RestoredSplitOperation(enumerator, splits, index),
+                toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> registerWriter(
             TaskLocation writer, TaskLocation committer, MemberEndpoint member) {
-        return context.sendToMember(
-                new SinkRegisterOperation(writer, committer), toAddress(member));
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine, new SinkRegisterOperation(writer, committer), toAddress(member));
     }
 
     @Override
     public CompletableFuture<Object> prepareCommit(
             Barrier barrier, TaskLocation committer, byte[] commitInfo, MemberEndpoint member) {
-        return context.sendToMember(
+        return NodeEngineUtil.sendOperationToMemberNode(
+                nodeEngine,
                 new SinkPrepareCommitOperation<>(barrier, committer, commitInfo),
                 toAddress(member));
     }

@@ -18,7 +18,10 @@
 package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,7 +35,11 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectOutputStream;
+import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -100,6 +107,31 @@ class JobHistoryServiceRegistrationTest {
                 verify(maps.get(i), never()).addEntryListener(any(), eq(true));
             }
         }
+    }
+
+    @Test
+    void retainedJobHasTheReleased31JavaStreamLayout() throws Exception {
+        JobHistoryService.PipelineStateData pipeline =
+                new JobHistoryService.PipelineStateData(
+                        PipelineStatus.FINISHED, Collections.emptyMap());
+        JobHistoryService.JobState snapshot =
+                new JobHistoryService.JobState(
+                        42L,
+                        "batch",
+                        JobStatus.FINISHED,
+                        11L,
+                        12L,
+                        13L,
+                        Collections.singletonMap(new PipelineLocation(42L, 1), pipeline),
+                        null);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream stream = new ObjectOutputStream(bytes)) {
+            stream.writeObject(snapshot);
+        }
+        // Digest of this fixture serialized by the published 3.1.0 engine-server artifact.
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                Base64.getDecoder().decode("4NojH3zEbvQnVybIp2ksjJQW5PjDF6fTwJ35LYfCRVg="),
+                MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()));
     }
 
     /**

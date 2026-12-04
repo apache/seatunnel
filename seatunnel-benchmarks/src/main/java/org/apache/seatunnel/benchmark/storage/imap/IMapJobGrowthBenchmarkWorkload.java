@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.benchmark.storage.imap;
 
+import org.apache.seatunnel.engine.server.master.JobHistory;
+
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.benchmark.storage.SeaTunnelStorageEnvironmentContext;
 import org.apache.seatunnel.benchmark.storage.StorageLifecycleFixtureJob;
@@ -53,7 +55,7 @@ public class IMapJobGrowthBenchmarkWorkload {
     private JobInfo runningJobInfo;
     private JobHistoryService.JobState finishedJobState;
     private JobMetrics finishedJobMetrics;
-    private JobHistoryService jobHistoryService;
+    private JobHistory jobHistoryService;
 
     private IMap<Long, JobInfo> runningJobInfoMap;
     private IMap<Object, Object> runningJobStateMap;

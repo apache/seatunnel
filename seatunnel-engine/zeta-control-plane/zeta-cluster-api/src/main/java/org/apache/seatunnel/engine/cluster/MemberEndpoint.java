@@ -47,6 +47,12 @@ public final class MemberEndpoint {
         return port;
     }
 
+    /** Returns the address key used where an IPv6 routing zone is not part of identity. */
+    public MemberEndpoint withoutIpv6Scope() {
+        int zone = host.indexOf(':') < 0 ? -1 : host.indexOf('%');
+        return zone < 0 ? this : new MemberEndpoint(host.substring(0, zone), port);
+    }
+
     @Override
     public boolean equals(Object other) {
         if (!(other instanceof MemberEndpoint)) {

@@ -28,9 +28,9 @@ import org.apache.seatunnel.engine.core.dag.actions.TransformAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainConfig;
 import org.apache.seatunnel.engine.core.dag.actions.UnknownActionException;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
@@ -53,14 +53,14 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 
 @Slf4j
 public class ExecutionPlanGenerator {
-    private final LogicalDag logicalPlan;
+    private final JobGraph<?, ?> logicalPlan;
     private final JobDeployment jobImmutableInformation;
     private final EngineConfig engineConfig;
     private final IdGenerator idGenerator = new IdGenerator();
     private final ObservabilityConfig observabilityConfig;
 
     public ExecutionPlanGenerator(
-            @NonNull LogicalDag logicalPlan,
+            @NonNull JobGraph<?, ?> logicalPlan,
             @NonNull JobDeployment jobImmutableInformation,
             @NonNull EngineConfig engineConfig) {
         checkArgument(
@@ -133,12 +133,12 @@ public class ExecutionPlanGenerator {
         return newAction;
     }
 
-    private Set<ExecutionEdge> generateExecutionEdges(Set<LogicalEdge> logicalEdges) {
+    private Set<ExecutionEdge> generateExecutionEdges(Set<? extends JobGraphEdge<?>> logicalEdges) {
         Set<ExecutionEdge> executionEdges = new LinkedHashSet<>();
 
         Map<Long, ExecutionVertex> logicalVertexIdToExecutionVertexMap = new HashMap();
 
-        List<LogicalEdge> sortedLogicalEdges = new ArrayList<>(logicalEdges);
+        List<JobGraphEdge<?>> sortedLogicalEdges = new ArrayList<>(logicalEdges);
         Collections.sort(
                 sortedLogicalEdges,
                 (o1, o2) -> {
@@ -150,8 +150,8 @@ public class ExecutionPlanGenerator {
                     }
                     return 0;
                 });
-        for (LogicalEdge logicalEdge : sortedLogicalEdges) {
-            LogicalVertex logicalInputVertex =
+        for (JobGraphEdge<?> logicalEdge : sortedLogicalEdges) {
+            JobGraphVertex logicalInputVertex =
                     logicalPlan.getLogicalVertexMap().get(logicalEdge.getInputVertexId());
             ExecutionVertex executionInputVertex =
                     logicalVertexIdToExecutionVertexMap.computeIfAbsent(
@@ -169,7 +169,7 @@ public class ExecutionPlanGenerator {
                                         logicalInputVertex.getParallelism());
                             });
 
-            LogicalVertex logicalTargetVertex =
+            JobGraphVertex logicalTargetVertex =
                     logicalPlan.getLogicalVertexMap().get(logicalEdge.getTargetVertexId());
             ExecutionVertex executionTargetVertex =
                     logicalVertexIdToExecutionVertexMap.computeIfAbsent(

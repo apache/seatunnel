@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.rest.service;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 
 
-import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,18 +40,18 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
-import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.JobDispatcher;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.dag.JobGraphs;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
-import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.RestJobExecutionEnvironment;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
@@ -307,11 +307,11 @@ public abstract class BaseService {
         return jobs.stateStores();
     }
 
-    protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
+    protected EngineMember getSeaTunnelServer(boolean shouldBeMaster) {
         return jobs.localServer(shouldBeMaster);
     }
 
-    protected ObjectNode convertToJson(JobInfo jobInfo, long jobId) {
+    protected ObjectNode convertToJson(JobRegistration jobInfo, long jobId) {
         return convertToJson(jobInfo, jobId, true);
     }
 
@@ -321,17 +321,17 @@ public abstract class BaseService {
      *     trip when the request is not served by the master, so diagnostics are only collected for
      *     a request about one job.
      */
-    protected ObjectNode convertToJson(JobInfo jobInfo, long jobId, boolean withDiagnostics) {
+    protected ObjectNode convertToJson(JobRegistration jobInfo, long jobId, boolean withDiagnostics) {
 
         ObjectNode jobInfoJson = JsonUtils.createObjectNode();
         JobDeployment jobImmutableInformation = jobs.deployment(jobInfo);
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        EngineMember seaTunnelServer = getSeaTunnelServer(true);
         ClassLoaderService classLoaderService =
                 seaTunnelServer == null
                         ? getSeaTunnelServer(false).getClassLoaderService()
                         : seaTunnelServer.getClassLoaderService();
-        LogicalDag logicalDag =
+        JobGraph<?, ?> logicalDag =
                 JobGraphs.restoreLogicalDag(
                         jobImmutableInformation,
                         jobs.payloadCodec(),
@@ -436,7 +436,7 @@ public abstract class BaseService {
      * be obtained. Diagnostics are auxiliary information, so a failure here never fails the
      * job-info response.
      */
-    private ObjectNode getJobDiagnostics(long jobId, SeaTunnelServer masterSeaTunnelServer) {
+    private ObjectNode getJobDiagnostics(long jobId, EngineMember masterSeaTunnelServer) {
         try {
             // the caller resolved it with getSeaTunnelServer(true), so it is either null or this
             // node is the master and no further isMasterNode() check is needed
@@ -451,7 +451,7 @@ public abstract class BaseService {
         }
     }
 
-    private JobDAGInfo getRunningJobDAGInfo(long jobId, SeaTunnelServer masterSeaTunnelServer) {
+    private JobDAGInfo getRunningJobDAGInfo(long jobId, EngineMember masterSeaTunnelServer) {
         try {
             if (masterSeaTunnelServer != null && masterSeaTunnelServer.isMasterNode()) {
                 JobDAGInfo info = masterSeaTunnelServer.getCoordinatorService().getJobInfo(jobId);
@@ -485,7 +485,7 @@ public abstract class BaseService {
     }
 
     protected ObjectNode getJobInfoJson(
-            JobHistoryService.JobState jobState, String jobMetrics, JobDAGInfo jobDAGInfo) {
+            JobHistory.JobState jobState, String jobMetrics, JobDAGInfo jobDAGInfo) {
         ObjectNode result = JsonUtils.createObjectNode();
         result.put(RestConstant.JOB_ID, String.valueOf(jobState.getJobId()));
         result.put(RestConstant.JOB_NAME, jobState.getJobName());
@@ -1181,7 +1181,7 @@ public abstract class BaseService {
 
 
     protected void handleStopJob(
-            Map<String, Object> map, SeaTunnelServer seaTunnelServer) {
+            Map<String, Object> map, EngineMember seaTunnelServer) {
         boolean isStopWithSavePoint = false;
         if (map.get(RestConstant.JOB_ID) == null) {
             throw new IllegalArgumentException("jobId cannot be empty.");
@@ -1208,7 +1208,7 @@ public abstract class BaseService {
             }
 
         } else {
-            CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
+            JobDispatcher coordinatorService = seaTunnelServer.getCoordinatorService();
             if (forceStop) {
                 coordinatorService.stopJob(jobId);
                 return;
@@ -1230,7 +1230,7 @@ public abstract class BaseService {
     protected ObjectNode submitJobInternal(
             Config config,
             Map<String, String> requestParams,
-            SeaTunnelServer seaTunnelServer) {
+            EngineMember seaTunnelServer) {
         ReadonlyConfig envOptions = ReadonlyConfig.fromConfig(config.getConfig("env"));
         String jobName = envOptions.get(EnvCommonOptions.JOB_NAME);
 

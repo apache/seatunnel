@@ -25,14 +25,15 @@ import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCo
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
-import org.apache.seatunnel.engine.core.job.JobDeployment;
-import org.apache.seatunnel.engine.core.job.ConnectorJar;
-import org.apache.seatunnel.engine.core.job.ConnectorJarType;
-import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Test;
@@ -106,6 +107,9 @@ class DeploymentPayloadCompatibilityTest {
             TaskLocation location =
                     codec.decode(group.getTaskPayloads().get(0), TaskLocation.class, null);
             assertEquals(3, location.getTaskIndex());
+            assertArrayEquals(
+                    taskBytes,
+                    codec.encode(codec.decode(taskBytes, TaskGroupDeployment.class, null)));
             assertArrayEquals(taskBytes, codec.encode(group));
             assertArrayEquals(
                     taskBytes,

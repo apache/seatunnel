@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyCheckpointTypeIds;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -109,10 +110,10 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
                                                         "NotifyTaskRestoreOperation.finished "
                                                                 + restoredState);
                                             } catch (Throwable e) {
-                                                task.getExecutionContext()
-                                                        .sendToMaster(
-                                                                new CheckpointErrorReportOperation(
-                                                                        taskLocation, e));
+                                                NodeEngineUtil.sendOperationToMasterNode(
+                                                        getNodeEngine(),
+                                                        new CheckpointErrorReportOperation(
+                                                                taskLocation, e));
                                             } finally {
                                                 Thread.currentThread()
                                                         .setContextClassLoader(classLoader);

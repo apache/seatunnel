@@ -37,8 +37,8 @@ import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 
 import lombok.Data;
 import lombok.NonNull;
@@ -62,9 +62,9 @@ public class SubPlan {
 
     private final int pipelineRestoreIntervalSeconds;
 
-    private final List<PhysicalVertex> physicalVertexList;
+    private final List<TaskGroupVertex> physicalVertexList;
 
-    private final List<PhysicalVertex> coordinatorVertexList;
+    private final List<TaskGroupVertex> coordinatorVertexList;
 
     private final int pipelineId;
 
@@ -121,7 +121,7 @@ public class SubPlan {
 
     private final ExecutorService executorService;
 
-    private JobMaster jobMaster;
+    private JobController jobMaster;
 
     private PassiveCompletableFuture<Void> reSchedulerPipelineFuture;
 
@@ -135,7 +135,7 @@ public class SubPlan {
      * Set as soon as cancellation of this pipeline is requested, before any blocking work in {@link
      * #cancelPipeline()}. While the pipeline state has not left {@code RUNNING} yet (the cancel
      * loop has not reached this pipeline, or {@code cancelPipeline()} is still cancelling the
-     * checkpoint coordinator), {@code CoordinatorService.makeTasksFailed()} may complete the
+     * checkpoint coordinator), {@code JobDispatcher.makeTasksFailed()} may complete the
      * remaining vertices as FAILED; this flag lets the failed-task callback and the end-state
      * computation honor the in-flight cancel so the pipeline resolves to CANCELED (#12353).
      */
@@ -143,14 +143,14 @@ public class SubPlan {
 
     public volatile boolean isRunning = false;
 
-    private Map<TaskGroupLocation, SlotProfile> slotProfiles;
+    private Map<TaskGroupLocation, SlotAllocation> slotProfiles;
 
     public SubPlan(
             int pipelineId,
             int totalPipelineNum,
             long initializationTimestamp,
-            @NonNull List<PhysicalVertex> physicalVertexList,
-            @NonNull List<PhysicalVertex> coordinatorVertexList,
+            @NonNull List<TaskGroupVertex> physicalVertexList,
+            @NonNull List<TaskGroupVertex> coordinatorVertexList,
             @NonNull JobDeployment jobImmutableInformation,
             @NonNull ExecutorService executorService,
             @NonNull JobStateStore runningJobStateStore,
@@ -231,7 +231,7 @@ public class SubPlan {
     }
 
     private void addPhysicalVertexCallBack(
-            PassiveCompletableFuture<TaskExecutionState> future, PhysicalVertex task) {
+            PassiveCompletableFuture<TaskExecutionState> future, TaskGroupVertex task) {
         future.thenAcceptAsync(
                 executionState -> {
                     try {
@@ -239,7 +239,7 @@ public class SubPlan {
                                 "{} future complete with state {}",
                                 task.getTaskFullName(),
                                 executionState.getExecutionState());
-                        // We need not handle t, Because we will not return t from PhysicalVertex
+                        // We need not handle t, Because we will not return t from TaskGroupVertex
                         if (ExecutionState.CANCELED.equals(executionState.getExecutionState())) {
                             canceledTaskNum.incrementAndGet();
                         } else if (ExecutionState.FAILED.equals(
@@ -483,7 +483,7 @@ public class SubPlan {
     /**
      * Marks this pipeline as cancel-requested before any vertex can be failed by member removal.
      * Must be called before {@code cancelPipeline()} starts any blocking work (checkpoint
-     * cancellation), so a concurrent {@code CoordinatorService.makeTasksFailed()} cannot end the
+     * cancellation), so a concurrent {@code JobDispatcher.makeTasksFailed()} cannot end the
      * pipeline as FAILED while the cancel is still in flight (#12353).
      */
     public void markCancelRequested() {
@@ -503,8 +503,8 @@ public class SubPlan {
 
     public void forceStopPipeline() {
         jobMaster.neverNeedRestore();
-        coordinatorVertexList.forEach(PhysicalVertex::forceStop);
-        physicalVertexList.forEach(PhysicalVertex::forceStop);
+        coordinatorVertexList.forEach(TaskGroupVertex::forceStop);
+        physicalVertexList.forEach(TaskGroupVertex::forceStop);
     }
 
     private void cancelCheckpointCoordinator() {
@@ -523,9 +523,9 @@ public class SubPlan {
         // run must not leak into it (#12353).
         cancelRequested = false;
 
-        coordinatorVertexList.forEach(PhysicalVertex::reset);
+        coordinatorVertexList.forEach(TaskGroupVertex::reset);
 
-        physicalVertexList.forEach(PhysicalVertex::reset);
+        physicalVertexList.forEach(TaskGroupVertex::reset);
     }
 
     private void updateStateTimestamps(@NonNull PipelineStatus targetState) {
@@ -671,7 +671,7 @@ public class SubPlan {
         }
     }
 
-    /** If the job state in CheckpointManager is complete, we need force this pipeline finish */
+    /** If the job state in JobCheckpointManager is complete, we need force this pipeline finish */
     private void forcePipelineFinish() {
         coordinatorVertexList.forEach(
                 coordinator ->
@@ -731,7 +731,7 @@ public class SubPlan {
      * bounded-source and non-source terminal groups must follow the existing restart path.
      */
     @VisibleForTesting
-    static boolean isRecoverableRunningState(PhysicalVertex physicalVertex) {
+    static boolean isRecoverableRunningState(TaskGroupVertex physicalVertex) {
         ExecutionState executionState = physicalVertex.getExecutionState();
         if (ExecutionState.RUNNING.equals(executionState)) {
             return true;
@@ -746,11 +746,11 @@ public class SubPlan {
         return recoverable;
     }
 
-    public List<PhysicalVertex> getPhysicalVertexList() {
+    public List<TaskGroupVertex> getPhysicalVertexList() {
         return physicalVertexList;
     }
 
-    public List<PhysicalVertex> getCoordinatorVertexList() {
+    public List<TaskGroupVertex> getCoordinatorVertexList() {
         return coordinatorVertexList;
     }
 
@@ -766,7 +766,7 @@ public class SubPlan {
         return pipelineLocation;
     }
 
-    public void setJobMaster(JobMaster jobMaster) {
+    public void setJobMaster(JobController jobMaster) {
         this.jobMaster = jobMaster;
         coordinatorVertexList.forEach(coordinator -> coordinator.setJobMaster(jobMaster));
         physicalVertexList.forEach(task -> task.setJobMaster(jobMaster));
@@ -808,8 +808,8 @@ public class SubPlan {
                 break;
             case SCHEDULED:
                 try {
-                    Map<TaskGroupLocation, SlotProfile> slotProfiles =
-                            ResourceUtils.applyResourceForPipeline(jobMaster, this);
+                    Map<TaskGroupLocation, SlotAllocation> slotProfiles =
+                            PipelineSlotAllocator.applyResourceForPipeline(jobMaster, this);
                     log.debug(
                             "slotProfiles: {}, PipelineLocation: {}",
                             slotProfiles,
@@ -826,7 +826,7 @@ public class SubPlan {
                                         log.info(
                                                 "  Task [{}] will be executed on worker [{}], slotID [{}], resourceProfile [{}], sequence [{}], assigned [{}]",
                                                 taskLocation,
-                                                slotProfile.getWorker(),
+                                                slotProfile.workerEndpoint(),
                                                 slotProfile.getSlotID(),
                                                 slotProfile.getResourceProfile(),
                                                 slotProfile.getSequence(),
@@ -907,12 +907,12 @@ public class SubPlan {
     }
 
     static boolean areAllVerticesRunningOrFinished(
-            List<PhysicalVertex> coordinators, List<PhysicalVertex> tasks) {
+            List<TaskGroupVertex> coordinators, List<TaskGroupVertex> tasks) {
         return coordinators.stream().allMatch(SubPlan::isRunningOrFinished)
                 && tasks.stream().allMatch(SubPlan::isRunningOrFinished);
     }
 
-    private static boolean isRunningOrFinished(PhysicalVertex vertex) {
+    private static boolean isRunningOrFinished(TaskGroupVertex vertex) {
         return ExecutionState.RUNNING.equals(vertex.getExecutionState())
                 || ExecutionState.FINISHED.equals(vertex.getExecutionState());
     }

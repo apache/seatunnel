@@ -57,16 +57,16 @@ public class HazelcastClusterMembership implements ClusterMembership {
 
     @Override
     public boolean containsMember(String host, int port) {
-        return node.getClusterService().getMember(Address.createUnresolvedAddress(host, port))
+        return node.getClusterService().getMember(address(new MemberEndpoint(host, port)))
                 != null;
     }
 
     /** Converts a legacy node address without performing hostname resolution. */
     public static MemberEndpoint endpoint(Address address) {
-        return new MemberEndpoint(address.getHost(), address.getPort());
+        return HazelcastMemberEndpoints.toEndpoint(address);
     }
     /** Restores the legacy wire address using the literal advertised host and port. */
     public static Address address(MemberEndpoint endpoint) {
-        return Address.createUnresolvedAddress(endpoint.getHost(), endpoint.getPort());
+        return HazelcastMemberEndpoints.toAddress(endpoint);
     }
 }

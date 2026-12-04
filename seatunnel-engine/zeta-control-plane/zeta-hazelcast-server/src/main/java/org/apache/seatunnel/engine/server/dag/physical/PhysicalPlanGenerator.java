@@ -54,7 +54,7 @@ public class PhysicalPlanGenerator {
         builder =
                 new PhysicalPlanBuilder(
                         executionPlan,
-                        nodeEngine,
+                        PhysicalVertex.factory(nodeEngine),
                         jobImmutableInformation,
                         initializationTimestamp,
                         executorService,

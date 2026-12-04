@@ -20,8 +20,8 @@ package org.apache.seatunnel.engine.server.telemetry.metrics;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.JobDispatcher;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,11 +48,11 @@ public abstract class AbstractCollector extends Collector {
         return context.isMaster();
     }
 
-    protected SeaTunnelServer getServer() {
+    protected EngineMember getServer() {
         return context.server();
     }
 
-    protected CoordinatorService getCoordinatorService() {
+    protected JobDispatcher getCoordinatorService() {
         return getServer().getCoordinatorService();
     }
 
@@ -62,7 +62,7 @@ public abstract class AbstractCollector extends Collector {
      *
      * @return the active coordinator, or {@code null} when the coordinator is unavailable
      */
-    protected CoordinatorService getReadyCoordinatorService() {
+    protected JobDispatcher getReadyCoordinatorService() {
         try {
             return getCoordinatorService();
         } catch (SeaTunnelEngineException e) {

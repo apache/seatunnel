@@ -21,11 +21,12 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 
 import java.util.List;
@@ -74,13 +75,13 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
     }
 
     @Override
-    public JobDeployment deployment(JobInfo info) {
-        return nodeEngine.getSerializationService().toObject(info.getJobImmutableInformation());
+    public JobDeployment deployment(JobRegistration info) {
+        return payloadCodec().decode(info.deploymentBytes(), JobDeployment.class, null);
     }
 
     @Override
-    public JobHeader header(JobInfo jobInfo) {
-        if (jobInfo == null || jobInfo.getJobImmutableInformation() == null) {
+    public JobHeader header(JobRegistration jobInfo) {
+        if (jobInfo == null || jobInfo.deploymentBytes() == null) {
             return null;
         }
 
@@ -90,7 +91,7 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
         try {
             InternalSerializationService serializationService =
                     (InternalSerializationService) nodeEngine.getSerializationService();
-            Data data = jobInfo.getJobImmutableInformation();
+            Data data = HazelcastDeploymentPayloadCodec.data(jobInfo.deploymentBytes());
             com.hazelcast.internal.nio.BufferObjectDataInput in =
                     serializationService.createObjectDataInput(data);
 
@@ -105,7 +106,7 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
         } catch (Throwable t) {
             // Fallback to full deserialization for compatibility.
             try {
-                Data data = jobInfo.getJobImmutableInformation();
+                Data data = HazelcastDeploymentPayloadCodec.data(jobInfo.deploymentBytes());
                 JobImmutableInformation obj = nodeEngine.getSerializationService().toObject(data);
                 return obj == null ? null : new JobHeader(obj.getJobName(), obj.getCreateTime());
             } catch (Throwable ignored) {
@@ -170,10 +171,10 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
     }
 
     @Override
-    public void submit(JobDeployment job, SeaTunnelServer localServer) {
+    public void submit(JobDeployment job, EngineMember localServer) {
         Data data = nodeEngine.getSerializationService().toData(JobImmutableInformation.forWire(job));
         if (localServer.isMasterNode()) {
-            localServer.getCoordinatorService().submitJob(job.getJobId(), data, job.isStartWithSavePoint()).join();
+            localServer.getCoordinatorService().submitDeployment(job.getJobId(), HazelcastDeploymentPayloadCodec.bytes(data), job.isStartWithSavePoint()).join();
         } else {
             NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new SubmitJobOperation(job.getJobId(), data, job.isStartWithSavePoint())).join();
         }

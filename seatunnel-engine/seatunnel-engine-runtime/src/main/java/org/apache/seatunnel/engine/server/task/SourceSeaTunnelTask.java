@@ -105,7 +105,6 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
             EngineConfig engineConfig =
                     getExecutionContext()
                             .getTaskExecutionService()
-                            .getSeaTunnelConfig()
                             .getEngineConfig();
             this.collector =
                     new SeaTunnelSourceCollector<>(

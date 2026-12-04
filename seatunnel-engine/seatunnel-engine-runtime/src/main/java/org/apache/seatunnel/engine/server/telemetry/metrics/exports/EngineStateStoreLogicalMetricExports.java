@@ -19,8 +19,8 @@ package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.RefCount;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 
 public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
-
 
     public EngineStateStoreLogicalMetricExports(EngineMetricContext context) {
         super(context);
@@ -117,7 +116,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
                             labelValues(primaryBackend()));
                 });
 
-        SeaTunnelServer server = getServer();
+        EngineMember server = getServer();
         runSafely(
                 "engine_state_store_checkpoint_monitor",
                 () -> {
@@ -139,8 +138,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         runSafely(
                 "engine_state_store_finished_job",
                 () -> {
-                    JobHistoryService jobHistoryService =
-                            getCoordinatorService().getJobHistoryService();
+                    JobHistory jobHistoryService = getCoordinatorService().getJobHistoryService();
                     addStoreMetrics(
                             finishedJobRecords, jobHistoryService.getFinishedJobRecordCounts());
                     addStoreMetrics(
@@ -244,7 +242,8 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
             runnable.run();
         } catch (Exception e) {
             logger.warn(
-                    String.format("Failed to collect logical state store metrics, group=%s", metricGroup),
+                    String.format(
+                            "Failed to collect logical state store metrics, group=%s", metricGroup),
                     e);
         }
     }

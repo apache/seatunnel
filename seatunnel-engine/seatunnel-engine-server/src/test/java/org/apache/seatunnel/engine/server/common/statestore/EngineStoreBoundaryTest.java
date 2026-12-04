@@ -18,12 +18,16 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlanBuilder;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
-import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.JobHistory;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.metrics.JobMetricAggregates;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
-import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
+import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
@@ -81,21 +85,38 @@ class EngineStoreBoundaryTest {
         for (Class<?> type :
                 List.of(
                         PhysicalPlanBuilder.class,
-                        CoordinatorService.class,
-                        JobMaster.class,
+                        TaskGroupVertex.class,
+                        JobHistory.class,
+                        JobDispatcher.class,
+                        JobController.class,
                         JobInfoService.class,
                         JobRuntimeDiagnostics.class,
-                        RealtimeMetricsService.class)) {
+                        RealtimeJobMetrics.class)) {
             assertNoReference(type, "com/hazelcast/map/IMap");
         }
         for (Class<?> type :
                 List.of(
-                        RealtimeMetricsService.class,
+                        RealtimeJobMetrics.class,
+                        JobMetricAggregates.class,
+                        WorkerMetricQueries.class)) {
+            assertNoReference(type, "com/hazelcast/");
+            assertNoReference(type, "org/apache/seatunnel/engine/hazelcast/compat/");
+        }
+        for (Class<?> type :
+                List.of(
                         JobMetricsUtil.class,
                         GetMetricsOperation.class,
                         GetTaskGroupMetricsOperation.class)) {
             assertNoReference(type, "com/hazelcast/internal/metrics/");
         }
+    }
+
+    @Test
+    void historyAndPlanConstructionDoNotLinkToTheMemberProvider() throws IOException {
+        assertNoReference(JobHistory.class, "com/hazelcast/");
+        assertNoReference(PhysicalPlanBuilder.class, "com/hazelcast/");
+        assertNoReference(TaskGroupVertex.class, "com/hazelcast/");
+        assertNoReference(TaskGroupVertex.class, "/hazelcast/");
     }
 
     @Test

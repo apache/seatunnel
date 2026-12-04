@@ -30,8 +30,8 @@ import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.resourcemanager.ApplicationResourceManager;
+import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.resourcemanager.ApplicationResources;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -46,11 +46,11 @@ import java.util.concurrent.TimeoutException;
 @Slf4j
 public final class ApplicationJobRunner {
 
-    private final SeaTunnelServer server;
+    private final EngineMember server;
     private final ApplicationSpecification specification;
 
     /** Uses an existing master and its localized, resolved application specification. */
-    public ApplicationJobRunner(SeaTunnelServer server, ApplicationSpecification specification) {
+    public ApplicationJobRunner(EngineMember server, ApplicationSpecification specification) {
         this.server = server;
         this.specification = specification;
     }
@@ -67,8 +67,8 @@ public final class ApplicationJobRunner {
         // The application's own startup budget covers a slow but healthy coordinator activation:
         // the cluster-mode retry window of getCoordinatorService() is meant for callers that can
         // retry, and this runner executes exactly one job without such a caller.
-        ApplicationResourceManager<?> resources =
-                (ApplicationResourceManager<?>)
+        ApplicationResources resources =
+                (ApplicationResources)
                         server.awaitCoordinatorService(specification.getStartupTimeoutMillis())
                                 .getResourceManager();
         CompletableFuture<Void> cancellation = new CompletableFuture<>();
@@ -135,7 +135,7 @@ public final class ApplicationJobRunner {
      * by a synthetic failure, so the original diagnosis survives the cleanup.
      */
     private void completed(
-            ApplicationResourceManager<?> resources, JobResult result, Throwable executionFailure)
+            ApplicationResources resources, JobResult result, Throwable executionFailure)
             throws Exception {
         Throwable outcome = ExceptionUtils.unwrap(executionFailure);
         ApplicationStatus status = determineStatus(result, outcome);
@@ -242,7 +242,7 @@ public final class ApplicationJobRunner {
     }
 
     private Exception createFailure(
-            ApplicationResourceManager<?> resources, JobResult result, ApplicationStatus status) {
+            ApplicationResources resources, JobResult result, ApplicationStatus status) {
         if (status == ApplicationStatus.CANCELED) {
             return new CancellationException(
                     "Application " + resources.getApplicationId() + " was canceled");

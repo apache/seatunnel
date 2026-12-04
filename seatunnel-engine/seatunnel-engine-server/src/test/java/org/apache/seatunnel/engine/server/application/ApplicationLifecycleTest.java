@@ -113,7 +113,7 @@ class ApplicationLifecycleTest {
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted = new CompletableFuture<>();
         CompletableFuture<JobResult> nativeResult = new CompletableFuture<>();
-        when(coordinator.submitJob(eq(73L), isNull(), eq(false)))
+        when(coordinator.submitDeployment(eq(73L), isNull(), eq(false)))
                 .thenReturn(new PassiveCompletableFuture<>(submitted));
         when(coordinator.waitForJobComplete(73L))
                 .thenReturn(new PassiveCompletableFuture<>(nativeResult));
@@ -137,7 +137,7 @@ class ApplicationLifecycleTest {
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted = new CompletableFuture<>();
         CompletableFuture<JobResult> nativeResult = new CompletableFuture<>();
-        when(coordinator.submitJob(eq(73L), isNull(), eq(false)))
+        when(coordinator.submitDeployment(eq(73L), isNull(), eq(false)))
                 .thenReturn(new PassiveCompletableFuture<>(submitted));
         when(coordinator.waitForJobComplete(73L))
                 .thenReturn(new PassiveCompletableFuture<>(nativeResult));
@@ -161,7 +161,7 @@ class ApplicationLifecycleTest {
         SeaTunnelServer server = mock(SeaTunnelServer.class, RETURNS_DEEP_STUBS);
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted = new CompletableFuture<>();
-        when(coordinator.submitJob(eq(73L), isNull(), eq(false)))
+        when(coordinator.submitDeployment(eq(73L), isNull(), eq(false)))
                 .thenReturn(new PassiveCompletableFuture<>(submitted));
         CompletableFuture<JobResult> execution =
                 jobEnvironment(server).execute(new CompletableFuture<>());
@@ -178,7 +178,7 @@ class ApplicationLifecycleTest {
         assertThrows(
                 CancellationException.class,
                 () -> environment.execute(CompletableFuture.completedFuture(null)));
-        verify(server.getCoordinatorService(), never()).submitJob(eq(73L), any(), eq(false));
+        verify(server.getCoordinatorService(), never()).submitDeployment(eq(73L), any(), eq(false));
     }
 
     private ApplicationJobExecutionEnvironment jobEnvironment(SeaTunnelServer server) {
@@ -188,7 +188,7 @@ class ApplicationLifecycleTest {
                                 new JobConfig(), ConfigFactory.empty(), server, 73L, null));
         doReturn(mock(LogicalDag.class)).when(environment).getLogicalDag();
         // Keep serialization outside these submission-order tests.
-        when(server.getNodeEngine().toData(any())).thenReturn(null);
+        when(server.getMemberBindings().payloadCodec().encode(any())).thenReturn(null);
         return environment;
     }
 

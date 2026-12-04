@@ -122,7 +122,7 @@ public class JobHistoryServiceListenerCleanupTest
                             .getNodeEngine()
                             .getService(SeaTunnelServer.SERVICE_NAME);
             CoordinatorService coordinatorService = awaitActiveCoordinatorService(seaTunnelServer);
-            JobHistoryService jobHistoryService = coordinatorService.getJobHistoryService();
+            JobHistory jobHistoryService = coordinatorService.getJobHistoryService();
             List<UUID> registrationIds = jobHistoryService.getEntryListenerRegistrationIds();
             Assertions.assertEquals(3, registrationIds.size());
 

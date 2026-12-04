@@ -31,7 +31,7 @@ import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicationCli;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
@@ -128,14 +128,14 @@ class KubernetesApplicationTest {
                                     ZetaMemberLauncher.start(
                                             any(SeaTunnelConfig.class),
                                             isNull(),
-                                            any(ResourceManagerFactory.class)))
+                                            any(ResourceManagerDeployment.class)))
                     .thenReturn(worker);
             SeatunnelKubernetesApplicationWorker.main(
                     new String[] {"kubernetes-app", "master:5801", "2"});
             starter.verify(
                     () ->
                             ZetaMemberLauncher.start(
-                                    eq(config), isNull(), any(ResourceManagerFactory.class)));
+                                    eq(config), isNull(), any(ResourceManagerDeployment.class)));
             starter.verifyNoMoreInteractions();
             clients.verifyNoInteractions();
             verify(cluster).onCoordinatorMemberRemoved(any());
@@ -181,7 +181,7 @@ class KubernetesApplicationTest {
                                     ZetaMemberLauncher.start(
                                             any(SeaTunnelConfig.class),
                                             isNull(),
-                                            any(ResourceManagerFactory.class)))
+                                            any(ResourceManagerDeployment.class)))
                     .thenReturn(worker);
             SeatunnelKubernetesApplicationWorker.main(
                     new String[] {"kubernetes-app", "master:5801", "2"});

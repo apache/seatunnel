@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.master;
 
+import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
@@ -33,14 +35,14 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.dag.physical.UnknownPhysicalPlanException;
@@ -108,7 +110,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
      * <p>The value of IMap is one of {@link
      * org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan} stateTimestamps {@link
      * org.apache.seatunnel.engine.server.dag.physical.SubPlan} stateTimestamps {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex} stateTimestamps
+     * org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex} stateTimestamps
      *
      * <p>This IMap is used to recovery runningJobStateTimestampsIMap in JobMaster when a new master
      * node active
@@ -123,7 +125,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
      * <p>This IMap is used to recovery ownedSlotProfilesIMap in JobMaster when a new master node
      * active
      */
-    private IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap;
+    private IMap<PipelineLocation, Map<TaskGroupLocation, SlotAllocation>> ownedSlotProfilesIMap;
 
     private final ExecutorService jobMasterTestExecutor = Executors.newCachedThreadPool();
 
@@ -149,8 +151,8 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 .untilAsserted(
                         () ->
                                 // Why equals CANCELED or FAILED? because handleCheckpointError
-                                // should call by CheckpointCoordinator,
-                                // before do this, CheckpointCoordinator should be failed. Anyway,
+                                // should call by PipelineCheckpointCoordinator,
+                                // before do this, PipelineCheckpointCoordinator should be failed. Anyway,
                                 // use handleCheckpointError not good to test checkpoint timeout.
                                 Assertions.assertTrue(
                                         jobMasterCompleteFuture.isDone()
@@ -442,7 +444,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(1, jobMaster.getPhysicalPlan().getPipelineList().size());
         SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
         try {
-            PhysicalVertex coordinatorVertex1 = subPlan.getCoordinatorVertexList().get(0);
+            TaskGroupVertex coordinatorVertex1 = subPlan.getCoordinatorVertexList().get(0);
             CoordinatorTask coordinatorTask =
                     (CoordinatorTask)
                             coordinatorVertex1.getTaskGroup().getTasks().stream().findFirst().get();
@@ -455,14 +457,14 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         }
 
         Assertions.assertEquals(2, subPlan.getPhysicalVertexList().size());
-        PhysicalVertex taskGroup1 = subPlan.getPhysicalVertexList().get(0);
+        TaskGroupVertex taskGroup1 = subPlan.getPhysicalVertexList().get(0);
         Assertions.assertEquals(3, taskGroup1.getTaskGroup().getTasks().size());
         SeaTunnelTask seaTunnelTask =
                 (SeaTunnelTask) taskGroup1.getTaskGroup().getTasks().stream().findFirst().get();
         jobMaster.getCheckpointManager().readyToCloseIdleTask(seaTunnelTask.getTaskLocation());
         int expectedClosedIdleTaskSize = taskGroup1.getTaskGroup().getTasks().size();
 
-        CheckpointCoordinator checkpointCoordinator =
+        PipelineCheckpointCoordinator checkpointCoordinator =
                 jobMaster
                         .getCheckpointManager()
                         .getCheckpointCoordinator(seaTunnelTask.getTaskLocation().getPipelineId());
@@ -558,7 +560,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 server.getCoordinatorService().getJobHistoryService(),
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
-                new HazelcastSlotProfileStateStore<>(ownedSlotProfilesIMap),
+                new HazelcastSlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>(ownedSlotProfilesIMap, HazelcastEngineStateStores::wireSlots),
                 new HazelcastJobInfoStateStore<>(runningJobInfoIMap),
                 ConfigProvider.locateAndGetSeaTunnelConfig().getEngineConfig(),
                 server);

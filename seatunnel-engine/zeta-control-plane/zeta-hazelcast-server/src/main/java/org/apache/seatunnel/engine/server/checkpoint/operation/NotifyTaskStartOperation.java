@@ -17,13 +17,9 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.TaskCommandService;
 import org.apache.seatunnel.engine.server.serializable.LegacyCheckpointTypeIds;
-import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import lombok.NoArgsConstructor;
@@ -47,21 +43,6 @@ public class NotifyTaskStartOperation extends TaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    AbstractTask task = server.getTaskExecutionService().getTask(taskLocation);
-                    task.startCall();
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        || exception instanceof NullPointerException
-                                                && !server.taskIsEnded(
-                                                        taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskCommandService.start(getService(), taskLocation);
     }
 }

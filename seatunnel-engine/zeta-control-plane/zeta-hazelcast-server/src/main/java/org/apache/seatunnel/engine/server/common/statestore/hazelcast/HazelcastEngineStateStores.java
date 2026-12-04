@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.common.statestore.hazelcast;
 import org.apache.seatunnel.shade.com.google.common.base.Suppliers;
 
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.server.common.statestore.AuthoritativeStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.AuxiliaryStateStores;
@@ -36,7 +36,10 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import java.util.HashMap;
+import java.util.Map;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
@@ -69,8 +72,8 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     private final Supplier<CheckpointOverviewStateStore> coordinatorOverview;
     private final Supplier<JobStateStore> jobStateStore;
     private final Supplier<StateTimestampStateStore> stateTimestampStateStore;
-    private final Supplier<JobInfoStateStore<JobInfo>> jobInfoStateStore;
-    private final Supplier<SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotProfile>>
+    private final Supplier<JobInfoStateStore<JobRegistration>> jobInfoStateStore;
+    private final Supplier<SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>>
             slotProfileStateStore;
     private final Supplier<ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount>>
             connectorJarRefCountStore;
@@ -93,8 +96,14 @@ public class HazelcastEngineStateStores implements EngineStateStores {
         this.jobStateStore = Suppliers.memoize(stores::jobStates);
         this.stateTimestampStateStore = Suppliers.memoize(stores::timestamps);
         this.jobInfoStateStore = Suppliers.memoize(stores::jobInfo);
-        this.slotProfileStateStore = Suppliers.memoize(stores::slots);
+        this.slotProfileStateStore = Suppliers.memoize(() -> stores.slots(HazelcastEngineStateStores::wireSlots));
         this.connectorJarRefCountStore = Suppliers.memoize(stores::jarReferences);
+    }
+
+    public static Map<TaskGroupLocation, SlotAllocation> wireSlots(Map<TaskGroupLocation, SlotAllocation> allocations) {
+        Map<TaskGroupLocation, SlotAllocation> wire = new HashMap<>(allocations.size());
+        allocations.forEach((task, allocation) -> wire.put(task, SlotProfile.forWire(allocation)));
+        return wire;
     }
 
     private void ensureInitialized() {
@@ -175,12 +184,12 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     }
 
     @Override
-    public JobInfoStateStore<JobInfo> jobInfoStateStore() {
+    public JobInfoStateStore<JobRegistration> jobInfoStateStore() {
         return jobInfoStateStore.get();
     }
 
     @Override
-    public SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotProfile>
+    public SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
             slotProfileStateStore() {
         return slotProfileStateStore.get();
     }

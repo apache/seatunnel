@@ -17,13 +17,13 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
-import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 
 public class SlotContext {
-    private final TaskExecutionService taskExecutionService;
+    private final WorkerTaskExecutor taskExecutionService;
     private final int slotID;
 
-    public SlotContext(int slotID, TaskExecutionService taskExecutionService) {
+    public SlotContext(int slotID, WorkerTaskExecutor taskExecutionService) {
         this.slotID = slotID;
         this.taskExecutionService = taskExecutionService;
     }
@@ -32,7 +32,7 @@ public class SlotContext {
         return slotID;
     }
 
-    public TaskExecutionService getTaskExecutionService() {
+    public WorkerTaskExecutor getTaskExecutionService() {
         return taskExecutionService;
     }
 }

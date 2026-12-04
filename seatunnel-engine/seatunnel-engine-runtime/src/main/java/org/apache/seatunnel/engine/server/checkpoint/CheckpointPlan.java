@@ -86,8 +86,7 @@ public class CheckpointPlan {
             return this;
         }
 
-        public Builder subtaskActions(
-                Map<TaskLocation, Set<ActionSubtask>> subtaskActions) {
+        public Builder subtaskActions(Map<TaskLocation, Set<ActionSubtask>> subtaskActions) {
             this.subtaskActions.putAll(subtaskActions);
             return this;
         }

@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
-import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
@@ -37,7 +37,7 @@ public class ReportMetricsOperationExports extends AbstractCollector {
     @Override
     public List<MetricFamilySamples> collect() {
         List<MetricFamilySamples> mfs = new ArrayList();
-        TaskExecutionService taskExecutionService = getServer().getTaskExecutionService();
+        WorkerTaskExecutor taskExecutionService = getServer().getTaskExecutionService();
         if (taskExecutionService == null) {
             return mfs;
         }

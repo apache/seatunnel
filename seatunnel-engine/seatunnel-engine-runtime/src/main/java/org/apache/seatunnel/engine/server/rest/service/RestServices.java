@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 
 import io.prometheus.client.Collector.MetricFamilySamples;
 import lombok.Value;
@@ -43,6 +43,6 @@ public class RestServices {
     UpdateTagsService updateTags;
     WorkerResourceService workerResource;
     BooleanSupplier masterNode;
-    Supplier<RealtimeMetricsService> realtimeMetrics;
+    Supplier<RealtimeJobMetrics> realtimeMetrics;
     Supplier<Enumeration<MetricFamilySamples>> metricSamples;
 }

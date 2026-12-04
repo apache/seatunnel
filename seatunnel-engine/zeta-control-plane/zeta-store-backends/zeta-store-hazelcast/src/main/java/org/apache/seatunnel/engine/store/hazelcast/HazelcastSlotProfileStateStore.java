@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.UnaryOperator;
 
 /**
  * {@link SlotProfileStateStore} backed by a Hazelcast {@link IMap}.
@@ -37,7 +38,14 @@ public class HazelcastSlotProfileStateStore<P, T, S> implements SlotProfileState
 
     private final IMap<P, Map<T, S>> map;
 
+    private final UnaryOperator<Map<T,S>> wireSlots;
+
     public HazelcastSlotProfileStateStore(IMap<P, Map<T, S>> map) {
+        this(map, UnaryOperator.identity());
+    }
+
+    public HazelcastSlotProfileStateStore(IMap<P, Map<T, S>> map, UnaryOperator<Map<T,S>> wireSlots) {
+        this.wireSlots = Objects.requireNonNull(wireSlots, "wireSlots");
         this.map = Objects.requireNonNull(map, "map");
     }
 
@@ -48,12 +56,12 @@ public class HazelcastSlotProfileStateStore<P, T, S> implements SlotProfileState
 
     @Override
     public void put(P key, Map<T, S> value) {
-        map.put(key, value);
+        map.put(key, wireSlots.apply(value));
     }
 
     @Override
     public Map<T, S> putIfAbsent(P key, Map<T, S> value) {
-        return map.putIfAbsent(key, value);
+        return map.putIfAbsent(key, wireSlots.apply(value));
     }
 
     @Override

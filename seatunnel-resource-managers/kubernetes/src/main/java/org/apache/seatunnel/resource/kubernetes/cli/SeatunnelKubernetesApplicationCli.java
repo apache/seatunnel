@@ -23,10 +23,10 @@ import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.application.ApplicationJobRunner;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.resource.kubernetes.KubernetesResourceManagerDriver;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
@@ -159,7 +159,7 @@ public final class SeatunnelKubernetesApplicationCli {
             return ZetaMemberLauncher.start(
                     engineConfiguration,
                     null,
-                    new ResourceManagerFactory(DeployType.KUBERNETES, id, specification, driver));
+                    new ResourceManagerDeployment(DeployType.KUBERNETES, id, specification, driver));
         } catch (Exception failure) {
             try {
                 driver.close();
@@ -182,7 +182,7 @@ public final class SeatunnelKubernetesApplicationCli {
             RunningSeaTunnelServer master,
             KubernetesResourceManagerDriver driver)
             throws Exception {
-        SeaTunnelServer server = master.getServer();
+        EngineMember server = master.getServer();
         CountDownLatch stopped = new CountDownLatch(1);
         Thread shutdown = shutdownHook(stopped);
         try {
@@ -241,7 +241,7 @@ public final class SeatunnelKubernetesApplicationCli {
      * @param driver driver to close if cleanup ownership belongs to this process
      */
     private static void closeDriverIfNeeded(
-            SeaTunnelServer server, KubernetesResourceManagerDriver driver) throws Exception {
+            EngineMember server, KubernetesResourceManagerDriver driver) throws Exception {
         try {
             if (server.getCoordinatorService().getInitializedResourceManager() == null) {
                 driver.close();

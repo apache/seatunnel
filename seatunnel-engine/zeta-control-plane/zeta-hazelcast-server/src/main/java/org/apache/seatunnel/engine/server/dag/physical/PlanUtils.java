@@ -84,7 +84,7 @@ public class PlanUtils {
         PhysicalPlanBuilder.Result result =
                 PhysicalPlanBuilder.fromLogicalDAG(
                         logicalDag,
-                        nodeEngine,
+                        PhysicalVertex.factory(nodeEngine),
                         jobImmutableInformation,
                         initializationTimestamp,
                         executorService,

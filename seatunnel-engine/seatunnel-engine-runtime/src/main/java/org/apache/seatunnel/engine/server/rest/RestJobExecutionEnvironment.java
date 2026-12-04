@@ -35,7 +35,7 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 
 import java.net.URL;
@@ -53,14 +53,14 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
 
     private final Long jobId;
 
-    private final SeaTunnelServer seaTunnelServer;
+    private final EngineMember seaTunnelServer;
 
     private final RestoreMode restoreMode;
 
     private final Long restoreSourceJobId;
 
     public RestJobExecutionEnvironment(
-            SeaTunnelServer seaTunnelServer,
+            EngineMember seaTunnelServer,
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
             RestJobGateway jobs,
@@ -77,7 +77,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     }
 
     public RestJobExecutionEnvironment(
-            SeaTunnelServer seaTunnelServer,
+            EngineMember seaTunnelServer,
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
             RestJobGateway jobs,
@@ -94,7 +94,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     }
 
     public RestJobExecutionEnvironment(
-            SeaTunnelServer seaTunnelServer,
+            EngineMember seaTunnelServer,
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
             RestJobGateway jobs,

@@ -27,8 +27,9 @@ import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.actions.ActionUtils;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
 import org.apache.seatunnel.engine.core.job.Edge;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
@@ -56,22 +57,25 @@ public final class JobGraphs {
 
 
     /** Restores each vertex using the class loader for its own connector jars. */
-    public static LogicalDag restoreLogicalDag(
+    public static JobGraph<?, ?> restoreLogicalDag(
             JobDeployment jobImmutableInformation,
             List<ClassLoader> classLoaders,
             DeploymentPayloadCodec codec) {
-        LogicalDag dag =
-                codec.decode(
-                        jobImmutableInformation.getLogicalDagPayload(), LogicalDag.class, null);
+        JobGraph<?, ?> descriptor = codec.decode(jobImmutableInformation.getLogicalDagPayload(), JobGraph.class, null);
+        JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> dag =
+                new JobGraph<>(descriptor.getJobConfig(), descriptor.getIdGenerator());
+        dag.setStartWithSavePoint(descriptor.isStartWithSavePoint());
+        for (JobGraphEdge<?> edge : descriptor.getEdges()) {
+            dag.addEdge(new JobGraphEdge<>(edge.getInputVertexId(), edge.getTargetVertexId()));
+        }
         List<byte[]> vertices = jobImmutableInformation.getLogicalVertexPayloads();
         for (int i = 0; i < vertices.size(); i++) {
-            dag.addLogicalVertex(
-                    codec.decode(vertices.get(i), LogicalVertex.class, classLoaders.get(i)));
+            dag.addLogicalVertex(codec.decode(vertices.get(i), JobGraphVertex.class, classLoaders.get(i)));
         }
         return dag;
     }
 
-    public static LogicalDag restoreLogicalDag(
+    public static JobGraph<?, ?> restoreLogicalDag(
             JobDeployment jobImmutableInformation,
             DeploymentPayloadCodec codec,
             ClassLoaderService classLoaderService) {
@@ -93,7 +97,7 @@ public final class JobGraphs {
     }
 
     public static JobDAGInfo getJobDAGInfo(
-            LogicalDag logicalDag,
+            JobGraph<?, ?> logicalDag,
             JobDeployment jobImmutableInformation,
             EngineConfig engineConfig,
             boolean isPhysicalDAGInfo,
@@ -145,7 +149,7 @@ public final class JobGraphs {
                             .map(e -> new Edge(e.getInputVertexId(), e.getTargetVertexId()))
                             .collect(Collectors.toList());
 
-            Map<Long, LogicalVertex> logicalVertexMap = logicalDag.getLogicalVertexMap();
+            Map<Long, ? extends JobGraphVertex> logicalVertexMap = logicalDag.getLogicalVertexMap();
             Map<Long, VertexInfo> vertexInfoMap =
                     logicalVertexMap.values().stream()
                             .map(
@@ -163,7 +167,7 @@ public final class JobGraphs {
                             .collect(
                                     Collectors.groupingBy(
                                             e -> {
-                                                LogicalVertex info =
+                                                JobGraphVertex info =
                                                         logicalVertexMap.get(
                                                                 e.getInputVertexId() != null
                                                                         ? e.getInputVertexId()

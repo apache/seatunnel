@@ -17,12 +17,12 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 /** Live node information used by engine Prometheus collectors during each scrape. */
 public interface EngineMetricContext {
     /** Returns the local engine whose coordination role may change between scrapes. */
-    SeaTunnelServer server();
+    EngineMember server();
 
     /** Current leadership as observed by the cluster membership provider. */
     boolean isMaster();

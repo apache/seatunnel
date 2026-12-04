@@ -37,7 +37,7 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -1514,7 +1514,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
      * <p>A restored vertex can lag behind the top-level job status while resources are assigned, so
      * the test must observe the vertex state directly before cancelling.
      */
-    private static void assertRunningVertex(PhysicalVertex physicalVertex) {
+    private static void assertRunningVertex(TaskGroupVertex physicalVertex) {
         Assertions.assertEquals(ExecutionState.RUNNING, physicalVertex.getExecutionState());
     }
 

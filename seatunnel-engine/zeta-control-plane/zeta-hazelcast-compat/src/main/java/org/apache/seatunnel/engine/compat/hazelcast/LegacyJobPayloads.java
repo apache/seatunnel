@@ -27,6 +27,8 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
@@ -37,6 +39,9 @@ public final class LegacyJobPayloads {
     static Object wireValue(Object value) {
         if (value instanceof IdentifiedDataSerializable) {
             return value;
+        }
+        if (value instanceof TaskGroupDeployment) {
+            return TaskGroupImmutableInformation.forWire((TaskGroupDeployment) value);
         }
         if (value instanceof JobDeployment) {
             return JobImmutableInformation.forWire((JobDeployment) value);

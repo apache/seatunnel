@@ -17,14 +17,16 @@
 
 package org.apache.seatunnel.engine.cluster.hazelcast;
 
+import org.junit.jupiter.api.Test;
+
 import com.hazelcast.cluster.Member;
 import com.hazelcast.config.Config;
-import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -43,11 +45,12 @@ class MemberRpcCapabilitiesTest {
         Map<String, String> updated =
                 MemberRpcCapabilities.replaceTags(member, Map.of("rack", "east"));
         assertEquals("east", updated.get("rack"));
-        String internalKey =
-                attributes.keySet().stream().filter(key -> !key.equals("rack")).findFirst().get();
-        assertEquals("1", updated.get(internalKey));
+        assertTrue(MemberRpcCapabilities.supportsTaskGroupV1(member));
+        assertTrue(MemberRpcCapabilities.supportsTaskCommandV1(member));
+        assertEquals(attributes.keySet(), updated.keySet());
         Member legacy = mock(Member.class);
         assertFalse(MemberRpcCapabilities.supportsTaskGroupV1(legacy));
-        assertEquals(Map.of(), MemberRpcCapabilities.replaceTags(legacy, Map.of(internalKey, "1")));
+        assertFalse(MemberRpcCapabilities.supportsTaskCommandV1(legacy));
+        assertEquals(Map.of("rack", "west"), MemberRpcCapabilities.replaceTags(legacy, attributes));
     }
 }

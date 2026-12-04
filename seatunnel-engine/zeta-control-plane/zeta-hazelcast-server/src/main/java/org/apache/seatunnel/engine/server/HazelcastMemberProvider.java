@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -31,11 +32,11 @@ public final class HazelcastMemberProvider implements MemberProvider {
     }
 
     @Override
-    public RunningSeaTunnelServer start(MemberConfiguration configuration, String instanceName, ResourceManagerFactory resourceManagerFactory) {
+    public RunningSeaTunnelServer start(MemberConfiguration configuration, String instanceName, ResourceManagerDeployment resourceManagerFactory) {
         if (!(configuration instanceof SeaTunnelConfig)) {
             throw new IllegalArgumentException("The hazelcast member provider requires SeaTunnelConfig");
         }
-        HazelcastInstanceImpl member = SeaTunnelServerStarter.createHazelcastInstance((SeaTunnelConfig) configuration, instanceName, resourceManagerFactory);
+        HazelcastInstanceImpl member = SeaTunnelServerStarter.createHazelcastInstance((SeaTunnelConfig) configuration, instanceName, ResourceManagerFactory.forDeployment(resourceManagerFactory));
         try {
             SeaTunnelServer server = member.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             return new RunningSeaTunnelServer(server, member::shutdown);

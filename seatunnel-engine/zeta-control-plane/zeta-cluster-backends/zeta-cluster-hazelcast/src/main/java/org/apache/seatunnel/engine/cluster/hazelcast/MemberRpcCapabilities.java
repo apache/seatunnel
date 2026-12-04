@@ -27,6 +27,9 @@ import java.util.Map;
 public final class MemberRpcCapabilities {
     private static final String TASK_GROUP_V1 = "org.apache.seatunnel.internal.rpc.task-group.v1";
 
+    private static final String TASK_COMMAND_V1 =
+            "org.apache.seatunnel.internal.rpc.task-command.v1";
+
     private MemberRpcCapabilities() {}
 
     /**
@@ -36,6 +39,7 @@ public final class MemberRpcCapabilities {
      */
     public static void advertise(Config config) {
         config.getMemberAttributeConfig().setAttribute(TASK_GROUP_V1, "1");
+        config.getMemberAttributeConfig().setAttribute(TASK_COMMAND_V1, "1");
     }
 
     /**
@@ -48,6 +52,11 @@ public final class MemberRpcCapabilities {
         return member != null && "1".equals(member.getAttribute(TASK_GROUP_V1));
     }
 
+    /** True only for the member incarnation that registered the version-one mutation handler. */
+    public static boolean supportsTaskCommandV1(Member member) {
+        return member != null && "1".equals(member.getAttribute(TASK_COMMAND_V1));
+    }
+
     /**
      * Extracts user-visible slot tags, preserving the caller's map.
      *
@@ -57,6 +66,7 @@ public final class MemberRpcCapabilities {
     public static Map<String, String> slotTags(Map<String, String> attributes) {
         Map<String, String> tags = new HashMap<>(attributes);
         tags.remove(TASK_GROUP_V1);
+        tags.remove(TASK_COMMAND_V1);
         return tags;
     }
 
@@ -64,6 +74,9 @@ public final class MemberRpcCapabilities {
         Map<String, String> replacement = slotTags(tags);
         if (supportsTaskGroupV1(member)) {
             replacement.put(TASK_GROUP_V1, "1");
+        }
+        if (supportsTaskCommandV1(member)) {
+            replacement.put(TASK_COMMAND_V1, "1");
         }
         return replacement;
     }

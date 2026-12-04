@@ -34,8 +34,8 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
@@ -80,11 +80,11 @@ public class PhysicalPlan {
 
     private final long jobId;
 
-    private JobMaster jobMaster;
+    private JobController jobMaster;
 
     private EngineConfig engineConfig;
 
-    private Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
+    private Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> preApplyResourceFutures =
             new HashMap<>();
 
     /** Whether we make the job end when pipeline turn to end state. */
@@ -112,7 +112,7 @@ public class PhysicalPlan {
             // runningJobStateStore.
             // Because if a new Master Node become active, we can recover ExecutionState and
             // PipelineState and JobStatus
-            // from TaskExecutionService. But we can not recover stateTimestamps.
+            // from WorkerTaskExecutor. But we can not recover stateTimestamps.
             stateTimestamps[JobStatus.CREATED.ordinal()] = System.currentTimeMillis();
             runningJobStateTimestampsStore.put(jobId, stateTimestamps);
 
@@ -134,7 +134,7 @@ public class PhysicalPlan {
         this.runningJobStateTimestampsStore = runningJobStateTimestampsStore;
     }
 
-    public void setJobMaster(JobMaster jobMaster) {
+    public void setJobMaster(JobController jobMaster) {
         this.jobMaster = jobMaster;
         pipelineList.forEach(pipeline -> pipeline.setJobMaster(jobMaster));
         this.engineConfig = jobMaster.getEngineConfig();
@@ -409,7 +409,7 @@ public class PhysicalPlan {
                 jobMaster.neverNeedRestore();
                 if (JobStatus.CANCELING.equals(jobStatus)) {
                     // Mark every pipeline as cancel-requested before any cancelPipeline() can
-                    // block on checkpoint cancellation: CoordinatorService.makeTasksFailed()
+                    // block on checkpoint cancellation: JobDispatcher.makeTasksFailed()
                     // may otherwise complete the remaining RUNNING vertices as FAILED while
                     // the cancel loop has not reached their pipeline yet (#12353).
                     getPipelineList().forEach(SubPlan::markCancelRequested);
@@ -451,12 +451,12 @@ public class PhysicalPlan {
         jobEndFuture.complete(jobResult);
     }
 
-    public Map<TaskGroupLocation, CompletableFuture<SlotProfile>> getPreApplyResourceFutures() {
+    public Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> getPreApplyResourceFutures() {
         return preApplyResourceFutures;
     }
 
     public void setPreApplyResourceFutures(
-            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures) {
+            Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> preApplyResourceFutures) {
         this.preApplyResourceFutures = preApplyResourceFutures;
     }
 }

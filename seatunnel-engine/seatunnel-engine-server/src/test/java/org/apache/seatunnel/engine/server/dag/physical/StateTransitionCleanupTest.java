@@ -34,7 +34,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
@@ -104,7 +104,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
             ExecutionState terminalState, boolean callbackBeforeInit) throws Exception {
         long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
         PlanWithStateMaps planWithStateMaps = createPhysicalPlan(jobId);
-        PhysicalVertex vertex =
+        TaskGroupVertex vertex =
                 planWithStateMaps
                         .physicalPlan
                         .getPipelineList()
@@ -148,7 +148,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
         PlanWithStateMaps planWithStateMaps = createPhysicalPlan(jobId);
 
-        PhysicalVertex physicalVertex =
+        TaskGroupVertex physicalVertex =
                 planWithStateMaps
                         .physicalPlan
                         .getPipelineList()
@@ -228,7 +228,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                             new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                             Collections.emptyMap());
             JobMaster jobMaster = mock(JobMaster.class);
-            CheckpointManager checkpointManager = mock(CheckpointManager.class);
+            JobCheckpointManager checkpointManager = mock(JobCheckpointManager.class);
             PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
             when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
             when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
@@ -436,7 +436,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         // A vertex the cancel loop has not reached yet (still CREATED) is reported FAILED
         // by CoordinatorService.makeTasksFailed() once the worker is lost. This drives the
         // real callback path in SubPlan.addPhysicalVertexCallBack().
-        PhysicalVertex workerLostVertex = subPlan.getPhysicalVertexList().get(0);
+        TaskGroupVertex workerLostVertex = subPlan.getPhysicalVertexList().get(0);
         workerLostVertex.startPhysicalVertex();
         workerLostVertex.updateStateByExecutionService(
                 new TaskExecutionState(
@@ -463,9 +463,9 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
 
         // One task fails with the lost worker; every other task (including the
         // coordinator vertices) is canceled.
-        List<PhysicalVertex> allVertices = new ArrayList<>(subPlan.getPhysicalVertexList());
+        List<TaskGroupVertex> allVertices = new ArrayList<>(subPlan.getPhysicalVertexList());
         allVertices.addAll(subPlan.getCoordinatorVertexList());
-        for (PhysicalVertex vertex : allVertices) {
+        for (TaskGroupVertex vertex : allVertices) {
             vertex.startPhysicalVertex();
         }
         allVertices
@@ -502,9 +502,9 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         // Every task (including the coordinator vertices) completes FINISHED while the
         // pipeline state has not left CANCELING yet: the pipeline must still end FINISHED,
         // not be reclassified as CANCELED.
-        List<PhysicalVertex> allVertices = new ArrayList<>(subPlan.getPhysicalVertexList());
+        List<TaskGroupVertex> allVertices = new ArrayList<>(subPlan.getPhysicalVertexList());
         allVertices.addAll(subPlan.getCoordinatorVertexList());
-        for (PhysicalVertex vertex : allVertices) {
+        for (TaskGroupVertex vertex : allVertices) {
             vertex.startPhysicalVertex();
             vertex.updateStateByExecutionService(
                     new TaskExecutionState(vertex.getTaskGroupLocation(), ExecutionState.FINISHED));
@@ -571,13 +571,13 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
 
         // The crashed worker hosted every vertex of the not-yet-reached pipeline (task
         // vertices and coordinator vertex, all still RUNNING when the member is removed).
-        List<PhysicalVertex> crashedVertices =
+        List<TaskGroupVertex> crashedVertices =
                 new ArrayList<>(notYetReachedPipeline.getPhysicalVertexList());
         crashedVertices.addAll(notYetReachedPipeline.getCoordinatorVertexList());
         Assertions.assertTrue(
                 crashedVertices.size() >= 2,
                 "the pipeline must host at least two vertices on the crashed member");
-        for (PhysicalVertex vertex : crashedVertices) {
+        for (TaskGroupVertex vertex : crashedVertices) {
             vertex.startPhysicalVertex();
             vertex.updateStateByExecutionService(
                     new TaskExecutionState(
@@ -605,7 +605,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
 
     private JobMaster mockJobMaster(
             Answer<PassiveCompletableFuture<CheckpointCoordinatorState>> cancelCheckpointAnswer) {
-        CheckpointManager checkpointManager = Mockito.mock(CheckpointManager.class);
+        JobCheckpointManager checkpointManager = Mockito.mock(JobCheckpointManager.class);
         Mockito.when(checkpointManager.cancelCheckpoint(Mockito.anyInt()))
                 .thenAnswer(cancelCheckpointAnswer);
         Mockito.when(checkpointManager.waitCheckpointCoordinatorComplete(Mockito.anyInt()))

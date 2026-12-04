@@ -110,7 +110,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
     @Override
     public void open() throws Exception {
         super.open();
-        // Use the task's metrics context so metrics can be reported by TaskExecutionService.
+        // Use the task's metrics context so metrics can be reported by WorkerTaskExecutor.
         // (TaskExecutionContext#getOrCreateMetricsContext reads from the master IMAP and may return
         // a fresh context which is not tracked/reported on the worker.)
         final org.apache.seatunnel.api.common.metrics.MetricsContext metricsContext =

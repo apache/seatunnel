@@ -21,7 +21,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.protocol.TaskGroupProtocol;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
@@ -40,7 +40,7 @@ public final class TaskGroupQueryService {
      * @return one complete engine reply
      * @throws Exception if decoding, querying or encoding the response fails
      */
-    public static byte[] respond(SeaTunnelServer server, byte[] bytes) throws Exception {
+    public static byte[] respond(EngineMember server, byte[] bytes) throws Exception {
         TaskGroupProtocol.Request request = TaskGroupProtocol.readRequest(bytes);
         TaskGroupLocation location =
                 new TaskGroupLocation(request.jobId, request.pipelineId, request.groupId);
@@ -66,7 +66,7 @@ public final class TaskGroupQueryService {
      * @param location group identity
      * @return false when the context is absent or has already been cleaned up
      */
-    public static boolean isExecuting(SeaTunnelServer server, TaskGroupLocation location) {
+    public static boolean isExecuting(EngineMember server, TaskGroupLocation location) {
         try {
             return server.getTaskExecutionService().getActiveExecutionContext(location) != null;
         } catch (TaskGroupContextNotFoundException e) {
@@ -82,7 +82,7 @@ public final class TaskGroupQueryService {
      * @return address of the assigned slot, or null if that slot has no worker
      * @throws Exception if the coordinator cannot complete the lookup
      */
-    public static MemberEndpoint address(SeaTunnelServer server, TaskGroupLocation location)
+    public static MemberEndpoint address(EngineMember server, TaskGroupLocation location)
             throws Exception {
         return RetryUtils.retryWithException(
                 () ->

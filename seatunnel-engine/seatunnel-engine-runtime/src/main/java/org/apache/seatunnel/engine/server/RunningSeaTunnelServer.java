@@ -23,16 +23,16 @@ package org.apache.seatunnel.engine.server;
  * member.
  */
 public final class RunningSeaTunnelServer implements AutoCloseable {
-    private final SeaTunnelServer server;
+    private final EngineMember server;
     private final Runnable shutdown;
 
-    RunningSeaTunnelServer(SeaTunnelServer server, Runnable shutdown) {
+    RunningSeaTunnelServer(EngineMember server, Runnable shutdown) {
         this.server = server;
         this.shutdown = shutdown;
     }
 
     /** Returns this member's engine service. Its lifecycle is bound to this handle. */
-    public SeaTunnelServer getServer() {
+    public EngineMember getServer() {
         return server;
     }
 

@@ -1,0 +1,631 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.dag.physical;
+
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
+import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
+import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.TaskGroupDeployException;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
+import org.apache.seatunnel.engine.server.dag.execution.ExecutionVertex;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroup;
+import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+
+import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
+
+import java.net.URL;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+
+/**
+ * TaskGroupVertex is responsible for the scheduling and execution of a single task parallel Each
+ * {@link org.apache.seatunnel.engine.server.dag.execution.ExecutionVertex} generates some
+ * TaskGroupVertex. And the number of TaskGroupVertex equals the {@link
+ * ExecutionVertex#getParallelism()}.
+ */
+@Slf4j
+public class TaskGroupVertex {
+    /** Creates a scheduled task group bound to the member hosting the coordinator. */
+    @FunctionalInterface
+    public interface Factory {
+        TaskGroupVertex create(
+                int subTaskGroupIndex,
+                int parallelism,
+                TaskGroupDefaultImpl taskGroup,
+                ClusterIdGenerator clusterIdGenerator,
+                int pipelineId,
+                int totalPipelineNum,
+                List<Set<URL>> pluginJarsUrls,
+                List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
+                JobDeployment jobImmutableInformation,
+                long initializationTimestamp,
+                JobStateStore runningJobStateStore,
+                StateTimestampStateStore runningJobStateTimestampsStore);
+    }
+
+    private final TaskGroupLocation taskGroupLocation;
+
+    private final String taskFullName;
+
+    private final TaskGroupDefaultImpl taskGroup;
+
+    private final ClusterIdGenerator clusterIdGenerator;
+
+    private final List<Set<URL>> pluginJarsUrls;
+
+    // List<Set<URL>> pluginJarsUrls is a collection of paths stored on the engine for all connector
+    // Jar
+    // packages and third-party Jar packages that the connector relies on.
+    // All storage paths come from the unique identifier obtained after uploading the Jar package
+    // through the client.
+    // Set<ConnectorJarIdentifier> represents the set of the unique identifier of a Jar package
+    // file,
+    // which contains more information about the Jar package file, including the name of the
+    // connector plugin using the current Jar, the type of the current Jar package, and so on.
+    // TODO: Only use List<Set<ConnectorJarIdentifier>>to save more information about the Jar
+    // package,
+    // including the storage path of the Jar package on the server.
+    private final List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
+
+    private final JobStateStore runningJobStateStore;
+
+    /**
+     * When TaskGroupVertex status turn to end, complete this future. And then the
+     * waitForCompleteByPhysicalVertex in {@link SubPlan} whenComplete method will be called.
+     */
+    private CompletableFuture<TaskExecutionState> taskFuture;
+
+    /**
+     * Timestamps (in milliseconds as returned by {@code System.currentTimeMillis()} when the task
+     * transitioned into a certain state. The index into this array is the ordinal of the enum
+     * value, i.e. the timestamp when the graph went into state "RUNNING" is at {@code
+     * stateTimestamps[RUNNING.ordinal()]}.
+     */
+    private final StateTimestampStateStore runningJobStateTimestampsStore;
+
+    private final TaskGroupPlacement placement;
+
+    private JobController jobMaster;
+
+    private volatile ExecutionState currExecutionState;
+
+    public volatile boolean isRunning = false;
+
+    /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
+    private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
+
+    public TaskGroupVertex(
+            int subTaskGroupIndex,
+            int parallelism,
+            @NonNull TaskGroupDefaultImpl taskGroup,
+            @NonNull ClusterIdGenerator clusterIdGenerator,
+            int pipelineId,
+            int totalPipelineNum,
+            List<Set<URL>> pluginJarsUrls,
+            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
+            @NonNull JobDeployment jobImmutableInformation,
+            long initializationTimestamp,
+            @NonNull TaskGroupPlacement placement,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsStore) {
+        this.taskGroupLocation = taskGroup.getTaskGroupLocation();
+        this.taskGroup = taskGroup;
+        this.clusterIdGenerator = clusterIdGenerator;
+        this.pluginJarsUrls = pluginJarsUrls;
+        this.connectorJarIdentifiers = connectorJarIdentifiers;
+
+        Long[] stateTimestamps = new Long[ExecutionState.values().length];
+        if (runningJobStateTimestampsStore.get(taskGroup.getTaskGroupLocation()) == null) {
+            stateTimestamps[ExecutionState.INITIALIZING.ordinal()] = initializationTimestamp;
+            runningJobStateTimestampsStore.put(taskGroup.getTaskGroupLocation(), stateTimestamps);
+        }
+
+        if (runningJobStateStore.get(taskGroupLocation) == null) {
+            // we must update runningJobStateTimestampsStore first and then can update
+            // runningJobStateStore
+            stateTimestamps[ExecutionState.CREATED.ordinal()] = System.currentTimeMillis();
+            runningJobStateTimestampsStore.put(taskGroupLocation, stateTimestamps);
+
+            runningJobStateStore.put(taskGroupLocation, ExecutionState.CREATED);
+        }
+
+        this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
+
+        this.placement = placement;
+        this.taskFullName =
+                String.format(
+                        "Job (%s), Pipeline: [(%d/%d)], task: [%s (%d/%d)], taskGroupLocation: [%s]",
+                        jobImmutableInformation.getJobId(),
+                        pipelineId,
+                        totalPipelineNum,
+                        taskGroup.getTaskGroupName(),
+                        subTaskGroupIndex + 1,
+                        parallelism,
+                        taskGroupLocation);
+
+        this.taskFuture = new CompletableFuture<>();
+
+        this.runningJobStateStore = runningJobStateStore;
+        this.runningJobStateTimestampsStore = runningJobStateTimestampsStore;
+    }
+
+    public PassiveCompletableFuture<TaskExecutionState> initStateFuture() {
+        this.taskFuture = new CompletableFuture<>();
+        this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
+        if (currExecutionState != null) {
+            log.info(
+                    String.format(
+                            "The task %s is in state %s when init state future",
+                            taskFullName, currExecutionState));
+        }
+        // if the task state is RUNNING
+        // We need to check the real running status of Task from taskExecutionServer.
+        // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
+        // exists.
+        if (ExecutionState.RUNNING.equals(currExecutionState)) {
+            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+                updateTaskState(ExecutionState.FAILING);
+            }
+        } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
+            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+                updateTaskState(ExecutionState.FAILING);
+            }
+        }
+        return new PassiveCompletableFuture<>(this.taskFuture);
+    }
+
+    public void restoreExecutionState() {
+        startPhysicalVertex();
+        stateProcess();
+    }
+
+    private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+        MemberEndpoint worker = placement.owner(taskGroupLocation);
+        if (worker != null) {
+            if (!placement.isMember(worker)) {
+                log.warn(
+                        "The node:{} running the taskGroup {} no longer exists, return false.",
+                        worker.toString(),
+                        taskGroupLocation);
+                return false;
+            }
+            try {
+                return placement.isExecuting(worker, taskGroupLocation);
+            } catch (InterruptedException | ExecutionException e) {
+                log.error(
+                        String.format(
+                                "Checking whether task group %s is executing failed. ",
+                                taskGroupLocation),
+                        e);
+            }
+        }
+        return false;
+    }
+
+    public void makeTaskGroupDeploy() {
+        updateTaskState(ExecutionState.DEPLOYING);
+    }
+
+    // This method must not throw an exception
+    public TaskDeployState deploy(@NonNull SlotAllocation slotProfile) {
+        try {
+            TaskGroupDeployment deployment = getTaskGroupDeployment();
+            if (placement.isLocal(slotProfile)) {
+                return finishDeployment(placement.deployLocal(slotProfile, deployment));
+            }
+            return finishDeployment(submitToRemoteSlot(slotProfile, deployment));
+        } catch (Throwable th) {
+            return TaskDeployState.failed(th);
+        }
+    }
+
+    private TaskDeployState submitToRemoteSlot(
+            SlotAllocation slot, TaskGroupDeployment deployment) {
+        try {
+            return placement.deployRemote(slot, deployment);
+        } catch (Exception failure) {
+            if (getExecutionState().isEndState()) {
+                log.warn(
+                        "{} deploy failed after reaching terminal state {}",
+                        getTaskFullName(),
+                        currExecutionState,
+                        failure);
+                return TaskDeployState.success();
+            }
+            return TaskDeployState.failed(failure);
+        }
+    }
+
+    @VisibleForTesting
+    TaskDeployState finishDeployment(TaskDeployState state) {
+        if (state.isSuccess()) {
+            updateTaskState(ExecutionState.RUNNING);
+        }
+        return state;
+    }
+
+    @VisibleForTesting
+    public TaskGroupDeployment getTaskGroupDeployment() {
+        return getTaskGroupDeployment(placement.payloadCodec());
+    }
+
+    /** Creates one independently loadable payload for every task in deployment order. */
+    TaskGroupDeployment getTaskGroupDeployment(DeploymentPayloadCodec codec) {
+        List<byte[]> tasksData =
+                taskGroup.getTasks().stream().map(codec::encode).collect(Collectors.toList());
+        return new TaskGroupDeployment(
+                this.taskGroup.getTaskGroupLocation().getJobId(),
+                clusterIdGenerator.newId(),
+                this.taskGroup.getTaskGroupType(),
+                this.taskGroup.getTaskGroupLocation(),
+                this.taskGroup.getTaskGroupName(),
+                tasksData,
+                this.pluginJarsUrls,
+                this.connectorJarIdentifiers);
+    }
+
+    @VisibleForTesting
+    public TaskGroup getTaskGroup() {
+        return taskGroup;
+    }
+
+    /**
+     * Recognizes a FINISHED group containing only unbounded sources (and optional downstream
+     * tasks). During restore of a RUNNING pipeline with RUNNING coordinators, this is the shape of
+     * an idle-closed reader group; it does not prove the original reason for closure.
+     *
+     * @param executionState state read once by {@code SubPlan#isRecoverableRunningState} for this
+     *     vertex; the coordinator re-reads the store in its own restore step
+     */
+    @VisibleForTesting
+    boolean isRecoverableFinishedStateForRunningPipelineRestore(ExecutionState executionState) {
+        if (!ExecutionState.FINISHED.equals(executionState)) {
+            return false;
+        }
+        boolean hasSource = false;
+        for (Task task : taskGroup.getTasks()) {
+            if (task instanceof SourceSeaTunnelTask) {
+                hasSource = true;
+                if (!((SourceSeaTunnelTask<?, ?>) task).isUnboundedSourceTask()) {
+                    return false;
+                }
+            }
+        }
+        return hasSource;
+    }
+
+    public synchronized void updateTaskState(@NonNull ExecutionState targetState) {
+        try {
+            ExecutionState current = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
+            if (current == null) {
+                log.warn(
+                        "{} current state is null, skip transition to {}. Task execution location: {}",
+                        taskFullName,
+                        targetState,
+                        taskGroupLocation);
+                return;
+            }
+            log.debug(
+                    String.format(
+                            "Try to update the task %s state from %s to %s",
+                            taskFullName, current, targetState));
+
+            if (current.equals(targetState)) {
+                log.info(
+                        "{} current state equals target state: {}, skip",
+                        taskFullName,
+                        targetState);
+                return;
+            }
+
+            // consistency check
+            if (current.isEndState()) {
+                String message = "Task is trying to leave terminal state " + current;
+                log.error(message);
+                return;
+            }
+
+            // now do the actual state transition
+            RetryUtils.retryWithException(
+                    () -> {
+                        updateStateTimestamps(targetState);
+                        if (runningJobStateStore.get(taskGroupLocation) != null) {
+                            runningJobStateStore.set(taskGroupLocation, targetState);
+                        }
+                        return null;
+                    },
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ClusterFailures::isOperationRetryable,
+                            Constant.OPERATION_RETRY_SLEEP));
+            this.currExecutionState = targetState;
+            log.info(
+                    String.format(
+                            "%s turned from state %s to %s.", taskFullName, current, targetState));
+            stateProcess();
+        } catch (Exception e) {
+            log.error(ExceptionUtils.getMessage(e));
+            if (!targetState.equals(ExecutionState.FAILING)) {
+                makeTaskGroupFailing(e);
+            }
+        }
+    }
+
+    /**
+     * Requests cancellation and publishes any terminal result received while state processing was
+     * stopped for pipeline restore.
+     */
+    public synchronized void cancel() {
+        if (!getExecutionState().isEndState()) {
+            updateTaskState(ExecutionState.CANCELING);
+        } else if (!taskFuture.isDone()) {
+            // A late terminal callback may arrive before this vertex resumes. Its new completion
+            // future still needs to be resolved without changing the terminal state.
+            stateProcess();
+        }
+    }
+
+    private void noticeTaskExecutionServiceCancel() {
+        // Check whether the node exists, and whether the Task on the node exists. If there is no
+        // direct update state
+        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            updateTaskState(ExecutionState.CANCELED);
+            return;
+        }
+        int i = 0;
+        // In order not to generate uncontrolled tasks, We will try again until the taskFuture is
+        // completed
+        MemberEndpoint executionAddress = executionEndpoint();
+        while (!taskFuture.isDone()
+                && executionAddress != null
+                && placement.isMember(executionAddress)) {
+            try {
+                i++;
+                log.info(
+                        String.format(
+                                "Send cancel %s operator to member %s",
+                                taskFullName, executionAddress));
+                placement.cancel(executionAddress, taskGroupLocation);
+                return;
+            } catch (Exception e) {
+                log.warn(
+                        String.format(
+                                "%s cancel failed with Exception: %s, retry %s",
+                                this.getTaskFullName(), ExceptionUtils.getMessage(e), i));
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException ex) {
+                    throw new RuntimeException(ex);
+                }
+            }
+            executionAddress = executionEndpoint();
+        }
+
+        if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
+            log.warn(
+                    "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
+                    taskFullName,
+                    executionAddress);
+            updateTaskState(ExecutionState.CANCELED);
+        }
+    }
+
+    private void updateStateTimestamps(@NonNull ExecutionState targetState) {
+        // we must update runningJobStateTimestampsStore first and then can update
+        // runningJobStateStore
+        Long[] stateTimestamps = runningJobStateTimestampsStore.get(taskGroupLocation);
+        if (stateTimestamps == null) {
+            log.warn(
+                    "{} state timestamps have already been cleaned, skip persisting transition to {}",
+                    taskFullName,
+                    targetState);
+            return;
+        }
+        stateTimestamps[targetState.ordinal()] = System.currentTimeMillis();
+        runningJobStateTimestampsStore.set(taskGroupLocation, stateTimestamps);
+    }
+
+    public ExecutionState getExecutionState() {
+        return currExecutionState;
+    }
+
+    private void resetExecutionState() {
+        synchronized (this) {
+            ExecutionState executionState = getExecutionState();
+            if (!executionState.isEndState()) {
+                String message =
+                        String.format(
+                                "%s reset state failed, only end state can be reset, current is %s",
+                                getTaskFullName(), executionState);
+                log.error(message);
+                throw new IllegalStateException(message);
+            }
+            try {
+                RetryUtils.retryWithException(
+                        () -> {
+                            updateStateTimestamps(ExecutionState.CREATED);
+                            runningJobStateStore.set(taskGroupLocation, ExecutionState.CREATED);
+                            // reset the errorByPhysicalVertex
+                            errorByPhysicalVertex = new AtomicReference<>();
+                            return null;
+                        },
+                        new RetryUtils.RetryMaterial(
+                                Constant.OPERATION_RETRY_TIME,
+                                true,
+                                ClusterFailures::isOperationRetryable,
+                                Constant.OPERATION_RETRY_SLEEP));
+            } catch (Exception e) {
+                log.warn(ExceptionUtils.getMessage(e));
+                // If master/worker node done, The job will restore and fix the state from
+                // WorkerTaskExecutor
+                log.warn(
+                        String.format(
+                                "Set %s state %s to Imap failed, skip.",
+                                getTaskFullName(), ExecutionState.CREATED));
+            }
+            this.currExecutionState = ExecutionState.CREATED;
+            log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
+        }
+    }
+
+    public void reset() {
+        resetExecutionState();
+    }
+
+    public String getTaskFullName() {
+        return taskFullName;
+    }
+
+    public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
+        if (!taskExecutionState.getExecutionState().isEndState()) {
+            throw new SeaTunnelEngineException(
+                    String.format(
+                            "The state must be end state from ExecutionService, can not be %s",
+                            taskExecutionState.getExecutionState()));
+        }
+        errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
+        updateTaskState(taskExecutionState.getExecutionState());
+    }
+
+    public synchronized void forceStop() {
+        ExecutionState executionState = getExecutionState();
+        if (executionState == null || executionState.isEndState()) {
+            return;
+        }
+        noticeTaskExecutionServiceCancel();
+        if (!taskFuture.isDone()) {
+            updateTaskState(ExecutionState.CANCELED);
+        }
+    }
+
+    /** Returns the worker currently holding the task group's slot, or null before allocation. */
+    public MemberEndpoint executionEndpoint() {
+        SlotAllocation slot = jobMaster.slotAllocation(taskGroupLocation);
+        return slot == null ? null : slot.workerEndpoint();
+    }
+
+    public TaskGroupLocation getTaskGroupLocation() {
+        return taskGroupLocation;
+    }
+
+    public void setJobMaster(JobController jobMaster) {
+        this.jobMaster = jobMaster;
+    }
+
+    public void startPhysicalVertex() {
+        isRunning = true;
+        log.info(String.format("%s state process is start", taskFullName));
+    }
+
+    public void stopPhysicalVertex() {
+        isRunning = false;
+        log.info(String.format("%s state process is stopped", taskFullName));
+    }
+
+    public synchronized void stateProcess() {
+        if (!isRunning) {
+            log.warn(String.format("%s state process is not start", taskFullName));
+            return;
+        }
+        switch (getExecutionState()) {
+            case INITIALIZING:
+            case CREATED:
+            case RUNNING:
+                break;
+            case DEPLOYING:
+                TaskDeployState deployState = deploy(jobMaster.slotAllocation(taskGroupLocation));
+                if (!deployState.isSuccess()) {
+                    makeTaskGroupFailing(
+                            new TaskGroupDeployException(deployState.getThrowableMsg()));
+                } else {
+                    updateTaskState(ExecutionState.RUNNING);
+                }
+                break;
+            case FAILING:
+                updateTaskState(ExecutionState.FAILED);
+                break;
+            case CANCELING:
+                noticeTaskExecutionServiceCancel();
+                break;
+            case CANCELED:
+                stopPhysicalVertex();
+                taskFuture.complete(
+                        new TaskExecutionState(
+                                taskGroupLocation,
+                                ExecutionState.CANCELED,
+                                errorByPhysicalVertex.get()));
+                return;
+            case FAILED:
+                stopPhysicalVertex();
+                log.error(
+                        String.format(
+                                "%s end with state %s and Exception: %s",
+                                this.taskFullName,
+                                ExecutionState.FAILED,
+                                errorByPhysicalVertex.get()));
+                taskFuture.complete(
+                        new TaskExecutionState(
+                                taskGroupLocation,
+                                ExecutionState.FAILED,
+                                errorByPhysicalVertex.get()));
+                return;
+            case FINISHED:
+                stopPhysicalVertex();
+                taskFuture.complete(
+                        new TaskExecutionState(
+                                taskGroupLocation,
+                                ExecutionState.FINISHED,
+                                errorByPhysicalVertex.get()));
+                return;
+            default:
+                throw new IllegalArgumentException(
+                        "Unknown TaskGroup State: " + getExecutionState());
+        }
+    }
+
+    public void makeTaskGroupFailing(Throwable err) {
+        errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(err));
+        updateTaskState(ExecutionState.FAILING);
+    }
+}

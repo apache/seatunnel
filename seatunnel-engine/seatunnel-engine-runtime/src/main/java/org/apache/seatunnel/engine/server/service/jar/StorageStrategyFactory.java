@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.service.jar;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 public class StorageStrategyFactory {
 
@@ -29,7 +29,7 @@ public class StorageStrategyFactory {
     public static ConnectorJarStorageStrategy of(
             ConnectorJarStorageMode connectorJarStorageMode,
             ConnectorJarStorageConfig connectorJarStorageConfig,
-            SeaTunnelServer seaTunnelServer) {
+            EngineMember seaTunnelServer) {
         switch (connectorJarStorageMode) {
             case SHARED:
                 return new SharedConnectorJarStorageStrategy(

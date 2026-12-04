@@ -25,7 +25,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelProperties;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -53,7 +53,7 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
     private final ConnectorArtifactGateway artifacts;
 
     public AbstractConnectorJarStorageStrategy(
-            ConnectorJarStorageConfig connectorJarStorageConfig, SeaTunnelServer seaTunnelServer) {
+            ConnectorJarStorageConfig connectorJarStorageConfig, EngineMember seaTunnelServer) {
         this.members = seaTunnelServer.getClusterBackend();
         this.artifacts = seaTunnelServer.getMemberBindings().connectorArtifacts();
         checkNotNull(connectorJarStorageConfig);

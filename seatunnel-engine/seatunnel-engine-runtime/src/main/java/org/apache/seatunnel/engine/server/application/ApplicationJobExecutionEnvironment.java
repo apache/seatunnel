@@ -27,12 +27,13 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.AbstractJobEnvironment;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
-import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.JobDispatcher;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 import java.net.URL;
 import java.util.ArrayList;
@@ -44,7 +45,7 @@ import java.util.concurrent.CancellationException;
 
 /** Builds and submits one job on the application master; the caller owns the cluster lifecycle. */
 public final class ApplicationJobExecutionEnvironment extends AbstractJobEnvironment {
-    private final SeaTunnelServer server;
+    private final EngineMember server;
     private final Config seaTunnelJobConfig;
     private final long jobId;
     private final Long restoreSourceJobId;
@@ -53,7 +54,7 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
     public ApplicationJobExecutionEnvironment(
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
-            SeaTunnelServer server,
+            EngineMember server,
             long jobId,
             Long restoreSourceJobId) {
         super(jobConfig, restoreSourceJobId == null ? RestoreMode.NONE : RestoreMode.CHECKPOINT);
@@ -124,20 +125,19 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
         if (cancellation.isDone()) {
             throw new CancellationException("Application stopped before job submission");
         }
-        JobImmutableInformation job =
-                new JobImmutableInformation(
+        DeploymentPayloadCodec codec = server.getMemberBindings().payloadCodec();
+        JobDeployment job =
+                new JobDeployment(
                         jobId,
                         jobConfig.getName(),
                         restoreMode,
                         restoreSourceJobId,
-                        server.getNodeEngine().getSerializationService(),
                         dag,
                         new ArrayList<>(jarUrls),
-                        new ArrayList<>(connectorJarIdentifiers));
-        CoordinatorService coordinator = server.getCoordinatorService();
+                        new ArrayList<>(connectorJarIdentifiers), codec);
+        JobDispatcher coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted =
-                coordinator.submitJob(
-                        jobId, server.getNodeEngine().toData(job), job.isStartWithSavePoint());
+                coordinator.submitDeployment(jobId, codec.encode(job), job.isStartWithSavePoint());
         CompletableFuture<JobResult> result =
                 new CompletableFuture<>(
                         submitted.thenCompose(ignored -> coordinator.waitForJobComplete(jobId)));

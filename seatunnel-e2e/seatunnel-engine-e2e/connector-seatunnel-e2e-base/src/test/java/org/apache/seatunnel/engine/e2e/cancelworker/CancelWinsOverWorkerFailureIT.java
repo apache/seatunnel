@@ -33,7 +33,7 @@ import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -290,21 +290,21 @@ public class CancelWinsOverWorkerFailureIT {
                     "the fixture job must own the split-enumerator group plus one slot per chained "
                             + "task group");
 
-            List<PhysicalVertex> chainedVertices =
+            List<TaskGroupVertex> chainedVertices =
                     new ArrayList<>(pipeline.getPhysicalVertexList());
             Assertions.assertEquals(
                     PARALLELISM,
                     chainedVertices.size(),
                     "the two-parallelism fixture must deploy one chained task group per source "
                             + "partition");
-            Map<TaskGroupLocation, PhysicalVertex> vertexByTaskGroup =
+            Map<TaskGroupLocation, TaskGroupVertex> vertexByTaskGroup =
                     chainedVertices.stream()
                             .collect(
                                     Collectors.toMap(
-                                            PhysicalVertex::getTaskGroupLocation,
+                                            TaskGroupVertex::getTaskGroupLocation,
                                             vertex -> vertex));
             Map<Address, Integer> chainedTasksByWorker = new HashMap<>();
-            for (PhysicalVertex vertex : chainedVertices) {
+            for (TaskGroupVertex vertex : chainedVertices) {
                 SlotProfile slotProfile = slotProfiles.get(vertex.getTaskGroupLocation());
                 Assertions.assertNotNull(
                         slotProfile,
@@ -331,7 +331,7 @@ public class CancelWinsOverWorkerFailureIT {
             HazelcastInstanceImpl lostWorker = workerByAddress.get(lostWorkerAddress);
             List<TaskGroupLocation> chainedTaskGroupsOnLostWorker =
                     chainedVertices.stream()
-                            .map(PhysicalVertex::getTaskGroupLocation)
+                            .map(TaskGroupVertex::getTaskGroupLocation)
                             .filter(
                                     taskGroup ->
                                             lostWorkerAddress.equals(
@@ -341,7 +341,7 @@ public class CancelWinsOverWorkerFailureIT {
                     workerByAddress.keySet().stream()
                             .filter(address -> !address.equals(lostWorkerAddress))
                             .collect(Collectors.toList());
-            PhysicalVertex survivingChainedVertex =
+            TaskGroupVertex survivingChainedVertex =
                     chainedVertices.stream()
                             .filter(
                                     vertex ->

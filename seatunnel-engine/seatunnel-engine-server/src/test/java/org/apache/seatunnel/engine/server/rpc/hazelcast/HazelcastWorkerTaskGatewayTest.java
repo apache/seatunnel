@@ -19,8 +19,8 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
-import org.apache.seatunnel.engine.server.MemberBindings;
-import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -34,7 +34,9 @@ import org.mockito.InOrder;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
+import com.hazelcast.spi.impl.operationservice.OperationService;
 
 import java.io.ObjectStreamClass;
 import java.util.Collections;
@@ -47,23 +49,37 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class HazelcastWorkerTaskGatewayTest {
     @Test
-    void reusesTheTransportCreatedByTheMembersConfiguredBinding() {
-        MemberBindings bindings = mock(MemberBindings.class);
+    void legacySchemaCallRejectsAnIncompatibleFutureBeforeSending() {
         WorkerTaskGateway gateway = mock(WorkerTaskGateway.class);
-        SeaTunnelEngineContext engine = mock(SeaTunnelEngineContext.class);
-        when(engine.getMemberBindings()).thenReturn(bindings);
-        when(bindings.workerTaskGateway(any())).thenReturn(gateway);
-        TaskExecutionContext context =
-                new TaskExecutionContext(null, (NodeEngineImpl) null, engine, null);
+        LegacySchemaChangeTask task =
+                new LegacySchemaChangeTask() {
+                    @Override
+                    public TaskLocation getTaskLocation() {
+                        return null;
+                    }
+
+                    @Override
+                    public SchemaChangeGateway<TaskLocation> getWorkerTaskGateway() {
+                        return gateway;
+                    }
+                };
+        assertThrows(
+                UnsupportedOperationException.class, task::triggerSchemaChangeBeforeCheckpoint);
+        verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void reusesTheTransportCreatedByTheMembersConfiguredBinding() {
+        WorkerTaskGateway gateway = mock(WorkerTaskGateway.class);
+        TaskExecutionContext context = new TaskExecutionContext(null, null, null, gateway);
         assertSame(gateway, context.taskGateway());
         assertSame(gateway, context.taskGateway());
-        verify(bindings).workerTaskGateway(context);
-        verifyNoMoreInteractions(bindings);
     }
 
     @Test
@@ -79,11 +95,20 @@ class HazelcastWorkerTaskGatewayTest {
 
     @Test
     void splitAssignmentPropagatesAmbiguousFailureWithoutReissuingTheMutation() {
-        TaskExecutionContext context = mock(TaskExecutionContext.class);
-        HazelcastWorkerTaskGateway gateway = new HazelcastWorkerTaskGateway(context);
+        NodeEngine node = mock(NodeEngine.class);
+        OperationService operations = mock(OperationService.class);
+        InvocationBuilder invocation = mock(InvocationBuilder.class);
+        when(node.getOperationService()).thenReturn(operations);
+        HazelcastWorkerTaskGateway gateway = new HazelcastWorkerTaskGateway(node);
         Address address = Address.createUnresolvedAddress("registered-worker", 5801);
         RuntimeException failed = new IllegalStateException("caller disconnected after send");
-        when(context.sendToMember(any(AssignSplitOperation.class), eq(address))).thenThrow(failed);
+        when(operations.createInvocationBuilder(
+                        eq(Constant.SEATUNNEL_SERVICE_NAME),
+                        any(AssignSplitOperation.class),
+                        eq(address)))
+                .thenReturn(invocation);
+        when(invocation.setAsync()).thenReturn(invocation);
+        when(invocation.invoke()).thenThrow(failed);
         TaskLocation reader = mock(TaskLocation.class);
         assertSame(
                 failed,
@@ -94,8 +119,9 @@ class HazelcastWorkerTaskGatewayTest {
                                         reader,
                                         Collections.emptyList(),
                                         HazelcastMemberEndpoints.toEndpoint(address))));
-        verify(context).sendToMember(any(AssignSplitOperation.class), eq(address));
-        verifyNoMoreInteractions(context);
+        verify(invocation).setAsync();
+        verify(invocation).invoke();
+        verifyNoMoreInteractions(invocation);
     }
 
     @Test

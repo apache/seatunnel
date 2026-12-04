@@ -34,7 +34,7 @@ import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainConfig;
 import org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue;
-import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -68,7 +68,6 @@ import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDi
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 
-import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
 import java.io.IOException;
@@ -123,7 +122,7 @@ public class PhysicalPlanBuilder {
 
     private final ClassLoaderService classLoaderService;
 
-    private final NodeEngine nodeEngine;
+    private final TaskGroupVertex.Factory vertices;
 
     private final ClusterIdGenerator clusterIdGenerator;
 
@@ -154,8 +153,8 @@ public class PhysicalPlanBuilder {
     private final ObservabilityConfig observabilityConfig;
 
     public static Result fromLogicalDAG(
-            @NonNull LogicalDag logicalDag,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull JobGraph<?, ?> logicalDag,
+            @NonNull TaskGroupVertex.Factory vertices,
             @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
@@ -169,7 +168,7 @@ public class PhysicalPlanBuilder {
                         new ExecutionPlanGenerator(
                                         logicalDag, jobImmutableInformation, engineConfig)
                                 .generate(),
-                        nodeEngine,
+                        vertices,
                         jobImmutableInformation,
                         initializationTimestamp,
                         executorService,
@@ -183,7 +182,7 @@ public class PhysicalPlanBuilder {
 
     public PhysicalPlanBuilder(
             @NonNull ExecutionPlan executionPlan,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull TaskGroupVertex.Factory vertices,
             @NonNull JobDeployment jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
@@ -193,7 +192,7 @@ public class PhysicalPlanBuilder {
             @NonNull StateTimestampStateStore runningJobStateTimestampsStore,
             @NonNull QueueType queueType) {
         this.pipelines = executionPlan.getPipelines();
-        this.nodeEngine = nodeEngine;
+        this.vertices = vertices;
         this.jobImmutableInformation = jobImmutableInformation;
         this.initializationTimestamp = initializationTimestamp;
         this.executorService = executorService;
@@ -247,13 +246,13 @@ public class PhysicalPlanBuilder {
 
                                     List<SourceAction<?, ?, ?>> sources = findSourceAction(edges);
 
-                                    List<PhysicalVertex> coordinatorVertexList =
+                                    List<TaskGroupVertex> coordinatorVertexList =
                                             getEnumeratorTask(
                                                     sources, pipelineId, totalPipelineNum);
                                     coordinatorVertexList.addAll(
                                             getCommitterTask(edges, pipelineId, totalPipelineNum));
 
-                                    List<PhysicalVertex> physicalVertexList =
+                                    List<TaskGroupVertex> physicalVertexList =
                                             getSourceTask(
                                                     edges, sources, pipelineId, totalPipelineNum);
 
@@ -303,7 +302,7 @@ public class PhysicalPlanBuilder {
                 .collect(Collectors.toList());
     }
 
-    private List<PhysicalVertex> getCommitterTask(
+    private List<TaskGroupVertex> getCommitterTask(
             List<ExecutionEdge> edges, int pipelineIndex, int totalPipelineNum) {
         AtomicInteger atomicInteger = new AtomicInteger(-1);
         List<ExecutionEdge> collect =
@@ -361,7 +360,7 @@ public class PhysicalPlanBuilder {
                                                 new ActionSubtask(
                                                         ActionStateKey.of(sinkAction), -1)));
 
-                                return new PhysicalVertex(
+                                return vertices.create(
                                         atomicInteger.incrementAndGet(),
                                         collect.size(),
                                         new TaskGroupDefaultImpl(
@@ -376,7 +375,6 @@ public class PhysicalPlanBuilder {
                                                 sinkAction.getConnectorJarIdentifiers()),
                                         jobImmutableInformation,
                                         initializationTimestamp,
-                                        nodeEngine,
                                         runningJobStateStore,
                                         runningJobStateTimestampsStore);
                             } else {
@@ -387,7 +385,7 @@ public class PhysicalPlanBuilder {
                 .collect(Collectors.toList());
     }
 
-    private List<PhysicalVertex> getEnumeratorTask(
+    private List<TaskGroupVertex> getEnumeratorTask(
             List<SourceAction<?, ?, ?>> sources, int pipelineIndex, int totalPipelineNum) {
         AtomicInteger atomicInteger = new AtomicInteger(-1);
 
@@ -416,7 +414,7 @@ public class PhysicalPlanBuilder {
                                                     ActionStateKey.of(sourceAction), -1)));
                             enumeratorTaskIDMap.put(sourceAction, taskLocation);
 
-                            return new PhysicalVertex(
+                            return vertices.create(
                                     atomicInteger.incrementAndGet(),
                                     sources.size(),
                                     new TaskGroupDefaultImpl(
@@ -430,14 +428,13 @@ public class PhysicalPlanBuilder {
                                     Collections.singletonList(t.getConnectorPluginJars()),
                                     jobImmutableInformation,
                                     initializationTimestamp,
-                                    nodeEngine,
                                     runningJobStateStore,
                                     runningJobStateTimestampsStore);
                         })
                 .collect(Collectors.toList());
     }
 
-    private List<PhysicalVertex> getSourceTask(
+    private List<TaskGroupVertex> getSourceTask(
             List<ExecutionEdge> edges,
             List<SourceAction<?, ?, ?>> sources,
             int pipelineIndex,
@@ -446,7 +443,7 @@ public class PhysicalPlanBuilder {
                 .map(s -> new PhysicalExecutionFlow(s, getNextWrapper(edges, s)))
                 .flatMap(
                         flow -> {
-                            List<PhysicalVertex> t = new ArrayList<>();
+                            List<TaskGroupVertex> t = new ArrayList<>();
                             List<Flow> flows = new ArrayList<>(Collections.singletonList(flow));
                             if (observabilityConfig.isEnabled()
                                     && !observabilityConfig.getAsyncBoundaries().isEmpty()) {
@@ -550,7 +547,7 @@ public class PhysicalPlanBuilder {
                                                                 .collect(Collectors.toList()));
                                     }
                                     t.add(
-                                            new PhysicalVertex(
+                                            vertices.create(
                                                     i,
                                                     flow.getAction().getParallelism(),
                                                     taskGroup,
@@ -561,12 +558,11 @@ public class PhysicalPlanBuilder {
                                                     jarIdentifiers,
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
-                                                    nodeEngine,
                                                     runningJobStateStore,
                                                     runningJobStateTimestampsStore));
                                 } else {
                                     t.add(
-                                            new PhysicalVertex(
+                                            vertices.create(
                                                     i,
                                                     flow.getAction().getParallelism(),
                                                     new TaskGroupDefaultImpl(
@@ -583,7 +579,6 @@ public class PhysicalPlanBuilder {
                                                     jarIdentifiers,
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
-                                                    nodeEngine,
                                                     runningJobStateStore,
                                                     runningJobStateTimestampsStore));
                                 }

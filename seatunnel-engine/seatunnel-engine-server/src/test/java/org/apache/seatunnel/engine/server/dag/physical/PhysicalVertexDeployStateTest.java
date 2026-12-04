@@ -32,7 +32,7 @@ class PhysicalVertexDeployStateTest {
 
     @Test
     void failedDeploymentMustNotMarkTaskRunning() {
-        PhysicalVertex vertex = mock(PhysicalVertex.class, CALLS_REAL_METHODS);
+        TaskGroupVertex vertex = mock(TaskGroupVertex.class, CALLS_REAL_METHODS);
         doNothing().when(vertex).updateTaskState(ExecutionState.RUNNING);
 
         vertex.finishDeployment(TaskDeployState.failed(new RuntimeException("deploy failed")));
@@ -42,7 +42,7 @@ class PhysicalVertexDeployStateTest {
 
     @Test
     void successfulDeploymentMarksTaskRunning() {
-        PhysicalVertex vertex = mock(PhysicalVertex.class, CALLS_REAL_METHODS);
+        TaskGroupVertex vertex = mock(TaskGroupVertex.class, CALLS_REAL_METHODS);
         doNothing().when(vertex).updateTaskState(ExecutionState.RUNNING);
 
         vertex.finishDeployment(TaskDeployState.success());

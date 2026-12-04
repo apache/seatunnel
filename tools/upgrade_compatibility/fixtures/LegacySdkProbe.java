@@ -19,7 +19,21 @@ import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;
 
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.server.EventService;
 import org.apache.seatunnel.engine.server.JettyService;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import com.hazelcast.internal.serialization.Data;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
@@ -33,11 +47,31 @@ public final class LegacySdkProbe {
     public static void main(String[] args) throws Exception {
         // A released launcher links these methods before starting its own cluster member.
         MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+        lookup.findVirtual(SeaTunnelServer.class, "getTaskExecutionService",
+                MethodType.methodType(TaskExecutionService.class));
+        lookup.findConstructor(TaskExecutionService.class,
+                MethodType.methodType(void.class, ClassLoaderService.class, NodeEngineImpl.class,
+                        SeaTunnelEngineContext.class, EventService.class));
+        lookup.findVirtual(TaskExecutionService.class, "deployTask",
+                MethodType.methodType(TaskDeployState.class, Data.class));
+        lookup.findVirtual(TaskExecutionService.class, "deployTask",
+                MethodType.methodType(TaskDeployState.class, TaskGroupImmutableInformation.class));
+        lookup.findVirtual(TaskExecutionService.class, "getNodeEngine",
+                MethodType.methodType(NodeEngineImpl.class));
+        lookup.findVirtual(TaskExecutionService.class, "getSeaTunnelConfig",
+                MethodType.methodType(SeaTunnelConfig.class));
+        lookup.findVirtual(JobMaster.class, "getCheckpointManager", MethodType.methodType(CheckpointManager.class));
+        lookup.findVirtual(CheckpointManager.class, "getCheckpointCoordinator", MethodType.methodType(CheckpointCoordinator.class, int.class));
+        lookup.findVirtual(CheckpointCoordinator.class, "notifyTaskStart", MethodType.methodType(InvocationFuture[].class));
         lookup.findConstructor(JettyService.class,
                 MethodType.methodType(void.class, NodeEngineImpl.class, SeaTunnelConfig.class));
         lookup.findVirtual(JettyService.class, "enableHttps",
                 MethodType.methodType(void.class, Server.class, SeaTunnelConfig.class));
         lookup.findVirtual(JettyService.class, "createJettyServer", MethodType.methodType(void.class));
+        lookup.findConstructor(RealtimeMetricsService.class,
+                MethodType.methodType(void.class, NodeEngineImpl.class, CoordinatorService.class));
+        lookup.findVirtual(SeaTunnelServer.class, "getRealtimeMetricsService",
+                MethodType.methodType(RealtimeMetricsService.class));
         ClientConfig config = new YamlClientConfigBuilder(args[0]).build();
         try (SeaTunnelClient client = new SeaTunnelClient(config)) {
             if (client.getLogger() == null || !client.listJobStatus().contains(args[1])) {

@@ -99,8 +99,8 @@ class SubPlanDeploymentTest {
     @SuppressWarnings("unchecked")
     private static SubPlan subPlanIn(
             AtomicReference<PipelineStatus> state,
-            List<PhysicalVertex> tasks,
-            List<PhysicalVertex> coordinators) {
+            List<TaskGroupVertex> tasks,
+            List<TaskGroupVertex> coordinators) {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("deployment-state");
         JobImmutableInformation jobInformation = mock(JobImmutableInformation.class);
@@ -130,8 +130,8 @@ class SubPlanDeploymentTest {
                 Collections.emptyMap());
     }
 
-    private static PhysicalVertex vertexIn(ExecutionState state) {
-        PhysicalVertex vertex = mock(PhysicalVertex.class);
+    private static TaskGroupVertex vertexIn(ExecutionState state) {
+        TaskGroupVertex vertex = mock(TaskGroupVertex.class);
         when(vertex.getExecutionState()).thenReturn(state);
         return vertex;
     }

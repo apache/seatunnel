@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -35,7 +36,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.StateStoreCheckpointIDCounter;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -470,7 +471,7 @@ public class WorkerLossDuringCheckpointIT {
                             JobMaster jobMaster = jobMaster(masterNode, jobId);
                             Assertions.assertNotNull(
                                     jobMaster, "the recovered job must keep its job master");
-                            List<PhysicalVertex> vertices =
+                            List<TaskGroupVertex> vertices =
                                     jobMaster.getPhysicalPlan().getPipelineList().stream()
                                             .flatMap(
                                                     pipeline ->
@@ -480,7 +481,7 @@ public class WorkerLossDuringCheckpointIT {
                             Assertions.assertFalse(
                                     vertices.isEmpty(),
                                     "the recovered job must still have physical vertices");
-                            for (PhysicalVertex vertex : vertices) {
+                            for (TaskGroupVertex vertex : vertices) {
                                 Assertions.assertEquals(
                                         ExecutionState.RUNNING,
                                         vertex.getExecutionState(),
@@ -490,7 +491,7 @@ public class WorkerLossDuringCheckpointIT {
                                                 + vertex.getExecutionState());
                                 Assertions.assertEquals(
                                         expectedAddress,
-                                        vertex.getCurrentExecutionAddress(),
+                                        HazelcastMemberEndpoints.toAddress(vertex.executionEndpoint()),
                                         "the restored task group must run on the surviving worker");
                             }
                         });

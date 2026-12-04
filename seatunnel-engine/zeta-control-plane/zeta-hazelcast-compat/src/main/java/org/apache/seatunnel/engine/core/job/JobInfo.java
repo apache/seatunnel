@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.core.job;
 
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
 import com.hazelcast.internal.nio.IOUtil;
@@ -30,12 +31,22 @@ import java.io.IOException;
 
 @AllArgsConstructor
 @Data
-public class JobInfo implements IdentifiedDataSerializable {
+public class JobInfo implements JobRegistration, IdentifiedDataSerializable {
     private Long initializationTimestamp;
 
     private com.hazelcast.internal.serialization.Data jobImmutableInformation;
 
     public JobInfo() {}
+
+    /** Creates the 3.1 persistence envelope for the encoded job deployment. */
+    public static JobInfo fromDeployment(long timestamp, byte[] deployment) {
+        return new JobInfo(timestamp, HazelcastDeploymentPayloadCodec.data(deployment));
+    }
+
+    /** Returns the deployment bytes to decode with the owning member's payload codec. */
+    public byte[] deploymentBytes() {
+        return HazelcastDeploymentPayloadCodec.bytes(jobImmutableInformation);
+    }
 
     @Override
     public int getFactoryId() {

@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
@@ -74,10 +75,10 @@ public class SourceRegisterOperation extends TracingOperation
                                                     .setContextClassLoader(classLoader);
                                             task.receivedReader(readerTaskID, readerAddress);
                                         } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    enumeratorTaskID, e));
+                                            NodeEngineUtil.sendOperationToMasterNode(
+                                                    getNodeEngine(),
+                                                    new CheckpointErrorReportOperation(
+                                                            enumeratorTaskID, e));
                                         } finally {
                                             Thread.currentThread()
                                                     .setContextClassLoader(oldClassLoader);

@@ -28,6 +28,11 @@
     <name>SeaTunnel : Zeta : Hazelcast 3.1 Compatibility</name>
     <dependencies>
         <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>zeta-rpc</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
             <groupId>io.prometheus</groupId>
             <artifactId>simpleclient</artifactId>
             <version>${prometheus.simpleclient.version}</version>

@@ -20,8 +20,8 @@ package org.apache.seatunnel.engine.server.checkpoint;
 import lombok.Value;
 
 /**
- * Identifies the state of a single action subtask in a checkpoint plan. The coordinator uses
- * {@link CheckpointPlan#COORDINATOR_INDEX} for an action's coordinator state.
+ * Identifies the state of a single action subtask in a checkpoint plan. The coordinator uses {@link
+ * CheckpointPlan#COORDINATOR_INDEX} for an action's coordinator state.
  */
 @Value
 public class ActionSubtask {

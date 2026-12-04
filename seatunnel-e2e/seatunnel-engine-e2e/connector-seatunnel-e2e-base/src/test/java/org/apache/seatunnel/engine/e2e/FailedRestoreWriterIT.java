@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.engine.server.master.JobHistory;
+
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -231,14 +233,14 @@ public class FailedRestoreWriterIT {
 
             SeaTunnelServer seaTunnelServer = seaTunnelServer(node);
             CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
-            JobHistoryService jobHistoryService = coordinatorService.getJobHistoryService();
+            JobHistory jobHistoryService = coordinatorService.getJobHistoryService();
             Awaitility.await()
                     .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(200, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
-                                JobHistoryService.JobState historyState =
-                                        jobHistoryService.getJobDetailState(jobId);
+                                JobHistory.JobState historyState =
+                    jobHistoryService.getJobDetailState(jobId);
                                 Assertions.assertNotNull(
                                         historyState,
                                         "The finished-job history must keep the failed restore");

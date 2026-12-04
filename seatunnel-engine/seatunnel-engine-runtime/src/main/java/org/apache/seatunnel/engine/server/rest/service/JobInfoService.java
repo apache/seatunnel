@@ -29,14 +29,14 @@ import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
 import org.apache.seatunnel.engine.store.JobStateStore;
-import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
@@ -61,7 +61,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.CONFIG_FORMAT
 @Slf4j
 public class JobInfoService extends BaseService {
 
-    private volatile JobInfoStateStore<JobInfo> runningJobInfoStateStore;
+    private volatile JobInfoStateStore<JobRegistration> runningJobInfoStateStore;
     private volatile JobStateStore runningJobStateStore;
     private final ConcurrentMap<Long, JobHeader> runningJobHeaderCache =
             new ConcurrentHashMap<>();
@@ -71,7 +71,7 @@ public class JobInfoService extends BaseService {
     }
 
     public ObjectNode getJobInfoJson(Long jobId) {
-        JobInfo jobInfo = stateStores().jobInfoStateStore().get(jobId);
+        JobRegistration jobInfo = stateStores().jobInfoStateStore().get(jobId);
 
         if (jobInfo != null) {
             return convertToJson(jobInfo, jobId);
@@ -211,8 +211,8 @@ public class JobInfoService extends BaseService {
     }
 
     public ArrayNode getRunningJobsJson() {
-        JobInfoStateStore<JobInfo> values = getRunningJobInfoStore();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        JobInfoStateStore<JobRegistration> values = getRunningJobInfoStore();
+        EngineMember seaTunnelServer = getSeaTunnelServer(true);
         return values.entrySet().stream()
                 .filter(entry -> shouldShowAsRunningJob(seaTunnelServer, entry.getKey()))
                 .sorted(
@@ -233,17 +233,17 @@ public class JobInfoService extends BaseService {
      */
     public ArrayNode getRunningJobsSummaryJson() {
         long startNs = System.nanoTime();
-        JobInfoStateStore<JobInfo> values = getRunningJobInfoStore();
+        JobInfoStateStore<JobRegistration> values = getRunningJobInfoStore();
         JobStateStore jobStateStore = getRunningJobStateStore();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        EngineMember seaTunnelServer = getSeaTunnelServer(true);
 
         long decodeTotalNs = 0L;
         ArrayNode out = JsonUtils.createArrayNode();
 
         Set<Long> jobIds = new HashSet<>();
-        for (Map.Entry<Long, JobInfo> entry : values.entrySet()) {
+        for (Map.Entry<Long, JobRegistration> entry : values.entrySet()) {
             long jobId = entry.getKey();
-            JobInfo jobInfo = entry.getValue();
+            JobRegistration jobInfo = entry.getValue();
             if (!shouldShowAsRunningJob(seaTunnelServer, jobId)) {
                 continue;
             }
@@ -315,8 +315,8 @@ public class JobInfoService extends BaseService {
         return out;
     }
 
-    private JobInfoStateStore<JobInfo> getRunningJobInfoStore() {
-        JobInfoStateStore<JobInfo> local = runningJobInfoStateStore;
+    private JobInfoStateStore<JobRegistration> getRunningJobInfoStore() {
+        JobInfoStateStore<JobRegistration> local = runningJobInfoStateStore;
         if (local == null) {
             local = stateStores().jobInfoStateStore();
             runningJobInfoStateStore = local;
@@ -333,7 +333,7 @@ public class JobInfoService extends BaseService {
         return local;
     }
 
-    private boolean shouldShowAsRunningJob(SeaTunnelServer seaTunnelServer, long jobId) {
+    private boolean shouldShowAsRunningJob(EngineMember seaTunnelServer, long jobId) {
         if (seaTunnelServer != null) {
             return seaTunnelServer.getCoordinatorService().shouldShowAsRunningJob(jobId);
         }
@@ -342,7 +342,7 @@ public class JobInfoService extends BaseService {
 
     /** Queries the coordinator on behalf of a status client connected to this member. */
     public JobStatus getJobStatus(long jobId) {
-        SeaTunnelServer server = getSeaTunnelServer(true);
+        EngineMember server = getSeaTunnelServer(true);
         return server == null
                 ? getRemoteJobStatus(jobId)
                 : server.getCoordinatorService().getJobStatus(jobId);
@@ -362,7 +362,7 @@ public class JobInfoService extends BaseService {
 
     public ObjectNode stopJob(byte[] requestBody) {
         Map<String, Object> map = JsonUtils.toMap(RestUtil.parseRequestBody(requestBody));
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+        EngineMember seaTunnelServer = getSeaTunnelServer(false);
         handleStopJob(map, seaTunnelServer);
         ObjectNode result = JsonUtils.createObjectNode();
         result.put(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
@@ -413,7 +413,7 @@ public class JobInfoService extends BaseService {
 
         config = ConfigShadeUtils.decryptConfig(config);
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+        EngineMember seaTunnelServer = getSeaTunnelServer(false);
 
         return submitJobInternal(config, requestParams, seaTunnelServer);
     }
@@ -428,7 +428,7 @@ public class JobInfoService extends BaseService {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
         validateCheckpointRestoreRequest(requestParams);
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+        EngineMember seaTunnelServer = getSeaTunnelServer(false);
         return submitJobInternal(config, requestParams, seaTunnelServer);
     }
 
@@ -448,7 +448,7 @@ public class JobInfoService extends BaseService {
                                         "Dry-run is only supported via CLI");
                             }
                             validateCheckpointRestoreRequest(requestParams);
-                            SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+                            EngineMember seaTunnelServer = getSeaTunnelServer(false);
                             Config decryptConfig = ConfigShadeUtils.decryptConfig(tuple._2);
                             return submitJobInternal(
                                     decryptConfig,
