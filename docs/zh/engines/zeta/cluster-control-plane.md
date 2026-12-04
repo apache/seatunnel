@@ -72,6 +72,10 @@ seatunnel:
 
 `controller.voters` 既接受 YAML 列表，也接受逗号分隔的字符串，便于以标量形式生成配置的环境使用。
 
+控制器一旦成为已就绪的 Leader，还会定时评估 Worker 租约。超过 `worker.lease-timeout` 加安全余量
+未续约的 Worker 会被写入元数据日志并被围栏隔离，下一个 Leader 看到的是同一份成员状态；失去
+Leader 身份的控制器同时停止接受写入和评估租约。
+
 ## 启动校验
 
 当 `backend: raft` 时，以下情况会在启动时报错并给出可操作的提示：

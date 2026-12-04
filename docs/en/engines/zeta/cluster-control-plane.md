@@ -79,6 +79,11 @@ seatunnel:
 `controller.voters` accepts a YAML list or a comma-separated string, so the same value can be
 supplied by an environment that renders configuration as a single scalar.
 
+While a controller is the ready leader it also evaluates worker leases on a timer. A worker that
+misses `worker.lease-timeout` plus the safety margin is fenced in the metadata log, so the next
+leader sees the same membership; a controller that loses leadership stops both accepting writes
+and evaluating leases.
+
 ## Startup validation
 
 With `backend: raft`, startup fails with an actionable message when:
