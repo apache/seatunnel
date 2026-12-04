@@ -234,6 +234,16 @@ public class CheckpointManager {
                                                                     restoreMode);
                                                 }
                                             }
+                                            if (pipelineState == null
+                                                    && restoreMode != null
+                                                    && restoreMode.isRestore()) {
+                                                throw new IllegalStateException(
+                                                        String.format(
+                                                                "No %s state found for job %s, pipeline %s; restore cannot continue without a savepoint bundle or checkpoint.",
+                                                                restoreMode,
+                                                                restoreSourceJobId,
+                                                                plan.getPipelineId()));
+                                            }
                                             if (pipelineState != null) {
                                                 long checkpointId = pipelineState.getCheckpointId();
                                                 idCounter.setCount(checkpointId + 1);
