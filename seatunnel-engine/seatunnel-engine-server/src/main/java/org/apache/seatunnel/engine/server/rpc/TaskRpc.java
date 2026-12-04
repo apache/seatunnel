@@ -121,6 +121,10 @@ public final class TaskRpc {
     /** Restores the checkpoint state of a task on the worker that runs it. */
     public static final RpcMethod NOTIFY_TASK_RESTORE = new RpcMethod("Task", "notifyTaskRestore");
 
+    /** Removes a connector jar from a worker that no longer runs a task needing it. */
+    public static final RpcMethod DELETE_CONNECTOR_JAR =
+            new RpcMethod("Task", "deleteConnectorJar");
+
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
 
@@ -426,6 +430,37 @@ public final class TaskRpc {
                                     : ConnectorJar.createConnectorJar(
                                             jarId, types[typeOrdinal], data, fileName);
                     return new ConnectorJarRequest(jar, readConnectorJarIdentifier(in));
+                });
+    }
+
+    /**
+     * Encodes the identity of a connector jar to delete.
+     *
+     * @param identifier identity of the jar
+     * @return frame bytes
+     */
+    public static byte[] encodeDeleteConnectorJarRequest(ConnectorJarIdentifier identifier) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeConnectorJarIdentifier(out, identifier);
+                });
+    }
+
+    /**
+     * Decodes the identity of a connector jar to delete.
+     *
+     * @param payload frame bytes produced by {@link #encodeDeleteConnectorJarRequest}
+     * @return identity of the jar
+     * @throws ClusterException when the frame is malformed, of another version or names an unknown
+     *     jar type
+     */
+    public static ConnectorJarIdentifier decodeDeleteConnectorJarRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return readConnectorJarIdentifier(in);
                 });
     }
 

@@ -95,6 +95,7 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.DELETE_CONNECTOR_JAR).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_RESTORE).isPresent());
     }
 
@@ -188,6 +189,42 @@ class TaskRpcServiceTest {
 
         Mockito.verify(packageClient)
                 .storageConnectorJarFile(Mockito.eq(jar.getData()), Mockito.any());
+    }
+
+    @Test
+    void connectorJarDeletionRoundTripsTheIdentity() {
+        ConnectorJarIdentifier identifier =
+                ConnectorJarIdentifier.of(
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR, "connector.jar", "/tmp/storage");
+
+        ConnectorJarIdentifier decoded =
+                TaskRpc.decodeDeleteConnectorJarRequest(
+                        TaskRpc.encodeDeleteConnectorJarRequest(identifier));
+
+        Assertions.assertEquals("connector.jar", decoded.getFileName());
+        Assertions.assertEquals("/tmp/storage", decoded.getStoragePath());
+        Assertions.assertEquals(ConnectorJarType.CONNECTOR_PLUGIN_JAR, decoded.getType());
+    }
+
+    @Test
+    void connectorJarDeletionHandlerRemovesTheJarOnTheWorker() {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        ServerConnectorPackageClient packageClient =
+                Mockito.mock(ServerConnectorPackageClient.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Mockito.when(taskExecutionService.getServerConnectorPackageClient())
+                .thenReturn(packageClient);
+        TaskRpcService.register(dispatcher, server);
+        ConnectorJarIdentifier identifier =
+                ConnectorJarIdentifier.of(
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR, "connector.jar", "/tmp/storage");
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.DELETE_CONNECTOR_JAR,
+                        TaskRpc.encodeDeleteConnectorJarRequest(identifier)));
+
+        Mockito.verify(packageClient).deleteConnectorJar(Mockito.any(ConnectorJarIdentifier.class));
     }
 
     @Test

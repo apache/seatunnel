@@ -25,6 +25,7 @@ import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
@@ -369,6 +370,18 @@ public final class TaskRpcService {
                     return TaskRpc.encodeEmptyResponse();
                 });
         registry.register(
+                TaskRpc.DELETE_CONNECTOR_JAR,
+                request -> {
+                    ConnectorJarIdentifier identifier =
+                            TaskRpc.decodeDeleteConnectorJarRequest(request);
+                    if (server.getTaskExecutionService() != null) {
+                        server.getTaskExecutionService()
+                                .getServerConnectorPackageClient()
+                                .deleteConnectorJar(identifier);
+                    }
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 TaskRpc.NOTIFY_TASK_RESTORE,
                 request -> {
                     TaskRpc.TaskRestoreRequest decoded = TaskRpc.decodeTaskRestoreRequest(request);
@@ -453,6 +466,7 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.CLEAN_LOG);
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
         registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);
+        registry.unregister(TaskRpc.DELETE_CONNECTOR_JAR);
         registry.unregister(TaskRpc.NOTIFY_TASK_RESTORE);
     }
 
