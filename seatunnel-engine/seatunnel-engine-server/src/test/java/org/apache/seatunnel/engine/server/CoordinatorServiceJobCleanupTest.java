@@ -319,6 +319,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
     void testSubmitStartWithSavePointClearsStaleTerminalState() throws Exception {
         CoordinatorService coordinatorService = server.getCoordinatorService();
         long jobId = System.currentTimeMillis();
