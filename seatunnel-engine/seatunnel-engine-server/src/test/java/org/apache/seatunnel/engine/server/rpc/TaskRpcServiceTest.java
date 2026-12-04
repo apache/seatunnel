@@ -25,6 +25,8 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -45,6 +47,9 @@ import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 class TaskRpcServiceTest {
@@ -75,6 +80,7 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_RESTORE).isPresent());
     }
 
     @Test
@@ -94,6 +100,29 @@ class TaskRpcServiceTest {
         Assertions.assertEquals("127.0.0.1", address.getHost());
         Assertions.assertEquals(5801, address.getPort());
         Assertions.assertNull(TaskRpc.decodeAddressResponse(TaskRpc.encodeAddressResponse(null)));
+    }
+
+    @Test
+    void taskRestoreRequestRoundTripsTheActionState() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        List<ActionSubtaskState> states =
+                Arrays.asList(
+                        new ActionSubtaskState(
+                                new ActionStateKey("ActionStateKey - sink"),
+                                3,
+                                Collections.singletonList(new byte[] {1, 2, 3})));
+
+        TaskRpc.TaskRestoreRequest decoded =
+                TaskRpc.decodeTaskRestoreRequest(
+                        TaskRpc.encodeTaskRestoreRequest(location, states));
+
+        Assertions.assertEquals(location.getTaskID(), decoded.getTaskLocation().getTaskID());
+        Assertions.assertEquals(1, decoded.getStates().size());
+        Assertions.assertEquals(
+                "ActionStateKey - sink", decoded.getStates().get(0).getStateKey().getName());
+        Assertions.assertEquals(3, decoded.getStates().get(0).getIndex());
+        Assertions.assertArrayEquals(
+                new byte[] {1, 2, 3}, decoded.getStates().get(0).getState().get(0));
     }
 
     @Test

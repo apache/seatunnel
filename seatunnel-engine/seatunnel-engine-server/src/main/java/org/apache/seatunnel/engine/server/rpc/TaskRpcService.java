@@ -20,11 +20,14 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
@@ -32,6 +35,7 @@ import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
 import com.hazelcast.cluster.Address;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Objects;
 
@@ -42,6 +46,7 @@ import java.util.Objects;
  * org.apache.seatunnel.engine.server.TaskExecutionService} and are registered by every node, so a
  * coordinator can ask a worker whether it still runs a task group through either transport.
  */
+@Slf4j
 @Experimental
 public final class TaskRpcService {
 
@@ -207,6 +212,66 @@ public final class TaskRpcService {
                     }
                     return TaskRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                TaskRpc.NOTIFY_TASK_RESTORE,
+                request -> {
+                    TaskRpc.TaskRestoreRequest decoded = TaskRpc.decodeTaskRestoreRequest(request);
+                    TaskLocation location = decoded.getTaskLocation();
+                    RetryUtils.retryWithException(
+                            () -> {
+                                log.debug("notify task restore {}", location);
+                                TaskGroupContext groupContext =
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(
+                                                        location.getTaskGroupLocation());
+                                Task task =
+                                        groupContext.getTaskGroup().getTask(location.getTaskID());
+                                try {
+                                    ClassLoader classLoader =
+                                            Thread.currentThread().getContextClassLoader();
+                                    task.getExecutionContext()
+                                            .getTaskExecutionService()
+                                            .asyncExecuteFunction(
+                                                    location.getTaskGroupLocation(),
+                                                    () -> {
+                                                        Thread.currentThread()
+                                                                .setContextClassLoader(
+                                                                        groupContext.getClassLoader(
+                                                                                task.getTaskID()));
+                                                        try {
+                                                            log.debug(
+                                                                    "restore task state {}",
+                                                                    decoded.getStates());
+                                                            task.restoreState(decoded.getStates());
+                                                            log.debug(
+                                                                    "restore task state finished {}",
+                                                                    decoded.getStates());
+                                                        } catch (Throwable e) {
+                                                            task.getExecutionContext()
+                                                                    .sendToMaster(
+                                                                            new CheckpointErrorReportOperation(
+                                                                                    location, e));
+                                                        } finally {
+                                                            Thread.currentThread()
+                                                                    .setContextClassLoader(
+                                                                            classLoader);
+                                                        }
+                                                    });
+                                } catch (Exception e) {
+                                    throw new SeaTunnelException(e);
+                                }
+                                return null;
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    exception ->
+                                            exception instanceof TaskGroupContextNotFoundException
+                                                    && !server.taskIsEnded(
+                                                            location.getTaskGroupLocation()),
+                                    Constant.OPERATION_RETRY_SLEEP));
+                    return TaskRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -225,6 +290,7 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.CLEAN_LOG);
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
         registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);
+        registry.unregister(TaskRpc.NOTIFY_TASK_RESTORE);
     }
 
     private static void retryOnTaskContext(

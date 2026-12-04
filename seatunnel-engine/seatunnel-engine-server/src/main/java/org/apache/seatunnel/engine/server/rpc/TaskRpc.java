@@ -24,6 +24,8 @@ import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -37,6 +39,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Wire format of the task-group control surface served by a worker.
@@ -90,6 +94,9 @@ public final class TaskRpc {
 
     /** Sends a connector jar to a worker that runs a task needing it. */
     public static final RpcMethod SEND_CONNECTOR_JAR = new RpcMethod("Task", "sendConnectorJar");
+
+    /** Restores the checkpoint state of a task on the worker that runs it. */
+    public static final RpcMethod NOTIFY_TASK_RESTORE = new RpcMethod("Task", "notifyTaskRestore");
 
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
@@ -299,6 +306,55 @@ public final class TaskRpc {
     }
 
     /**
+     * Encodes a request that restores checkpoint state on one task.
+     *
+     * @param location task to restore
+     * @param states checkpoint state of the task actions
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskRestoreRequest(
+            TaskLocation location, List<ActionSubtaskState> states) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, location);
+                    if (states == null) {
+                        out.writeInt(-1);
+                        return;
+                    }
+                    out.writeInt(states.size());
+                    for (ActionSubtaskState state : states) {
+                        writeActionSubtaskState(out, state);
+                    }
+                });
+    }
+
+    /**
+     * Decodes a request that restores checkpoint state on one task.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskRestoreRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static TaskRestoreRequest decodeTaskRestoreRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    int size = in.readInt();
+                    List<ActionSubtaskState> states = null;
+                    if (size >= 0) {
+                        states = new ArrayList<>(size);
+                        for (int i = 0; i < size; i++) {
+                            states.add(readActionSubtaskState(in));
+                        }
+                    }
+                    return new TaskRestoreRequest(location, states);
+                });
+    }
+
+    /**
      * Encodes a connector jar together with the identity it is stored under.
      *
      * @param connectorJar jar contents
@@ -442,6 +498,36 @@ public final class TaskRpc {
                     readHeader(in);
                     return readAddress(in);
                 });
+    }
+
+    /** Decoded request that restores checkpoint state on one task. */
+    public static final class TaskRestoreRequest {
+
+        private final TaskLocation taskLocation;
+        private final List<ActionSubtaskState> states;
+
+        private TaskRestoreRequest(TaskLocation taskLocation, List<ActionSubtaskState> states) {
+            this.taskLocation = taskLocation;
+            this.states = states;
+        }
+
+        /**
+         * Returns the task to restore.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the checkpoint state of the task actions.
+         *
+         * @return action subtask states
+         */
+        public List<ActionSubtaskState> getStates() {
+            return states;
+        }
     }
 
     /** Decoded request that carries a connector jar and its storage identity. */
@@ -634,6 +720,36 @@ public final class TaskRpc {
         location.setTaskID(taskId);
         location.setTaskIndex(index);
         return location;
+    }
+
+    private static void writeActionSubtaskState(DataOutputStream out, ActionSubtaskState state)
+            throws IOException {
+        writeString(out, state.getStateKey() == null ? null : state.getStateKey().getName());
+        out.writeInt(state.getIndex());
+        List<byte[]> states = state.getState();
+        if (states == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(states.size());
+        for (byte[] value : states) {
+            writeBytes(out, value);
+        }
+    }
+
+    private static ActionSubtaskState readActionSubtaskState(DataInputStream in)
+            throws IOException {
+        String keyName = readString(in);
+        int index = in.readInt();
+        int size = in.readInt();
+        List<byte[]> values = null;
+        if (size >= 0) {
+            values = new ArrayList<>(size);
+            for (int i = 0; i < size; i++) {
+                values.add(readBytes(in));
+            }
+        }
+        return new ActionSubtaskState(new ActionStateKey(keyName), index, values);
     }
 
     private static void writeConnectorJarIdentifier(
