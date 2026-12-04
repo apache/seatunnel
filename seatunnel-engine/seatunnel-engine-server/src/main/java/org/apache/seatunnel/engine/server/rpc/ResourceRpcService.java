@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.diagnostic.PendingDiagnosticsCollector;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
@@ -104,6 +106,15 @@ public final class ResourceRpcService {
                     return ResourceRpc.encodeWorkerProfileResponse(
                             server.getSlotService().getWorkerProfile());
                 });
+        registry.register(
+                ResourceRpc.WORKER_RESOURCES,
+                request -> {
+                    ResourceRpc.decodeEmptyRequest(request);
+                    WorkerResourceSnapshot snapshot =
+                            PendingDiagnosticsCollector.collectWorkerResourceSnapshot(
+                                    server.getCoordinatorService().getResourceManager());
+                    return ResourceRpc.encodeWorkerResourceSnapshotResponse(snapshot);
+                });
     }
 
     /**
@@ -117,5 +128,6 @@ public final class ResourceRpcService {
         registry.unregister(ResourceRpc.RESET_RESOURCE);
         registry.unregister(ResourceRpc.REQUEST_SLOT);
         registry.unregister(ResourceRpc.RELEASE_SLOT);
+        registry.unregister(ResourceRpc.WORKER_RESOURCES);
     }
 }

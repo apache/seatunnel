@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceDiagnostic;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -39,7 +41,9 @@ import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 
 class ResourceRpcServiceTest {
 
@@ -67,6 +71,7 @@ class ResourceRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(ResourceRpc.RESET_RESOURCE).isPresent());
         Assertions.assertTrue(dispatcher.handler(ResourceRpc.REQUEST_SLOT).isPresent());
         Assertions.assertTrue(dispatcher.handler(ResourceRpc.RELEASE_SLOT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(ResourceRpc.WORKER_RESOURCES).isPresent());
     }
 
     @Test
@@ -88,6 +93,58 @@ class ResourceRpcServiceTest {
         Assertions.assertEquals("v", decoded.getAttributes().get("k"));
         Assertions.assertEquals(0.5, decoded.getSystemLoadInfo().getMemPercentage(), 0.0001);
         Assertions.assertEquals(0.25, decoded.getSystemLoadInfo().getCpuPercentage(), 0.0001);
+    }
+
+    @Test
+    void workerResourceSnapshotRoundTripsEveryField() {
+        WorkerResourceDiagnostic worker =
+                new WorkerResourceDiagnostic(
+                        "127.0.0.1:5801",
+                        new HashMap<>(Collections.singletonMap("k", "v")),
+                        4,
+                        3,
+                        1,
+                        true,
+                        8,
+                        6,
+                        2048L,
+                        1024L,
+                        0.5,
+                        0.25,
+                        Arrays.asList(11L, 12L));
+        WorkerResourceSnapshot snapshot =
+                new WorkerResourceSnapshot(true, 1700000000000L, Arrays.asList(worker));
+
+        WorkerResourceSnapshot decoded =
+                ResourceRpc.decodeWorkerResourceSnapshotResponse(
+                        ResourceRpc.encodeWorkerResourceSnapshotResponse(snapshot));
+
+        Assertions.assertTrue(decoded.isAvailable());
+        Assertions.assertEquals(1700000000000L, decoded.getCollectedAt());
+        WorkerResourceDiagnostic decodedWorker = decoded.getWorkers().get(0);
+        Assertions.assertEquals("127.0.0.1:5801", decodedWorker.getAddress());
+        Assertions.assertEquals(4, decodedWorker.getTotalSlots());
+        Assertions.assertEquals(3, decodedWorker.getFreeSlots());
+        Assertions.assertEquals(Integer.valueOf(8), decodedWorker.getTotalCpuCores());
+        Assertions.assertEquals(Long.valueOf(1024L), decodedWorker.getAvailableHeapMemoryBytes());
+        Assertions.assertEquals(Arrays.asList(11L, 12L), decodedWorker.getRunningJobIds());
+    }
+
+    @Test
+    void workerResourcesHandlerAnswersFromTheResourceManager() {
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Mockito.when(resourceManager.getRegisterWorker())
+                .thenReturn(new java.util.concurrent.ConcurrentHashMap<>());
+        Mockito.when(coordinatorService.getResourceManager()).thenReturn(resourceManager);
+        ResourceRpcService.register(dispatcher, server);
+
+        WorkerResourceSnapshot decoded =
+                ResourceRpc.decodeWorkerResourceSnapshotResponse(
+                        dispatcher.invoke(
+                                ResourceRpc.WORKER_RESOURCES, ResourceRpc.encodeEmptyRequest()));
+
+        Assertions.assertTrue(decoded.isAvailable());
+        Assertions.assertTrue(decoded.getWorkers().isEmpty());
     }
 
     @Test

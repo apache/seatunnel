@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceDiagnostic;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -36,7 +38,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -69,6 +73,9 @@ public final class ResourceRpc {
 
     /** Returns a slot of a worker to the free pool. */
     public static final RpcMethod RELEASE_SLOT = new RpcMethod("Resource", "releaseSlot");
+
+    /** Reads the worker resource snapshot collected by the coordinator. */
+    public static final RpcMethod WORKER_RESOURCES = new RpcMethod("Resource", "workerResources");
 
     private static final int MAGIC = 0x53545231;
     private static final int FORMAT_VERSION = 1;
@@ -276,6 +283,63 @@ public final class ResourceRpc {
                     readHeader(in);
                     long jobId = in.readLong();
                     return new ReleaseSlotRequest(jobId, readSlotProfile(in));
+                });
+    }
+
+    /**
+     * Encodes the worker resource snapshot of a coordinator.
+     *
+     * @param snapshot snapshot to encode, or {@code null} when none was collected
+     * @return frame bytes
+     */
+    public static byte[] encodeWorkerResourceSnapshotResponse(WorkerResourceSnapshot snapshot) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeBoolean(snapshot != null);
+                    if (snapshot == null) {
+                        return;
+                    }
+                    out.writeBoolean(snapshot.isAvailable());
+                    out.writeLong(snapshot.getCollectedAt());
+                    List<WorkerResourceDiagnostic> workers = snapshot.getWorkers();
+                    if (workers == null) {
+                        out.writeInt(-1);
+                        return;
+                    }
+                    out.writeInt(workers.size());
+                    for (WorkerResourceDiagnostic worker : workers) {
+                        writeWorkerResourceDiagnostic(out, worker);
+                    }
+                });
+    }
+
+    /**
+     * Decodes the worker resource snapshot of a coordinator.
+     *
+     * @param payload frame bytes produced by {@link #encodeWorkerResourceSnapshotResponse}
+     * @return snapshot, or {@code null} when none was collected
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static WorkerResourceSnapshot decodeWorkerResourceSnapshotResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    if (!in.readBoolean()) {
+                        return null;
+                    }
+                    boolean available = in.readBoolean();
+                    long collectedAt = in.readLong();
+                    int size = in.readInt();
+                    List<WorkerResourceDiagnostic> workers = null;
+                    if (size >= 0) {
+                        workers = new ArrayList<>(size);
+                        for (int i = 0; i < size; i++) {
+                            workers.add(readWorkerResourceDiagnostic(in));
+                        }
+                    }
+                    return new WorkerResourceSnapshot(available, collectedAt, workers);
                 });
     }
 
@@ -515,6 +579,92 @@ public final class ResourceRpc {
             return null;
         }
         return new Address(readString(in), in.readInt());
+    }
+
+    private static void writeWorkerResourceDiagnostic(
+            DataOutputStream out, WorkerResourceDiagnostic worker) throws IOException {
+        writeString(out, worker.getAddress());
+        writeAttributes(out, worker.getTags());
+        out.writeInt(worker.getTotalSlots());
+        out.writeInt(worker.getFreeSlots());
+        out.writeInt(worker.getUsedSlots());
+        out.writeBoolean(worker.isDynamicSlot());
+        writeNullableInteger(out, worker.getTotalCpuCores());
+        writeNullableInteger(out, worker.getAvailableCpuCores());
+        writeNullableLong(out, worker.getTotalHeapMemoryBytes());
+        writeNullableLong(out, worker.getAvailableHeapMemoryBytes());
+        writeNullableDouble(out, worker.getCpuUsage());
+        writeNullableDouble(out, worker.getMemUsage());
+        List<Long> runningJobIds = worker.getRunningJobIds();
+        if (runningJobIds == null) {
+            out.writeInt(-1);
+        } else {
+            out.writeInt(runningJobIds.size());
+            for (Long jobId : runningJobIds) {
+                writeNullableLong(out, jobId);
+            }
+        }
+    }
+
+    private static WorkerResourceDiagnostic readWorkerResourceDiagnostic(DataInputStream in)
+            throws IOException {
+        String address = readString(in);
+        Map<String, String> tags = readAttributes(in);
+        int totalSlots = in.readInt();
+        int freeSlots = in.readInt();
+        int usedSlots = in.readInt();
+        boolean dynamicSlot = in.readBoolean();
+        Integer totalCpuCores = readNullableInteger(in);
+        Integer availableCpuCores = readNullableInteger(in);
+        Long totalHeapMemoryBytes = readNullableLong(in);
+        Long availableHeapMemoryBytes = readNullableLong(in);
+        Double cpuUsage = readNullableDouble(in);
+        Double memUsage = readNullableDouble(in);
+        int jobCount = in.readInt();
+        List<Long> runningJobIds = null;
+        if (jobCount >= 0) {
+            runningJobIds = new ArrayList<>(jobCount);
+            for (int i = 0; i < jobCount; i++) {
+                runningJobIds.add(readNullableLong(in));
+            }
+        }
+        return new WorkerResourceDiagnostic(
+                address,
+                tags,
+                totalSlots,
+                freeSlots,
+                usedSlots,
+                dynamicSlot,
+                totalCpuCores,
+                availableCpuCores,
+                totalHeapMemoryBytes,
+                availableHeapMemoryBytes,
+                cpuUsage,
+                memUsage,
+                runningJobIds);
+    }
+
+    private static void writeNullableInteger(DataOutputStream out, Integer value)
+            throws IOException {
+        out.writeBoolean(value != null);
+        if (value != null) {
+            out.writeInt(value);
+        }
+    }
+
+    private static Integer readNullableInteger(DataInputStream in) throws IOException {
+        return in.readBoolean() ? in.readInt() : null;
+    }
+
+    private static void writeNullableLong(DataOutputStream out, Long value) throws IOException {
+        out.writeBoolean(value != null);
+        if (value != null) {
+            out.writeLong(value);
+        }
+    }
+
+    private static Long readNullableLong(DataInputStream in) throws IOException {
+        return in.readBoolean() ? in.readLong() : null;
     }
 
     private static void writeAttributes(DataOutputStream out, Map<String, String> attributes)
