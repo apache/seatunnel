@@ -41,6 +41,7 @@ import io.debezium.relational.TableId;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -142,7 +143,12 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         this.resolvedStopOffset = checkpointState == null ? null : checkpointState.getStopOffset();
         this.splitAssigned = checkpointState != null && checkpointState.isSplitAssigned();
         if (checkpointState != null) {
-            this.remainingSplits.addAll(checkpointState.getRemainingSplits());
+            for (IncrementalSplit split : checkpointState.getRemainingSplits()) {
+                IncrementalSplit retainedSplit = pruneSplitTables(split, Collections.emptySet());
+                if (retainedSplit != null) {
+                    remainingSplits.add(retainedSplit);
+                }
+            }
             if (checkpointState.isAssignedTablesCheckpointed()) {
                 checkpointState.getAssignedTables().stream()
                         .filter(context.getCapturedTables()::contains)
@@ -381,14 +387,14 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         remainingSplits.addAll(updatedRemaining);
     }
 
-    private static IncrementalSplit pruneSplitTables(
-            IncrementalSplit split, Set<TableId> tablesToRemove) {
+    private IncrementalSplit pruneSplitTables(IncrementalSplit split, Set<TableId> tablesToRemove) {
         List<TableId> originalTables = split.getTableIds();
         if (originalTables == null || originalTables.isEmpty()) {
             return split;
         }
         List<TableId> keptTables =
                 originalTables.stream()
+                        .filter(context.getCapturedTables()::contains)
                         .filter(tableId -> !tablesToRemove.contains(tableId))
                         .collect(Collectors.toList());
         if (keptTables.size() == originalTables.size()) {

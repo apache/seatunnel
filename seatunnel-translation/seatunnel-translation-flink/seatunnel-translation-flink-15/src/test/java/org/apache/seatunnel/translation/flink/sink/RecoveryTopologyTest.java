@@ -114,9 +114,10 @@ class RecoveryTopologyTest {
                 restored = openHarness(snapshot, localCommitter)) {
             receive(restored, "finished-after-restore", null, 1, 2);
             restored.endInput();
-            Assertions.assertEquals(Collections.emptyList(), RecordingCommitter.live);
             Assertions.assertEquals(
-                    Collections.singletonList("finished-before-restore|finished-after-restore"),
+                    Collections.singletonList("finished-after-restore"), RecordingCommitter.live);
+            Assertions.assertEquals(
+                    Collections.singletonList("finished-before-restore"),
                     RecordingCommitter.recovered);
             Assertions.assertEquals(
                     new LinkedHashSet<>(
@@ -154,10 +155,35 @@ class RecoveryTopologyTest {
             Assertions.assertEquals(
                     new LinkedHashSet<>(Arrays.asList("previous", "first", "second")),
                     RecordingCommitter.committed);
-            Assertions.assertEquals(
-                    Collections.singletonList("first|second"), RecordingCommitter.recovered);
+            Assertions.assertEquals(Arrays.asList("first", "second"), RecordingCommitter.recovered);
             Assertions.assertEquals(
                     Arrays.asList("previous", "first|second"), RecordingCommitter.live);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testRestoresWritersWithAnAlreadyCommittedMiddleTransaction(boolean localCommitter)
+            throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState snapshot;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "first", 1L, 0, 3);
+            receive(harness, "second", 1L, 1, 3);
+            receive(harness, "third", 1L, 2, 3);
+            snapshot = harness.snapshot(1L, 1L);
+        }
+        RecordingCommitter.committed.add("second");
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                restored = openHarness(snapshot, localCommitter)) {
+            restored.notifyOfCompletedCheckpoint(1L);
+            Assertions.assertEquals(
+                    Arrays.asList("first", "second", "third"), RecordingCommitter.recovered);
+            Assertions.assertEquals(
+                    new LinkedHashSet<>(Arrays.asList("first", "second", "third")),
+                    RecordingCommitter.committed);
+            Assertions.assertTrue(RecordingCommitter.live.isEmpty());
         }
     }
 
@@ -403,7 +429,19 @@ class RecoveryTopologyTest {
         @Override
         public List<String> restoreCommit(List<String> values) {
             recovered.addAll(values);
-            values.forEach(value -> committed.addAll(Arrays.asList(value.split("\\|"))));
+            for (String value : values) {
+                String[] transactions = value.split("\\|");
+                boolean preparedSeen = false;
+                for (String transaction : transactions) {
+                    if (committed.contains(transaction)) {
+                        Assertions.assertFalse(
+                                preparedSeen, "Resolved transaction after a prepared transaction");
+                    } else {
+                        preparedSeen = true;
+                    }
+                }
+                committed.addAll(Arrays.asList(transactions));
+            }
             return Collections.emptyList();
         }
 
