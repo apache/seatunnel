@@ -18,9 +18,9 @@
 package org.apache.seatunnel.engine.server.telemetry.log.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
-import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -41,11 +41,10 @@ public class CleanLogOperation extends TracingOperation implements IdentifiedDat
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer service = getService();
-        TaskLogManagerService taskLogManagerService = service.getTaskLogManagerService();
-        if (taskLogManagerService != null) {
-            taskLogManagerService.clean(jobId);
-        }
+        SeaTunnelServer server = getService();
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(TaskRpc.CLEAN_LOG, TaskRpc.encodeJobIdRequest(jobId)));
     }
 
     @Override
