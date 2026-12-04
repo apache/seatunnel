@@ -130,11 +130,22 @@ sink {
 
 ## 支持的配置格式
 
-SeaTunnel 支持多种配置方式：
+SeaTunnel 内置三种格式，根据配置文件扩展名选择：
 
-- **HOCON**：默认也是最常用的格式
-- **JSON**：适合由其他系统自动生成配置
-- **SQL**：适合 SQL 导向的作业表达方式
+- **HOCON**（`.conf`，以及未识别扩展名的兜底格式）：默认也是最常用的格式
+- **JSON**（`.json`）：适合由其他系统自动生成配置
+- **SQL**（`.sql`）：适合 SQL 导向的作业表达方式
+
+三种格式使用同一条提交命令：
+
+```shell
+bin/seatunnel.sh --config job.conf -e local
+bin/seatunnel.sh --config job.json -e local
+bin/seatunnel.sh --config job.sql -e local
+```
+
+扩展名匹配由 `ConfigAdapter` SPI 实现，因此可以不改 SeaTunnel 就接入其他格式。接口约定和示例见
+[支持的格式与自定义适配器](../introduction/concepts/config.md#支持的格式与自定义适配器)。
 
 格式细节可继续阅读：
 
