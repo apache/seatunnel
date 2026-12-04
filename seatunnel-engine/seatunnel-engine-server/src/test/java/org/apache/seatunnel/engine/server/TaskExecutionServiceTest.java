@@ -40,6 +40,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
@@ -434,6 +435,24 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
         testJar.delete();
+    }
+
+    /** The injected reporter replaces the Hazelcast status path once the quorum plane is active. */
+    @Test
+    public void testCoordinatorReporterReplacesTheHazelcastStatusPath() {
+        TaskExecutionService service = server.getTaskExecutionService();
+        CoordinatorReporter reporter = Mockito.mock(CoordinatorReporter.class);
+        service.setCoordinatorReporter(reporter);
+        try {
+            TaskGroupLocation location = new TaskGroupLocation(jobId, pipeLineId, 42L);
+            TaskExecutionState state = new TaskExecutionState(location, FINISHED);
+
+            service.notifyTaskStatusToMaster(location, state);
+
+            Mockito.verify(reporter).reportTaskStatus(location, state);
+        } finally {
+            service.setCoordinatorReporter(null);
+        }
     }
 
     /**

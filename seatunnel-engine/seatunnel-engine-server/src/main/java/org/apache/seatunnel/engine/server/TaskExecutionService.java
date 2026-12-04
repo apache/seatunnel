@@ -54,6 +54,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -253,6 +254,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
     /** Service for reporting events. */
     private final EventService eventService;
+
+    /**
+     * Reports progress to the coordinator. When set, the data plane no longer sends Hazelcast
+     * operations for task status and metrics; the quorum assembly installs its own reporter.
+     */
+    private volatile CoordinatorReporter coordinatorReporter;
 
     /**
      * Creates a new TaskExecutionService.
@@ -755,6 +762,16 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /**
+     * Installs the coordinator reporter, replacing the Hazelcast status and metrics paths.
+     *
+     * @param coordinatorReporter reporter owned by the caller, or {@code null} to keep the
+     *     Hazelcast paths
+     */
+    public void setCoordinatorReporter(CoordinatorReporter coordinatorReporter) {
+        this.coordinatorReporter = coordinatorReporter;
+    }
+
+    /**
      * Notifies the master node of the task execution state. This method retries indefinitely until
      * successful or the service is shutdown.
      *
@@ -763,6 +780,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     void notifyTaskStatusToMaster(
             TaskGroupLocation taskGroupLocation, TaskExecutionState taskExecutionState) {
+        CoordinatorReporter reporter = this.coordinatorReporter;
+        if (reporter != null) {
+            reporter.reportTaskStatus(taskGroupLocation, taskExecutionState);
+            return;
+        }
         long sleepTime = 1000;
         boolean notifyStateSuccess = false;
         while (isRunning && !notifyStateSuccess) {
@@ -963,6 +985,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     private void updateMetricsContextInImap() {
+        CoordinatorReporter reporter = this.coordinatorReporter;
+        if (reporter != null) {
+            Map<TaskLocation, SeaTunnelMetricsContext> localMetricsMap = collectLocalMetricsMap();
+            reporter.reportMetrics(localMetricsMap);
+            this.printTaskExecutionRuntimeInfo();
+            return;
+        }
         if (!nodeEngine.getNode().getState().equals(NodeState.ACTIVE)) {
             logger.warn(
                     String.format(
