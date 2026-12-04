@@ -279,7 +279,7 @@ org.apache.seatunnel.config.sql.SqlConfigAdapter`。这是确认自定义 jar �
  - `${varName:default}`，如果变量未传值，则使用默认值。
    - 默认值必须是**静态字面量**，不能包含任何未解析的占位符，引号内的占位符会作为字面量原样保留。
    - 相同 key 的占位符默认值必须一致：要么都没有默认值，要么所有默认值相同。
-   - ***顶层的source/transform/sink节点和插件所在的节点不允许直接设置JSON默认值***，如 `source=${db_source:{...}}` 或者`jdbc=${mysql_source:{...}}`。占位符应放入插件**内部配置项**，如`table_list=${mysql_tables:[{...},{...}]}`
+   - **顶层的source/transform/sink节点和插件所在的节点不允许直接设置JSON默认值**，如 `source=${db_source:{...}}` 或者`jdbc=${mysql_source:{...}}`。占位符应放入插件**内部配置项**，如`table_list=${mysql_tables:[{...},{...}]}`
    - 带普通默认值的占位符需要写在双引号中，如 `username="${username:root}"`。
    - 如果默认值内容必须包含双引号（如JSON），需要写在三引号中，以JSON为例，如下：
 
