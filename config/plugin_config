@@ -137,6 +137,7 @@ connector-paimon
 connector-rocketmq
 connector-tdengine
 connector-web3j
+connector-twilio
 connector-milvus
 connector-activemq
 connector-jms
