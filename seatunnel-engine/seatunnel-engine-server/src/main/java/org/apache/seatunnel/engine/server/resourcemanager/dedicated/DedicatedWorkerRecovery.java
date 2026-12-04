@@ -59,6 +59,7 @@ public final class DedicatedWorkerRecovery<WorkerType extends ResourceIDRetrieva
     private final long startupWindowMillis;
     private final int maxConsecutiveFailures;
     private final Consumer<Throwable> circuitBreaker;
+    private final Runnable workerAvailable;
     private final ScheduledExecutorService scheduler;
 
     private final Object lock = new Object();
@@ -91,9 +92,50 @@ public final class DedicatedWorkerRecovery<WorkerType extends ResourceIDRetrieva
             long startupWindowMillis,
             int maxConsecutiveFailures,
             Consumer<Throwable> circuitBreaker) {
+        this(
+                ownerName,
+                expectedWorkerCount,
+                launch,
+                initialBackoffMillis,
+                maxBackoffMillis,
+                startupWindowMillis,
+                maxConsecutiveFailures,
+                circuitBreaker,
+                () -> {});
+    }
+
+    /**
+     * Creates the recovery loop for one job and notifies a listener when a replacement is live.
+     *
+     * <p>The listener is meant to wake the job's pending slot requests: wiring it to {@link
+     * DedicatedWorkerWaitQueue#workerAvailable(long)} lets the job's {@code applyResource} continue
+     * on the replacement instead of failing while the old worker is gone. It runs on the recovery
+     * thread and a failure in it never fails the replacement.
+     *
+     * @param ownerName owner description used in failure messages
+     * @param expectedWorkerCount worker count the job must keep available
+     * @param launch launches one replacement worker
+     * @param initialBackoffMillis delay before the first replacement
+     * @param maxBackoffMillis upper bound of the exponential backoff
+     * @param startupWindowMillis how long a replacement must survive to reset the failure count
+     * @param maxConsecutiveFailures consecutive startup failures that trip the breaker
+     * @param circuitBreaker receives the failure that trips the breaker and fails the job
+     * @param workerAvailable invoked once per replacement that is recorded as running
+     */
+    public DedicatedWorkerRecovery(
+            String ownerName,
+            int expectedWorkerCount,
+            Supplier<CompletableFuture<WorkerType>> launch,
+            long initialBackoffMillis,
+            long maxBackoffMillis,
+            long startupWindowMillis,
+            int maxConsecutiveFailures,
+            Consumer<Throwable> circuitBreaker,
+            Runnable workerAvailable) {
         this.ownerName = Objects.requireNonNull(ownerName, "ownerName");
         this.launch = Objects.requireNonNull(launch, "launch");
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker, "circuitBreaker");
+        this.workerAvailable = Objects.requireNonNull(workerAvailable, "workerAvailable");
         if (expectedWorkerCount <= 0) {
             throw new IllegalArgumentException("expectedWorkerCount must be positive");
         }
@@ -289,6 +331,11 @@ public final class DedicatedWorkerRecovery<WorkerType extends ResourceIDRetrieva
             pendingLaunches--;
             liveWorkers++;
             replacementLaunchNanos.put(resourceId, launchedAtNanos);
+        }
+        try {
+            workerAvailable.run();
+        } catch (RuntimeException ignored) {
+            // Waking pending slot requests must not fail the replacement itself.
         }
         try {
             scheduler.schedule(

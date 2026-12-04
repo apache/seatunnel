@@ -114,6 +114,29 @@ class DedicatedWorkerRecoveryTest {
     }
 
     @Test
+    void wakesPendingSlotRequestsWhenAReplacementIsLive() {
+        AtomicInteger wakeUps = new AtomicInteger();
+        DedicatedWorkerRecovery<ResourceID> recovery =
+                new DedicatedWorkerRecovery<>(
+                        "Dedicated job 7",
+                        1,
+                        DedicatedWorkerRecoveryTest::completed,
+                        INITIAL_BACKOFF,
+                        MAX_BACKOFF,
+                        STARTUP_WINDOW,
+                        3,
+                        error -> {},
+                        wakeUps::incrementAndGet);
+        recovery.start(1);
+
+        recovery.workerTerminated(initialWorker(), "exit");
+
+        await(() -> wakeUps.get() == 1);
+        assertEquals(1, recovery.liveWorkerCount());
+        recovery.close();
+    }
+
+    @Test
     void keepsOneReplacementPerTerminatedWorker() {
         List<CompletableFuture<ResourceID>> launches = new CopyOnWriteArrayList<>();
         DedicatedWorkerRecovery<ResourceID> recovery =
