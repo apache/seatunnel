@@ -39,7 +39,7 @@ import org.testcontainers.utility.DockerLoggerFactory;
 import org.testcontainers.utility.MountableFile;
 
 import com.beust.jcommander.internal.Lists;
-import com.hazelcast.jet.datamodel.Tuple2;
+import org.apache.seatunnel.engine.common.utils.Tuple2;
 import io.restassured.response.Response;
 
 import java.io.IOException;

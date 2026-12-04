@@ -76,6 +76,23 @@ class HazelcastClusterAdaptersTest {
         }
     }
 
+    @Test
+    void idGeneratorHandsOutIncreasingClusterIds() {
+        HazelcastInstance instance = newInstance();
+        try {
+            await(() -> instance.getCluster().getMembers().size() == 1);
+            HazelcastEngineIdGenerator generator = new HazelcastEngineIdGenerator(instance);
+
+            long first = generator.newId();
+            long second = generator.newId();
+
+            assertTrue(second > first);
+            assertTrue(first >= 0);
+        } finally {
+            instance.shutdown();
+        }
+    }
+
     private static HazelcastInstance newInstance() {
         Config config = new Config();
         config.setClusterName("cluster-adapter-" + UUID.randomUUID());

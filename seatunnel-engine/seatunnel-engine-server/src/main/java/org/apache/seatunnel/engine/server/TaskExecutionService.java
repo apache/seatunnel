@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -69,7 +70,6 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.metrics.MetricsRegistry;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.jet.impl.execution.init.CustomClassLoadedObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
@@ -110,7 +110,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
-import static com.hazelcast.jet.impl.util.Util.uncheckRun;
 import static java.lang.Thread.currentThread;
 import static java.util.Collections.emptyList;
 import static java.util.concurrent.Executors.newCachedThreadPool;
@@ -429,7 +428,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         // the worker yet. This would result in taskletDone() never being called for
         // a worker.
         try {
-            uncheckRun(startedLatch::await);
+            awaitStarted(startedLatch);
         } finally {
             // Early failure cleanup must not cancel a worker before run() releases startedLatch.
             // Publish the futures after startup, then honor any failure or cancellation received
@@ -512,11 +511,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 if (jars.isEmpty()) {
                     task = nodeEngine.getSerializationService().toObject(taskData.get(i));
                 } else {
-                    task =
-                            CustomClassLoadedObject.deserializeWithCustomClassLoader(
-                                    nodeEngine.getSerializationService(),
-                                    classLoader,
-                                    taskData.get(i));
+                    task = (Task) deserializeWithClassLoader(classLoader, taskData.get(i));
                 }
                 tasks.add(task);
                 classLoaders.put(task.getTaskID(), classLoader);
@@ -1782,6 +1777,33 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             } finally {
                 currentThread.setName(originalName);
             }
+        }
+    }
+    /** Waits for the execution service to start, keeping the interrupt status on failure. */
+    private void awaitStarted(CountDownLatch startedLatch) {
+        try {
+            startedLatch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SeaTunnelEngineException(
+                    "Interrupted while waiting for the task execution service to start", e);
+        }
+    }
+
+    /**
+     * Deserializes a task with the job class loader installed as the thread context class loader.
+     *
+     * <p>Task code refers to connector classes by name, so the deserialization that reconstructs it
+     * must see the jars resolved for the job.
+     */
+    private Object deserializeWithClassLoader(ClassLoader classLoader, Data taskData) {
+        Thread currentThread = Thread.currentThread();
+        ClassLoader previousClassLoader = currentThread.getContextClassLoader();
+        currentThread.setContextClassLoader(classLoader);
+        try {
+            return nodeEngine.getSerializationService().toObject(taskData);
+        } finally {
+            currentThread.setContextClassLoader(previousClassLoader);
         }
     }
 }
