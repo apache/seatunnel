@@ -4,7 +4,7 @@
 
 ## 描述
 
-Replace 用于替换指定字段中的匹配文本。默认 `is_regex = false`，此时 `pattern` 按字面量匹配；设置为 `true` 时，`pattern` 按 Java 正则表达式处理。字段值会先转换为字符串再进行替换。转换不会改变输入模式或表路径；null 值保持不变。
+Replace 用于替换指定字段中的匹配文本。默认 `is_regex = false`，此时 `pattern` 按字面量匹配；设置为 `true` 时，`pattern` 按 Java 正则表达式处理。字段值会先转换为字符串再进行替换。对于非字符串字段，替换结果是字符串，但输出模式仍保留原字段类型；建议对字符串字段使用 Replace，或先在上游转换字段类型，并确认下游能够接受该值。转换不会改变输入模式或表路径；null 值保持不变。
 
 ## 属性
 
@@ -83,13 +83,16 @@ env {
 source {
   FakeSource {
     plugin_output = "fake"
-    row.num = 10
     schema {
       fields {
         id = "int"
         name = "string"
       }
     }
+    rows = [
+      { kind = INSERT, fields = [1, "Joy Ding"] },
+      { kind = INSERT, fields = [2, "Plain"] }
+    ]
   }
 }
 
@@ -110,7 +113,9 @@ sink {
 }
 ```
 
-下面的完整作业为匹配 `test.a.*` 的表使用转换级别字面量规则，为 `test.xyz` 使用精确的正则规则，其他表原样通过。正则规则会将每个 `name` 中第一段数字替换为 `#`：
+`FakeSource.rows` 提供固定输入，因此输出可复现：`Joy Ding` 会变成 `Joy_Ding`，`Plain` 则保持不变。
+
+下面的完整作业为匹配 `test.a.*` 的表使用转换级别字面量规则，为 `test.xyz` 使用精确的正则规则，其他表原样通过。固定输入可以清楚展示这三种结果。正则规则会将每个 `name` 中第一段数字替换为 `#`：
 
 ```hocon
 env {
@@ -119,9 +124,9 @@ env {
 
 source {
   FakeSource {
+    plugin_output = "fake"
     tables_configs = [
       {
-        row.num = 10
         schema = {
           table = "test.abc"
           columns = [
@@ -129,9 +134,11 @@ source {
             { name = "name", type = "string" }
           ]
         }
+        rows = [
+          { kind = INSERT, fields = [1, "Joy Ding"] }
+        ]
       },
       {
-        row.num = 10
         schema = {
           table = "test.xyz"
           columns = [
@@ -139,9 +146,11 @@ source {
             { name = "name", type = "string" }
           ]
         }
+        rows = [
+          { kind = INSERT, fields = [2, "A1234"] }
+        ]
       },
       {
-        row.num = 10
         schema = {
           table = "test.www"
           columns = [
@@ -149,6 +158,9 @@ source {
             { name = "name", type = "string" }
           ]
         }
+        rows = [
+          { kind = INSERT, fields = [3, "Plain"] }
+        ]
       }
     ]
   }
@@ -174,11 +186,21 @@ transform {
 }
 
 sink {
-  Console {}
+  Console {
+    plugin_input = "replaced"
+  }
 }
 ```
 
-以上单表和多表配置已与 Replace 选项定义、工厂校验逻辑及现有 E2E 配置进行核对。本次文档修改没有实际运行这些配置。
+预期的 `name` 值如下：
+
+| 表路径 | 输入值 | 输出值 |
+|--------|--------|--------|
+| `test.abc` | `Joy Ding` | `Joy_Ding` |
+| `test.xyz` | `A1234` | `A#` |
+| `test.www` | `Plain` | `Plain`（原样通过） |
+
+示例使用 FakeSource 的 `rows` 选项提供固定输入。配置已与 Replace 选项定义、工厂校验逻辑及现有 E2E 配置进行核对，但本次文档修改没有实际运行这些配置。
 
 ## 更新日志
 

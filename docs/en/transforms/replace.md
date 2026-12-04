@@ -4,7 +4,7 @@
 
 ## Description
 
-Replace substitutes matching text in selected fields. Set `is_regex = false` (the default) to match the literal `pattern`, or set it to `true` to treat `pattern` as a Java regular expression. Field values are converted to strings for replacement. The transform keeps the input schema and table path; null values pass through unchanged.
+Replace substitutes matching text in selected fields. Set `is_regex = false` (the default) to match the literal `pattern`, or set it to `true` to treat `pattern` as a Java regular expression. Field values are converted to strings for replacement. For a non-string field, the replacement result is a string while the output schema retains the original field type; use Replace on string fields or convert the value upstream and ensure the sink accepts it. The transform keeps the input schema and table path; null values pass through unchanged.
 
 ## Options
 
@@ -83,13 +83,16 @@ env {
 source {
   FakeSource {
     plugin_output = "fake"
-    row.num = 10
     schema {
       fields {
         id = "int"
         name = "string"
       }
     }
+    rows = [
+      { kind = INSERT, fields = [1, "Joy Ding"] },
+      { kind = INSERT, fields = [2, "Plain"] }
+    ]
   }
 }
 
@@ -110,7 +113,9 @@ sink {
 }
 ```
 
-The following complete job uses a transform-level literal rule for paths matching `test.a.*`, an exact regex rule for `test.xyz`, and passes other tables through. The regex rule replaces only the first run of digits in each `name` with `#`:
+`FakeSource.rows` supplies fixed input values, so the output is reproducible: `Joy Ding` becomes `Joy_Ding`, while `Plain` is unchanged.
+
+The following complete job uses a transform-level literal rule for paths matching `test.a.*`, an exact regex rule for `test.xyz`, and passes other tables through. The fixed source rows make all three outcomes visible. The regex rule replaces only the first run of digits in each `name` with `#`:
 
 ```hocon
 env {
@@ -119,9 +124,9 @@ env {
 
 source {
   FakeSource {
+    plugin_output = "fake"
     tables_configs = [
       {
-        row.num = 10
         schema = {
           table = "test.abc"
           columns = [
@@ -129,9 +134,11 @@ source {
             { name = "name", type = "string" }
           ]
         }
+        rows = [
+          { kind = INSERT, fields = [1, "Joy Ding"] }
+        ]
       },
       {
-        row.num = 10
         schema = {
           table = "test.xyz"
           columns = [
@@ -139,9 +146,11 @@ source {
             { name = "name", type = "string" }
           ]
         }
+        rows = [
+          { kind = INSERT, fields = [2, "A1234"] }
+        ]
       },
       {
-        row.num = 10
         schema = {
           table = "test.www"
           columns = [
@@ -149,6 +158,9 @@ source {
             { name = "name", type = "string" }
           ]
         }
+        rows = [
+          { kind = INSERT, fields = [3, "Plain"] }
+        ]
       }
     ]
   }
@@ -174,11 +186,21 @@ transform {
 }
 
 sink {
-  Console {}
+  Console {
+    plugin_input = "replaced"
+  }
 }
 ```
 
-The single-table and multi-table configurations above were checked against the Replace option definitions, factory validation, and existing E2E fixtures. They were not run as part of this documentation change.
+The expected `name` values are:
+
+| Table path | Input | Output |
+|------------|-------|--------|
+| `test.abc` | `Joy Ding` | `Joy_Ding` |
+| `test.xyz` | `A1234` | `A#` |
+| `test.www` | `Plain` | `Plain` (passed through) |
+
+The examples use FakeSource's explicit `rows` option to provide fixed input values. The configurations were checked against the Replace option definitions, factory validation, and existing E2E fixtures, but were not run as part of this documentation-only change.
 
 ## Changelog
 
