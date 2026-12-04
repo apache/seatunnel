@@ -49,6 +49,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -60,6 +61,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
+
+    // Workers whose slots of finished jobs are not reclaimed yet; retried on their next heartbeat.
+    private final Set<Address> workersToReclaim = ConcurrentHashMap.newKeySet();
 
     protected final NodeEngine nodeEngine;
 
@@ -183,6 +187,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         registerWorker.remove(event.getMember().getAddress());
+        workersToReclaim.remove(event.getMember().getAddress());
     }
 
     @Override
@@ -335,6 +340,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
         this.updateWorkerLoad(workerProfile);
         if (newWorker) {
+            workersToReclaim.add(workerProfile.getAddress());
+        }
+        // Removed before running, so overlapping heartbeats cannot reclaim the same worker twice.
+        if (workersToReclaim.remove(workerProfile.getAddress())) {
             releaseSlotsOfFinishedJobs(workerProfile);
         }
     }
@@ -347,24 +356,46 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * slots whose owner job ended while no master tracked them. A job is put into the running job
      * info IMap before it requests any slot, so a slot whose owner is absent from that IMap cannot
      * belong to a live job. Slots of running jobs are kept for failover restore to reuse.
+     *
+     * <p>If the lookup or any release fails, the worker is reclaimed again on its next heartbeat.
+     * Each attempt uses the slots, owners and sequences that heartbeat reports, so a slot that was
+     * released and reassigned to a running job in between is kept.
      */
     private void releaseSlotsOfFinishedJobs(WorkerProfile workerProfile) {
-        if (workerProfile.getAssignedSlots() == null) {
+        Address worker = workerProfile.getAddress();
+        List<CompletableFuture<Void>> releases = new ArrayList<>();
+        try {
+            if (workerProfile.getAssignedSlots() == null) {
+                return;
+            }
+            IMap<Long, ?> runningJobInfo =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            for (SlotProfile slot : workerProfile.getAssignedSlots()) {
+                if (slot != null && !runningJobInfo.containsKey(slot.getOwnerJobID())) {
+                    log.warn(
+                            String.format(
+                                    "Release slot %s on worker %s, its owner job %s is no longer running",
+                                    slot.getSlotID(), worker, slot.getOwnerJobID()));
+                    releases.add(releaseResource(slot.getOwnerJobID(), slot));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Reclaim slots on worker " + worker + " failed, retry on next heartbeat", e);
+            workersToReclaim.add(worker);
             return;
         }
-        IMap<Long, ?> runningJobInfo =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        for (SlotProfile slot : workerProfile.getAssignedSlots()) {
-            if (slot != null && !runningJobInfo.containsKey(slot.getOwnerJobID())) {
-                log.warn(
-                        String.format(
-                                "Release slot %s on worker %s, its owner job %s is no longer running",
-                                slot.getSlotID(),
-                                workerProfile.getAddress(),
-                                slot.getOwnerJobID()));
-                releaseResource(slot.getOwnerJobID(), slot);
-            }
-        }
+        CompletableFuture.allOf(releases.toArray(new CompletableFuture[0]))
+                .whenComplete(
+                        (r, e) -> {
+                            if (e != null) {
+                                log.warn(
+                                        "Release slots on worker "
+                                                + worker
+                                                + " failed, retry on next heartbeat",
+                                        e);
+                                workersToReclaim.add(worker);
+                            }
+                        });
     }
 
     /** Update worker load info. */

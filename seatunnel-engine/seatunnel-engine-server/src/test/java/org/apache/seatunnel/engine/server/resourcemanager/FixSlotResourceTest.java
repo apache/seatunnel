@@ -18,8 +18,10 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
@@ -40,6 +42,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
@@ -191,6 +194,74 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
                                         tracked.getSequence(), assigned[0].getSequence());
                                 Assertions.assertEquals(runningJobId, assigned[0].getOwnerJobID());
                             });
+            Assertions.assertNotNull(slotService.getSlotContext(tracked));
+        } finally {
+            slotService.releaseSlot(runningJobId, tracked);
+            if (isAssigned(slotService, orphan)) {
+                slotService.releaseSlot(finishedJobId, orphan);
+            }
+            runningJobInfo.remove(runningJobId);
+        }
+    }
+
+    @Test
+    public void testFailedReleaseOfFinishedJobSlotIsRetriedOnNextHeartbeat() {
+        SlotService slotService = server.getSlotService();
+        IMap<Long, JobInfo> runningJobInfo =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        // Other tests release their slots asynchronously.
+        await().atMost(20000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        0,
+                                        slotService.getWorkerProfile().getAssignedSlots().length));
+        long runningJobId = System.currentTimeMillis();
+        long finishedJobId = runningJobId + 1;
+        runningJobInfo.put(runningJobId, new JobInfo(System.currentTimeMillis(), null));
+        SlotProfile tracked =
+                slotService.requestSlot(runningJobId, new ResourceProfile()).getSlotProfile();
+        SlotProfile orphan =
+                slotService.requestSlot(finishedJobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(tracked);
+        Assertions.assertNotNull(orphan);
+        AtomicInteger releaseCalls = new AtomicInteger();
+        // A master that has not registered this worker yet, whose first release fails.
+        ResourceManager resourceManager =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
+                    @Override
+                    public CompletableFuture<Void> releaseResource(
+                            long jobId, SlotProfile profile) {
+                        if (releaseCalls.getAndIncrement() == 0) {
+                            CompletableFuture<Void> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(new RuntimeException("release failed"));
+                            return failed;
+                        }
+                        return super.releaseResource(jobId, profile);
+                    }
+                };
+        try {
+            // The worker registers while busy, so its reset is skipped and the release fails.
+            resourceManager.heartbeat(slotService.getWorkerProfile());
+            Assertions.assertEquals(1, releaseCalls.get());
+            Assertions.assertTrue(isAssigned(slotService, orphan));
+
+            // An ordinary heartbeat retries the release.
+            resourceManager.heartbeat(slotService.getWorkerProfile());
+
+            await().atMost(20000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                SlotProfile[] assigned =
+                                        slotService.getWorkerProfile().getAssignedSlots();
+                                Assertions.assertEquals(1, assigned.length);
+                                Assertions.assertEquals(
+                                        tracked.getSlotID(), assigned[0].getSlotID());
+                                Assertions.assertEquals(
+                                        tracked.getSequence(), assigned[0].getSequence());
+                                Assertions.assertEquals(runningJobId, assigned[0].getOwnerJobID());
+                            });
+            Assertions.assertEquals(2, releaseCalls.get());
             Assertions.assertNotNull(slotService.getSlotContext(tracked));
         } finally {
             slotService.releaseSlot(runningJobId, tracked);
