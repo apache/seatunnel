@@ -111,7 +111,7 @@ env.engine.observability.async_boundaries = ["t_join"]
 
 入口类：
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/execution/ExecutionPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/execution/ExecutionPlanGenerator.java`
 
 核心策略：
 
@@ -138,7 +138,7 @@ env.engine.observability.async_boundaries = ["t_join"]
 
 入口类：
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
 
 ### 4.1 插入点：splitAsyncBoundaryFromFlow
 
@@ -437,11 +437,11 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 实现类：
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
 
 启动位置（仅 Master）：
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
 
 调度线程：
 
@@ -500,11 +500,11 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 注册位置：
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
 
 实现 Servlet：
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/rest/servlet/RealtimeMetricsServlet.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/rest/servlet/RealtimeMetricsServlet.java`
 
 ### 9.1 列出开启 observability 的 jobs
 

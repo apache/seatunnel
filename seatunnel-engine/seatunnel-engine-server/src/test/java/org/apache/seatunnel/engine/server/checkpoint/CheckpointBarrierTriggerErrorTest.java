@@ -23,13 +23,11 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-import org.mockito.invocation.InvocationOnMock;
 
 import com.hazelcast.internal.serialization.Data;
 
@@ -63,9 +61,16 @@ public class CheckpointBarrierTriggerErrorTest extends AbstractSeaTunnelServerTe
                                         JobStatus.RUNNING));
 
         CheckpointManager spiedCheckpointManager = spy(getCheckpointManager(jobId));
-        doAnswer(this::mockException)
-                .when(spiedCheckpointManager)
-                .sendOperationToMemberNode(Mockito.any(CheckpointBarrierTriggerOperation.class));
+        CheckpointTaskGateway gateway = Mockito.mock(CheckpointTaskGateway.class,
+                org.mockito.AdditionalAnswers.delegatesTo(spiedCheckpointManager.taskGateway()));
+        Mockito.doReturn(gateway).when(spiedCheckpointManager).taskGateway();
+        doAnswer(invocation -> {
+            if (COUNTER.incrementAndGet() == 1) {
+                throw new RuntimeException("An exception occurred while sending the checkpoint barrier.");
+            }
+            return getCheckpointManager(jobId).taskGateway().trigger(
+                    invocation.getArgument(0), invocation.getArgument(1));
+        }).when(gateway).trigger(Mockito.any(), Mockito.any());
         setCheckpointManager(spiedCheckpointManager);
 
         await().atMost(120000, TimeUnit.MILLISECONDS)
@@ -96,14 +101,6 @@ public class CheckpointBarrierTriggerErrorTest extends AbstractSeaTunnelServerTe
                 server.getCoordinatorService()
                         .submitJob(jobid, data, jobImmutableInformation.isStartWithSavePoint());
         voidPassiveCompletableFuture.join();
-    }
-
-    private Object mockException(InvocationOnMock invocation) throws Throwable {
-        if (COUNTER.incrementAndGet() == 1) {
-            throw new RuntimeException(
-                    "An exception occurred while sending CheckpointBarrierTriggerOperation.");
-        }
-        return invocation.callRealMethod();
     }
 
     private CheckpointManager getCheckpointManager(Long jobId)

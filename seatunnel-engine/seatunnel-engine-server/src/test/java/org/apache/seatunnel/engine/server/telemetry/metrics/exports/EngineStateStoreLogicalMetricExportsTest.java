@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.telemetry.metrics.hazelcast.HazelcastEngineMetricContext;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -46,8 +47,8 @@ import org.junit.jupiter.api.condition.OS;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
-import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.Collector.MetricFamilySamples.Sample;
+import io.prometheus.client.Collector.MetricFamilySamples;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -90,7 +91,8 @@ class EngineStateStoreLogicalMetricExportsTest {
                 .untilAsserted(
                         () -> {
                             List<MetricFamilySamples> metrics =
-                                    new EngineStateStoreLogicalMetricExports(instance.node)
+                                    new EngineStateStoreLogicalMetricExports(
+                                                    new HazelcastEngineMetricContext(instance.node))
                                             .collect();
 
                             Assertions.assertEquals(
@@ -180,7 +182,8 @@ class EngineStateStoreLogicalMetricExportsTest {
                 .untilAsserted(
                         () -> {
                             List<MetricFamilySamples> metrics =
-                                    new EngineStateStoreLogicalMetricExports(instance.node)
+                                    new EngineStateStoreLogicalMetricExports(
+                                                    new HazelcastEngineMetricContext(instance.node))
                                             .collect();
                             Assertions.assertEquals(
                                     1d,

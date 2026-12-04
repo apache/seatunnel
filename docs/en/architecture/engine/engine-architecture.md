@@ -113,7 +113,7 @@ IMap<Long, JobInfo> completedJobInfoIMap;
 ```
 
 **Code Reference**:
-- [CoordinatorService.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/CoordinatorService.java)
+- [CoordinatorService.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/CoordinatorService.java)
 
 #### JobMaster
 
@@ -136,7 +136,7 @@ Manages single job execution lifecycle.
 3. `handleFailure()`: Restart failed tasks, restore from checkpoint
 
 **Code Reference**:
-- [JobMaster.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/master/JobMaster.java)
+- [JobMaster.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/master/JobMaster.java)
 
 #### ResourceManager
 
@@ -157,8 +157,8 @@ Manages worker resources and slot allocation.
 ```
 
 **Code Reference**:
-- [ResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/ResourceManager.java)
-- [AbstractResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/AbstractResourceManager.java)
+- [ResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/ResourceManager.java)
+- [AbstractResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/AbstractResourceManager.java)
 
 ## 3. DAG Execution Model
 
@@ -438,7 +438,7 @@ public class CheckpointCoordinator {
 7. Create CompletedCheckpoint, persist to storage
 
 **Code Reference**:
-- [CheckpointCoordinator.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/checkpoint/CheckpointCoordinator.java)
+- [CheckpointCoordinator.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/CheckpointCoordinator.java)
 
 ### 5.2 Checkpoint Barrier
 
@@ -631,9 +631,9 @@ env {
 
 ### Key Source Files
 
-- Engine Core: `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/`
+- Engine Core: `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/`
 - DAG: `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/`
-- Checkpoint: `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/checkpoint/`
+- Checkpoint: `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/`
 
 ### Further Reading
 

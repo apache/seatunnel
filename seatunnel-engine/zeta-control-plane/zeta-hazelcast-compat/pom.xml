@@ -28,13 +28,18 @@
     <name>SeaTunnel : Zeta : Hazelcast 3.1 Compatibility</name>
     <dependencies>
         <dependency>
+            <groupId>io.prometheus</groupId>
+            <artifactId>simpleclient</artifactId>
+            <version>${prometheus.simpleclient.version}</version>
+        </dependency>
+        <dependency>
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>zeta-hazelcast-config</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-core</artifactId>
+            <artifactId>seatunnel-engine-planner</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

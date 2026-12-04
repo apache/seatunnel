@@ -24,6 +24,9 @@
         <format>tar.gz</format>
     </formats>
     <includeBaseDirectory>true</includeBaseDirectory>
+    <componentDescriptors>
+        <componentDescriptor>src/main/assembly/zeta-runtime-libraries.xml</componentDescriptor>
+    </componentDescriptors>
     <fileSets>
         <fileSet>
             <directory>../</directory>

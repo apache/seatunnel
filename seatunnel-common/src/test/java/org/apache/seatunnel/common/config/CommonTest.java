@@ -18,8 +18,14 @@
 package org.apache.seatunnel.common.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -41,5 +47,21 @@ public class CommonTest {
         assertEquals(
                 Common.appRootDir().toString() + File.separator + "plugins.tar.gz",
                 Common.pluginTarball().toString());
+    }
+
+    @Test
+    public void externalJobsReceiveOnlyUserLibraries(@TempDir Path home) throws IOException {
+        Path lib = Files.createDirectory(home.resolve("lib"));
+        Path driver = Files.createFile(lib.resolve("jdbc.jar"));
+        Path custom = Files.createDirectory(lib.resolve("custom"));
+        Path extension = Files.createFile(custom.resolve("seatunnel-zeta-extension.jar"));
+        Files.createFile(lib.resolve("seatunnel-zeta-rocksdbjni-9.10.0.jar"));
+        String original = Common.getSeaTunnelHome();
+        try {
+            Common.setSeaTunnelHome(home.toString());
+            assertEquals(Set.of(driver, extension), new HashSet<>(Common.getLibJars()));
+        } finally {
+            Common.setSeaTunnelHome(original);
+        }
     }
 }

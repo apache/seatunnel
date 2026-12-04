@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+import org.apache.seatunnel.engine.server.telemetry.metrics.hazelcast.HazelcastEngineMetricContext;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -29,8 +30,8 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
-import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.Collector.MetricFamilySamples.Sample;
+import io.prometheus.client.Collector.MetricFamilySamples;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -63,7 +64,8 @@ class EngineStateStoreMetricExportsTest {
         instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).put(1L, "job-info");
 
         List<MetricFamilySamples> metrics =
-                new EngineStateStoreMetricExports(instance.node).collect();
+                new EngineStateStoreMetricExports(new HazelcastEngineMetricContext(instance.node))
+                        .collect();
 
         Sample ownedEntries =
                 findSample(
@@ -97,7 +99,8 @@ class EngineStateStoreMetricExportsTest {
                 .untilAsserted(() -> Assertions.assertTrue(instance.node.isMaster()));
 
         List<MetricFamilySamples> metrics =
-                new EngineStateStoreMetricExports(instance.node).collect();
+                new EngineStateStoreMetricExports(new HazelcastEngineMetricContext(instance.node))
+                        .collect();
 
         Set<String> exportedStores =
                 findMetricFamily(metrics, "engine_state_store_local_owned_entries").samples.stream()

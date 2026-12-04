@@ -30,8 +30,8 @@ import java.util.function.BiFunction;
  * also holds the checkpoint coordinator status and progress entries, which is why both key and
  * value types stay {@link Object}.
  *
- * <p>The store is authoritative: after a master failover the new master rebuilds the running job
- * state exclusively from these entries, so every write must be visible to the next leader.
+ * <p>A replacement coordinator combines these state entries with the job's submitted information
+ * and slot assignments to reconstruct execution.
  */
 public interface JobStateStore extends StateStore<Object, Object> {
 
@@ -52,7 +52,9 @@ public interface JobStateStore extends StateStore<Object, Object> {
      * Atomically computes a new value from the current one.
      *
      * <p>Checkpoint progress entries are merged concurrently by several members, so this operation
-     * must be atomic on the backend. A {@code null} result removes the entry.
+     * must be atomic for the key. The callback receives null for an absent entry; a null result
+     * leaves the key absent. A backend may reevaluate the callback under contention, so it should
+     * only calculate the new value.
      *
      * @param key state key
      * @param remappingFunction function receiving the key and the current value

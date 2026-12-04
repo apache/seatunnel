@@ -41,6 +41,6 @@ public interface JobInfoStateStore<V> extends IterableStateStore<Long, V> {
      */
     boolean remove(Long key, V value);
 
-    /** Lists job ids without reading or deserializing their deployment payloads. */
+    /** @return the observed job IDs without reading or deserializing their deployment payloads */
     Set<Long> keys();
 }

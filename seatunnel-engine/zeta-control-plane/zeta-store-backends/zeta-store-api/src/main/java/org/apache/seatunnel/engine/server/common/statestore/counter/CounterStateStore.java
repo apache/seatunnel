@@ -46,22 +46,21 @@ public interface CounterStateStore<K> {
     Long get(K key);
 
     /**
-     * Increments the counter by one and returns the updated value.
+     * Atomically increments an existing counter by one. An absent key stays absent.
+     * Each successful invocation advances the counter, including a retry after an uncertain outcome.
      *
      * @param key key to increment
      * @return updated value, or {@code null} if absent
-     * @implSpec Implementations must preserve the checkpoint-counter contract for absent keys: they
-     *     must not auto-initialize the counter and must return {@code null} when the key is absent.
      */
     Long incrementAndGet(K key);
 
     /**
-     * Adds the given delta to the counter and returns the updated value.
+     * Atomically adds the delta to an existing counter. An absent key stays absent. Repeating
+     * a successful operation applies the delta again.
      *
      * @param key key to update
      * @param delta value to add
      * @return updated value, or {@code null} if absent
-     * @implSpec Implementations must not auto-initialize absent counters.
      */
     Long addAndGet(K key, long delta);
 

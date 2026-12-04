@@ -29,20 +29,37 @@ import java.util.ServiceLoader;
 public interface BackendOptions {
 
     /** Services for which a distribution can install a backend. */
-    enum Role { CLUSTER, STORE }
+    enum Role {
+        /** Membership and coordination of participating engine members. */
+        CLUSTER,
+        /** Storage of engine data within the scope supported by the selected provider. */
+        STORE
+    }
 
-    /** Returns the stable name accepted in the engine configuration. */
+    /** @return the stable name accepted in the engine configuration */
     String identifier();
 
-    /** Returns whether this provider implements the requested service. */
+    /**
+     * @param role service requested by the deployment
+     * @return true when this provider can validate options for this service
+     */
     boolean supports(Role role);
 
-    /** Returns whether an omitted name selects this provider for the given service. */
+    /**
+     * @param role service with an omitted backend name
+     * @return true if this provider is the distribution default for that service
+     */
     default boolean isDefault(Role role) {
         return false;
     }
 
-    /** Checks options for a selected provider. Implementations throw before allocating resources. */
+    /**
+     * Validates the selected options without opening a member or store.
+     *
+     * @param configuration deployment configuration to validate
+     * @param role the selected service
+     * @throws IllegalArgumentException if the service's required options are invalid
+     */
     default void validate(EngineConfig configuration, Role role) {}
 
     /**

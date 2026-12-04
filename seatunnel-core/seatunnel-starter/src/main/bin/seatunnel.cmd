@@ -151,4 +151,4 @@ if defined GC_LOG_PATH (
     if defined GC_LOG_DIR if not exist "!GC_LOG_DIR!" mkdir "!GC_LOG_DIR!"
 )
 
-java !JAVA_OPTS! -cp %CLASS_PATH% %APP_MAIN% %args%
+java !JAVA_OPTS! -cp "%CLASS_PATH%" %APP_MAIN% %args%

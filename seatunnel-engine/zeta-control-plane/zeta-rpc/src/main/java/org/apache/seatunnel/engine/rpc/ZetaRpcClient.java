@@ -58,6 +58,9 @@ public final class ZetaRpcClient {
      *     #PATH}
      * @param timeout positive connect and read timeout of at most {@link Integer#MAX_VALUE}
      *     milliseconds
+     * @throws IllegalArgumentException if the URI is not HTTP(S) or the timeout is outside the
+     *     supported millisecond range
+     * @throws ArithmeticException if the duration overflows when converted to milliseconds
      * @throws IOException if the endpoint cannot be converted to an HTTP URL
      */
     public ZetaRpcClient(URI endpoint, Duration timeout) throws IOException {
@@ -72,6 +75,9 @@ public final class ZetaRpcClient {
      * @param timeout positive connect and read timeout of at most {@link Integer#MAX_VALUE}
      *     milliseconds
      * @param authenticator credentials provider; null uses the default JDK authentication settings
+     * @throws IllegalArgumentException if the URI is not HTTP(S) or the timeout is outside the
+     *     supported millisecond range
+     * @throws ArithmeticException if the duration overflows when converted to milliseconds
      * @throws IOException if the endpoint cannot be converted to an HTTP URL
      */
     public ZetaRpcClient(URI endpoint, Duration timeout, Authenticator authenticator)
@@ -95,6 +101,7 @@ public final class ZetaRpcClient {
      *
      * @param jobId engine job ID
      * @return the status name, including {@code UNKNOWABLE} for an absent job
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException on a transport error, server rejection, or incompatible response
      */
     public String getJobStatus(long jobId) throws IOException {
@@ -110,6 +117,7 @@ public final class ZetaRpcClient {
      *
      * @param jobId unused positive engine job ID
      * @param config UTF-8 JSON job document of 1 to {@link ZetaJobProtocol#MAX_CONFIG_BYTES} bytes
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException on a transport error, server rejection, or incompatible response
      */
     public void submitJob(long jobId, byte[] config) throws IOException {
@@ -123,6 +131,7 @@ public final class ZetaRpcClient {
      *
      * @param jobId existing positive engine job ID
      * @param force use the engine's force-stop path when true
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException on a transport error, server rejection, or incompatible response
      */
     public void cancelJob(long jobId, boolean force) throws IOException {

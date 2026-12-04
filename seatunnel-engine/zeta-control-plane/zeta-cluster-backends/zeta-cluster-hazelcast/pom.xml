@@ -47,4 +47,42 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <configuration>
+                    <!-- Keep the patched classes first and retain the additional upstream classes
+                         present in the 3.1 distribution's starter. Loading both input JARs via
+                         lib/* would make the choice of the patched class platform-dependent. -->
+                    <shadedArtifactAttached>true</shadedArtifactAttached>
+                    <shadedClassifierName>vendor</shadedClassifierName>
+                    <createDependencyReducedPom>false</createDependencyReducedPom>
+                    <artifactSet>
+                        <includes>
+                            <include>org.apache.seatunnel:seatunnel-shade-hazelcast</include>
+                            <include>com.hazelcast:hazelcast</include>
+                        </includes>
+                    </artifactSet>
+                    <filters combine.children="append">
+                        <filter>
+                            <artifact>org.apache.seatunnel:zeta-cluster-hazelcast</artifact>
+                            <excludes>
+                                <exclude>**</exclude>
+                            </excludes>
+                        </filter>
+                        <filter>
+                            <artifact>com.hazelcast:hazelcast</artifact>
+                            <excludes>
+                                <exclude>THIRD-PARTY.txt</exclude>
+                                <exclude>META-INF/THIRD-PARTY.txt</exclude>
+                            </excludes>
+                        </filter>
+                    </filters>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>

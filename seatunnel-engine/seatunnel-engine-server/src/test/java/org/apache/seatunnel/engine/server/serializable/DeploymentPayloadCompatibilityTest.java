@@ -26,6 +26,8 @@ import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
@@ -85,6 +87,18 @@ class DeploymentPayloadCompatibilityTest {
                             .longValue());
             assertArrayEquals(jobBytes, codec.encode(job));
 
+            for (ConnectorJarType type : ConnectorJarType.values()) {
+                byte[] archiveBytes = bytes(originals, type.name());
+                ConnectorJar restored = codec.decode(archiveBytes, ConnectorJar.class, null);
+                assertEquals(type, restored.getType());
+                assertArrayEquals(new byte[] {7}, restored.getConnectorJarID());
+                assertArrayEquals(new byte[] {3, 2, 1}, restored.getData());
+                ConnectorJar created =
+                        ConnectorJar.createConnectorJar(
+                                new byte[] {7}, type, new byte[] {3, 2, 1}, "plugin.jar");
+                assertArrayEquals(archiveBytes, codec.encode(created));
+            }
+
             byte[] taskBytes = bytes(originals, "tasks");
             TaskGroupImmutableInformation group =
                     codec.decode(taskBytes, TaskGroupImmutableInformation.class, null);
@@ -93,6 +107,9 @@ class DeploymentPayloadCompatibilityTest {
                     codec.decode(group.getTaskPayloads().get(0), TaskLocation.class, null);
             assertEquals(3, location.getTaskIndex());
             assertArrayEquals(taskBytes, codec.encode(group));
+            assertArrayEquals(
+                    taskBytes,
+                    codec.encode(TaskGroupImmutableInformation.forWire(group.deployment())));
 
             byte[] recordBytes = bytes(originals, "record");
             Record<?> record = codec.decode(recordBytes, Record.class, null);
@@ -127,8 +144,15 @@ class DeploymentPayloadCompatibilityTest {
                     service.toData(new LogicalVertex(13L, null, 2)).toByteArray(),
                     codec.encode(vertex));
             JobDeployment submitted =
-                    new JobDeployment(42L, "test", RestoreMode.CHECKPOINT, 10L, graph,
-                            Collections.emptyList(), Collections.emptyList(), codec);
+                    new JobDeployment(
+                            42L,
+                            "test",
+                            RestoreMode.CHECKPOINT,
+                            10L,
+                            graph,
+                            Collections.emptyList(),
+                            Collections.emptyList(),
+                            codec);
             JobImmutableInformation legacy =
                     service.toObject(HazelcastDeploymentPayloadCodec.data(codec.encode(submitted)));
             assertEquals(10L, legacy.getRestoreSourceJobId());

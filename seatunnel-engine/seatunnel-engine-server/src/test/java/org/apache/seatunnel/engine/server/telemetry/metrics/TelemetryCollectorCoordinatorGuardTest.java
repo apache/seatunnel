@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobMetricExp
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobThreadPoolStatusExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.ReportMetricsOperationExports;
 import org.apache.seatunnel.engine.server.telemetry.metrics.exports.RequestSlotOperationExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.hazelcast.HazelcastEngineMetricContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -112,7 +113,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockNode.isMaster()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
-        JobMetricExports exports = new JobMetricExports(mockNode);
+        JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -129,7 +130,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineRetryableException("coordinator is starting"));
 
-        JobMetricExports exports = new JobMetricExports(mockNode);
+        JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -144,7 +145,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineException("This is not a master node now."));
 
-        JobMetricExports exports = new JobMetricExports(mockNode);
+        JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -159,7 +160,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockCoordinatorService.getJobCountMetrics())
                 .thenReturn(new JobCounter(0, 0, 0, 1, 0, 0, 0, 0, 0));
 
-        JobMetricExports exports = new JobMetricExports(mockNode);
+        JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertFalse(
@@ -171,7 +172,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
     void testJobMetricExportsReturnsEmptyWhenNotMaster() {
         Mockito.when(mockNode.isMaster()).thenReturn(false);
 
-        JobMetricExports exports = new JobMetricExports(mockNode);
+        JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(result.isEmpty(), "collect() must return empty on non-master node");
@@ -183,7 +184,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockNode.isMaster()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
-        JobThreadPoolStatusExports exports = new JobThreadPoolStatusExports(mockNode);
+        JobThreadPoolStatusExports exports =
+                new JobThreadPoolStatusExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -200,7 +202,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         ThreadPoolStatus status = new ThreadPoolStatus(1, 2, 10, 3, 100L, 110L, 0L, 0L);
         Mockito.when(mockServer.getThreadPoolStatusMetrics()).thenReturn(status);
 
-        JobThreadPoolStatusExports exports = new JobThreadPoolStatusExports(mockNode);
+        JobThreadPoolStatusExports exports =
+                new JobThreadPoolStatusExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertFalse(
@@ -212,7 +215,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     void testJobThreadPoolStatusExportsReturnsEmptyWhenNotMaster() {
         Mockito.when(mockNode.isMaster()).thenReturn(false);
 
-        JobThreadPoolStatusExports exports = new JobThreadPoolStatusExports(mockNode);
+        JobThreadPoolStatusExports exports =
+                new JobThreadPoolStatusExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(result.isEmpty(), "collect() must return empty on non-master node");
@@ -223,7 +227,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     void testReportMetricsOperationExportsReturnsEmptyWhenTaskExecutionServiceMissing() {
         Mockito.when(mockServer.getTaskExecutionService()).thenReturn(null);
 
-        ReportMetricsOperationExports exports = new ReportMetricsOperationExports(mockNode);
+        ReportMetricsOperationExports exports =
+                new ReportMetricsOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -238,7 +243,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(taskExecutionService.getReportMetricsOperationStats())
                 .thenReturn(new ReportMetricsOperationStats(3L, 1L, 1L, 9L, 15L, 27L));
 
-        ReportMetricsOperationExports exports = new ReportMetricsOperationExports(mockNode);
+        ReportMetricsOperationExports exports =
+                new ReportMetricsOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertFalse(
@@ -293,7 +299,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     void testRequestSlotOperationExportsReturnsEmptyWhenNotMaster() {
         Mockito.when(mockNode.isMaster()).thenReturn(false);
 
-        RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
+        RequestSlotOperationExports exports =
+                new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(result.isEmpty(), "collect() must return empty on non-master node");
@@ -305,7 +312,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockNode.isMaster()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
-        RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
+        RequestSlotOperationExports exports =
+                new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -322,7 +330,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineRetryableException("coordinator is starting"));
 
-        RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
+        RequestSlotOperationExports exports =
+                new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -337,7 +346,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineException("This is not a master node now."));
 
-        RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
+        RequestSlotOperationExports exports =
+                new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -350,7 +360,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(mockNode.isMaster()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
 
-        RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
+        RequestSlotOperationExports exports =
+                new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertTrue(
@@ -370,7 +381,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
         Mockito.when(resourceManager.getRequestSlotOperationStats())
                 .thenReturn(new RequestSlotOperationStats(4L, 2L, 1L, 18L, 44L));
 
-        RequestSlotOperationExports exports = new RequestSlotOperationExports(mockNode);
+        RequestSlotOperationExports exports =
+                new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
 
         Assertions.assertFalse(

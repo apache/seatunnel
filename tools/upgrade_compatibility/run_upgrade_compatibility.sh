@@ -450,6 +450,8 @@ verify_release_sdk() {
     local current_classpath="${CURRENT_DIST_DIR}/starter/seatunnel-starter.jar:${CURRENT_DIST_DIR}/lib/*:${CURRENT_DIST_DIR}/starter/logging/*"
     local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     mkdir -p "${classes}"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_classpath}" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/ZetaDistributionProbe.java" "${CURRENT_DIST_DIR}"
     "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
@@ -558,6 +560,16 @@ verify_mixed_members() {
     stage_mixed_member "${master_dist}" "${master}" "${name}"
     stage_mixed_member "${worker_dist}" "${worker}" "${name}"
 
+    # A current FakeSource reader must resolve its enumerator on the release coordinator.
+    # Keep this diagnostic confined to the fixture and the one member performing the lookup.
+    if [ "${master_dist}" = "${OLD_DIST_DIR}" ] && [ "${worker_dist}" = "${CURRENT_DIST_DIR}" ]; then
+        cat >> "${worker}/config/log4j2.properties" <<'EOF'
+
+logger.memberQuery.name=org.apache.seatunnel.engine.server.rpc.hazelcast.HazelcastTaskGroupQueries
+logger.memberQuery.level=DEBUG
+EOF
+    fi
+
     "${master}/bin/seatunnel-cluster.sh" -r master > "${master}/logs/launch.log" 2>&1 &
     OLD_SERVER_PID=$!
     wait_for_log "${master}/logs/seatunnel-engine-master.log" "is STARTED" "${STARTUP_TIMEOUT_SECONDS}"
@@ -571,6 +583,10 @@ verify_mixed_members() {
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${master}/bin/seatunnel.sh" --list > "${dir}/list.log" 2>&1
     awk -v id="${job_id}" '"job:" $1 == "job:" id && $3 == "FINISHED" { found=1 } END { exit !found }' \
         "${dir}/list.log" || fail "Job ${job_id} did not finish on ${name}"
+    if [ "${master_dist}" = "${OLD_DIST_DIR}" ] && [ "${worker_dist}" = "${CURRENT_DIST_DIR}" ]; then
+        grep -q 'Sending GET_ADDRESS .*using the 3.1.0 member operation' "${worker}/logs/seatunnel-engine-worker.log" \
+            || fail "Current worker did not resolve its enumerator through the release coordinator"
+    fi
     stop_process "${CURRENT_SERVER_PID}"
     CURRENT_SERVER_PID=""
     stop_process "${OLD_SERVER_PID}"

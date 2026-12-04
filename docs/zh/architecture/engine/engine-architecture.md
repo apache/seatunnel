@@ -516,9 +516,9 @@ env {
 
 ### 关键源码文件
 
-- 引擎核心：`seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/`
+- 引擎核心：`seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/`
 - DAG：`seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/`
-- 检查点：`seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/checkpoint/`
+- 检查点：`seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/`
 
 ### 进一步阅读
 

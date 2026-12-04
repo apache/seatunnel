@@ -17,11 +17,19 @@
 
 package org.apache.seatunnel.engine.core.classloader;
 
+import org.apache.seatunnel.engine.common.exception.ClassLoaderErrorCode;
+import org.apache.seatunnel.engine.common.exception.ClassLoaderException;
+
 import com.hazelcast.spi.impl.NodeEngine;
 
 /** Classloader service constructor exposed by the 3.1 engine server. */
 public class DefaultClassLoaderService extends JobClassLoaderService {
     public DefaultClassLoaderService(boolean cacheMode, NodeEngine nodeEngine) {
         super(cacheMode, nodeEngine == null ? null : () -> nodeEngine.getThisAddress().getHost());
+    }
+
+    @Override
+    protected RuntimeException missingArtifact(String message) {
+        return new ClassLoaderException(ClassLoaderErrorCode.NOT_FOUND_JAR, message);
     }
 }

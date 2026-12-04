@@ -19,6 +19,11 @@ package org.apache.seatunnel.engine.store.event;
 
 /** The requested sequence was overwritten before the consumer could read it. */
 public final class EventSequenceExpiredException extends IllegalStateException {
+    /**
+     * @param headSequence oldest available sequence when the backend detected the overwrite;
+     *     the head can move again before the next read
+     * @param cause backend failure identifying the stale cursor
+     */
     public EventSequenceExpiredException(long headSequence, Throwable cause) {
         super("The requested event has expired; the oldest available sequence is " + headSequence, cause);
     }

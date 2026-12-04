@@ -30,7 +30,10 @@ public class LogicalDagGenerator extends JobGraphGenerator<LogicalVertex, Logica
         super(actions, jobConfig, idGenerator);
     }
 
-    public LogicalDagGenerator(List<Action> actions, JobConfig jobConfig, IdGenerator idGenerator,
+    public LogicalDagGenerator(
+            List<Action> actions,
+            JobConfig jobConfig,
+            IdGenerator idGenerator,
             boolean isStartWithSavePoint) {
         super(actions, jobConfig, idGenerator, isStartWithSavePoint);
     }

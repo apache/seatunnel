@@ -53,8 +53,8 @@ public final class ClusterFailures {
     }
 
     /**
-     * Tests the reported failure itself for member shutdown. Callers retain their original
-     * handling of execution wrappers and other failures.
+     * Tests the reported failure itself for member shutdown. Callers retain their original handling
+     * of execution wrappers and other failures.
      *
      * @param failure failure as reported by the member
      * @return whether it reports that the local member is inactive

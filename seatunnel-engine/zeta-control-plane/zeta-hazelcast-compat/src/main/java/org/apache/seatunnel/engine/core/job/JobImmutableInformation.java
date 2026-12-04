@@ -99,8 +99,15 @@ public class JobImmutableInformation extends JobDeployment implements Identified
             @NonNull List<URL> pluginJarsUrls,
             @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers,
             DeploymentPayloadCodec codec) {
-        super(jobId, jobName, restoreMode, restoreSourceJobId, logicalDag, pluginJarsUrls,
-                connectorJarIdentifiers, codec);
+        super(
+                jobId,
+                jobName,
+                restoreMode,
+                restoreSourceJobId,
+                logicalDag,
+                pluginJarsUrls,
+                connectorJarIdentifiers,
+                codec);
     }
 
     public JobImmutableInformation(

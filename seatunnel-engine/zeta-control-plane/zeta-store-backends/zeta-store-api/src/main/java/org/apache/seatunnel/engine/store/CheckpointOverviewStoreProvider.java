@@ -23,7 +23,7 @@ import org.apache.seatunnel.engine.server.common.statestore.checkpoint.Checkpoin
 
 /** Creates a member-local monitoring store for a coordinator term. */
 public interface CheckpointOverviewStoreProvider {
-    /** The stable provider name used in the engine configuration. */
+    /** @return the stable provider name used in the engine configuration */
     String identifier();
 
     /**

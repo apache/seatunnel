@@ -19,8 +19,10 @@ package org.apache.seatunnel.engine.store.hazelcast;
 
 import org.apache.seatunnel.common.utils.HashUtils;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 
 import com.hazelcast.core.EntryEvent;
+import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.EntryAddedListener;
 import com.hazelcast.map.listener.EntryRemovedListener;
@@ -62,6 +64,12 @@ public class HazelcastPartitionedMetricsStore<T, P, V> implements AutoCloseable 
     private final Map<Long, RunningJobMetricsStats> statsByPartitionKey = new HashMap<>();
     private final AtomicBoolean statsInitializing = new AtomicBoolean(false);
     private volatile UUID metricsListenerId;
+
+    /** Binds the engine's 3.1.0 snapshot partition map to the worker task key. */
+    protected HazelcastPartitionedMetricsStore(
+            HazelcastInstance member, int partitionCount, Function<T, P> pipelineOf) {
+        this(member.getMap(EngineStateStoreNames.RUNNING_JOB_METRICS), partitionCount, pipelineOf);
+    }
 
     public HazelcastPartitionedMetricsStore(
             IMap<Long, Map<T, V>> metricsImap, int partitionCount, Function<T, P> pipelineOf) {

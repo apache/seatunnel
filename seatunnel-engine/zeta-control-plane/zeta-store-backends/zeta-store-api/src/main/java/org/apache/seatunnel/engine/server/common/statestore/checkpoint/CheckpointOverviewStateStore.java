@@ -32,7 +32,7 @@ import org.apache.seatunnel.engine.store.LocalStoreStatistics;
  */
 public interface CheckpointOverviewStateStore
         extends StateStore<Long, CheckpointOverview>, AutoCloseable {
-    /** Physical measurements from a backend that stores this overview on the local member. */
+    /** @return local physical measurements when the store supplies them, otherwise an empty optional */
     default Optional<LocalStoreStatistics> localStatistics() {
         return Optional.empty();
     }
@@ -45,7 +45,10 @@ public interface CheckpointOverviewStateStore
      * Updates the overview for the given job and pipeline.
      *
      * <p>If no overview exists for the job, a new one is created. If no pipeline overview exists,
-     * it is created before applying the updater.
+     * it is created before applying the updater. Concurrent updates to the same job must preserve
+     * each other's changes. The callback should only mutate its supplied pipeline view, must not
+     * retain it, and must tolerate reevaluation if a concurrent writer changes the overview.
+     * Retrying the entire method can apply a successful update again.
      *
      * @param jobId job identifier
      * @param pipelineId pipeline identifier

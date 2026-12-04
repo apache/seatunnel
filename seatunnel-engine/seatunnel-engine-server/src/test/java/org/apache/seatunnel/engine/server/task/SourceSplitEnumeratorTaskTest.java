@@ -21,20 +21,19 @@ import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 
 import java.io.Serializable;
 import java.lang.reflect.Field;
@@ -95,7 +94,8 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future = Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        java.util.concurrent.CompletableFuture<Object> future =
+                Mockito.mock(java.util.concurrent.CompletableFuture.class);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
         Mockito.when(future.join()).thenReturn(null);
@@ -150,10 +150,12 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future = Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        java.util.concurrent.CompletableFuture<Object> future =
+                Mockito.mock(java.util.concurrent.CompletableFuture.class);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
-        Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any())).thenReturn(future);
+        Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
+                .thenReturn(future);
         Mockito.when(future.join()).thenReturn(null);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
@@ -181,7 +183,8 @@ public class SourceSplitEnumeratorTaskTest {
         // Reader re-registers after failover, framework should re-signal.
         enumeratorTask.registerReaderAt(readerLocation, address);
 
-        Mockito.verify(gateway, Mockito.times(2)).assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any());
+        Mockito.verify(gateway, Mockito.times(2))
+                .assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any());
     }
 
     @Test
@@ -207,10 +210,12 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future = Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        java.util.concurrent.CompletableFuture<Object> future =
+                Mockito.mock(java.util.concurrent.CompletableFuture.class);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
-        Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any())).thenReturn(future);
+        Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
+                .thenReturn(future);
         Mockito.when(future.join()).thenReturn(null);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
@@ -297,10 +302,12 @@ public class SourceSplitEnumeratorTaskTest {
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
         Mockito.when(context.taskGateway()).thenReturn(gateway);
-        java.util.concurrent.CompletableFuture<Object> future = Mockito.mock(java.util.concurrent.CompletableFuture.class);
+        java.util.concurrent.CompletableFuture<Object> future =
+                Mockito.mock(java.util.concurrent.CompletableFuture.class);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
         Mockito.when(gateway.reportStatus(Mockito.any(), Mockito.any())).thenReturn(future);
-        Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any())).thenReturn(future);
+        Mockito.when(gateway.assignSplits(Mockito.any(), Mockito.anyList(), Mockito.any()))
+                .thenReturn(future);
         Mockito.when(future.join())
                 .thenAnswer(
                         invocation -> {
@@ -357,7 +364,8 @@ public class SourceSplitEnumeratorTaskTest {
             executorService.shutdownNow();
         }
 
-        Mockito.verify(gateway).assignSplits(firstReader, java.util.Collections.emptyList(), firstAddress);
+        Mockito.verify(gateway)
+                .assignSplits(firstReader, java.util.Collections.emptyList(), firstAddress);
     }
 
     @SuppressWarnings("unchecked")

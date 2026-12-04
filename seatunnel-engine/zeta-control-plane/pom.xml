@@ -33,6 +33,7 @@
         <module>zeta-rpc</module>
         <module>zeta-hazelcast-compat</module>
         <module>zeta-hazelcast-client</module>
+        <module>zeta-hazelcast-server</module>
         <module>zeta-cluster-api</module>
         <module>zeta-cluster-backends</module>
         <module>zeta-store-backends</module>

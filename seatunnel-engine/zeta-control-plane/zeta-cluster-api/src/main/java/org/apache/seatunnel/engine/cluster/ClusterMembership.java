@@ -25,6 +25,12 @@ public interface ClusterMembership {
     MemberEndpoint localEndpoint();
 
     /**
+     * @return the elected coordinator endpoint in the current view, or null if the view has no
+     *     coordinator
+     */
+    MemberEndpoint coordinatorEndpoint();
+
+    /**
      * @return detached snapshot of the endpoints currently visible to this member, including
      *     itself; a member can join or leave before a later request reaches the endpoint
      */

@@ -48,7 +48,9 @@ public final class HazelcastEngineFailures implements ClusterFailureClassifier {
                 first + 3, JobRestoreInProgressException.class, JobRestoreInProgressException::new);
     }
 
-    /** Notifies registered Hazelcast member and client OOM handlers before the error is rethrown. */
+    /**
+     * Notifies registered Hazelcast member and client OOM handlers before the error is rethrown.
+     */
     public static void onOutOfMemory(OutOfMemoryError error) {
         OutOfMemoryErrorDispatcher.onOutOfMemory(error);
     }

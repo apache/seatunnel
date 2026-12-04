@@ -19,11 +19,21 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlanBuilder;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
+import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
+import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.EngineStateStoreLogicalMetricExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.EngineStateStoreMetricExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobMetricExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.JobThreadPoolStatusExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.ReportMetricsOperationExports;
+import org.apache.seatunnel.engine.server.telemetry.metrics.exports.RequestSlotOperationExports;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
@@ -70,6 +80,7 @@ class EngineStoreBoundaryTest {
     void jobManagementAndQueriesUseTheStoreApi() throws IOException {
         for (Class<?> type :
                 List.of(
+                        PhysicalPlanBuilder.class,
                         CoordinatorService.class,
                         JobMaster.class,
                         JobInfoService.class,
@@ -77,8 +88,28 @@ class EngineStoreBoundaryTest {
                         RealtimeMetricsService.class)) {
             assertNoReference(type, "com/hazelcast/map/IMap");
         }
-        for (Class<?> type : List.of(RealtimeMetricsService.class, JobMetricsUtil.class)) {
+        for (Class<?> type :
+                List.of(
+                        RealtimeMetricsService.class,
+                        JobMetricsUtil.class,
+                        GetMetricsOperation.class,
+                        GetTaskGroupMetricsOperation.class)) {
             assertNoReference(type, "com/hazelcast/internal/metrics/");
+        }
+    }
+
+    @Test
+    void engineTelemetryScrapesAreIndependentOfProviderManagementApis() throws IOException {
+        for (Class<?> type :
+                List.of(
+                        AbstractCollector.class,
+                        EngineStateStoreMetricExports.class,
+                        EngineStateStoreLogicalMetricExports.class,
+                        JobMetricExports.class,
+                        JobThreadPoolStatusExports.class,
+                        ReportMetricsOperationExports.class,
+                        RequestSlotOperationExports.class)) {
+            assertNoReference(type, "com/hazelcast/");
         }
     }
 

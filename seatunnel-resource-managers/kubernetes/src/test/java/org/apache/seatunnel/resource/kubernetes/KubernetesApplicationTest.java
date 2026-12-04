@@ -30,7 +30,7 @@ import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicationCli;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
@@ -113,8 +113,8 @@ class KubernetesApplicationTest {
     void startsWorkerWithoutCreatingKubernetesClient() throws Exception {
         SeaTunnelConfig config = new SeaTunnelConfig();
         try (MockedStatic<ConfigProvider> configurations = mockStatic(ConfigProvider.class);
-                MockedStatic<SeaTunnelServerStarter> starter =
-                        mockStatic(SeaTunnelServerStarter.class);
+                MockedStatic<ZetaMemberLauncher> starter =
+                        mockStatic(ZetaMemberLauncher.class);
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
             configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
@@ -125,7 +125,7 @@ class KubernetesApplicationTest {
             when(server.getClusterBackend()).thenReturn(cluster);
             starter.when(
                             () ->
-                                    SeaTunnelServerStarter.start(
+                                    ZetaMemberLauncher.start(
                                             any(SeaTunnelConfig.class),
                                             isNull(),
                                             any(ResourceManagerFactory.class)))
@@ -134,7 +134,7 @@ class KubernetesApplicationTest {
                     new String[] {"kubernetes-app", "master:5801", "2"});
             starter.verify(
                     () ->
-                            SeaTunnelServerStarter.start(
+                            ZetaMemberLauncher.start(
                                     eq(config), isNull(), any(ResourceManagerFactory.class)));
             starter.verifyNoMoreInteractions();
             clients.verifyNoInteractions();
@@ -166,8 +166,8 @@ class KubernetesApplicationTest {
     void workerExitsWhenMasterMemberLeaves() throws Exception {
         SeaTunnelConfig config = new SeaTunnelConfig();
         try (MockedStatic<ConfigProvider> configurations = mockStatic(ConfigProvider.class);
-                MockedStatic<SeaTunnelServerStarter> starter =
-                        mockStatic(SeaTunnelServerStarter.class);
+                MockedStatic<ZetaMemberLauncher> starter =
+                        mockStatic(ZetaMemberLauncher.class);
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
             configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
@@ -178,7 +178,7 @@ class KubernetesApplicationTest {
             when(server.getClusterBackend()).thenReturn(cluster);
             starter.when(
                             () ->
-                                    SeaTunnelServerStarter.start(
+                                    ZetaMemberLauncher.start(
                                             any(SeaTunnelConfig.class),
                                             isNull(),
                                             any(ResourceManagerFactory.class)))
@@ -195,8 +195,8 @@ class KubernetesApplicationTest {
 
     @Test
     void rejectsInvalidEntrypointArgumentsBeforeStartingResources() throws Exception {
-        try (MockedStatic<SeaTunnelServerStarter> starter =
-                mockStatic(SeaTunnelServerStarter.class)) {
+        try (MockedStatic<ZetaMemberLauncher> starter =
+                mockStatic(ZetaMemberLauncher.class)) {
             assertThrows(
                     IllegalArgumentException.class,
                     () ->

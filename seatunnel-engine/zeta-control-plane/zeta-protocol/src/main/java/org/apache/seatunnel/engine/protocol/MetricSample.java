@@ -23,19 +23,33 @@ import java.util.Map;
  * Read-only description of a worker metric. The view is valid only during its receiver callback.
  */
 public interface MetricSample {
-    /** Name published by the task, including any metric-specific suffix. */
+    /** @return the name published by the task, including any metric-specific suffix */
     String name();
 
-    /** Returns the value of a named tag, or null when the worker omitted it. */
+    /**
+     * @param key name of a tag on the current sample
+     * @return the tag value, or null when the worker omitted it
+     */
     String tag(String key);
 
-    /** Returns independent, mutable tags for a measurement retained by the coordinator. */
+    /**
+     * @return an independent, mutable copy of the tags for a measurement retained by the
+     *     coordinator
+     */
     Map<String, String> tags();
 
     /** Receives each sample in the order encoded, preserving its numeric type and precision. */
     interface Receiver {
+        /**
+         * @param sample descriptor valid for this callback only
+         * @param value integral value as encoded by the worker
+         */
         void consumeLong(MetricSample sample, long value);
 
+        /**
+         * @param sample descriptor valid for this callback only
+         * @param value floating-point value as encoded by the worker
+         */
         void consumeDouble(MetricSample sample, double value);
     }
 }

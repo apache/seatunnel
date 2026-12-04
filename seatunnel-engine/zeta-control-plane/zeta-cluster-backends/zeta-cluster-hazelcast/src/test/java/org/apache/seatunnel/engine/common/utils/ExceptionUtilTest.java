@@ -90,8 +90,10 @@ public class ExceptionUtilTest {
 
     @Test
     void clientErrorCodesMatch310WireMessages() {
-        ClientExceptionFactory writer = new ClientExceptionFactory(false, getClass().getClassLoader());
-        ClientExceptionFactory reader = new ClientExceptionFactory(false, getClass().getClassLoader());
+        ClientExceptionFactory writer =
+                new ClientExceptionFactory(false, getClass().getClassLoader());
+        ClientExceptionFactory reader =
+                new ClientExceptionFactory(false, getClass().getClassLoader());
         ExceptionUtil.registerSeaTunnelExceptions(writer);
         ExceptionUtil.registerSeaTunnelExceptions(reader);
         Throwable cause = new IllegalArgumentException("original failure");
@@ -121,8 +123,10 @@ public class ExceptionUtilTest {
         assertTrue(ClusterFailures.isOperationRetryable(new InterruptedException()));
         assertTrue(ClusterFailures.isOperationRetryable(new HazelcastInstanceNotActiveException()));
         assertTrue(ClusterFailures.isOperationRetryable(new OperationTimeoutException("send")));
-        assertFalse(ClusterFailures.isOperationRetryable(
-                new OperationTimeoutException("outer timeout", new IllegalArgumentException())));
+        assertFalse(
+                ClusterFailures.isOperationRetryable(
+                        new OperationTimeoutException(
+                                "outer timeout", new IllegalArgumentException())));
         SeaTunnelEngineRetryableException coordinatorStarting =
                 new SeaTunnelEngineRetryableException("coordinator still starting");
         assertTrue(coordinatorStarting instanceof RetryableException);
@@ -135,8 +139,10 @@ public class ExceptionUtilTest {
         int before = OutOfMemoryErrorDispatcher.getOutOfMemoryErrorCount();
         assertSame(error, assertThrows(OutOfMemoryError.class, () -> ExceptionUtil.rethrow(error)));
         assertEquals(before + 1, OutOfMemoryErrorDispatcher.getOutOfMemoryErrorCount());
-        SeaTunnelEngineException wrapped = assertThrows(SeaTunnelEngineException.class,
-                () -> ExceptionUtil.rethrow(new CompletionException(error)));
+        SeaTunnelEngineException wrapped =
+                assertThrows(
+                        SeaTunnelEngineException.class,
+                        () -> ExceptionUtil.rethrow(new CompletionException(error)));
         assertSame(error, wrapped.getCause());
         assertEquals(before + 1, OutOfMemoryErrorDispatcher.getOutOfMemoryErrorCount());
     }

@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -41,6 +42,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -49,9 +51,6 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -471,7 +470,8 @@ public class SourceCheckpointLockHandoffTest {
             Mockito.when(execution.getTaskExecutionService()).thenReturn(service);
             WorkerTaskGateway gateway = Mockito.mock(WorkerTaskGateway.class);
             Mockito.when(execution.taskGateway()).thenReturn(gateway);
-            Mockito.when(gateway.assignedWorker(Mockito.any())).thenReturn(new MemberEndpoint("localhost", 5801));
+            Mockito.when(gateway.assignedWorker(Mockito.any()))
+                    .thenReturn(new MemberEndpoint("localhost", 5801));
             Mockito.when(gateway.registerReader(Mockito.any(), Mockito.any(), Mockito.any()))
                     .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
             Mockito.doAnswer(

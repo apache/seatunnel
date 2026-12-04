@@ -186,9 +186,8 @@ public class ServerConfigOptions {
                 Options.key("job-metrics-partition-count")
                         .intType()
                         .defaultValue(1)
-                        .withDescription("Number of partitions for storing job metrics in IMap.");
+                        .withDescription("Number of partitions for storing job metrics.");
         /////////////////////////////////////////////////
-        // The options about Hazelcast IMAP store start
         public static final Option<Integer> BACKUP_COUNT =
                 Options.key("backup-count")
                         .intType()
@@ -208,7 +207,6 @@ public class ServerConfigOptions {
                         .withDescription(
                                 "How long to retain terminal job/pipeline/task state in distributed maps before removing it. "
                                         + "This delay allows late asynchronous callbacks to observe a terminal tombstone instead of a missing state entry.");
-        // The options about Hazelcast IMAP store end
         /////////////////////////////////////////////////
 
         public static final Option<Integer> HEALTH_METRICS_TIMEOUT_SECONDS =
@@ -237,7 +235,7 @@ public class ServerConfigOptions {
 
         /**
          * Upper bound for {@link #CHECKPOINT_MONITOR_HISTORY_SIZE}. The history lives in the
-         * cluster-wide checkpoint overview IMap, whose whole value is re-serialised on every
+         * per-job checkpoint overview, whose whole value is re-serialised on every
          * checkpoint event, so an unbounded value would multiply master CPU, replication and
          * listener traffic rather than just heap. A few thousand entries is far beyond any useful
          * comparison window while staying well clear of that cost.

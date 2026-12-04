@@ -29,6 +29,10 @@ import java.util.function.BiConsumer;
  * it runs in. The master writes it when a pipeline is deployed and workers read it to find where a
  * task group lives; after a master failover the new master reuses the recorded slots instead of
  * allocating new ones, so the store is authoritative.
+ *
+ * @param <P> pipeline identity
+ * @param <T> task-group identity within a pipeline
+ * @param <S> slot assignment for the group
  */
 public interface SlotProfileStateStore<P, T, S> extends IterableStateStore<P, Map<T, S>> {
 
@@ -36,7 +40,9 @@ public interface SlotProfileStateStore<P, T, S> extends IterableStateStore<P, Ma
      * Visits every pipeline and its owned slots.
      *
      * <p>Worker discovery for metrics and task-group checks only need the recorded values, so the
-     * backend may iterate without materializing the entry set.
+     * backend may iterate without materializing the entry set. Assignments may change while entries
+     * are visited. A visitor should use the values as observations and write changes through the
+     * store.
      *
      * @param action consumer of the pipeline location and its owned slots
      */

@@ -17,6 +17,11 @@
 
 package org.apache.seatunnel.engine.core.parse;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
+import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.dag.actions.Action;
+import java.util.Set;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -58,7 +63,15 @@ public class MultipleTableJobConfigParser extends JobDefinitionParser {
             boolean isStartWithSavePoint,
             List<JobPipelineCheckpointData> pipelineCheckpoints,
             MetadataConfig metaDataConfig) {
-        super(jobDefineFilePath, variables, idGenerator, jobConfig, commonPluginJars, isStartWithSavePoint, pipelineCheckpoints, metaDataConfig);
+        super(
+                jobDefineFilePath,
+                variables,
+                idGenerator,
+                jobConfig,
+                commonPluginJars,
+                isStartWithSavePoint,
+                pipelineCheckpoints,
+                metaDataConfig);
     }
 
     public MultipleTableJobConfigParser(
@@ -69,6 +82,22 @@ public class MultipleTableJobConfigParser extends JobDefinitionParser {
             boolean isStartWithSavePoint,
             List<JobPipelineCheckpointData> pipelineCheckpoints,
             MetadataConfig metaDataConfig) {
-        super(seaTunnelJobConfig, idGenerator, jobConfig, commonPluginJars, isStartWithSavePoint, pipelineCheckpoints, metaDataConfig);
+        super(
+                seaTunnelJobConfig,
+                idGenerator,
+                jobConfig,
+                commonPluginJars,
+                isStartWithSavePoint,
+                pipelineCheckpoints,
+                metaDataConfig);
+    }
+
+    @Override
+    public ImmutablePair<List<Action>, Set<URL>> parse(ClassLoaderService service) {
+        try {
+            return super.parse(service);
+        } catch (InvalidJobDefinitionException invalid) {
+            throw new JobDefineCheckException(invalid.getMessage(), invalid.getCause());
+        }
     }
 }

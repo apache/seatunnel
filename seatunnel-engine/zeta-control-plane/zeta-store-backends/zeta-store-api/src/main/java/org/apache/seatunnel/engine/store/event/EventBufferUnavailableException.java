@@ -19,6 +19,10 @@ package org.apache.seatunnel.engine.store.event;
 
 /** The event store is no longer available, for example during member shutdown. */
 public final class EventBufferUnavailableException extends RuntimeException {
+    /**
+     * @param message diagnostic identifying the unavailable buffer or member
+     * @param cause failure reported by the event backend
+     */
     public EventBufferUnavailableException(String message, Throwable cause) {
         super(message, cause);
     }

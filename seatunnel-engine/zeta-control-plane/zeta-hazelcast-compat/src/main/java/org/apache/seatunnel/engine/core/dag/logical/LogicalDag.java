@@ -30,7 +30,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 
 /** Compatibility type for a LogicalDag in the SeaTunnel 3.1 job serializer factory. */
-public class LogicalDag extends JobGraph<LogicalVertex, LogicalEdge> implements IdentifiedDataSerializable {
+public class LogicalDag extends JobGraph<LogicalVertex, LogicalEdge>
+        implements IdentifiedDataSerializable {
     public LogicalDag() {}
 
     public LogicalDag(JobConfig jobConfig, IdGenerator idGenerator) {
@@ -39,7 +40,8 @@ public class LogicalDag extends JobGraph<LogicalVertex, LogicalEdge> implements 
 
     /**
      * Builds the 3.1 graph descriptor. The submitter encodes vertices separately with their jar
-     * metadata, so the descriptor carries only edges, job settings, the ID generator and savepoint flag.
+     * metadata, so the descriptor carries only edges, job settings, the ID generator and savepoint
+     * flag.
      */
     public static LogicalDag forWire(JobGraph<?, ?> graph) {
         LogicalDag legacy = new LogicalDag();
@@ -106,5 +108,4 @@ public class LogicalDag extends JobGraph<LogicalVertex, LogicalEdge> implements 
 
         setStartWithSavePoint(in.readBoolean());
     }
-
 }

@@ -103,7 +103,7 @@ public final class ZetaJobProtocol {
             return jobId;
         }
 
-        /** @return JSON bytes for submission, otherwise null */
+        /** @return submission bytes owned by this decoded request, or null for other commands */
         public byte[] getConfig() {
             return config;
         }
@@ -119,6 +119,7 @@ public final class ZetaJobProtocol {
      *
      * @param out frame destination
      * @param jobId positive engine job ID
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException if the operation fails or the message violates the wire contract
      */
     public static void writeStatusRequest(OutputStream out, long jobId) throws IOException {
@@ -131,6 +132,7 @@ public final class ZetaJobProtocol {
      * @param output frame destination
      * @param jobId unused positive engine job ID
      * @param config UTF-8 JSON job document between 1 byte and 1 MiB
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException if the operation fails or the message violates the wire contract
      */
     public static void writeSubmitRequest(OutputStream output, long jobId, byte[] config)
@@ -148,6 +150,7 @@ public final class ZetaJobProtocol {
      * @param output frame destination
      * @param jobId positive engine job ID
      * @param force select force-stop when true
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException if the operation fails or the message violates the wire contract
      */
     public static void writeCancelRequest(OutputStream output, long jobId, boolean force)
@@ -158,7 +161,8 @@ public final class ZetaJobProtocol {
     }
 
     /**
-     * Decodes and validates a complete request before dispatch.
+     * Decodes and validates the wire framing before dispatch. Submission bytes are passed to the
+     * job parser for UTF-8 and JSON interpretation.
      *
      * @param input stream containing exactly one frame
      * @return decoded operation, ID and command-specific arguments
@@ -196,6 +200,7 @@ public final class ZetaJobProtocol {
      * @param output frame destination
      * @param command submit or cancel operation
      * @param jobId positive engine job ID
+     * @throws IllegalArgumentException for a status command or a nonpositive job ID
      * @throws IOException if the operation fails or the message violates the wire contract
      */
     public static void writeAcknowledgment(OutputStream output, Command command, long jobId)
@@ -212,6 +217,7 @@ public final class ZetaJobProtocol {
      * @param input received frame
      * @param command expected submit or cancel operation
      * @param expectedJobId expected engine job ID
+     * @throws IllegalArgumentException for a status command, which requires a status response
      * @throws IOException if the operation fails or the message violates the wire contract
      */
     public static void readAcknowledgment(InputStream input, Command command, long expectedJobId)
@@ -230,6 +236,7 @@ public final class ZetaJobProtocol {
      * @param output frame destination
      * @param jobId positive engine job ID
      * @param status public job status name
+     * @throws IllegalArgumentException if the job ID is not positive
      * @throws IOException if the operation fails or the message violates the wire contract
      */
     public static void writeStatusResponse(OutputStream output, long jobId, String status)

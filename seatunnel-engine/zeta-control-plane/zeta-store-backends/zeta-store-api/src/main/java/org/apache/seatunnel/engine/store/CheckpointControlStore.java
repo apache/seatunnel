@@ -34,29 +34,45 @@ import java.util.Set;
  */
 public interface CheckpointControlStore<T, G> {
 
-    /** Returns the persisted status, or null if the pipeline has no registration. */
+    /** @return the persisted status, or null if the pipeline has no registration */
     CheckpointCoordinatorStatus getStatus();
 
     /**
-     * Atomically replaces an existing coordinator status. A late callback must never resurrect a
-     * status removed by terminal cleanup.
+     * Atomically replaces an existing coordinator status. A late callback must leave an absent
+     * registration absent. This is an unconditional replacement of a present value.
      *
+     * @param status new status to publish while a registration exists
      * @return previous status, or null if the coordinator was absent
      */
     CheckpointCoordinatorStatus replaceStatus(CheckpointCoordinatorStatus status);
 
-    /** Returns the starting tasks that have finished emitting, or an empty set when absent. */
+    /**
+     * Reads the recorded starting tasks that have finished emitting.
+     *
+     * @return the observed identities, or an empty set when absent; use {@link
+     *     #addReadyToCloseTasks(Set)} to persist additions
+     */
     Set<T> getReadyToCloseTasks();
 
     /**
      * Atomically unions the supplied identities with tasks already recorded for this pipeline.
-     * Repeating a report after an ambiguous response must retain every concurrently reported task.
+     * Repeating a report preserves concurrent additions while the recovery set exists. An addition
+     * after {@link #clearReadyToCloseTasks()} creates a new set.
+     *
+     * @param tasks identities reported by this caller
      */
     void addReadyToCloseTasks(Set<T> tasks);
 
-    /** Drops the recovery set after terminal cleanup. */
+    /**
+     * Removes the entire recovery set. The caller must coordinate with task reports during cleanup.
+     */
     void clearReadyToCloseTasks();
 
-    /** Returns whether the task group has already finished on the worker. */
+    /**
+     * Reads the task group's recorded execution state.
+     *
+     * @param taskGroup task-group identity
+     * @return true when the recorded state is finished, false when it is absent or in another state
+     */
     boolean isTaskGroupFinished(G taskGroup);
 }

@@ -58,6 +58,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -207,7 +208,9 @@ public class ConnectorPackageServiceTest {
     }
 
     @Test
-    public void testConnectorJarOperationsSkipMasterOnlyNode() {
+    public void testConnectorJarOperationsSkipMasterOnlyNode(@TempDir Path jarDirectory) throws Exception {
+        String previousPath = SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().getStoragePath();
+        SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().setStoragePath(jarDirectory.toString());
         SEATUNNEL_CONFIG
                 .getHazelcastConfig()
                 .setClusterName(
@@ -236,8 +239,13 @@ public class ConnectorPackageServiceTest {
                             ConnectorJarType.CONNECTOR_PLUGIN_JAR,
                             new byte[] {1},
                             "test-connector.jar");
-            ConnectorJarIdentifier connectorJarIdentifier =
-                    ConnectorJarIdentifier.of(connectorJar, "/tmp/test-connector.jar");
+            SeaTunnelServer coordinator =
+                    finalInstance1.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            ConnectorPackageService packages = coordinator.getConnectorPackageService();
+            ConnectorJarIdentifier connectorJarIdentifier = packages.storeArchive(1L, connectorJar);
+            Assertions.assertArrayEquals(connectorJar.getData(), Files.readAllBytes(Paths.get(connectorJarIdentifier.getStoragePath())));
+            Data legacyArchive = finalInstance1.node.getNodeEngine().getSerializationService().toData(connectorJar);
+            Assertions.assertEquals(connectorJarIdentifier, packages.storageConnectorJarFile(1L, legacyArchive));
 
             Assertions.assertDoesNotThrow(
                     () ->
@@ -256,6 +264,7 @@ public class ConnectorPackageServiceTest {
                                             finalInstance2.node.getThisAddress())
                                     .join());
         } finally {
+            SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig().setStoragePath(previousPath);
             if (instance2 != null && instance2.node.isRunning()) {
                 instance2.shutdown();
             }

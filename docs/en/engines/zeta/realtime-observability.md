@@ -112,7 +112,7 @@ Overall two steps:
 
 Entry class:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/execution/ExecutionPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/execution/ExecutionPlanGenerator.java`
 
 Core strategy:
 
@@ -139,7 +139,7 @@ This way `PhysicalPlanGenerator` can determine whether the chain starts with a b
 
 Entry class:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
 
 ### 4.1 Insertion Point: splitAsyncBoundaryFromFlow
 
@@ -438,11 +438,11 @@ Existing engine metrics pipeline mainly uses "Master RPC pull worker metrics" (`
 
 Implementation class:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
 
 Startup location (Master only):
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
 
 Scheduling thread:
 
@@ -501,11 +501,11 @@ Route prefix:
 
 Registration location:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
 
 Implementation Servlet:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/rest/servlet/RealtimeMetricsServlet.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/rest/servlet/RealtimeMetricsServlet.java`
 
 ### 9.1 List Jobs with Observability Enabled
 

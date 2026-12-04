@@ -30,6 +30,12 @@ public final class LocalStoreStatistics {
     private final OptionalLong backupEntries;
     private final OptionalLong heapCostBytes;
 
+    /**
+     * @param backend identifier of the backend that supplied the measurements
+     * @param ownedEntries entries physically owned by this member
+     * @param backupEntries observed backup entries, or empty when unsupported
+     * @param heapCostBytes measured local heap cost, or empty when unsupported
+     */
     public LocalStoreStatistics(
             String backend,
             long ownedEntries,
@@ -41,18 +47,22 @@ public final class LocalStoreStatistics {
         this.heapCostBytes = Objects.requireNonNull(heapCostBytes, "heapCostBytes");
     }
 
+    /** @return identifier of the reporting backend */
     public String getBackend() {
         return backend;
     }
 
+    /** @return number of owned entries observed locally */
     public long getOwnedEntries() {
         return ownedEntries;
     }
 
+    /** @return local backup-entry count when supported */
     public OptionalLong getBackupEntries() {
         return backupEntries;
     }
 
+    /** @return local heap usage in bytes when supported */
     public OptionalLong getHeapCostBytes() {
         return heapCostBytes;
     }

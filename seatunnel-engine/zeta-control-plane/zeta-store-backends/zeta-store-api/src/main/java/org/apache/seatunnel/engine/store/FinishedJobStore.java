@@ -27,16 +27,18 @@ import java.util.function.Function;
 /**
  * Store for finished job history records that expire automatically.
  *
- * <p>Every record is written with a time to live, and expiry must invoke the registered listeners
- * so the engine can account for the cleanup and, for the DAG info record, release the job logs on
- * the members that ran it.
+ * <p>The job-history service supplies the retention period when it writes a completed record. It
+ * also subscribes to expiration for bookkeeping and for releasing logs on the workers recorded in
+ * the expired DAG. A listener observes notifications during its registration; the store does not
+ * replay earlier expirations when a new coordinator registers.
  *
  * @param <V> record type
  */
 public interface FinishedJobStore<V> extends StateStore<Long, V> {
 
     /**
-     * Stores a record that expires after the given time.
+     * Writes or replaces a record with the supplied retention period. Repeating a successful write
+     * can extend the remaining retention time.
      *
      * @param key job id
      * @param value record to store
@@ -48,8 +50,10 @@ public interface FinishedJobStore<V> extends StateStore<Long, V> {
      * Returns the stored value, computing and storing the initial value when absent.
      *
      * @param key job id
-     * @param mappingFunction function producing the initial value
-     * @return the stored value
+     * @param mappingFunction function of an absent job ID; it should have no external side effects
+     *     because concurrent attempts can evaluate it more than once
+     * @return the stored value, or null when the mapping function returned null and no value was
+     *     installed
      */
     V computeIfAbsent(Long key, Function<Long, V> mappingFunction);
 
@@ -63,7 +67,9 @@ public interface FinishedJobStore<V> extends StateStore<Long, V> {
     /**
      * Registers a listener for expiration across the cluster. The callback receives the job id and
      * the old value so the coordinator can locate workers even after the entry disappears. The
-     * registration belongs to the caller and must be removed on coordinator handoff.
+     * registration belongs to the caller and must be removed on coordinator handoff. The old value
+     * may be null if the backend did not supply it; handlers should tolerate a missing payload.
+     * Expiration notifications do not provide a durable cleanup acknowledgement.
      *
      * @param listener consumer of the job id and the expired record
      * @return registration id that can be removed later

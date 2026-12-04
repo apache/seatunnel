@@ -63,7 +63,9 @@ public interface ZetaClusterBackend extends ClusterMembership {
 
     /**
      * Listens for the departure of members eligible to host the coordinator. An application with
-     * one master and worker-only nodes uses this event to end workers after master loss.
+     * one master and worker-only nodes uses this event to end workers after master loss. Only
+     * events observed during registration are delivered; registering a listener does not replay
+     * earlier departures.
      *
      * @param listener receives the departed member's advertised endpoint on a backend event thread;
      *     callbacks should return promptly

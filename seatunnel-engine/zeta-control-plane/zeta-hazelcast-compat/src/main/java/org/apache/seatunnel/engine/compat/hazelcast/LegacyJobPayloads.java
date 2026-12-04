@@ -46,7 +46,8 @@ public final class LegacyJobPayloads {
         }
         if (value instanceof JobGraphVertex) {
             JobGraphVertex vertex = (JobGraphVertex) value;
-            return new LogicalVertex(vertex.getVertexId(), vertex.getAction(), vertex.getParallelism());
+            return new LogicalVertex(
+                    vertex.getVertexId(), vertex.getAction(), vertex.getParallelism());
         }
         if (value instanceof JobGraphEdge) {
             JobGraphEdge<?> edge = (JobGraphEdge<?>) value;

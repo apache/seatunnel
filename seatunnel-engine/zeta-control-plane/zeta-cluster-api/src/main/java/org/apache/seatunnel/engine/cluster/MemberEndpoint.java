@@ -37,12 +37,12 @@ public final class MemberEndpoint {
         this.port = port;
     }
 
-    /** Returns the original host without DNS resolution. */
+    /** @return the original host without DNS resolution */
     public String getHost() {
         return host;
     }
 
-    /** Returns the port advertised by the member. */
+    /** @return the port advertised by the member */
     public int getPort() {
         return port;
     }

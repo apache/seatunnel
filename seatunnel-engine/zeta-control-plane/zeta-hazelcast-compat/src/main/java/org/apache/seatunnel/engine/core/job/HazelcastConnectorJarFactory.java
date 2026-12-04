@@ -22,8 +22,12 @@ public final class HazelcastConnectorJarFactory implements ConnectorJarFactory {
     @Override
     public ConnectorJar create(byte[] id, ConnectorJarType type, byte[] data, String fileName) {
         if (type == ConnectorJarType.COMMON_PLUGIN_JAR) {
-            return id == null ? new CommonPluginJar(data, fileName) : new CommonPluginJar(id, data, fileName);
+            return id == null
+                    ? new CommonPluginJar(data, fileName)
+                    : new CommonPluginJar(id, data, fileName);
         }
-        return id == null ? new ConnectorPluginJar(data, fileName) : new ConnectorPluginJar(id, data, fileName);
+        return id == null
+                ? new ConnectorPluginJar(data, fileName)
+                : new ConnectorPluginJar(id, data, fileName);
     }
 }

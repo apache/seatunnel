@@ -140,6 +140,17 @@
                                     log4j-1.2-api(log4j1.x to log4j2.x bridge)
                                     jcl-over-slf4j(commons-logging to slf4j bridge)
                             -->
+                            <!-- The distribution installs these as separate lib/ artifacts. -->
+                            <exclude>org.apache.seatunnel:zeta-cluster-hazelcast</exclude>
+                            <exclude>org.apache.seatunnel:zeta-store-hazelcast</exclude>
+                            <exclude>org.apache.seatunnel:zeta-store-rocksdb</exclude>
+                            <exclude>org.apache.seatunnel:zeta-hazelcast-config</exclude>
+                            <exclude>org.apache.seatunnel:zeta-hazelcast-compat</exclude>
+                            <exclude>org.apache.seatunnel:zeta-hazelcast-client</exclude>
+                            <exclude>org.apache.seatunnel:zeta-hazelcast-server</exclude>
+                            <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
+                            <exclude>com.hazelcast:hazelcast</exclude>
+                            <exclude>org.rocksdb:rocksdbjni</exclude>
                             <exclude>org.slf4j:slf4j-jdk14</exclude>
                             <exclude>org.slf4j:slf4j-jcl</exclude>
                             <exclude>org.slf4j:slf4j-nop</exclude>
@@ -165,15 +176,6 @@
                             <shadedPattern>${seatunnel.shade.package}.engine.okio</shadedPattern>
                         </relocation>
                     </relocations>
-                    <filters combine.children="append">
-                        <filter>
-                            <artifact>com.hazelcast:hazelcast</artifact>
-                            <excludes>
-                                <exclude>THIRD-PARTY.txt</exclude>
-                                <exclude>META-INF/THIRD-PARTY.txt</exclude>
-                            </excludes>
-                        </filter>
-                    </filters>
                     <transformers>
                         <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                     </transformers>

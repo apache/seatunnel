@@ -25,6 +25,9 @@ import java.util.Set;
  *
  * <p>Besides the history queries, the REST status overview counts retained records by status
  * without transferring their details, which is why counting is part of the store contract.
+ *
+ * @param <V> finished-job record type
+ * @param <S> job status type used to group records
  */
 public interface FinishedJobStateStore<V, S> extends FinishedJobStore<V> {
 

@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.operation;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
-import org.apache.seatunnel.engine.server.JettyService;
+import org.apache.seatunnel.engine.server.JettyHttpServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -108,7 +108,7 @@ public class GetNodeHttpPortOperationTest
                     .getHttpConfig()
                     .setKeyManagerPassword("server_keystore_password");
 
-            JettyService service = new JettyService(config.getEngineConfig().getHttpConfig());
+            JettyHttpServer service = new JettyHttpServer(config.getEngineConfig().getHttpConfig());
             Assertions.assertEquals(occupied.getLocalPort(), service.getHttpPort());
         }
     }

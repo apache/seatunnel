@@ -29,14 +29,11 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
-import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
@@ -47,10 +44,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
-import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -138,14 +133,14 @@ public class CheckpointCoordinatorTest
         Mockito.doAnswer(
                         invocation -> {
                             triggered.complete(invocation.getArgument(0));
-                            return new InvocationFuture<?>[0];
+                            return new CompletableFuture<?>[0];
                         })
                 .when(coordinator)
                 .triggerCheckpoint(Mockito.any(CheckpointBarrier.class));
-        Mockito.doReturn(new InvocationFuture<?>[0])
+        Mockito.doReturn(new CompletableFuture<?>[0])
                 .when(coordinator)
                 .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
-        Mockito.doReturn(new InvocationFuture<?>[0])
+        Mockito.doReturn(new CompletableFuture<?>[0])
                 .when(coordinator)
                 .notifyCheckpointEnd(Mockito.any(CompletedCheckpoint.class));
         CompletableFuture<CompletedCheckpoint> completed = new CompletableFuture<>();
@@ -163,10 +158,8 @@ public class CheckpointCoordinatorTest
             Assertions.assertEquals(
                     new HashSet<>(Arrays.asList(idleReader, idleSink)), barrier.closedTasks());
             Assertions.assertEquals(CheckpointType.CHECKPOINT_TYPE, barrier.getCheckpointType());
-            coordinator.acknowledgeTask(
-                    new TaskAcknowledgeOperation(activeReader, barrier, Collections.emptyList()));
-            coordinator.acknowledgeTask(
-                    new TaskAcknowledgeOperation(enumerator, barrier, Collections.emptyList()));
+            coordinator.acknowledgeTask(activeReader, barrier, Collections.emptyList());
+            coordinator.acknowledgeTask(enumerator, barrier, Collections.emptyList());
             CompletedCheckpoint checkpoint = completed.get(10, TimeUnit.SECONDS);
             Assertions.assertEquals(barrier.getId(), checkpoint.getCheckpointId());
             Assertions.assertEquals(CheckpointType.CHECKPOINT_TYPE, checkpoint.getCheckpointType());
@@ -210,11 +203,10 @@ public class CheckpointCoordinatorTest
                         server.getEngineContext(),
                         null);
         checkpointManager.acknowledgeTask(
-                new TaskAcknowledgeOperation(
                         new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1),
                         new CheckpointBarrier(
                                 999, System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE),
-                        new ArrayList<>()));
+                        new ArrayList<>());
     }
 
     @Test
@@ -380,9 +372,9 @@ public class CheckpointCoordinatorTest
                             null) {
 
                         @Override
-                        public void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
+                        public void acknowledgeTask(TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
                             mockedInstant.when(Instant::now).thenReturn(time8s);
-                            super.acknowledgeTask(ackOperation);
+                            super.acknowledgeTask(task, barrier, states);
                         }
 
                         @Override
@@ -405,10 +397,10 @@ public class CheckpointCoordinatorTest
                                     .scheduleTriggerPendingCheckpoint(
                                             Mockito.any(CheckpointType.class), Mockito.anyLong());
 
-                            Mockito.doReturn(new InvocationFuture[0])
+                            Mockito.doReturn(new CompletableFuture[0])
                                     .when(spyCheckpointCoordinator)
                                     .notifyCheckpointCompleted(completedCheckpoint);
-                            Mockito.doReturn(new InvocationFuture[0])
+                            Mockito.doReturn(new CompletableFuture[0])
                                     .when(spyCheckpointCoordinator)
                                     .notifyCheckpointEnd(completedCheckpoint);
 
@@ -457,9 +449,9 @@ public class CheckpointCoordinatorTest
         ActionStateKey actionKey1 = new ActionStateKey("action1");
         ActionStateKey actionKey2 = new ActionStateKey("action2");
 
-        Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions = new HashMap<>();
-        subtaskActions.put(task1, new HashSet<>(Arrays.asList(Tuple2.tuple2(actionKey1, 0))));
-        subtaskActions.put(task2, new HashSet<>(Arrays.asList(Tuple2.tuple2(actionKey2, 0))));
+        Map<TaskLocation, Set<ActionSubtask>> subtaskActions = new HashMap<>();
+        subtaskActions.put(task1, new HashSet<>(Arrays.asList(new ActionSubtask(actionKey1, 0))));
+        subtaskActions.put(task2, new HashSet<>(Arrays.asList(new ActionSubtask(actionKey2, 0))));
 
         Map<ActionStateKey, Integer> pipelineActions = new HashMap<>();
         pipelineActions.put(actionKey1, 1);
@@ -1304,7 +1296,7 @@ public class CheckpointCoordinatorTest
             CheckpointCoordinator spy = Mockito.spy(coordinator);
 
             // notifyTaskStart() must return a non-null empty array so allOf(...).join() succeeds.
-            Mockito.doReturn(new com.hazelcast.spi.impl.operationservice.impl.InvocationFuture[0])
+            Mockito.doReturn(new CompletableFuture[0])
                     .when(spy)
                     .notifyTaskStart();
 
@@ -1391,7 +1383,7 @@ public class CheckpointCoordinatorTest
     /**
      * Restores a checkpoint taken at {@code oldParallelism} into a plan with {@code newParallelism}
      * subtasks through the real {@code restoreTaskState} path and asserts the remap contract on the
-     * {@link NotifyTaskRestoreOperation}s sent to the member nodes.
+     * restore calls sent to the worker tasks.
      */
     private void assertRestoreRemap(
             ExecutorService executorService, int oldParallelism, int newParallelism) {
@@ -1443,16 +1435,16 @@ public class CheckpointCoordinatorTest
         // every parallelism index gets its own task group (hence its own task id) registered
         // with that index.
         TaskLocation coordinatorTask = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 0, 0);
-        Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions = new HashMap<>();
+        Map<TaskLocation, Set<ActionSubtask>> subtaskActions = new HashMap<>();
         subtaskActions.put(
                 coordinatorTask,
-                Collections.singleton(Tuple2.tuple2(actionKey, CheckpointPlan.COORDINATOR_INDEX)));
+                Collections.singleton(new ActionSubtask(actionKey, CheckpointPlan.COORDINATOR_INDEX)));
         List<TaskLocation> subtasks = new ArrayList<>();
         for (int index = 0; index < newParallelism; index++) {
             TaskLocation subtask =
                     new TaskLocation(new TaskGroupLocation(1L, 1, 2 + index), 0, index);
             subtasks.add(subtask);
-            subtaskActions.put(subtask, Collections.singleton(Tuple2.tuple2(actionKey, index)));
+            subtaskActions.put(subtask, Collections.singleton(new ActionSubtask(actionKey, index)));
         }
         Map<ActionStateKey, Integer> pipelineActions = new HashMap<>();
         pipelineActions.put(actionKey, newParallelism);
@@ -1477,9 +1469,10 @@ public class CheckpointCoordinatorTest
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
         CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
-        Mockito.doReturn(Mockito.mock(InvocationFuture.class))
-                .when(mockManager)
-                .sendOperationToMemberNode(Mockito.any(TaskOperation.class));
+        CheckpointTaskGateway gateway = Mockito.mock(CheckpointTaskGateway.class);
+        Mockito.when(mockManager.taskGateway()).thenReturn(gateway);
+        Mockito.when(gateway.restore(Mockito.any(), Mockito.anyList()))
+                .thenReturn(CompletableFuture.completedFuture(null));
         @SuppressWarnings("unchecked")
         IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
         CheckpointCoordinator coordinator =
@@ -1501,24 +1494,16 @@ public class CheckpointCoordinatorTest
             ReflectionUtils.invoke(coordinator, "restoreTaskState", subtask);
         }
 
-        ArgumentCaptor<TaskOperation> captor = ArgumentCaptor.forClass(TaskOperation.class);
-        Mockito.verify(mockManager, Mockito.times(newParallelism + 1))
-                .sendOperationToMemberNode(captor.capture());
+        ArgumentCaptor<TaskLocation> tasks = ArgumentCaptor.forClass(TaskLocation.class);
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        ArgumentCaptor<List<ActionSubtaskState>> snapshots = ArgumentCaptor.forClass((Class) List.class);
+        Mockito.verify(gateway, Mockito.times(newParallelism + 1))
+                .restore(tasks.capture(), snapshots.capture());
         Map<TaskLocation, List<Integer>> restoredIndexes = new HashMap<>();
-        for (TaskOperation operation : captor.getAllValues()) {
-            Assertions.assertInstanceOf(NotifyTaskRestoreOperation.class, operation, scenario);
-            @SuppressWarnings("unchecked")
-            List<ActionSubtaskState> restored =
-                    (List<ActionSubtaskState>)
-                            ReflectionUtils.getField(operation, "restoredState")
-                                    .orElseThrow(
-                                            () ->
-                                                    new IllegalStateException(
-                                                            "restoredState field not found"));
+        for (int i = 0; i < tasks.getAllValues().size(); i++) {
             restoredIndexes.put(
-                    operation.getTaskLocation(),
-                    restored.stream()
-                            .map(ActionSubtaskState::getIndex)
+                    tasks.getAllValues().get(i),
+                    snapshots.getAllValues().get(i).stream().map(ActionSubtaskState::getIndex)
                             .collect(Collectors.toList()));
         }
 
@@ -1556,7 +1541,12 @@ public class CheckpointCoordinatorTest
 }
 
 class TestCheckpointManager extends CheckpointManager {
-    public List<TaskOperation> operations = new ArrayList<>();
+    final List<String> operations = new ArrayList<>();
+    private final CheckpointTaskGateway tasks =
+            Mockito.mock(CheckpointTaskGateway.class, invocation -> {
+                operations.add(invocation.getMethod().getName());
+                return CompletableFuture.completedFuture(null);
+            });
 
     public TestCheckpointManager(
             long jobId,
@@ -1585,8 +1575,7 @@ class TestCheckpointManager extends CheckpointManager {
     }
 
     @Override
-    protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
-        this.operations.add(operation);
-        return null;
+    CheckpointTaskGateway taskGateway() {
+        return tasks;
     }
 }

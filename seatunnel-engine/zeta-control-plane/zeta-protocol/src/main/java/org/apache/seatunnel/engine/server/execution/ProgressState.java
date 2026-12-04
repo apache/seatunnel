@@ -17,10 +17,15 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+/** Result of a single engine task execution step. */
 public enum ProgressState {
+    /** The step remains runnable and made no progress. */
     NO_PROGRESS(false, false),
+    /** The step advanced the task and more work remains. */
     MADE_PROGRESS(true, false),
+    /** The step advanced the task to completion. */
     DONE(true, true),
+    /** The task was already complete when the step ran. */
     WAS_ALREADY_DONE(false, true);
 
     private final boolean madeProgress;
@@ -31,14 +36,21 @@ public enum ProgressState {
         this.isDone = isDone;
     }
 
+    /** @return true if this step advanced the task */
     public boolean isMadeProgress() {
         return madeProgress;
     }
 
+    /** @return true if the task needs no further execution */
     public boolean isDone() {
         return isDone;
     }
 
+    /**
+     * @param isMadeProgress whether this invocation advanced the task
+     * @param isDone whether additional execution is unnecessary
+     * @return the result for the two independent observations
+     */
     public static ProgressState valueOf(boolean isMadeProgress, boolean isDone) {
         return isDone
                 ? isMadeProgress ? ProgressState.DONE : ProgressState.WAS_ALREADY_DONE

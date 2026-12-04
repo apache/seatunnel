@@ -18,8 +18,7 @@
 package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.engine.server.execution.ProgressState;
-import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
-import com.hazelcast.internal.serialization.impl.FactoryIdHelper;
+import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -32,9 +31,6 @@ public class Progress implements IdentifiedDataSerializable, Serializable {
 
     private static final long serialVersionUID = 3797895521101992221L;
     public static final int TYPE_ID = 10;
-    private static final int FACTORY_ID = FactoryIdHelper.getFactoryId(
-            SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY,
-            SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY_ID);
 
     private boolean madeProgress;
     private boolean isDone;
@@ -64,7 +60,7 @@ public class Progress implements IdentifiedDataSerializable, Serializable {
 
     @Override
     public int getFactoryId() {
-        return FACTORY_ID;
+        return LegacyTaskTypeIds.FACTORY_ID;
     }
 
     @Override

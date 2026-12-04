@@ -25,6 +25,7 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.collectors.MetricsCollector;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.logging.ILogger;
+import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Objects;
 import java.util.Set;
@@ -55,7 +56,24 @@ public class ZetaMetricsCollector implements MetricsCollector {
         return d -> taskGroupLocations.contains(d.tagValue(TASK_GROUP_LOCATION));
     }
 
-    public static ZetaMetricsCollector forJobs(
+    /** Collects a 3.1.0-compatible blob for the requested jobs using the local member registry. */
+    public static RawJobMetrics captureJobs(
+            NodeEngineImpl node, Set<Long> jobIds, String[] prefixes, ILogger logger) {
+        ZetaMetricsCollector renderer = forJobs(jobIds, prefixes, node.getLocalMember(), logger);
+        node.getMetricsRegistry().collect(renderer);
+        return renderer.getMetrics();
+    }
+
+    /** Collects a 3.1.0-compatible blob for the selected task-group identities. */
+    public static RawJobMetrics captureTaskGroups(
+            NodeEngineImpl node, Set<String> groups, ILogger logger) {
+        ZetaMetricsCollector renderer =
+                new ZetaMetricsCollector(taskGroups(groups), node.getLocalMember(), logger);
+        node.getMetricsRegistry().collect(renderer);
+        return renderer.getMetrics();
+    }
+
+    private static ZetaMetricsCollector forJobs(
             Set<Long> jobIds, String[] prefixes, Member member, ILogger logger) {
         return new ZetaMetricsCollector(
                 d -> {

@@ -42,6 +42,12 @@ public class HazelcastClusterMembership implements ClusterMembership {
     }
 
     @Override
+    public MemberEndpoint coordinatorEndpoint() {
+        Address coordinator = node.getMasterAddress();
+        return coordinator == null ? null : endpoint(coordinator);
+    }
+
+    @Override
     public List<MemberEndpoint> memberEndpoints() {
         return node.getClusterService().getMembers().stream()
                 .map(Member::getAddress)
