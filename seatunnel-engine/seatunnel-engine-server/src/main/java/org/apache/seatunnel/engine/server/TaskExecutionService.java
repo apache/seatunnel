@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -275,17 +276,22 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             EventService eventService,
             TaskPayloadSerializer taskPayloadSerializer) {
         seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
-        this.hzInstanceName = nodeEngine.getHazelcastInstance().getName();
+        this.hzInstanceName =
+                nodeEngine == null
+                        ? "seatunnel-quorum"
+                        : nodeEngine.getHazelcastInstance().getName();
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.classLoaderService = classLoaderService;
         this.logger = LoggerFactory.getLogger(TaskExecutionService.class);
 
-        MetricsRegistry registry = nodeEngine.getMetricsRegistry();
-        MetricDescriptor descriptor =
-                registry.newMetricDescriptor()
-                        .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
-        registry.registerStaticMetrics(descriptor, this);
+        if (nodeEngine != null) {
+            MetricsRegistry registry = nodeEngine.getMetricsRegistry();
+            MetricDescriptor descriptor =
+                    registry.newMetricDescriptor()
+                            .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
+            registry.registerStaticMetrics(descriptor, this);
+        }
 
         scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
         scheduledExecutorService.scheduleAtFixedRate(
@@ -461,6 +467,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull Data taskImmutableInformation) {
+        if (nodeEngine == null) {
+            throw new ClusterUnavailableException(
+                    "A deployment serialized as Hazelcast Data needs the Hazelcast node; "
+                            + "the quorum transport deploys with deployTask(TaskGroupImmutableInformation)");
+        }
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
         return deployTask(taskImmutableInfo);
@@ -785,6 +796,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             reporter.reportTaskStatus(taskGroupLocation, taskExecutionState);
             return;
         }
+        if (nodeEngine == null) {
+            throw new ClusterUnavailableException(
+                    "Task status cannot be reported: no coordinator reporter is installed and "
+                            + "this node has no Hazelcast operation service");
+        }
         long sleepTime = 1000;
         boolean notifyStateSuccess = false;
         while (isRunning && !notifyStateSuccess) {
@@ -990,6 +1006,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Map<TaskLocation, SeaTunnelMetricsContext> localMetricsMap = collectLocalMetricsMap();
             reporter.reportMetrics(localMetricsMap);
             this.printTaskExecutionRuntimeInfo();
+            return;
+        }
+        if (nodeEngine == null) {
+            logger.warn(
+                    "Skipping the metrics backup: no coordinator reporter is installed and this "
+                            + "node has no Hazelcast operation service");
             return;
         }
         if (!nodeEngine.getNode().getState().equals(NodeState.ACTIVE)) {
