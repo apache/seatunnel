@@ -82,8 +82,10 @@ class TestGoogleSearchConsolePackagingIT {
                         exchange.close();
                     }
                 });
+        // The transport posts to <origin>/webmasters/v3/sites/<site>/searchAnalytics/query, so the
+        // context has to match that prefix; a bare /query never matches the request path.
         server.createContext(
-                "/query",
+                "/webmasters/",
                 exchange -> {
                     try {
                         Assertions.assertEquals(
