@@ -22,11 +22,16 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.hazelcast.HazelcastJobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
@@ -34,7 +39,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
@@ -50,7 +54,9 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -61,8 +67,8 @@ class JobInfoServiceNullSafetyTest {
 
     private JobInfoService jobInfoService;
     private NodeEngineImpl nodeEngine;
-    private HazelcastInstance hazelcastInstance;
     private InternalSerializationService serializationService;
+    private EngineStateStores stateStores;
 
     private IMap<Object, Object> runningJobInfoMap;
     private IMap<Object, Object> finishedJobStateMap;
@@ -70,9 +76,9 @@ class JobInfoServiceNullSafetyTest {
     private IMap<Object, Object> finishedJobVertexInfoMap;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
         nodeEngine = mock(NodeEngineImpl.class);
-        hazelcastInstance = mock(HazelcastInstance.class);
         serializationService =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
 
@@ -81,18 +87,26 @@ class JobInfoServiceNullSafetyTest {
         finishedJobMetricsMap = mock(IMap.class);
         finishedJobVertexInfoMap = mock(IMap.class);
 
-        when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
         when(nodeEngine.getSerializationService()).thenReturn(serializationService);
-        when(hazelcastInstance.getMap(Constant.IMAP_RUNNING_JOB_INFO))
-                .thenReturn(runningJobInfoMap);
-        when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_STATE))
-                .thenReturn(finishedJobStateMap);
-        when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_METRICS))
-                .thenReturn(finishedJobMetricsMap);
-        when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO))
-                .thenReturn(finishedJobVertexInfoMap);
 
-        jobInfoService = new JobInfoService(nodeEngine);
+        stateStores = mock(EngineStateStores.class);
+        when(stateStores.jobInfoStateStore())
+                .thenReturn(new HazelcastJobInfoStateStore((IMap) runningJobInfoMap));
+        when(stateStores.jobStateStore()).thenReturn(mock(JobStateStore.class));
+        when(stateStores.finishedJobStateStore())
+                .thenReturn(new HazelcastFinishedJobStateStore((IMap) finishedJobStateMap));
+        when(stateStores.finishedJobMetricsStore())
+                .thenReturn(new HazelcastFinishedJobMetricsStore((IMap) finishedJobMetricsMap));
+        when(stateStores.finishedJobDAGInfoStore())
+                .thenReturn(new HazelcastFinishedJobDAGInfoStore((IMap) finishedJobVertexInfoMap));
+
+        jobInfoService = newService();
+    }
+
+    private JobInfoService newService() {
+        JobInfoService service = spy(new JobInfoService(nodeEngine));
+        doReturn(stateStores).when(service).stateStores();
+        return service;
     }
 
     @Test
@@ -227,15 +241,17 @@ class JobInfoServiceNullSafetyTest {
         // The full running payload depends on the coordinator and DAG subsystems; stub only the
         // conversion so the test can assert that the running branch adds no marker of its own.
         JobInfoService service =
-                new JobInfoService(nodeEngine) {
-                    @Override
-                    protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
-                        ObjectNode result = JsonUtils.createObjectNode();
-                        result.put(RestConstant.JOB_ID, String.valueOf(id));
-                        result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
-                        return result;
-                    }
-                };
+                spy(
+                        new JobInfoService(nodeEngine) {
+                            @Override
+                            protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
+                                ObjectNode result = JsonUtils.createObjectNode();
+                                result.put(RestConstant.JOB_ID, String.valueOf(id));
+                                result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
+                                return result;
+                            }
+                        });
+        doReturn(stateStores).when(service).stateStores();
 
         ObjectNode result = service.getJobInfoJson(jobId);
 

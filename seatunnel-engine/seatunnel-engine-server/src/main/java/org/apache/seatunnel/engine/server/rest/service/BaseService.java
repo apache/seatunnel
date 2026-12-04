@@ -47,6 +47,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
@@ -317,6 +318,18 @@ public abstract class BaseService {
         }
     }
 
+    /**
+     * Returns the engine state stores of this node.
+     *
+     * <p>REST services read jobs, metrics and timestamps through these stores instead of resolving
+     * Hazelcast maps by name themselves.
+     *
+     * @return state stores of the local node
+     */
+    protected EngineStateStores stateStores() {
+        return EngineStateStoresAccess.fromNodeEngine(nodeEngine);
+    }
+
     protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
         SeaTunnelServer seaTunnelServer = null;
         try {
@@ -538,10 +551,7 @@ public abstract class BaseService {
     }
 
     private String getJobStartTime(long jobId) {
-        Long[] jobStateTimestamps =
-                EngineStateStoresAccess.fromNodeEngine(nodeEngine)
-                        .stateTimestampStateStore()
-                        .get(jobId);
+        Long[] jobStateTimestamps = stateStores().stateTimestampStateStore().get(jobId);
         if (jobStateTimestamps != null) {
             Long startTimestamp = jobStateTimestamps[JobStatus.SCHEDULED.ordinal()];
             if (startTimestamp != null) {

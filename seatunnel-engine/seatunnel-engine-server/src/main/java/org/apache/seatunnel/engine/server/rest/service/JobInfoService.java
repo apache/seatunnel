@@ -27,13 +27,16 @@ import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
@@ -43,7 +46,6 @@ import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
@@ -65,8 +67,8 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.CONFIG_FORMAT
 @Slf4j
 public class JobInfoService extends BaseService {
 
-    private volatile IMap<Long, JobInfo> runningJobInfoMap;
-    private volatile IMap<Object, Object> runningJobStateMap;
+    private volatile JobInfoStateStore runningJobInfoStateStore;
+    private volatile JobStateStore runningJobStateStore;
     private final ConcurrentMap<Long, JobBasicInfo> runningJobBasicInfoCache =
             new ConcurrentHashMap<>();
 
@@ -75,38 +77,22 @@ public class JobInfoService extends BaseService {
     }
 
     public ObjectNode getJobInfoJson(Long jobId) {
-        IMap<Object, Object> jobInfoMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        JobInfo jobInfo = (JobInfo) jobInfoMap.get(jobId);
+        JobInfo jobInfo = stateStores().jobInfoStateStore().get(jobId);
 
         if (jobInfo != null) {
             return convertToJson(jobInfo, jobId);
         }
 
-        JobState finishedJobState =
-                (JobState)
-                        nodeEngine
-                                .getHazelcastInstance()
-                                .getMap(Constant.IMAP_FINISHED_JOB_STATE)
-                                .get(jobId);
+        JobState finishedJobState = stateStores().finishedJobStateStore().get(jobId);
 
         if (finishedJobState != null) {
             JobMetrics finishedJobMetrics =
-                    (JobMetrics)
-                            nodeEngine
-                                    .getHazelcastInstance()
-                                    .getMap(Constant.IMAP_FINISHED_JOB_METRICS)
-                                    .get(jobId);
+                    stateStores().finishedJobMetricsStore().getOrDefault(jobId, JobMetrics.empty());
             if (finishedJobMetrics == null) {
                 finishedJobMetrics = JobMetrics.empty();
             }
 
-            JobDAGInfo finishedJobDAGInfo =
-                    (JobDAGInfo)
-                            nodeEngine
-                                    .getHazelcastInstance()
-                                    .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO)
-                                    .get(jobId);
+            JobDAGInfo finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore().get(jobId);
 
             return getJobInfoJson(
                     finishedJobState, finishedJobMetrics.toJsonString(), finishedJobDAGInfo);
@@ -119,8 +105,7 @@ public class JobInfoService extends BaseService {
     }
 
     public ArrayNode getJobsByStateJson(String state) {
-        IMap<Long, JobDAGInfo> finishedJobDAGInfo =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        FinishedJobDAGInfoStore finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         return matchingJobStates(state).stream()
                 .map(jobState -> toJobInfoJson(jobState, finishedJobDAGInfo))
@@ -148,8 +133,7 @@ public class JobInfoService extends BaseService {
             throw new IllegalArgumentException("rows must be greater than 0, but was: " + rows);
         }
 
-        IMap<Long, JobDAGInfo> finishedJobDAGInfo =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        FinishedJobDAGInfoStore finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         List<JobState> matches = matchingJobStates(state);
 
@@ -165,8 +149,7 @@ public class JobInfoService extends BaseService {
 
     /** Finished jobs matching {@code state} (all of them when it is empty), newest first. */
     private List<JobState> matchingJobStates(String state) {
-        IMap<Long, JobState> finishedJob =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE);
+        FinishedJobStateStore finishedJob = stateStores().finishedJobStateStore();
 
         return finishedJob.values().stream()
                 .filter(java.util.Objects::nonNull)
@@ -184,7 +167,8 @@ public class JobInfoService extends BaseService {
                 .collect(Collectors.toList());
     }
 
-    private ObjectNode toJobInfoJson(JobState jobState, IMap<Long, JobDAGInfo> finishedJobDAGInfo) {
+    private ObjectNode toJobInfoJson(
+            JobState jobState, FinishedJobDAGInfoStore finishedJobDAGInfo) {
         Long jobId = jobState.getJobId();
         return getJobInfoJson(
                 jobState,
@@ -213,9 +197,8 @@ public class JobInfoService extends BaseService {
 
     private String getFinishedJobMetricsJson(Long jobId) {
         try {
-            IMap<Long, JobMetrics> finishedJobMetrics =
-                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_METRICS);
-            JobMetrics metrics = finishedJobMetrics.getOrDefault(jobId, JobMetrics.empty());
+            JobMetrics metrics =
+                    stateStores().finishedJobMetricsStore().getOrDefault(jobId, JobMetrics.empty());
             return metrics == null ? JobMetrics.empty().toJsonString() : metrics.toJsonString();
         } catch (Throwable t) {
             log.warn("Failed to load finished job metrics for job {}: {}", jobId, t.getMessage());
@@ -224,7 +207,7 @@ public class JobInfoService extends BaseService {
     }
 
     private JobDAGInfo getFinishedJobDAGInfo(
-            IMap<Long, JobDAGInfo> finishedJobDAGInfo, Long jobId) {
+            FinishedJobDAGInfoStore finishedJobDAGInfo, Long jobId) {
         try {
             return finishedJobDAGInfo.get(jobId);
         } catch (Throwable t) {
@@ -234,7 +217,7 @@ public class JobInfoService extends BaseService {
     }
 
     public ArrayNode getRunningJobsJson() {
-        IMap<Long, JobInfo> values = getRunningJobInfoMap();
+        JobInfoStateStore values = getRunningJobInfoStore();
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
         return values.entrySet().stream()
                 .filter(entry -> shouldShowAsRunningJob(seaTunnelServer, entry.getKey()))
@@ -256,8 +239,8 @@ public class JobInfoService extends BaseService {
      */
     public ArrayNode getRunningJobsSummaryJson() {
         long startNs = System.nanoTime();
-        IMap<Long, JobInfo> values = getRunningJobInfoMap();
-        IMap<Object, Object> jobStateMap = getRunningJobStateMap();
+        JobInfoStateStore values = getRunningJobInfoStore();
+        JobStateStore jobStateStore = getRunningJobStateStore();
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
 
         long decodeTotalNs = 0L;
@@ -288,7 +271,7 @@ public class JobInfoService extends BaseService {
 
             String jobStatus = JobStatus.UNKNOWABLE.toString();
             try {
-                Object state = jobStateMap == null ? null : jobStateMap.get(jobId);
+                Object state = jobStateStore == null ? null : jobStateStore.get(jobId);
                 if (state instanceof JobStatus) {
                     jobStatus = ((JobStatus) state).toString();
                 } else if (state != null) {
@@ -338,20 +321,20 @@ public class JobInfoService extends BaseService {
         return out;
     }
 
-    private IMap<Long, JobInfo> getRunningJobInfoMap() {
-        IMap<Long, JobInfo> local = runningJobInfoMap;
+    private JobInfoStateStore getRunningJobInfoStore() {
+        JobInfoStateStore local = runningJobInfoStateStore;
         if (local == null) {
-            local = nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-            runningJobInfoMap = local;
+            local = stateStores().jobInfoStateStore();
+            runningJobInfoStateStore = local;
         }
         return local;
     }
 
-    private IMap<Object, Object> getRunningJobStateMap() {
-        IMap<Object, Object> local = runningJobStateMap;
+    private JobStateStore getRunningJobStateStore() {
+        JobStateStore local = runningJobStateStore;
         if (local == null) {
-            local = nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-            runningJobStateMap = local;
+            local = stateStores().jobStateStore();
+            runningJobStateStore = local;
         }
         return local;
     }
