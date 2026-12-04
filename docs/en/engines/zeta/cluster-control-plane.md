@@ -137,5 +137,7 @@ contains no timestamps of its own, so a diff between two dumps shows only metada
 
 `format` initializes a metadata directory and records a generated cluster id with the configured
 cluster name. A directory that belongs to another cluster is refused at format time and again at
-controller start, so a re-imaged host or a reused data disk cannot mix two metadata logs. Both
-operations exit non-zero on failure, so they are safe in operational scripts.
+controller start, so a re-imaged host or a reused data disk cannot mix two metadata logs. The
+recorded cluster id is also the Raft group id, so a restarted controller reads its existing log
+under the same group instead of forming a new group on the same storage. Both operations exit
+non-zero on failure, so they are safe in operational scripts.

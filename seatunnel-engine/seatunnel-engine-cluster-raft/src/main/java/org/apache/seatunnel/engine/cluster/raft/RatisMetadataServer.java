@@ -167,7 +167,8 @@ public final class RatisMetadataServer implements Closeable {
 
         private String serverId;
         private File storageDirectory;
-        private UUID groupId = UUID.randomUUID();
+        private UUID groupId;
+        private boolean groupIdExplicit;
         private final Map<String, String> peers = new LinkedHashMap<>();
         private RaftProperties properties = new RaftProperties();
         private boolean formatIfEmpty = true;
@@ -183,8 +184,18 @@ public final class RatisMetadataServer implements Closeable {
             return this;
         }
 
+        /**
+         * Sets the Raft group explicitly.
+         *
+         * <p>When unset and {@link #setClusterName} is used, the group id is the cluster id
+         * recorded in the metadata directory, so a restarted controller rejoins the same group
+         * instead of forming a new one under the same log.
+         *
+         * @param groupId group id
+         */
         public Builder setGroupId(UUID groupId) {
             this.groupId = groupId;
+            this.groupIdExplicit = true;
             return this;
         }
 
@@ -230,7 +241,6 @@ public final class RatisMetadataServer implements Closeable {
         public RatisMetadataServer start() throws IOException {
             Objects.requireNonNull(serverId, "serverId");
             Objects.requireNonNull(storageDirectory, "storageDirectory");
-            Objects.requireNonNull(groupId, "groupId");
             if (peers.isEmpty()) {
                 throw new IllegalArgumentException("At least one peer must be configured");
             }
@@ -240,9 +250,19 @@ public final class RatisMetadataServer implements Closeable {
             }
 
             Path metadataDirectory = storageDirectory.toPath();
+            UUID effectiveGroupId = groupId;
             if (clusterName != null) {
-                // Refuse a directory left over from another cluster before Ratis opens it.
-                MetadataDirectoryFormat.initialize(metadataDirectory, clusterName);
+                // Refuse a directory left over from another cluster before Ratis opens it. The
+                // returned id is also the group id, so a restart reads the log under the same group
+                // instead of forming a second group on the same storage.
+                String clusterId =
+                        MetadataDirectoryFormat.initialize(metadataDirectory, clusterName);
+                if (!groupIdExplicit) {
+                    effectiveGroupId = UUID.fromString(clusterId);
+                }
+            }
+            if (effectiveGroupId == null) {
+                effectiveGroupId = UUID.randomUUID();
             }
             // The marker lives at the metadata root and Ratis owns only the raft subdirectory, so
             // formatting Ratis storage never sees the marker.
@@ -272,7 +292,8 @@ public final class RatisMetadataServer implements Closeable {
                                 .setAddress(peer.getValue())
                                 .build());
             }
-            RaftGroup raftGroup = RaftGroup.valueOf(RaftGroupId.valueOf(groupId), raftPeers);
+            RaftGroup raftGroup =
+                    RaftGroup.valueOf(RaftGroupId.valueOf(effectiveGroupId), raftPeers);
 
             MetadataStateMachine metadata = new MetadataStateMachine();
             RatisMetadataStateMachine stateMachine = new RatisMetadataStateMachine(metadata);
@@ -294,7 +315,7 @@ public final class RatisMetadataServer implements Closeable {
             LOG.info(
                     "Started Ratis metadata server {} for group {} with {} peer(s)",
                     serverId,
-                    groupId,
+                    effectiveGroupId,
                     peers.size());
             return new RatisMetadataServer(server, raftGroup, serverId, stateMachine);
         }

@@ -255,6 +255,55 @@ class RatisMetadataReplicationTest {
         }
     }
 
+    @Test
+    void usesTheRecordedClusterIdAsTheRaftGroupId() throws Exception {
+        Path metadataDirectory = tempDir.resolve("identity");
+        String address = "127.0.0.1:" + freePort();
+
+        UUID recordedId;
+        try (RatisMetadataServer server =
+                RatisMetadataServer.newBuilder()
+                        .setServerId("n1")
+                        .setStorageDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .start()) {
+            await(server::isLeaderReady, 30_000, "first start");
+            recordedId =
+                    UUID.fromString(
+                            MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow());
+            assertEquals(recordedId, server.getGroupId().getUuid());
+
+            try (RatisMetadataClient client = newClient(recordedId, address)) {
+                client.submit(
+                        Arrays.asList(
+                                new MetadataRecords.JobSubmitted(
+                                        5, "identity-job", 100, JobLifecycleState.CREATED, "d"),
+                                new MetadataRecords.JobStateChanged(
+                                        5, JobLifecycleState.RUNNING, 200)));
+                await(
+                        () -> server.snapshot().getJobs().containsKey(5L),
+                        10_000,
+                        "batch committed through the derived group id");
+            }
+        }
+
+        try (RatisMetadataServer restarted =
+                RatisMetadataServer.newBuilder()
+                        .setServerId("n1")
+                        .setStorageDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .start()) {
+            await(restarted::isLeaderReady, 30_000, "restart on the recorded group id");
+            assertEquals(recordedId, restarted.getGroupId().getUuid());
+            await(
+                    () -> restarted.snapshot().getJobs().containsKey(5L),
+                    10_000,
+                    "existing log recovered under the same group id");
+        }
+    }
+
     private RatisMetadataServer newServer(UUID groupId, String address) throws IOException {
         return RatisMetadataServer.newBuilder()
                 .setServerId("n1")
