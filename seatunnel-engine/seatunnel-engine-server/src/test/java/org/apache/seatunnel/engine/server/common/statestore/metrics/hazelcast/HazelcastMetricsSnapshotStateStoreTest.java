@@ -408,7 +408,60 @@ class HazelcastMetricsSnapshotStateStoreTest {
 
             // The removed pipeline must not reappear from the snapshot that predates its removal.
             assertStats(store, 1, 1);
-            verify(iMap, times(2)).forEach(any(BiConsumer.class));
+            // Only the pipeline that mutated during the scan is dropped, so a single scan is
+            // enough.
+            verify(iMap, times(1)).forEach(any(BiConsumer.class));
+        }
+    }
+
+    @Test
+    void failedInvocationThatWasAppliedRemotelyMustInvalidateTheOverlappingScan() {
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> realMap =
+                hazelcast().getMap("metrics-snapshot-failed-invocation");
+        TaskLocation kept = taskLocation(12L, 120, 1200L, 0L, 0);
+        TaskLocation removed = taskLocation(13L, 130, 1300L, 0L, 0);
+        realMap.set(kept.getTaskGroupLocation().getPipelineLocation(), snapshot(kept, 1));
+        realMap.set(removed.getTaskGroupLocation().getPipelineLocation(), snapshot(removed, 1));
+        PipelineLocation removedPipeline = removed.getTaskGroupLocation().getPipelineLocation();
+
+        @SuppressWarnings("unchecked")
+        IMap<PipelineLocation, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
+                mock(IMap.class, delegatesTo(realMap));
+        try (HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(iMap)) {
+            // The invocation is applied on the partition owner but fails on the caller, for example
+            // because the member left while the response was in flight.
+            doAnswer(
+                            invocation -> {
+                                realMap.delete(removedPipeline);
+                                throw new IllegalStateException("the owning member left");
+                            })
+                    .when(iMap)
+                    .delete(removedPipeline);
+            AtomicBoolean raced = new AtomicBoolean();
+            doAnswer(
+                            invocation -> {
+                                BiConsumer<
+                                                PipelineLocation,
+                                                Map<TaskLocation, SeaTunnelMetricsContext>>
+                                        scanner = invocation.getArgument(0);
+                                realMap.forEach(scanner);
+                                if (raced.compareAndSet(false, true)) {
+                                    assertThrows(
+                                            IllegalStateException.class,
+                                            () -> store.removePipeline(removedPipeline));
+                                }
+                                return null;
+                            })
+                    .when(iMap)
+                    .forEach(any(BiConsumer.class));
+
+            store.refreshStats();
+
+            // The scan read the pipeline before the removal was applied, so the failed mutation
+            // must
+            // still invalidate it.
+            assertStats(store, 1, 1);
         }
     }
 
@@ -430,8 +483,8 @@ class HazelcastMetricsSnapshotStateStoreTest {
         CountDownLatch firstScanFinished = new CountDownLatch(1);
         try (HazelcastMetricsSnapshotStateStore store =
                 new HazelcastMetricsSnapshotStateStore(iMap)) {
-            // The mutation holds the store's read lock and has not touched the map yet when the
-            // refresh starts, so the refresh reads the version before the mutation finishes.
+            // The mutation is parked inside its map call, so the refresh reads the version before
+            // the mutation finishes and scans the value that predates it.
             doAnswer(
                             invocation -> {
                                 removalEntered.countDown();
@@ -479,8 +532,9 @@ class HazelcastMetricsSnapshotStateStoreTest {
 
             // Publishing the scan that still contained the pipeline would overwrite the removal.
             assertStats(store, 1, 1);
-            // The stale snapshot was rejected and the store rescanned after the removal completed.
-            verify(iMap, times(2)).forEach(any(BiConsumer.class));
+            // A single scan is enough: the pipeline that mutated while it ran is dropped from the
+            // published counts, and the removal keeps the counters it applied itself.
+            verify(iMap, times(1)).forEach(any(BiConsumer.class));
         }
     }
 

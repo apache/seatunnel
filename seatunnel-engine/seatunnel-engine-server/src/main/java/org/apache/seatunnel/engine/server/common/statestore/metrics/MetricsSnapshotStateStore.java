@@ -33,11 +33,12 @@ import java.util.Map;
  *
  * <p>In the current SeaTunnel metrics reporting flow, each task sends its latest {@link
  * SeaTunnelMetricsContext} to the coordinator, and the coordinator replaces the snapshot by task
- * key. The Hazelcast implementation uses {@code compute()} internally to safely update the outer
- * partition map, while the RocksDB implementation uses task location directly as the key, so
- * task-level overwrite preserves the same storage meaning. Even when a backend uses internal
- * partition buckets, the exposed {@link StateStore} contract remains task-based, so {@link #size()}
- * must report the number of task snapshots rather than backend-specific buckets.
+ * key. The Hazelcast implementation keys its top-level entries by pipeline location and updates
+ * them with server-side entry processors, while the RocksDB implementation uses task location
+ * directly as the key, so task-level overwrite preserves the same storage meaning. Whatever
+ * top-level keys a backend uses internally, the exposed {@link StateStore} contract remains
+ * task-based, so {@link #size()} must report the number of task snapshots rather than
+ * backend-specific keys.
  */
 public interface MetricsSnapshotStateStore
         extends StateStore<TaskLocation, SeaTunnelMetricsContext> {
