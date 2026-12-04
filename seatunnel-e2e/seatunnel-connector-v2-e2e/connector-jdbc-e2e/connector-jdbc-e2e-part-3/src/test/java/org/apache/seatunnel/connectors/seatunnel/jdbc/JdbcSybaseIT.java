@@ -44,9 +44,10 @@ import java.util.Map;
 
 public class JdbcSybaseIT extends AbstractJdbcIT {
 
-    // Pinned tag (digest sha256:fff62146ddfdc35e3b9d948ac75fdd14a3dd70f9c27343374321d5cbfe68f513),
-    // ASE 15.7 ESD#01. Startup is bounded by withStartupTimeout below.
-    private static final String SYBASE_IMAGE = "ifnazar/sybase_15_7:v2";
+    // Pinned by digest (the v2 tag), ASE 15.7 ESD#01. Startup is bounded by withStartupTimeout
+    // below.
+    private static final String SYBASE_IMAGE =
+            "ifnazar/sybase_15_7@sha256:fff62146ddfdc35e3b9d948ac75fdd14a3dd70f9c27343374321d5cbfe68f513";
     private static final String SYBASE_CONTAINER_HOST = "sybase";
     private static final String SYBASE_SOURCE = "source_table";
     private static final String SYBASE_SINK = "sink_table";

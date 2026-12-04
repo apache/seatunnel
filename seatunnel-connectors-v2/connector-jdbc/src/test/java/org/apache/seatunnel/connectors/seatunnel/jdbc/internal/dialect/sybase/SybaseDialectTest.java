@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SqlType;
+import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
@@ -98,8 +99,31 @@ class SybaseDialectTest {
 
     @Test
     void testUnsupportedTypeFailsFast() {
-        Assertions.assertThrows(SeaTunnelRuntimeException.class, () -> convert("IMAGE"));
-        Assertions.assertThrows(SeaTunnelRuntimeException.class, () -> convert("VARBINARY"));
+        String[] unsupportedTypes = {
+            "BINARY",
+            "VARBINARY",
+            "IMAGE",
+            "UNICHAR",
+            "UNIVARCHAR",
+            "UNITEXT",
+            "UNSIGNED TINYINT",
+            "UNSIGNED SMALLINT",
+            "UNSIGNED INT",
+            "UNSIGNED BIGINT",
+            "BIGDATETIME",
+            "BIGTIME",
+            "TIMESTAMP"
+        };
+        for (String type : unsupportedTypes) {
+            SeaTunnelRuntimeException exception =
+                    Assertions.assertThrows(
+                            SeaTunnelRuntimeException.class, () -> convert(type), type);
+            Assertions.assertEquals(
+                    CommonErrorCode.CONVERT_TO_SEATUNNEL_TYPE_ERROR_SIMPLE,
+                    exception.getSeaTunnelErrorCode(),
+                    type);
+            Assertions.assertTrue(exception.getMessage().contains(type), exception.getMessage());
+        }
     }
 
     @Test

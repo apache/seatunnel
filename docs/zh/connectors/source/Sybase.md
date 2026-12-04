@@ -83,7 +83,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | username | String | 否 | - | 连接实例的用户名 |
 | password | String | 否 | - | 连接实例的密码 |
 | query | String | 是 | - | 查询语句 |
-| connection_check_timeout_sec | Int | 否 | 30 | 等待用于验证连接的数据库操作完成的时间（秒） |
+| connection_check_timeout_sec | Int | 否 | 30 | 等待用于验证连接的数据库操作完成的时间（秒）。对 jTDS 连接不生效，jTDS 连接使用 `SELECT 1` 校验（见当前限制） |
 | partition_column | String | 否 | - | 用于并行度分区的列名，仅支持数值类型。 |
 | partition_lower_bound | Long | 否 | - | partition_column 扫描的最小值，如果未设置，SeaTunnel 将查询数据库获取最小值。 |
 | partition_upper_bound | Long | 否 | - | partition_column 扫描的最大值，如果未设置，SeaTunnel 将查询数据库获取最大值。 |
