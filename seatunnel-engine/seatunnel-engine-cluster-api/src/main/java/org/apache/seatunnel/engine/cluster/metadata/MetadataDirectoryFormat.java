@@ -68,8 +68,29 @@ public final class MetadataDirectoryFormat {
      * @throws UncheckedIOException when the directory cannot be created or written
      */
     public static String initialize(Path directory, String clusterName) {
+        return initialize(directory, clusterName, null);
+    }
+
+    /**
+     * Creates a metadata directory with a caller-supplied cluster id.
+     *
+     * <p>Every controller of one cluster must use the same id, because it is also the Raft group
+     * id. A multi-controller installation therefore initializes one directory, then passes its id
+     * to the {@code format} command on the other controllers. An existing directory that records a
+     * different id is refused rather than overwritten.
+     *
+     * @param directory metadata directory
+     * @param clusterName cluster the controller is configured for
+     * @param clusterId cluster id to record, or null to generate one
+     * @return the cluster id recorded in the directory
+     * @throws ClusterException when the directory belongs to a different cluster or id
+     * @throws IllegalArgumentException when the supplied id is not a UUID
+     * @throws UncheckedIOException when the directory cannot be created or written
+     */
+    public static String initialize(Path directory, String clusterName, String clusterId) {
         Objects.requireNonNull(directory, "directory");
         requireText(clusterName, "clusterName");
+        String requestedId = clusterId == null ? null : requireUuid(clusterId);
         try {
             Files.createDirectories(directory);
             Optional<Marker> existing = readMarker(directory);
@@ -95,11 +116,22 @@ public final class MetadataDirectoryFormat {
                                     + "'. Point cluster.controller.metadata-dir at this "
                                     + "cluster's directory, or initialize a new one.");
                 }
+                if (requestedId != null && !requestedId.equals(marker.clusterId)) {
+                    throw new ClusterException(
+                            "Metadata directory "
+                                    + directory.toAbsolutePath()
+                                    + " belongs to cluster id "
+                                    + marker.clusterId
+                                    + ", but the configured cluster id is "
+                                    + requestedId
+                                    + ". Use the id of the cluster's other controllers, or "
+                                    + "initialize a new directory.");
+                }
                 return marker.clusterId;
             }
-            String clusterId = UUID.randomUUID().toString();
-            writeMarker(directory, clusterId, clusterName);
-            return clusterId;
+            String recordedId = requestedId == null ? UUID.randomUUID().toString() : requestedId;
+            writeMarker(directory, recordedId, clusterName);
+            return recordedId;
         } catch (IOException e) {
             throw new UncheckedIOException(
                     "Cannot initialize metadata directory " + directory.toAbsolutePath(), e);
@@ -210,6 +242,14 @@ public final class MetadataDirectoryFormat {
     private static void requireText(String value, String name) {
         if (value == null || value.trim().isEmpty()) {
             throw new IllegalArgumentException(name + " must not be empty");
+        }
+    }
+
+    private static String requireUuid(String value) {
+        try {
+            return UUID.fromString(value.trim()).toString();
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("clusterId must be a UUID, got '" + value + "'", e);
         }
     }
 

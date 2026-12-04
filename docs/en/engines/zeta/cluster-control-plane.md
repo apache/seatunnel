@@ -139,5 +139,8 @@ contains no timestamps of its own, so a diff between two dumps shows only metada
 cluster name. A directory that belongs to another cluster is refused at format time and again at
 controller start, so a re-imaged host or a reused data disk cannot mix two metadata logs. The
 recorded cluster id is also the Raft group id, so a restarted controller reads its existing log
-under the same group instead of forming a new group on the same storage. Both operations exit
-non-zero on failure, so they are safe in operational scripts.
+under the same group instead of forming a new group on the same storage. A multi-controller
+cluster must use one id on every controller: run `format` on the first controller, then pass the id
+it printed with `--cluster-id` on the others (or copy the `cluster.id` file). A controller whose
+directory records a different id is refused. Both operations exit non-zero on failure, so they are
+safe in operational scripts.

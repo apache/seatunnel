@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,6 +61,35 @@ class MetadataDirectoryFormatTest {
         assertTrue(error.getMessage().contains("belongs to cluster 'prod'"));
         assertTrue(error.getMessage().contains("'staging'"));
         assertEquals("prod", MetadataDirectoryFormat.readClusterName(directory).orElse(null));
+    }
+
+    @Test
+    void recordsASuppliedClusterIdAndRefusesAnotherOne() {
+        Path directory = tempDir.resolve("metadata");
+        String sharedId = UUID.randomUUID().toString();
+
+        assertEquals(sharedId, MetadataDirectoryFormat.initialize(directory, "prod", sharedId));
+        assertEquals(sharedId, MetadataDirectoryFormat.readClusterId(directory).orElse(null));
+        assertEquals(sharedId, MetadataDirectoryFormat.initialize(directory, "prod", sharedId));
+
+        String otherId = UUID.randomUUID().toString();
+        ClusterException error =
+                assertThrows(
+                        ClusterException.class,
+                        () -> MetadataDirectoryFormat.initialize(directory, "prod", otherId));
+        assertTrue(error.getMessage().contains("cluster id"));
+        assertTrue(error.getMessage().contains(sharedId));
+        assertEquals(sharedId, MetadataDirectoryFormat.readClusterId(directory).orElse(null));
+    }
+
+    @Test
+    void rejectsAnInvalidClusterId() {
+        Path directory = tempDir.resolve("metadata");
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> MetadataDirectoryFormat.initialize(directory, "prod", "not-a-uuid"));
+        assertFalse(Files.exists(directory.resolve(MetadataDirectoryFormat.MARKER_FILE)));
     }
 
     @Test

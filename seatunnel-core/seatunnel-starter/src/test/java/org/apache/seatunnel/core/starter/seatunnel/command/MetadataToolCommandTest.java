@@ -33,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -98,6 +99,23 @@ class MetadataToolCommandTest {
 
         assertEquals("prod", MetadataDirectoryFormat.readClusterName(directory).orElse(null));
         assertTrue(MetadataDirectoryFormat.readClusterId(directory).isPresent());
+    }
+
+    @Test
+    void formatsEveryControllerWithTheSameClusterId() {
+        String clusterId = UUID.randomUUID().toString();
+        Path first = tempDir.resolve("controller-1");
+        Path second = tempDir.resolve("controller-2");
+        for (Path directory : Arrays.asList(first, second)) {
+            MetadataToolCommandArgs args = new MetadataToolCommandArgs();
+            args.setParameters(Collections.singletonList("format"));
+            args.setMetadataDirectory(directory.toString());
+            args.setClusterName("prod");
+            args.setClusterId(clusterId);
+            new MetadataToolCommand(args).execute();
+
+            assertEquals(clusterId, MetadataDirectoryFormat.readClusterId(directory).orElse(null));
+        }
     }
 
     @Test

@@ -58,7 +58,9 @@ public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
         Path directory = Paths.get(args.getMetadataDirectory());
         String clusterId;
         try {
-            clusterId = MetadataDirectoryFormat.initialize(directory, args.getClusterName());
+            clusterId =
+                    MetadataDirectoryFormat.initialize(
+                            directory, args.getClusterName(), args.getClusterId());
         } catch (RuntimeException e) {
             throw new CommandExecuteException(
                     "Failed to initialize metadata directory " + directory.toAbsolutePath(), e);

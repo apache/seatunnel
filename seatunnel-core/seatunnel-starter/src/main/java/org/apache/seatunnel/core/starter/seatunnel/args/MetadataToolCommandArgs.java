@@ -36,7 +36,8 @@ import java.util.List;
  *
  * <ul>
  *   <li>{@code seatunnel-metadata.sh inspect --file <snapshot> [--output <text>]}
- *   <li>{@code seatunnel-metadata.sh format --metadata-dir <dir> --cluster-name <name>}
+ *   <li>{@code seatunnel-metadata.sh format --metadata-dir <dir> --cluster-name <name>
+ *       [--cluster-id <uuid>]}
  * </ul>
  *
  * <p>The operation is a positional argument so the tool reads like the other SeaTunnel launchers; a
@@ -69,6 +70,11 @@ public class MetadataToolCommandArgs extends CommandArgs {
             names = {"-n", "--cluster-name"},
             description = "Cluster name recorded in the metadata directory (format)")
     private String clusterName;
+
+    @Parameter(
+            names = {"-c", "--cluster-id"},
+            description = "Cluster id shared by every controller (format); generated when omitted")
+    private String clusterId;
 
     @Override
     public Command<?> buildCommand() {
