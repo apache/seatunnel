@@ -23,7 +23,6 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
@@ -112,11 +111,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
         if (this.restoreMode == RestoreMode.SAVEPOINT) {
             finalJobId = restoreSourceJobId;
         } else if (finalJobId == null) {
-            finalJobId =
-                    nodeEngine
-                            .getHazelcastInstance()
-                            .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
-                            .newId();
+            finalJobId = seaTunnelServer.getClusterBackend().idGenerator().newId();
         }
         this.jobConfig.setJobContext(new JobContext(Objects.requireNonNull(finalJobId)));
         this.jobId = Long.valueOf(this.jobConfig.getJobContext().getJobId());

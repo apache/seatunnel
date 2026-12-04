@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.rpc.ZetaRpcClient;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
@@ -53,10 +54,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1647,7 +1650,7 @@ public class RestApiIT {
     }
 
     @Test
-    public void testSubmitJobWithJsonFormat() {
+    public void testSubmitJobWithJsonFormat() throws Exception {
         // The nested schema field name and the top-level key cannot be parsed as config paths,
         // so both must stay literal instead of failing RestUtil.buildConfig.
         String jsonConfig =
@@ -1693,6 +1696,19 @@ public class RestApiIT {
                                                 .body("jobName", equalTo("test-json-job"));
                                     });
                         });
+
+        ZetaRpcClient rpc =
+                new ZetaRpcClient(
+                        URI.create(HOST + httpPort(node2) + ZetaRpcClient.PATH),
+                        Duration.ofSeconds(30));
+        long id = engineClient.getJobClient().getNewJobId();
+        rpc.submitJob(id, jsonConfig.getBytes(StandardCharsets.UTF_8));
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.FINISHED.name(), rpc.getJobStatus(id)));
     }
 
     @Test

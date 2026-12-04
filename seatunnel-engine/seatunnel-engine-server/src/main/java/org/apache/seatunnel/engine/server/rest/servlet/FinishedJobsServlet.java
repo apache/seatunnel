@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -33,13 +32,7 @@ public class FinishedJobsServlet extends PageBaseServlet {
 
     private final JobInfoService jobInfoService;
 
-    public FinishedJobsServlet(NodeEngineImpl nodeEngine) {
-        this(nodeEngine, new JobInfoService(nodeEngine));
-    }
-
-    /** Visible for testing, so the service can be substituted without a running node engine. */
-    FinishedJobsServlet(NodeEngineImpl nodeEngine, JobInfoService jobInfoService) {
-        super(nodeEngine);
+    public FinishedJobsServlet(JobInfoService jobInfoService) {
         this.jobInfoService = jobInfoService;
     }
 

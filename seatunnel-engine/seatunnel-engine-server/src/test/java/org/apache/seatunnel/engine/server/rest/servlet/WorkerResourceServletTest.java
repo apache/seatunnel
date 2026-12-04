@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -40,7 +39,6 @@ class WorkerResourceServletTest {
 
     @Test
     void shouldWriteWorkerResourceSnapshotAsJson() throws Exception {
-        NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
         WorkerResourceService service = mock(WorkerResourceService.class);
         WorkerResourceSnapshot snapshot =
                 new WorkerResourceSnapshot(true, 1234L, Collections.emptyList());
@@ -50,7 +48,7 @@ class WorkerResourceServletTest {
         StringWriter output = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(output));
 
-        new WorkerResourceServlet(nodeEngine, service).doGet(request, response);
+        new WorkerResourceServlet(service).doGet(request, response);
 
         assertEquals("{\"available\":true,\"collectedAt\":1234,\"workers\":[]}", output.toString());
         verify(response).setCharacterEncoding("UTF-8");
@@ -66,7 +64,7 @@ class WorkerResourceServletTest {
         StringWriter output = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(output));
 
-        new WorkerResourceServlet(mock(NodeEngineImpl.class), service)
+        new WorkerResourceServlet(service)
                 .doGet(mock(HttpServletRequest.class), response);
 
         assertEquals(

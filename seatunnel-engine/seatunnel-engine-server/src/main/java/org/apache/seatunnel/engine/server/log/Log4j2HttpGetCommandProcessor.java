@@ -17,16 +17,22 @@
 
 package org.apache.seatunnel.engine.server.log;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.config.LoggerConfig;
 
 import com.hazelcast.internal.ascii.TextCommandService;
+import com.hazelcast.internal.ascii.rest.HttpCommand;
 import com.hazelcast.internal.ascii.rest.HttpCommandProcessor;
 import com.hazelcast.internal.ascii.rest.HttpGetCommand;
 import com.hazelcast.internal.ascii.rest.HttpGetCommandProcessor;
-import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.internal.ascii.rest.RestValue;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 public class Log4j2HttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCommand> {
@@ -71,7 +77,7 @@ public class Log4j2HttpGetCommandProcessor extends HttpCommandProcessor<HttpGetC
      * <p>{ "root": "INFO" "com.example.logger1": "ERROR" }
      */
     private void outputAllLoggerLevel(HttpGetCommand request) {
-        JsonObject jsonObject = new JsonObject();
+        ObjectNode jsonObject = JsonUtils.createObjectNode();
 
         LoggerContext loggerContext = LoggerContext.getContext(false);
         Map<String, LoggerConfig> loggers = loggerContext.getConfiguration().getLoggers();
@@ -80,10 +86,14 @@ public class Log4j2HttpGetCommandProcessor extends HttpCommandProcessor<HttpGetC
             if (LogManager.ROOT_LOGGER_NAME.equals(logger)) {
                 logger = LoggerConfig.ROOT;
             }
-            jsonObject.set(logger, config.getLevel().name());
+            jsonObject.put(logger, config.getLevel().name());
         }
 
-        prepareResponse(request, jsonObject);
+        prepareResponse(
+                request,
+                new RestValue(
+                        jsonObject.toString().getBytes(StandardCharsets.UTF_8),
+                        HttpCommand.CONTENT_TYPE_JSON));
         textCommandService.sendResponse(request);
     }
 }

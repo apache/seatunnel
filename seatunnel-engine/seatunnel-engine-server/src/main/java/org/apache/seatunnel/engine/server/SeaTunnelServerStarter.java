@@ -34,7 +34,22 @@ import lombok.NonNull;
 public class SeaTunnelServerStarter {
     /** Starts the server using the configured cluster role. */
     public static void main(String[] args) {
-        createHazelcastInstance();
+        start(ConfigProvider.locateAndGetSeaTunnelConfig(), null, new ResourceManagerFactory());
+    }
+
+    /**
+     * Starts a member using the selected cluster backend and resource manager.
+     *
+     * @param configuration engine and cluster settings owned by this deployment
+     * @param instanceName optional local instance name; null selects the backend default
+     * @param resourceManagerFactory factory supplying the resource manager for this deployment
+     * @return handle owned by the launcher for accessing the engine and shutting down the member
+     * @throws IllegalArgumentException if the selected backend is unavailable
+     */
+    public static RunningSeaTunnelServer start(
+            SeaTunnelConfig configuration, String instanceName, ResourceManagerFactory resourceManagerFactory) {
+        HazelcastInstanceImpl member = createHazelcastInstance(configuration, instanceName, resourceManagerFactory);
+        return new RunningSeaTunnelServer(member.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME), member::shutdown);
     }
 
     public static HazelcastInstanceImpl createHazelcastInstance(String clusterName) {
@@ -64,6 +79,7 @@ public class SeaTunnelServerStarter {
             @NonNull SeaTunnelConfig seaTunnelConfig,
             String customInstanceName,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
+        seaTunnelConfig.getEngineConfig().validateBackends();
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 

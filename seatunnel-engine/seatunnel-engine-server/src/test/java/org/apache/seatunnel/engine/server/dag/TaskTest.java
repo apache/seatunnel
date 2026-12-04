@@ -49,6 +49,8 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
@@ -189,9 +191,9 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
-                                runningJobStateTimestamp,
+                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)::newId,
+                                new HazelcastJobStateStore(runningJobState),
+                                new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
                                 new EngineConfig())
                         .f0();
@@ -259,9 +261,9 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
-                                runningJobStateTimestamp,
+                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)::newId,
+                                new HazelcastJobStateStore(runningJobState),
+                                new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
                                 new EngineConfig())
                         .f0();

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
+
 import org.apache.seatunnel.engine.server.log.Log4j2HttpPostCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
@@ -45,17 +47,12 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_UPDA
 public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostCommand> {
 
     private final Log4j2HttpPostCommandProcessor original;
-    private JobInfoService jobInfoService;
-    private EncryptConfigService encryptConfigService;
-    private UpdateTagsService updateTagsService;
+    private final JobInfoService jobInfoService;
+    private final EncryptConfigService encryptConfigService;
+    private final UpdateTagsService updateTagsService;
 
     public RestHttpPostCommandProcessor(TextCommandService textCommandService) {
         this(textCommandService, new Log4j2HttpPostCommandProcessor(textCommandService));
-        this.jobInfoService = new JobInfoService(this.textCommandService.getNode().getNodeEngine());
-        this.encryptConfigService =
-                new EncryptConfigService(this.textCommandService.getNode().getNodeEngine());
-        this.updateTagsService =
-                new UpdateTagsService(this.textCommandService.getNode().getNodeEngine());
     }
 
     protected RestHttpPostCommandProcessor(
@@ -67,9 +64,10 @@ public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostC
         this.original = log4j2HttpPostCommandProcessor;
         this.jobInfoService = new JobInfoService(this.textCommandService.getNode().getNodeEngine());
         this.encryptConfigService =
-                new EncryptConfigService(this.textCommandService.getNode().getNodeEngine());
+                new EncryptConfigService();
         this.updateTagsService =
-                new UpdateTagsService(this.textCommandService.getNode().getNodeEngine());
+                new UpdateTagsService(tags -> HazelcastRestServices.findServer(
+                        this.textCommandService.getNode().getNodeEngine(), false).getClusterBackend().updateLocalTags(tags));
     }
 
     @Override

@@ -444,6 +444,18 @@ assert_output_with_retry() {
     done
 }
 
+verify_release_sdk() {
+    local classes="${RUN_DIR}/release-sdk-classes"
+    local old_classpath="${OLD_DIST_DIR}/starter/seatunnel-starter.jar:${OLD_DIST_DIR}/lib/*:${OLD_DIST_DIR}/starter/logging/*"
+    local current_classpath="${CURRENT_DIST_DIR}/starter/seatunnel-starter.jar:${CURRENT_DIST_DIR}/lib/*:${CURRENT_DIST_DIR}/starter/logging/*"
+    local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
+    mkdir -p "${classes}"
+    "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
+        LegacySdkProbe "${CURRENT_DIST_DIR}/config/hazelcast-client.yaml" "${JOB_ID}"
+}
+
 run_scenario() {
     stage "Prepare scenario ${SCENARIO}"
     require_file "${SCENARIO_DIR}/seatunnel.yaml"
@@ -488,14 +500,30 @@ run_scenario() {
             fail "Restore failed on current dev"
         fi
     fi
-    if ! assert_output "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-assert.log"; then
-        if ! assert_output_with_retry "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-assert.log" "${JOB_TIMEOUT_SECONDS}"; then
+    # Reuse the output assertion job to exercise a released client's submission against
+    # the upgraded server. The restore itself above still uses the current client.
+    local verification_client="${CURRENT_DIST_DIR}"
+    if [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ]; then
+        verification_client="${OLD_DIST_DIR}"
+    fi
+    if ! assert_output "${verification_client}" "${RUN_DIR}/logs/current-assert.log"; then
+        if ! assert_output_with_retry "${verification_client}" "${RUN_DIR}/logs/current-assert.log" "${JOB_TIMEOUT_SECONDS}"; then
             tail -n 200 "${RUN_DIR}/logs/current-assert.log" >&2 || true
             fail "Restored output assertion failed"
         fi
     fi
+    if [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ]; then
+        verify_release_sdk > "${RUN_DIR}/logs/release-sdk.log" 2>&1
+        run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${verification_client}/bin/seatunnel.sh" --list \
+            > "${RUN_DIR}/logs/release-client-list.log" 2>&1
+        awk -v id="${JOB_ID}" '"job:" $1 == "job:" id { found=1 } END { exit !found }' \
+            "${RUN_DIR}/logs/release-client-list.log" \
+            || fail "SeaTunnel ${OLD_SEATUNNEL_VERSION} client did not list restored job ${JOB_ID}"
+    fi
     if is_endless_job; then
-        cancel_job "${CURRENT_DIST_DIR}" "${RUN_DIR}/logs/current-cancel.log" || true
+        if ! cancel_job "${verification_client}" "${RUN_DIR}/logs/current-cancel.log" && [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ]; then
+            fail "SeaTunnel 3.1.0 client could not cancel the restored job"
+        fi
         wait_for_process_to_stop "${CURRENT_RESTORE_PID}" "${JOB_TIMEOUT_SECONDS}" "${RUN_DIR}/logs/current-restore.log"
         CURRENT_RESTORE_PID=""
     fi
@@ -503,6 +531,50 @@ run_scenario() {
     CURRENT_SERVER_PID=""
     run_scenario_hook "teardown.sh"
     SCENARIO_SETUP_STARTED="false"
+    end_stage
+}
+
+stage_mixed_member() {
+    local distribution="$1" member_dir="$2" cluster_name="$3"
+    mkdir -p "${member_dir}/logs"
+    cp -a "${distribution}/bin" "${distribution}/config" "${member_dir}/"
+    local dir
+    for dir in starter lib connectors plugins; do
+        if [ -d "${distribution}/${dir}" ]; then
+            ln -s "${distribution}/${dir}" "${member_dir}/${dir}"
+        fi
+    done
+    # Each member advertises its regular role-specific port. The two test
+    # clusters run sequentially, and their distinct names isolate registration.
+    sed -i "s/cluster-name: seatunnel/cluster-name: ${cluster_name}/" "${member_dir}"/config/hazelcast*.yaml
+    sed -i 's/enable-http: true/enable-http: false/' "${member_dir}/config/seatunnel.yaml"
+}
+
+verify_mixed_members() {
+    local name="$1" master_dist="$2" worker_dist="$3"
+    local dir="${RUN_DIR}/${name}" job_id=873101
+    local master="${dir}/master" worker="${dir}/worker"
+    stage "Run a batch job on ${name}"
+    stage_mixed_member "${master_dist}" "${master}" "${name}"
+    stage_mixed_member "${worker_dist}" "${worker}" "${name}"
+
+    "${master}/bin/seatunnel-cluster.sh" -r master > "${master}/logs/launch.log" 2>&1 &
+    OLD_SERVER_PID=$!
+    wait_for_log "${master}/logs/seatunnel-engine-master.log" "is STARTED" "${STARTUP_TIMEOUT_SECONDS}"
+    "${worker}/bin/seatunnel-cluster.sh" -r worker > "${worker}/logs/launch.log" 2>&1 &
+    CURRENT_SERVER_PID=$!
+    wait_for_log "${master}/logs/seatunnel-engine-master.log" "received new worker register" "${STARTUP_TIMEOUT_SECONDS}"
+
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${master}/bin/seatunnel.sh" \
+        --config "${master}/config/v2.batch.config.template" --name "${name}" --set-job-id "${job_id}" \
+        > "${dir}/submit.log" 2>&1
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${master}/bin/seatunnel.sh" --list > "${dir}/list.log" 2>&1
+    awk -v id="${job_id}" '"job:" $1 == "job:" id && $3 == "FINISHED" { found=1 } END { exit !found }' \
+        "${dir}/list.log" || fail "Job ${job_id} did not finish on ${name}"
+    stop_process "${CURRENT_SERVER_PID}"
+    CURRENT_SERVER_PID=""
+    stop_process "${OLD_SERVER_PID}"
+    OLD_SERVER_PID=""
     end_stage
 }
 
@@ -518,6 +590,10 @@ main() {
 
     install_old_release_connectors
     run_scenario
+    if [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ] && [ "${SCENARIO}" = "generic-fake-localfile" ]; then
+        verify_mixed_members release-master-current-worker "${OLD_DIST_DIR}" "${CURRENT_DIST_DIR}"
+        verify_mixed_members current-master-release-worker "${CURRENT_DIST_DIR}" "${OLD_DIST_DIR}"
+    fi
 
     echo "Upgrade compatibility scenario passed: ${OLD_SEATUNNEL_VERSION} -> current dev (${SCENARIO})"
 }

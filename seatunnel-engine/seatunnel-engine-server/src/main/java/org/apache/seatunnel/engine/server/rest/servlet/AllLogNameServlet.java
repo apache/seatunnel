@@ -18,9 +18,9 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -34,9 +34,9 @@ public class AllLogNameServlet extends LogBaseServlet {
 
     private final LogService logService;
 
-    public AllLogNameServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.logService = new LogService(nodeEngine);
+    public AllLogNameServlet(LogService logService, HttpConfig httpConfig) {
+        super(httpConfig);
+        this.logService = logService;
     }
 
     @Override

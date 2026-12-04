@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -41,12 +41,12 @@ public class ConnectorPluginJar extends ConnectorJar {
 
     @Override
     public int getFactoryId() {
-        return JobDataSerializerHook.FACTORY_ID;
+        return LegacyJobTypeIds.FACTORY_ID;
     }
 
     @Override
     public int getClassId() {
-        return JobDataSerializerHook.CONNECTOR_PLUGIN_JAR;
+        return LegacyJobTypeIds.CONNECTOR_PLUGIN_JAR;
     }
 
     @Override

@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -31,9 +30,8 @@ public class CheckpointOverviewServlet extends BaseServlet {
 
     private final CheckpointMonitorRestService restService;
 
-    public CheckpointOverviewServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.restService = new CheckpointMonitorRestService(nodeEngine);
+    public CheckpointOverviewServlet(CheckpointMonitorRestService restService) {
+        this.restService = restService;
     }
 
     @Override

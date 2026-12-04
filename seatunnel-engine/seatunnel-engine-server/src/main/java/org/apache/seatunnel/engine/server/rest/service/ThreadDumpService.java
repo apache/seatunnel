@@ -17,32 +17,31 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+
 
 import java.util.Map;
 
-public class ThreadDumpService extends BaseService {
-    public ThreadDumpService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-    }
+public class ThreadDumpService {
 
-    public JsonArray getThreadDump() {
+    public ArrayNode getThreadDump() {
 
         Map<Thread, StackTraceElement[]> threadStacks = Thread.getAllStackTraces();
-        JsonArray threadInfoList = new JsonArray();
+        ArrayNode threadInfoList = JsonUtils.createArrayNode();
         for (Map.Entry<Thread, StackTraceElement[]> entry : threadStacks.entrySet()) {
             StringBuilder stackTraceBuilder = new StringBuilder();
             for (StackTraceElement element : entry.getValue()) {
                 stackTraceBuilder.append(element.toString()).append("\n");
             }
             String stackTrace = stackTraceBuilder.toString().trim();
-            JsonObject threadInfo = new JsonObject();
-            threadInfo.add("threadName", entry.getKey().getName());
-            threadInfo.add("threadId", entry.getKey().getId());
-            threadInfo.add("threadState", entry.getKey().getState().name());
-            threadInfo.add("stackTrace", stackTrace);
+            ObjectNode threadInfo = JsonUtils.createObjectNode();
+            threadInfo.put("threadName", entry.getKey().getName());
+            threadInfo.put("threadId", entry.getKey().getId());
+            threadInfo.put("threadState", entry.getKey().getState().name());
+            threadInfo.put("stackTrace", stackTrace);
             threadInfoList.add(threadInfo);
         }
 

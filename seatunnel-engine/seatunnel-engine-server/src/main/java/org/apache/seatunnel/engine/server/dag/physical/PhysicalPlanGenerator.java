@@ -17,10 +17,16 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import com.hazelcast.map.IMap;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -63,7 +69,6 @@ import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDi
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
@@ -102,7 +107,7 @@ public class PhysicalPlanGenerator {
 
     private final NodeEngine nodeEngine;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final ClusterIdGenerator clusterIdGenerator;
 
     /** Save the enumerator task ID corresponding to source */
     private final Map<SourceAction<?, ?, ?>, TaskLocation> enumeratorTaskIDMap = new HashMap<>();
@@ -122,14 +127,16 @@ public class PhysicalPlanGenerator {
      */
     private final Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
-    private final IMap<Object, Object> runningJobStateTimestampsIMap;
+    private final StateTimestampStateStore runningJobStateTimestampsStore;
 
     private final QueueType queueType;
 
     private final ObservabilityConfig observabilityConfig;
 
+    /** Entry point retained for callers compiled against SeaTunnel 3.1.0. */
+    @Deprecated
     public PhysicalPlanGenerator(
             @NonNull ExecutionPlan executionPlan,
             @NonNull NodeEngine nodeEngine,
@@ -139,7 +146,31 @@ public class PhysicalPlanGenerator {
             @NonNull ClassLoaderService classLoaderService,
             @NonNull FlakeIdGenerator flakeIdGenerator,
             @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap,
+            @NonNull IMap runningJobStateTimestampsStore,
+            @NonNull QueueType queueType) {
+        this(
+                executionPlan,
+                nodeEngine,
+                jobImmutableInformation,
+                initializationTimestamp,
+                executorService,
+                classLoaderService,
+                flakeIdGenerator::newId,
+                new HazelcastJobStateStore(runningJobStateIMap),
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsStore),
+                queueType);
+    }
+
+    public PhysicalPlanGenerator(
+            @NonNull ExecutionPlan executionPlan,
+            @NonNull NodeEngine nodeEngine,
+            @NonNull JobImmutableInformation jobImmutableInformation,
+            long initializationTimestamp,
+            @NonNull ExecutorService executorService,
+            @NonNull ClassLoaderService classLoaderService,
+            @NonNull ClusterIdGenerator clusterIdGenerator,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsStore,
             @NonNull QueueType queueType) {
         this.pipelines = executionPlan.getPipelines();
         this.nodeEngine = nodeEngine;
@@ -147,13 +178,13 @@ public class PhysicalPlanGenerator {
         this.initializationTimestamp = initializationTimestamp;
         this.executorService = executorService;
         this.classLoaderService = classLoaderService;
-        this.flakeIdGenerator = flakeIdGenerator;
+        this.clusterIdGenerator = clusterIdGenerator;
         // the checkpoint of a pipeline
         this.pipelineTasks = new HashSet<>();
         this.startingTasks = new HashSet<>();
         this.subtaskActions = new HashMap<>();
-        this.runningJobStateIMap = runningJobStateIMap;
-        this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
+        this.runningJobStateStore = runningJobStateStore;
+        this.runningJobStateTimestampsStore = runningJobStateTimestampsStore;
         this.queueType = queueType;
         this.observabilityConfig =
                 ObservabilityConfig.fromEnvOptions(
@@ -175,7 +206,7 @@ public class PhysicalPlanGenerator {
             PipelineLocation pipelineLocation =
                     new PipelineLocation(jobImmutableInformation.getJobId(), pipeline.getId());
             PipelineStatus pipelineStatus =
-                    (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
+                    (PipelineStatus) runningJobStateStore.get(pipelineLocation);
             if (jobImmutableInformation.isRestoreJob()
                     || !PipelineStatus.FINISHED.equals(pipelineStatus)) {
                 unclosedPipelines.add(pipeline);
@@ -228,8 +259,8 @@ public class PhysicalPlanGenerator {
                                             coordinatorVertexList,
                                             jobImmutableInformation,
                                             executorService,
-                                            runningJobStateIMap,
-                                            runningJobStateTimestampsIMap,
+                                            runningJobStateStore,
+                                            runningJobStateTimestampsStore,
                                             tagFilter);
                                 });
 
@@ -239,8 +270,8 @@ public class PhysicalPlanGenerator {
                         executorService,
                         jobImmutableInformation,
                         initializationTimestamp,
-                        runningJobStateIMap,
-                        runningJobStateTimestampsIMap);
+                        runningJobStateStore,
+                        runningJobStateTimestampsStore);
         return Tuple2.tuple2(physicalPlan, checkpointPlans);
     }
 
@@ -316,7 +347,7 @@ public class PhysicalPlanGenerator {
                                                 taskGroupLocation,
                                                 sinkAction.getName() + "-AggregatedCommitterTask",
                                                 Lists.newArrayList(t)),
-                                        flakeIdGenerator,
+                                        clusterIdGenerator,
                                         pipelineIndex,
                                         totalPipelineNum,
                                         Collections.singletonList(sinkAction.getJarUrls()),
@@ -325,8 +356,8 @@ public class PhysicalPlanGenerator {
                                         jobImmutableInformation,
                                         initializationTimestamp,
                                         nodeEngine,
-                                        runningJobStateIMap,
-                                        runningJobStateTimestampsIMap);
+                                        runningJobStateStore,
+                                        runningJobStateTimestampsStore);
                             } else {
                                 return null;
                             }
@@ -370,7 +401,7 @@ public class PhysicalPlanGenerator {
                                             taskGroupLocation,
                                             sourceAction.getName() + "-SplitEnumerator",
                                             Lists.newArrayList(t)),
-                                    flakeIdGenerator,
+                                    clusterIdGenerator,
                                     pipelineIndex,
                                     totalPipelineNum,
                                     Collections.singletonList(t.getJarsUrl()),
@@ -378,8 +409,8 @@ public class PhysicalPlanGenerator {
                                     jobImmutableInformation,
                                     initializationTimestamp,
                                     nodeEngine,
-                                    runningJobStateIMap,
-                                    runningJobStateTimestampsIMap);
+                                    runningJobStateStore,
+                                    runningJobStateTimestampsStore);
                         })
                 .collect(Collectors.toList());
     }
@@ -501,7 +532,7 @@ public class PhysicalPlanGenerator {
                                                     i,
                                                     flow.getAction().getParallelism(),
                                                     taskGroup,
-                                                    flakeIdGenerator,
+                                                    clusterIdGenerator,
                                                     pipelineIndex,
                                                     totalPipelineNum,
                                                     jars,
@@ -509,8 +540,8 @@ public class PhysicalPlanGenerator {
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
                                                     nodeEngine,
-                                                    runningJobStateIMap,
-                                                    runningJobStateTimestampsIMap));
+                                                    runningJobStateStore,
+                                                    runningJobStateTimestampsStore));
                                 } else {
                                     t.add(
                                             new PhysicalVertex(
@@ -523,7 +554,7 @@ public class PhysicalPlanGenerator {
                                                             taskList.stream()
                                                                     .map(task -> (Task) task)
                                                                     .collect(Collectors.toList())),
-                                                    flakeIdGenerator,
+                                                    clusterIdGenerator,
                                                     pipelineIndex,
                                                     totalPipelineNum,
                                                     jars,
@@ -531,8 +562,8 @@ public class PhysicalPlanGenerator {
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
                                                     nodeEngine,
-                                                    runningJobStateIMap,
-                                                    runningJobStateTimestampsIMap));
+                                                    runningJobStateStore,
+                                                    runningJobStateTimestampsStore));
                                 }
                             }
                             return t.stream();

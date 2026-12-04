@@ -38,7 +38,7 @@ import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
-import com.hazelcast.config.JoinConfig;
+
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -274,28 +274,7 @@ public final class SeatunnelApplicationConfig {
             throw new IllegalArgumentException("An application cluster name is required");
         }
         boolean worker = masterAddress != null;
-        JoinConfig join = new JoinConfig();
-        join.getAutoDetectionConfig().setEnabled(false);
-        join.getMulticastConfig().setEnabled(false);
-        // Hazelcast requires every member to use the same joiner. The master starts alone with
-        // no discovery peers; workers join its explicit address in this unique application cluster.
-        join.getTcpIpConfig().setEnabled(true);
-        if (worker) {
-            if (masterAddress.trim().isEmpty()) {
-                throw new IllegalArgumentException("An application master address is required");
-            }
-            // requiredMember prevents a worker from forming its own cluster if the master is down.
-            join.getTcpIpConfig()
-                    .addMember(masterAddress)
-                    .setRequiredMember(masterAddress)
-                    .setConnectionTimeoutSeconds(10);
-        }
-        config.getHazelcastConfig().setClusterName(clusterName).setLiteMember(worker);
-        config.getHazelcastConfig().getNetworkConfig().setJoin(join).setPublicAddress(null);
-        config.getHazelcastConfig().setProperty("hazelcast.shutdownhook.enabled", "false");
-        config.getHazelcastConfig().setProperty("hazelcast.discovery.enabled", "false");
-        config.getHazelcastConfig().setProperty("hazelcast.graceful.shutdown.max.wait", "10");
-        config.getHazelcastConfig().setProperty("hazelcast.max.join.seconds", "60");
+        config.configureApplicationMembership(clusterName, masterAddress);
         config.getEngineConfig()
                 .setClusterRole(
                         worker ? EngineConfig.ClusterRole.WORKER : EngineConfig.ClusterRole.MASTER);

@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -31,9 +30,8 @@ public class JobInfoServlet extends BaseServlet {
 
     private final JobInfoService jobInfoService;
 
-    public JobInfoServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+    public JobInfoServlet(JobInfoService jobInfoService) {
+        this.jobInfoService = jobInfoService;
     }
 
     @Override

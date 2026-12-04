@@ -20,37 +20,25 @@ package org.apache.seatunnel.engine.server.metrics;
 import org.apache.seatunnel.api.common.metrics.AbstractMetricsContext;
 import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.Meter;
-import org.apache.seatunnel.api.common.metrics.Unit;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
+import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 
-import com.hazelcast.internal.metrics.DynamicMetricsProvider;
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.internal.metrics.MetricsCollectionContext;
-import com.hazelcast.internal.metrics.ProbeLevel;
-import com.hazelcast.internal.metrics.ProbeUnit;
-import lombok.extern.slf4j.Slf4j;
+public class SeaTunnelMetricsContext extends AbstractMetricsContext {
+    // Formerly computed by ObjectStreamClass in SeaTunnel 3.1.0.
+    private static final long serialVersionUID = -480930666083249041L;
 
-@Slf4j
-public class SeaTunnelMetricsContext extends AbstractMetricsContext
-        implements DynamicMetricsProvider {
-
-    @Override
-    public void provideDynamicMetrics(MetricDescriptor tagger, MetricsCollectionContext context) {
+    public void collectMetrics(ClusterMetricCollector collector) {
         metrics.forEach(
                 (name, metric) -> {
                     if (metric instanceof Counter) {
-                        context.collect(
-                                tagger.copy(),
+                        collector.collect(
                                 name,
-                                ProbeLevel.INFO,
-                                toProbeUnit(metric.unit()),
+                                metric.unit().name(),
                                 ((Counter) metric).getCount());
                     } else if (metric instanceof Meter) {
-                        context.collect(
-                                tagger.copy(),
+                        collector.collect(
                                 name,
-                                ProbeLevel.INFO,
-                                toProbeUnit(metric.unit()),
+                                metric.unit().name(),
                                 ((Meter) metric).getRate());
                     } else {
                         throw new SeaTunnelException(
@@ -61,7 +49,4 @@ public class SeaTunnelMetricsContext extends AbstractMetricsContext
                 });
     }
 
-    private ProbeUnit toProbeUnit(Unit unit) {
-        return ProbeUnit.valueOf(unit.name());
-    }
 }

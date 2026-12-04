@@ -17,10 +17,16 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import com.hazelcast.map.IMap;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.TaskGroupDeployException;
@@ -30,6 +36,8 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -41,6 +49,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
@@ -50,8 +60,6 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
-import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
@@ -59,7 +67,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.net.URL;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -81,7 +88,7 @@ public class PhysicalVertex {
 
     private final TaskGroupDefaultImpl taskGroup;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final ClusterIdGenerator clusterIdGenerator;
 
     private final List<Set<URL>> pluginJarsUrls;
 
@@ -99,7 +106,7 @@ public class PhysicalVertex {
     // including the storage path of the Jar package on the server.
     private final List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     /**
      * When PhysicalVertex status turn to end, complete this future. And then the
@@ -113,7 +120,7 @@ public class PhysicalVertex {
      * value, i.e. the timestamp when the graph went into state "RUNNING" is at {@code
      * stateTimestamps[RUNNING.ordinal()]}.
      */
-    private final IMap<Object, Long[]> runningJobStateTimestampsIMap;
+    private final StateTimestampStateStore runningJobStateTimestampsStore;
 
     private final NodeEngine nodeEngine;
 
@@ -126,6 +133,8 @@ public class PhysicalVertex {
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
+    /** Entry point retained for callers compiled against SeaTunnel 3.1.0. */
+    @Deprecated
     public PhysicalVertex(
             int subTaskGroupIndex,
             int parallelism,
@@ -139,29 +148,59 @@ public class PhysicalVertex {
             long initializationTimestamp,
             @NonNull NodeEngine nodeEngine,
             @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap) {
+            @NonNull IMap runningJobStateTimestampsStore) {
+        this(
+                subTaskGroupIndex,
+                parallelism,
+                taskGroup,
+                flakeIdGenerator::newId,
+                pipelineId,
+                totalPipelineNum,
+                pluginJarsUrls,
+                connectorJarIdentifiers,
+                jobImmutableInformation,
+                initializationTimestamp,
+                nodeEngine,
+                new HazelcastJobStateStore(runningJobStateIMap),
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsStore));
+    }
+
+    public PhysicalVertex(
+            int subTaskGroupIndex,
+            int parallelism,
+            @NonNull TaskGroupDefaultImpl taskGroup,
+            @NonNull ClusterIdGenerator clusterIdGenerator,
+            int pipelineId,
+            int totalPipelineNum,
+            List<Set<URL>> pluginJarsUrls,
+            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers,
+            @NonNull JobImmutableInformation jobImmutableInformation,
+            long initializationTimestamp,
+            @NonNull NodeEngine nodeEngine,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsStore) {
         this.taskGroupLocation = taskGroup.getTaskGroupLocation();
         this.taskGroup = taskGroup;
-        this.flakeIdGenerator = flakeIdGenerator;
+        this.clusterIdGenerator = clusterIdGenerator;
         this.pluginJarsUrls = pluginJarsUrls;
         this.connectorJarIdentifiers = connectorJarIdentifiers;
 
         Long[] stateTimestamps = new Long[ExecutionState.values().length];
-        if (runningJobStateTimestampsIMap.get(taskGroup.getTaskGroupLocation()) == null) {
+        if (runningJobStateTimestampsStore.get(taskGroup.getTaskGroupLocation()) == null) {
             stateTimestamps[ExecutionState.INITIALIZING.ordinal()] = initializationTimestamp;
-            runningJobStateTimestampsIMap.put(taskGroup.getTaskGroupLocation(), stateTimestamps);
+            runningJobStateTimestampsStore.put(taskGroup.getTaskGroupLocation(), stateTimestamps);
         }
 
-        if (runningJobStateIMap.get(taskGroupLocation) == null) {
-            // we must update runningJobStateTimestampsIMap first and then can update
-            // runningJobStateIMap
+        if (runningJobStateStore.get(taskGroupLocation) == null) {
+            // we must update runningJobStateTimestampsStore first and then can update
+            // runningJobStateStore
             stateTimestamps[ExecutionState.CREATED.ordinal()] = System.currentTimeMillis();
-            runningJobStateTimestampsIMap.put(taskGroupLocation, stateTimestamps);
+            runningJobStateTimestampsStore.put(taskGroupLocation, stateTimestamps);
 
-            runningJobStateIMap.put(taskGroupLocation, ExecutionState.CREATED);
+            runningJobStateStore.put(taskGroupLocation, ExecutionState.CREATED);
         }
 
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
 
         this.nodeEngine = nodeEngine;
         this.taskFullName =
@@ -177,13 +216,13 @@ public class PhysicalVertex {
 
         this.taskFuture = new CompletableFuture<>();
 
-        this.runningJobStateIMap = runningJobStateIMap;
-        this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
+        this.runningJobStateStore = runningJobStateStore;
+        this.runningJobStateTimestampsStore = runningJobStateTimestampsStore;
     }
 
     public PassiveCompletableFuture<TaskExecutionState> initStateFuture() {
         this.taskFuture = new CompletableFuture<>();
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        this.currExecutionState = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
         if (currExecutionState != null) {
             log.info(
                     String.format(
@@ -212,10 +251,10 @@ public class PhysicalVertex {
     }
 
     private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
-        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotProfile> ownedSlotProfilesStore =
+                EngineStateStoresAccess.fromNodeEngine(nodeEngine).slotProfileStateStore();
         SlotProfile slotProfile =
-                getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesIMap);
+                getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesStore);
         if (null != slotProfile) {
             Address worker = slotProfile.getWorker();
             List<Address> members =
@@ -251,11 +290,10 @@ public class PhysicalVertex {
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(
-            TaskGroupLocation taskGroupLocation,
-            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap) {
+            TaskGroupLocation taskGroupLocation, SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotProfile> ownedSlotProfilesStore) {
         PipelineLocation pipelineLocation = taskGroupLocation.getPipelineLocation();
         try {
-            return ownedSlotProfilesIMap.get(pipelineLocation).get(taskGroupLocation);
+            return ownedSlotProfilesStore.get(pipelineLocation).get(taskGroupLocation);
         } catch (NullPointerException ignore) {
         }
         return null;
@@ -337,13 +375,17 @@ public class PhysicalVertex {
 
     @VisibleForTesting
     public TaskGroupImmutableInformation getTaskGroupImmutableInformation() {
-        List<Data> tasksData =
-                this.taskGroup.getTasks().stream()
-                        .map(task -> (Data) nodeEngine.getSerializationService().toData(task))
-                        .collect(Collectors.toList());
-        return new TaskGroupImmutableInformation(
+        return getTaskGroupImmutableInformation(
+                new HazelcastDeploymentPayloadCodec(nodeEngine.getSerializationService()));
+    }
+
+    /** Creates one independently loadable payload for every task in deployment order. */
+    TaskGroupImmutableInformation getTaskGroupImmutableInformation(DeploymentPayloadCodec codec) {
+        List<byte[]> tasksData =
+                taskGroup.getTasks().stream().map(codec::encode).collect(Collectors.toList());
+        return TaskGroupImmutableInformation.fromPayloads(
                 this.taskGroup.getTaskGroupLocation().getJobId(),
-                flakeIdGenerator.newId(),
+                clusterIdGenerator.newId(),
                 this.taskGroup.getTaskGroupType(),
                 this.taskGroup.getTaskGroupLocation(),
                 this.taskGroup.getTaskGroupName(),
@@ -363,7 +405,7 @@ public class PhysicalVertex {
      * an idle-closed reader group; it does not prove the original reason for closure.
      *
      * @param executionState state read once by {@code SubPlan#isRecoverableRunningState} for this
-     *     vertex; the coordinator re-reads the IMap in its own restore step
+     *     vertex; the coordinator re-reads the store in its own restore step
      */
     @VisibleForTesting
     boolean isRecoverableFinishedStateForRunningPipelineRestore(ExecutionState executionState) {
@@ -384,7 +426,7 @@ public class PhysicalVertex {
 
     public synchronized void updateTaskState(@NonNull ExecutionState targetState) {
         try {
-            ExecutionState current = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+            ExecutionState current = (ExecutionState) runningJobStateStore.get(taskGroupLocation);
             if (current == null) {
                 log.warn(
                         "{} current state is null, skip transition to {}. Task execution location: {}",
@@ -417,8 +459,8 @@ public class PhysicalVertex {
             RetryUtils.retryWithException(
                     () -> {
                         updateStateTimestamps(targetState);
-                        if (runningJobStateIMap.get(taskGroupLocation) != null) {
-                            runningJobStateIMap.set(taskGroupLocation, targetState);
+                        if (runningJobStateStore.get(taskGroupLocation) != null) {
+                            runningJobStateStore.set(taskGroupLocation, targetState);
                         }
                         return null;
                     },
@@ -507,9 +549,9 @@ public class PhysicalVertex {
     }
 
     private void updateStateTimestamps(@NonNull ExecutionState targetState) {
-        // we must update runningJobStateTimestampsIMap first and then can update
-        // runningJobStateIMap
-        Long[] stateTimestamps = runningJobStateTimestampsIMap.get(taskGroupLocation);
+        // we must update runningJobStateTimestampsStore first and then can update
+        // runningJobStateStore
+        Long[] stateTimestamps = runningJobStateTimestampsStore.get(taskGroupLocation);
         if (stateTimestamps == null) {
             log.warn(
                     "{} state timestamps have already been cleaned, skip persisting transition to {}",
@@ -518,7 +560,7 @@ public class PhysicalVertex {
             return;
         }
         stateTimestamps[targetState.ordinal()] = System.currentTimeMillis();
-        runningJobStateTimestampsIMap.set(taskGroupLocation, stateTimestamps);
+        runningJobStateTimestampsStore.set(taskGroupLocation, stateTimestamps);
     }
 
     public ExecutionState getExecutionState() {
@@ -540,7 +582,7 @@ public class PhysicalVertex {
                 RetryUtils.retryWithException(
                         () -> {
                             updateStateTimestamps(ExecutionState.CREATED);
-                            runningJobStateIMap.set(taskGroupLocation, ExecutionState.CREATED);
+                            runningJobStateStore.set(taskGroupLocation, ExecutionState.CREATED);
                             // reset the errorByPhysicalVertex
                             errorByPhysicalVertex = new AtomicReference<>();
                             return null;

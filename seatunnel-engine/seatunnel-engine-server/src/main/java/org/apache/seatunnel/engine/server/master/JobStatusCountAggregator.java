@@ -28,7 +28,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Counts retained records on members without transferring their job details. */
-final class JobStatusCountAggregator
+public final class JobStatusCountAggregator
         implements Aggregator<Map.Entry<Long, JobState>, Map<JobStatus, Long>> {
     private static final long serialVersionUID = 1L;
 
@@ -37,7 +37,7 @@ final class JobStatusCountAggregator
     private final Set<Long> activeJobIds;
     private final Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
 
-    JobStatusCountAggregator(Set<Long> activeJobIds) {
+    public JobStatusCountAggregator(Set<Long> activeJobIds) {
         this.activeJobIds = new HashSet<>(activeJobIds);
     }
 

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastResourceQueries;
+
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
@@ -93,7 +95,7 @@ class WorkerResourceServiceTest {
         assertTrue(snapshot.getWorkers().isEmpty());
     }
 
-    private static class TestWorkerResourceService extends WorkerResourceService {
+    private static class TestWorkerResourceService extends HazelcastResourceQueries {
         private final SeaTunnelServer seaTunnelServer;
         private final RuntimeException invocationFailure;
 

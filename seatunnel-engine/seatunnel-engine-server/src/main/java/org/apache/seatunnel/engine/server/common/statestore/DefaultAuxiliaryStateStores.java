@@ -17,24 +17,82 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import java.util.Objects;
+import java.util.function.Supplier;
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
-
-import java.util.Objects;
+import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStore;
 
 /** Default immutable implementation of {@link AuxiliaryStateStores}. */
 public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     private final MetricsSnapshotStateStore metricsSnapshotStore;
-    private final CheckpointOverviewStateStore checkpointOverviewStateStore;
+    private final Supplier<CheckpointOverviewStateStore> checkpointOverviewStateStore;
+    private final CheckpointOverviewStateStore ownedOverview;
+
+    private final FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore;
+    private final FinishedJobStore<JobMetrics> finishedJobMetricsStore;
+    private final FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore;
+
+    /** Retains the original 3.1.0 composition of the two auxiliary stores. */
+    public DefaultAuxiliaryStateStores(
+            MetricsSnapshotStateStore metrics, CheckpointOverviewStateStore overview) {
+        this(
+                metrics,
+                () -> overview,
+                Objects.requireNonNull(overview, "overview"),
+                null,
+                null,
+                null);
+    }
 
     public DefaultAuxiliaryStateStores(
             MetricsSnapshotStateStore metricsSnapshotStore,
-            CheckpointOverviewStateStore checkpointOverviewStateStore) {
+            Supplier<CheckpointOverviewStateStore> checkpointOverviewStateStore,
+            CheckpointOverviewStateStore ownedOverview,
+            FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore,
+            FinishedJobStore<JobMetrics> finishedJobMetricsStore,
+            FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore) {
         this.metricsSnapshotStore =
                 Objects.requireNonNull(metricsSnapshotStore, "metricsSnapshotStore");
         this.checkpointOverviewStateStore =
                 Objects.requireNonNull(
                         checkpointOverviewStateStore, "checkpointOverviewStateStore");
+        this.ownedOverview = ownedOverview;
+        this.finishedJobStateStore = finishedJobStateStore;
+        this.finishedJobMetricsStore = finishedJobMetricsStore;
+        this.finishedJobDAGInfoStore = finishedJobDAGInfoStore;
+    }
+
+    @Override
+    public FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore() {
+        if (finishedJobStateStore == null) {
+            throw new UnsupportedOperationException(
+                    "finishedJobStateStore is unavailable in this auxiliary store");
+        }
+        return finishedJobStateStore;
+    }
+
+    @Override
+    public FinishedJobStore<JobMetrics> finishedJobMetricsStore() {
+        if (finishedJobMetricsStore == null) {
+            throw new UnsupportedOperationException(
+                    "finishedJobMetricsStore is unavailable in this auxiliary store");
+        }
+        return finishedJobMetricsStore;
+    }
+
+    @Override
+    public FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
+        if (finishedJobDAGInfoStore == null) {
+            throw new UnsupportedOperationException(
+                    "finishedJobDAGInfoStore is unavailable in this auxiliary store");
+        }
+        return finishedJobDAGInfoStore;
     }
 
     @Override
@@ -44,12 +102,16 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
 
     @Override
     public CheckpointOverviewStateStore checkpointOverviewStateStore() {
-        return checkpointOverviewStateStore;
+        CheckpointOverviewStateStore current = checkpointOverviewStateStore.get();
+        if (current == null) {
+            throw new IllegalStateException("Checkpoint monitoring belongs to the active coordinator");
+        }
+        return current;
     }
 
     @Override
     public void close() {
-        closeIfPossible(checkpointOverviewStateStore);
+        closeIfPossible(ownedOverview);
         closeIfPossible(metricsSnapshotStore);
     }
 

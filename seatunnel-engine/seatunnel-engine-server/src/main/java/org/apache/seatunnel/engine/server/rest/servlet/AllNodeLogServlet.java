@@ -20,11 +20,9 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.log.FormatType;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -38,18 +36,15 @@ public class AllNodeLogServlet extends LogBaseServlet {
 
     private final LogService logService;
 
-    public AllNodeLogServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.logService = new LogService(nodeEngine);
+    public AllNodeLogServlet(LogService logService, HttpConfig httpConfig) {
+        super(httpConfig);
+        this.logService = logService;
     }
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        HttpConfig httpConfig =
-                seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
         String contextPath = httpConfig.getContextPath();
         String uri = req.getRequestURI();
 

@@ -17,12 +17,13 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
 
 import java.net.UnknownHostException;
@@ -64,10 +65,10 @@ public class BaseServiceHealthMetricsTest {
     }
 
     private static void assertTimeoutEntry(
-            JsonObject entry, String expectedHost, int expectedPort) {
-        Assertions.assertEquals(expectedHost, entry.get("host").asString());
+            ObjectNode entry, String expectedHost, int expectedPort) {
+        Assertions.assertEquals(expectedHost, entry.get("host").asText());
         Assertions.assertEquals(expectedPort, entry.get("port").asInt());
-        Assertions.assertEquals("timeout", entry.get("error").asString());
+        Assertions.assertEquals("timeout", entry.get("error").asText());
     }
 
     @Test
@@ -75,10 +76,10 @@ public class BaseServiceHealthMetricsTest {
         Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
         futures.put(address(5801), future(null));
 
-        JsonArray values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new TestService().collectHealthMetrics(futures);
 
         Assertions.assertEquals(1, values.size());
-        assertTimeoutEntry(values.get(0).asObject(), "127.0.0.1", 5801);
+        assertTimeoutEntry((ObjectNode) values.get(0), "127.0.0.1", 5801);
     }
 
     @Test
@@ -92,16 +93,16 @@ public class BaseServiceHealthMetricsTest {
                 future("isMaster=true, host=127.0.0.1, port=5804, heap.memory.used=135.7M"));
 
         long startNanos = System.nanoTime();
-        JsonArray values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new TestService().collectHealthMetrics(futures);
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
         Assertions.assertEquals(4, values.size());
-        assertTimeoutEntry(values.get(0).asObject(), "127.0.0.1", 5801);
-        assertTimeoutEntry(values.get(1).asObject(), "127.0.0.1", 5802);
-        assertTimeoutEntry(values.get(2).asObject(), "127.0.0.1", 5803);
-        JsonObject collected = values.get(3).asObject();
-        Assertions.assertEquals("true", collected.get("isMaster").asString());
-        Assertions.assertEquals("135.7M", collected.get("heap.memory.used").asString());
+        assertTimeoutEntry((ObjectNode) values.get(0), "127.0.0.1", 5801);
+        assertTimeoutEntry((ObjectNode) values.get(1), "127.0.0.1", 5802);
+        assertTimeoutEntry((ObjectNode) values.get(2), "127.0.0.1", 5803);
+        ObjectNode collected = (ObjectNode) values.get(3);
+        Assertions.assertEquals("true", collected.get("isMaster").asText());
+        Assertions.assertEquals("135.7M", collected.get("heap.memory.used").asText());
         // a per-member deadline would wait 3 x timeout for the three hanging members
         Assertions.assertTrue(
                 elapsedMillis < 2400,
@@ -117,7 +118,7 @@ public class BaseServiceHealthMetricsTest {
 
         Thread.currentThread().interrupt();
         try {
-            JsonArray values = new TestService().collectHealthMetrics(futures);
+            ArrayNode values = new TestService().collectHealthMetrics(futures);
             Assertions.assertEquals(0, values.size());
             Assertions.assertTrue(hanging.isDone() && hanging.isCancelled());
         } finally {
@@ -133,13 +134,13 @@ public class BaseServiceHealthMetricsTest {
         failed.completeExceptionally(new RuntimeException("boom"));
         futures.put(address(5801), failed);
 
-        JsonArray values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new TestService().collectHealthMetrics(futures);
 
         Assertions.assertEquals(1, values.size());
-        JsonObject entry = values.get(0).asObject();
-        Assertions.assertEquals("127.0.0.1", entry.get("host").asString());
+        ObjectNode entry = (ObjectNode) values.get(0);
+        Assertions.assertEquals("127.0.0.1", entry.get("host").asText());
         Assertions.assertEquals(5801, entry.get("port").asInt());
-        Assertions.assertEquals("execution-failure", entry.get("error").asString());
+        Assertions.assertEquals("execution-failure", entry.get("error").asText());
     }
 
     @Test
@@ -147,12 +148,12 @@ public class BaseServiceHealthMetricsTest {
         Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
         futures.put(address(5801), null);
 
-        JsonArray values = new TestService().collectHealthMetrics(futures);
+        ArrayNode values = new TestService().collectHealthMetrics(futures);
 
         Assertions.assertEquals(1, values.size());
-        JsonObject entry = values.get(0).asObject();
-        Assertions.assertEquals("127.0.0.1", entry.get("host").asString());
+        ObjectNode entry = (ObjectNode) values.get(0);
+        Assertions.assertEquals("127.0.0.1", entry.get("host").asText());
         Assertions.assertEquals(5801, entry.get("port").asInt());
-        Assertions.assertEquals("dispatch-failure", entry.get("error").asString());
+        Assertions.assertEquals("dispatch-failure", entry.get("error").asText());
     }
 }

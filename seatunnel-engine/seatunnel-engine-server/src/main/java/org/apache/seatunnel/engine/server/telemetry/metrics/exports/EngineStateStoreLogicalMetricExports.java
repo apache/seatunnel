@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
+import org.apache.seatunnel.engine.core.job.RefCount;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
@@ -119,18 +122,19 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         runSafely(
                 "engine_state_store_checkpoint_monitor",
                 () -> {
+                    String backend = server.usesLocalCheckpointOverview() ? "rocksdb" : BACKEND;
                     addMetric(
                             checkpointMonitorJobs,
                             server.getCheckpointMonitorService().getOverviewJobCount(),
-                            labelValues(BACKEND));
+                            labelValues(backend));
                     addMetric(
                             checkpointMonitorInProgressCheckpoints,
                             server.getCheckpointMonitorService().getInProgressCheckpointCount(),
-                            labelValues(BACKEND));
+                            labelValues(backend));
                     addMetric(
                             checkpointMonitorRetainedHistoryEntries,
                             server.getCheckpointMonitorService().getRetainedHistoryCount(),
-                            labelValues(BACKEND));
+                            labelValues(backend));
                 });
 
         runSafely(
@@ -218,7 +222,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
             return connectorPackageService.getTotalConnectorJarReferences();
         }
         long total = 0L;
-        for (org.apache.seatunnel.engine.core.job.RefCount refCount :
+        for (RefCount refCount :
                 getConnectorJarRefCounters().values()) {
             if (refCount != null && refCount.getReferences() != null) {
                 total += refCount.getReferences();
@@ -227,13 +231,8 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         return total;
     }
 
-    private com.hazelcast.map.IMap<?, org.apache.seatunnel.engine.core.job.RefCount>
-            getConnectorJarRefCounters() {
-        return getNode()
-                .hazelcastInstance
-                .getMap(
-                        org.apache.seatunnel.engine.common.Constant
-                                .IMAP_CONNECTOR_JAR_REF_COUNTERS);
+    private ConnectorJarRefCountStore<ConnectorJarIdentifier, RefCount> getConnectorJarRefCounters() {
+        return getServer().getEngineContext().getStateStores().connectorJarRefCountStore();
     }
 
     private void runSafely(String metricGroup, Runnable runnable) {

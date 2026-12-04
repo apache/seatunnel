@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.nio.ObjectDataInput;
@@ -39,12 +39,12 @@ public class JobInfo implements IdentifiedDataSerializable {
 
     @Override
     public int getFactoryId() {
-        return JobDataSerializerHook.FACTORY_ID;
+        return LegacyJobTypeIds.FACTORY_ID;
     }
 
     @Override
     public int getClassId() {
-        return JobDataSerializerHook.JOB_INFO;
+        return LegacyJobTypeIds.JOB_INFO;
     }
 
     @Override

@@ -17,6 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import com.hazelcast.spi.impl.NodeEngineImpl;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
@@ -25,14 +31,11 @@ import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
-
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.spi.impl.NodeEngineImpl;
-
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import org.apache.seatunnel.engine.server.operation.GetCheckpointHistoryOperation;
+import org.apache.seatunnel.engine.server.operation.GetCheckpointOverviewOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 public class CheckpointMonitorRestService extends BaseService {
 
@@ -40,8 +43,7 @@ public class CheckpointMonitorRestService extends BaseService {
         super(nodeEngine);
     }
 
-    public JsonObject getOverview(long jobId) {
-        CheckpointMonitorService monitorService = getMonitorService();
+    public ObjectNode getOverview(long jobId) {
         // `generatedAt` is stamped while the response is being built, so a
         // client can work out how old an in-progress checkpoint is from this
         // response alone. It is deliberately not the same thing as
@@ -53,42 +55,67 @@ public class CheckpointMonitorRestService extends BaseService {
         // Added outside the block below so it is present even when there is
         // no overview to report, which is also the case where a client most
         // needs to know the answer came from a live server.
-        JsonObject result =
-                new JsonObject()
-                        .add("jobId", String.valueOf(jobId))
-                        .add("generatedAt", System.currentTimeMillis());
-        if (monitorService == null) {
-            return result;
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put("jobId", String.valueOf(jobId));
+        result.put("generatedAt", System.currentTimeMillis());
+        Optional<CheckpointOverview> overview;
+        if (readFromActiveCoordinator()) {
+            Object response =
+                    NodeEngineUtil.sendOperationToMasterNode(
+                                    nodeEngine, new GetCheckpointOverviewOperation(jobId))
+                            .join();
+            overview = Optional.ofNullable(nodeEngine.getSerializationService().toObject(response));
+        } else {
+            CheckpointMonitorService monitorService = getMonitorService();
+            overview =
+                    monitorService == null ? Optional.empty() : monitorService.getOverview(jobId);
         }
-        Optional<CheckpointOverview> overview = monitorService.getOverview(jobId);
         overview.ifPresent(
                 snapshot -> {
-                    result.add("updatedAt", snapshot.getUpdatedAt());
-                    JsonArray pipelines = new JsonArray();
+                    result.put("updatedAt", snapshot.getUpdatedAt());
+                    ArrayNode pipelines = JsonUtils.createArrayNode();
                     for (Map.Entry<Integer, PipelineCheckpointOverview> entry :
                             snapshot.getPipelines().entrySet()) {
                         pipelines.add(pipelineOverviewToJson(entry.getKey(), entry.getValue()));
                     }
-                    result.add("pipelines", pipelines);
+                    result.set("pipelines", pipelines);
                 });
         return result;
     }
 
-    public JsonArray getHistory(
+    public ArrayNode getHistory(
             long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
-        CheckpointMonitorService monitorService = getMonitorService();
-        JsonArray result = new JsonArray();
-        if (monitorService == null) {
-            return result;
+        ArrayNode result = JsonUtils.createArrayNode();
+        List<CheckpointHistoryEntry> entries;
+        if (readFromActiveCoordinator()) {
+            Object response =
+                    NodeEngineUtil.sendOperationToMasterNode(
+                                    nodeEngine,
+                                    new GetCheckpointHistoryOperation(
+                                            jobId,
+                                            pipelineId,
+                                            limit,
+                                            status == null ? -1 : status.ordinal()))
+                            .join();
+            entries = nodeEngine.getSerializationService().toObject(response);
+        } else {
+            CheckpointMonitorService monitorService = getMonitorService();
+            entries =
+                    monitorService == null
+                            ? Collections.emptyList()
+                            : monitorService.getHistory(jobId, pipelineId, limit, status);
         }
-        List<CheckpointHistoryEntry> entries =
-                monitorService.getHistory(jobId, pipelineId, limit, status);
         entries.forEach(
                 entry ->
                         result.add(
                                 checkpointHistoryToJson(
                                         entry.getPipelineId(), entry.getCheckpointInfo())));
         return result;
+    }
+
+    private boolean readFromActiveCoordinator() {
+        SeaTunnelServer local = getSeaTunnelServer(false);
+        return local != null && local.usesLocalCheckpointOverview() && !local.isMasterNode();
     }
 
     private CheckpointMonitorService getMonitorService() {
@@ -99,73 +126,74 @@ public class CheckpointMonitorRestService extends BaseService {
         return seaTunnelServer.getCheckpointMonitorService();
     }
 
-    private JsonObject pipelineOverviewToJson(int pipelineId, PipelineCheckpointOverview overview) {
-        JsonObject object = new JsonObject().add("pipelineId", pipelineId);
-        JsonObject counts = new JsonObject();
-        counts.add("triggered", overview.getCounts().getTriggered());
-        counts.add("completed", overview.getCounts().getCompleted());
-        counts.add("failed", overview.getCounts().getFailed());
-        counts.add("inProgress", overview.getCounts().getInProgress());
-        counts.add("restored", overview.getCounts().getRestored());
-        object.add("counts", counts);
-        object.add("latestCompleted", checkpointInfoToJson(overview.getLatestCompleted()));
-        object.add("latestFailed", checkpointInfoToJson(overview.getLatestFailed()));
-        object.add("latestSavepoint", checkpointInfoToJson(overview.getLatestSavepoint()));
+    private ObjectNode pipelineOverviewToJson(int pipelineId, PipelineCheckpointOverview overview) {
+        ObjectNode object = JsonUtils.createObjectNode();
+        object.put("pipelineId", pipelineId);
+        ObjectNode counts = JsonUtils.createObjectNode();
+        counts.put("triggered", overview.getCounts().getTriggered());
+        counts.put("completed", overview.getCounts().getCompleted());
+        counts.put("failed", overview.getCounts().getFailed());
+        counts.put("inProgress", overview.getCounts().getInProgress());
+        counts.put("restored", overview.getCounts().getRestored());
+        object.set("counts", counts);
+        object.set("latestCompleted", checkpointInfoToJson(overview.getLatestCompleted()));
+        object.set("latestFailed", checkpointInfoToJson(overview.getLatestFailed()));
+        object.set("latestSavepoint", checkpointInfoToJson(overview.getLatestSavepoint()));
 
-        JsonArray inProgress = new JsonArray();
+        ArrayNode inProgress = JsonUtils.createArrayNode();
         for (InProgressCheckpoint checkpoint : overview.getInProgress()) {
-            JsonObject cp =
-                    new JsonObject()
-                            .add("checkpointId", checkpoint.getCheckpointId())
-                            .add(
-                                    "checkpointType",
-                                    checkpoint.getCheckpointType() == null
-                                            ? null
-                                            : checkpoint.getCheckpointType().getName())
-                            .add("triggerTimestamp", checkpoint.getTriggerTimestamp())
-                            .add("acknowledged", checkpoint.getAcknowledgedSubtasks())
-                            .add("total", checkpoint.getTotalSubtasks());
+            ObjectNode cp = JsonUtils.createObjectNode();
+            cp.put("checkpointId", checkpoint.getCheckpointId());
+            cp.put(
+                    "checkpointType",
+                    checkpoint.getCheckpointType() == null
+                            ? null
+                            : checkpoint.getCheckpointType().getName());
+            cp.put("triggerTimestamp", checkpoint.getTriggerTimestamp());
+            cp.put("acknowledged", checkpoint.getAcknowledgedSubtasks());
+            cp.put("total", checkpoint.getTotalSubtasks());
             inProgress.add(cp);
         }
-        object.add("inProgress", inProgress);
+        object.set("inProgress", inProgress);
 
-        JsonArray history = new JsonArray();
+        ArrayNode history = JsonUtils.createArrayNode();
         overview.getHistory()
                 .forEach(
                         entry ->
                                 history.add(
                                         checkpointHistoryToJson(
                                                 pipelineId, entry.getCheckpointInfo())));
-        object.add("history", history);
+        object.set("history", history);
         return object;
     }
 
-    private JsonObject checkpointHistoryToJson(int pipelineId, CheckpointInfo info) {
-        JsonObject obj = new JsonObject().add("pipelineId", pipelineId);
-        obj.add("checkpoint", checkpointInfoToJson(info));
+    private ObjectNode checkpointHistoryToJson(int pipelineId, CheckpointInfo info) {
+        ObjectNode obj = JsonUtils.createObjectNode();
+        obj.put("pipelineId", pipelineId);
+        obj.set("checkpoint", checkpointInfoToJson(info));
         return obj;
     }
 
-    private JsonObject checkpointInfoToJson(CheckpointInfo info) {
+    private ObjectNode checkpointInfoToJson(CheckpointInfo info) {
         if (info == null) {
-            return new JsonObject();
+            return JsonUtils.createObjectNode();
         }
-        JsonObject object = new JsonObject();
-        object.add("checkpointId", info.getCheckpointId());
-        object.add(
+        ObjectNode object = JsonUtils.createObjectNode();
+        object.put("checkpointId", info.getCheckpointId());
+        object.put(
                 "checkpointType",
                 info.getCheckpointType() == null ? null : info.getCheckpointType().getName());
-        object.add("status", info.getStatus() == null ? null : info.getStatus().name());
-        object.add("triggerTimestamp", info.getTriggerTimestamp());
+        object.put("status", info.getStatus() == null ? null : info.getStatus().name());
+        object.put("triggerTimestamp", info.getTriggerTimestamp());
         if (info.getCompletedTimestamp() != null) {
-            object.add("completedTimestamp", info.getCompletedTimestamp());
+            object.put("completedTimestamp", info.getCompletedTimestamp());
         }
         if (info.getDurationMillis() != null) {
-            object.add("durationMillis", info.getDurationMillis());
+            object.put("durationMillis", info.getDurationMillis());
         }
-        object.add("stateSize", info.getStateSize());
+        object.put("stateSize", info.getStateSize());
         if (info.getFailureReason() != null) {
-            object.add("failureReason", info.getFailureReason());
+            object.put("failureReason", info.getFailureReason());
         }
         return object;
     }

@@ -34,7 +34,6 @@ import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscov
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSourcePluginDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelTransformPluginDiscovery;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -58,7 +57,7 @@ import java.util.stream.Collectors;
  * refreshed.
  */
 @Slf4j
-public class OptionRulesService extends BaseService {
+public class OptionRulesService {
 
     private static final String PARAM_TYPE = "type";
     private static final String PARAM_PLUGIN = "plugin";
@@ -71,8 +70,7 @@ public class OptionRulesService extends BaseService {
     private final ConcurrentMap<PluginType, ConcurrentMap<String, OptionRuleResponse>>
             responseCache;
 
-    public OptionRulesService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public OptionRulesService() {
         Map<PluginType, PluginDiscovery<?>> discoveries = new EnumMap<>(PluginType.class);
         discoveries.put(PluginType.SOURCE, new SeaTunnelSourcePluginDiscovery());
         discoveries.put(PluginType.SINK, new SeaTunnelSinkPluginDiscovery());

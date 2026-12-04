@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -33,10 +35,6 @@ public class PageBaseServlet extends BaseServlet {
     private final String pageParam = "page";
     private final String rowsParam = "rows";
 
-    public PageBaseServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-    }
-
     /**
      * Paginates an already-built array, writing {@code {"data": [], "total": n}} when a page was
      * requested and the bare array otherwise.
@@ -46,7 +44,7 @@ public class PageBaseServlet extends BaseServlet {
      * discarding all but one page.
      */
     protected void writeJsonWithPagination(
-            HttpServletRequest req, HttpServletResponse resp, JsonArray jsonArray)
+            HttpServletRequest req, HttpServletResponse resp, ArrayNode jsonArray)
             throws IOException {
         int total = jsonArray.size();
 
@@ -58,14 +56,10 @@ public class PageBaseServlet extends BaseServlet {
         checkPageInRange(pageParams, total);
 
         int start = pageParams.getStart();
-        JsonArray paginatedArray = new JsonArray();
-        jsonArray
-                .values()
-                .subList(start, Math.min(start + pageParams.getRows(), total))
-                .forEach(
-                        t -> {
-                            paginatedArray.add(t);
-                        });
+        ArrayNode paginatedArray = JsonUtils.createArrayNode();
+        for (int i = start; i < Math.min(start + pageParams.getRows(), total); i++) {
+            paginatedArray.add(jsonArray.get(i));
+        }
         writeJsonPage(resp, paginatedArray, total);
     }
 
@@ -152,11 +146,11 @@ public class PageBaseServlet extends BaseServlet {
     }
 
     /** Writes the {@code {"data": [], "total": n}} envelope for an already-sliced page. */
-    protected void writeJsonPage(HttpServletResponse resp, JsonArray pageData, int total)
+    protected void writeJsonPage(HttpServletResponse resp, ArrayNode pageData, int total)
             throws IOException {
-        JsonObject paginatedObj = new JsonObject();
-        paginatedObj.add("data", pageData);
-        paginatedObj.add("total", total);
+        ObjectNode paginatedObj = JsonUtils.createObjectNode();
+        paginatedObj.set("data", pageData);
+        paginatedObj.put("total", total);
         writeJson(resp, paginatedObj);
     }
 }

@@ -68,6 +68,7 @@ public class YamlSeaTunnelConfigBuilder extends AbstractYamlConfigBuilder {
         } catch (Exception e) {
             throw ExceptionUtil.rethrow(e);
         }
+        config.getEngineConfig().validateBackends();
         config.setHazelcastConfig(ConfigProvider.locateAndGetMemberConfig(getProperties()));
         return config;
     }

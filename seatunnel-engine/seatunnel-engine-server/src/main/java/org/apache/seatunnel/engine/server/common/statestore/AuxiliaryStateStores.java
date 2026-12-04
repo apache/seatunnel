@@ -17,6 +17,13 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.store.FinishedJobStore;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 
@@ -41,6 +48,18 @@ public interface AuxiliaryStateStores extends AutoCloseable {
      * @return checkpoint overview state store
      */
     CheckpointOverviewStateStore checkpointOverviewStateStore();
+
+    default FinishedJobStateStore<JobState, JobStatus> finishedJobStateStore() {
+        throw new UnsupportedOperationException("This backend does not provide finishedJobStateStore");
+    }
+
+    default FinishedJobStore<JobMetrics> finishedJobMetricsStore() {
+        throw new UnsupportedOperationException("This backend does not provide finishedJobMetricsStore");
+    }
+
+    default FinishedJobStore<JobDAGInfo> finishedJobDAGInfoStore() {
+        throw new UnsupportedOperationException("This backend does not provide finishedJobDAGInfoStore");
+    }
 
     /**
      * Releases resources owned by auxiliary stores.

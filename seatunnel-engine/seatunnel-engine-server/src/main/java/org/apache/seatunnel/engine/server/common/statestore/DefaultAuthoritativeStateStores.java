@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 
 import java.util.Objects;
 
@@ -26,7 +30,11 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
 
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;
+    private final CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore;
+    private final CleanupStateStore<PipelineLocation, PipelineCleanupRecord>
+            pipelineCleanupStateStore;
 
+    /** Compatibility constructor for the counter-only bundle exposed in 3.1.0. */
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
             CounterStateStore<String> errorHandlerCounterStore) {
@@ -34,6 +42,23 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
                 Objects.requireNonNull(errorHandlerCounterStore, "errorHandlerCounterStore");
+        this.jobCleanupStateStore = null;
+        this.pipelineCleanupStateStore = null;
+    }
+
+    public DefaultAuthoritativeStateStores(
+            CounterStateStore<String> checkpointCounterStore,
+            CounterStateStore<String> errorHandlerCounterStore,
+            CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore,
+            CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore) {
+        this.checkpointCounterStore =
+                Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
+        this.errorHandlerCounterStore =
+                Objects.requireNonNull(errorHandlerCounterStore, "errorHandlerCounterStore");
+        this.jobCleanupStateStore =
+                Objects.requireNonNull(jobCleanupStateStore, "jobCleanupStateStore");
+        this.pipelineCleanupStateStore =
+                Objects.requireNonNull(pipelineCleanupStateStore, "pipelineCleanupStateStore");
     }
 
     @Override
@@ -44,5 +69,21 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     @Override
     public CounterStateStore<String> errorHandlerCounterStore() {
         return errorHandlerCounterStore;
+    }
+
+    @Override
+    public CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore() {
+        if (jobCleanupStateStore == null) {
+            throw new IllegalStateException("The counter-only bundle has no cleanup stores");
+        }
+        return jobCleanupStateStore;
+    }
+
+    @Override
+    public CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
+        if (pipelineCleanupStateStore == null) {
+            throw new IllegalStateException("The counter-only bundle has no cleanup stores");
+        }
+        return pipelineCleanupStateStore;
     }
 }

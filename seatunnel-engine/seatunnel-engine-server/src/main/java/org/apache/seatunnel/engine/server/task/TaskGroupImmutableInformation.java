@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
@@ -27,7 +28,6 @@ import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.AllArgsConstructor;
 
 import java.io.IOException;
 import java.net.URL;
@@ -36,7 +36,6 @@ import java.util.List;
 import java.util.Set;
 
 @lombok.Data
-@AllArgsConstructor
 public class TaskGroupImmutableInformation implements IdentifiedDataSerializable {
     private long jobId;
     // Each deployment generates a new executionId
@@ -48,7 +47,7 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
 
     private String taskGroupName;
 
-    private List<Data> tasksData;
+    @lombok.EqualsAndHashCode.Exclude private List<byte[]> taskPayloads;
 
     private List<Set<URL>> jars;
 
@@ -65,6 +64,83 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
     private List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
 
     public TaskGroupImmutableInformation() {}
+
+    /** Retains the constructor used by SeaTunnel 3.1 callers. */
+    public TaskGroupImmutableInformation(
+            long jobId,
+            long executionId,
+            TaskGroupType taskGroupType,
+            TaskGroupLocation taskGroupLocation,
+            String taskGroupName,
+            List<Data> tasksData,
+            List<Set<URL>> jars,
+            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers) {
+        this(
+                jobId,
+                executionId,
+                taskGroupType,
+                taskGroupLocation,
+                taskGroupName,
+                jars,
+                connectorJarIdentifiers);
+        setTasksData(tasksData);
+    }
+
+    private TaskGroupImmutableInformation(
+            long jobId,
+            long executionId,
+            TaskGroupType taskGroupType,
+            TaskGroupLocation taskGroupLocation,
+            String taskGroupName,
+            List<Set<URL>> jars,
+            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers) {
+        this.jobId = jobId;
+        this.executionId = executionId;
+        this.taskGroupType = taskGroupType;
+        this.taskGroupLocation = taskGroupLocation;
+        this.taskGroupName = taskGroupName;
+        this.jars = jars;
+        this.connectorJarIdentifiers = connectorJarIdentifiers;
+    }
+
+    /**
+     * Creates a deployment description from tasks previously encoded by the coordinator. The task,
+     * jar and connector identifier lists retain their indexing: the worker restores each task with
+     * the class loader built from the jar set at the same position. The description retains these
+     * collections and their byte arrays. Callers must finish populating them before deployment.
+     */
+    public static TaskGroupImmutableInformation fromPayloads(
+            long jobId,
+            long executionId,
+            TaskGroupType taskGroupType,
+            TaskGroupLocation taskGroupLocation,
+            String taskGroupName,
+            List<byte[]> taskPayloads,
+            List<Set<URL>> jars,
+            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers) {
+        TaskGroupImmutableInformation description =
+                new TaskGroupImmutableInformation(
+                        jobId,
+                        executionId,
+                        taskGroupType,
+                        taskGroupLocation,
+                        taskGroupName,
+                        jars,
+                        connectorJarIdentifiers);
+        description.taskPayloads = taskPayloads;
+        return description;
+    }
+
+    /** Returns the live list exposed by the 3.1 Java API. */
+    @lombok.EqualsAndHashCode.Include
+    public List<Data> getTasksData() {
+        return HazelcastDeploymentPayloadCodec.asDataList(taskPayloads);
+    }
+
+    /** Retains the 3.1 setter for callers supplying a list of Hazelcast Data containers. */
+    public void setTasksData(List<Data> tasksData) {
+        this.taskPayloads = HazelcastDeploymentPayloadCodec.asPayloadList(tasksData);
+    }
 
     @Override
     public int getFactoryId() {
@@ -83,9 +159,9 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
         out.writeObject(taskGroupType);
         out.writeObject(jars);
         out.writeObject(connectorJarIdentifiers);
-        out.writeInt(tasksData.size());
-        for (Data data : tasksData) {
-            IOUtil.writeData(out, data);
+        out.writeInt(taskPayloads.size());
+        for (byte[] payload : taskPayloads) {
+            IOUtil.writeData(out, HazelcastDeploymentPayloadCodec.data(payload));
         }
         out.writeObject(taskGroupLocation);
         out.writeString(taskGroupName);
@@ -99,9 +175,9 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
         jars = in.readObject();
         connectorJarIdentifiers = in.readObject();
         int size = in.readInt();
-        tasksData = new ArrayList<>(size);
+        taskPayloads = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            tasksData.add(IOUtil.readData(in));
+            taskPayloads.add(HazelcastDeploymentPayloadCodec.bytes(IOUtil.readData(in)));
         }
         taskGroupLocation = in.readObject();
         taskGroupName = in.readString();

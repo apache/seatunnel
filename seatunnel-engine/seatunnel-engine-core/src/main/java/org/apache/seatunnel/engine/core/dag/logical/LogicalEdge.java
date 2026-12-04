@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.core.dag.logical;
 
-import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -53,12 +53,12 @@ public class LogicalEdge implements IdentifiedDataSerializable {
 
     @Override
     public int getFactoryId() {
-        return JobDataSerializerHook.FACTORY_ID;
+        return LegacyJobTypeIds.FACTORY_ID;
     }
 
     @Override
     public int getClassId() {
-        return JobDataSerializerHook.LOGICAL_EDGE;
+        return LegacyJobTypeIds.LOGICAL_EDGE;
     }
 
     @Override

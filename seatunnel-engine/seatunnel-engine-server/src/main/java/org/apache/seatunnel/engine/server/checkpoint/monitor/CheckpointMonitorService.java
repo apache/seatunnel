@@ -56,6 +56,13 @@ public class CheckpointMonitorService {
         this.maxHistorySize = maxHistorySize;
     }
 
+    /** Pins this monitor to its coordinator term's store, including during teardown. */
+    public CheckpointMonitorService(CheckpointOverviewStateStore overviewStore, int maxHistorySize) {
+        this.engineContext = null;
+        this.overviewMap = Objects.requireNonNull(overviewStore, "overviewStore");
+        this.maxHistorySize = maxHistorySize;
+    }
+
     private CheckpointOverviewStateStore getOverviewMap() {
         if (overviewMap == null) {
             synchronized (this) {

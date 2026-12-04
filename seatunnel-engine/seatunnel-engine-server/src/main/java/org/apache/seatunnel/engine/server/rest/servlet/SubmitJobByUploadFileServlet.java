@@ -29,7 +29,6 @@ import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import org.apache.commons.io.IOUtils;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -44,9 +43,8 @@ import java.nio.charset.StandardCharsets;
 public class SubmitJobByUploadFileServlet extends BaseServlet {
     private final JobInfoService jobInfoService;
 
-    public SubmitJobByUploadFileServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+    public SubmitJobByUploadFileServlet(JobInfoService jobInfoService) {
+        this.jobInfoService = jobInfoService;
     }
 
     @Override

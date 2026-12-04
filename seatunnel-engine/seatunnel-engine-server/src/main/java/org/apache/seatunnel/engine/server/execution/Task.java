@@ -18,22 +18,19 @@
 package org.apache.seatunnel.engine.server.execution;
 
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
+import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.Stateful;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
-import com.hazelcast.internal.metrics.DynamicMetricsProvider;
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import lombok.NonNull;
 
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.List;
 
-public interface Task
-        extends DynamicMetricsProvider, InternalCheckpointListener, Stateful, Serializable {
+public interface Task extends InternalCheckpointListener, Stateful, Serializable {
 
     default void init() throws Exception {}
 
@@ -65,6 +62,6 @@ public interface Task
         return null;
     }
 
-    @Override
-    default void provideDynamicMetrics(MetricDescriptor tagger, MetricsCollectionContext context) {}
+    /** Emits this task's metrics with the engine-provided task group tags. */
+    default void collectMetrics(ClusterMetricCollector collector) {}
 }

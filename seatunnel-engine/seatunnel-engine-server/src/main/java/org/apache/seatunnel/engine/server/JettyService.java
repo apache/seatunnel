@@ -25,11 +25,13 @@ import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletContextHandle
 import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletHolder;
 import org.apache.seatunnel.shade.org.eclipse.jetty.util.ssl.SslContextFactory;
 
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.rpc.ZetaRpcClient;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.WebUiFragmentRedirectFilter;
+import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.AllNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointHistoryServlet;
@@ -55,8 +57,8 @@ import org.apache.seatunnel.engine.server.rest.servlet.SystemMonitoringServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.ThreadDumpServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.UpdateTagsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.ZetaRpcServlet;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import shade.org.apache.commons.lang3.StringUtils;
 
@@ -102,15 +104,12 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORK
 @Slf4j
 public class JettyService {
 
-    private NodeEngineImpl nodeEngine;
-    private SeaTunnelConfig seaTunnelConfig;
+    private final HttpConfig httpConfig;
     private final ServerConnector httpConnector;
     Server server;
 
-    public JettyService(NodeEngineImpl nodeEngine, SeaTunnelConfig seaTunnelConfig) {
-        this.nodeEngine = nodeEngine;
-        this.seaTunnelConfig = seaTunnelConfig;
-        HttpConfig httpConfig = seaTunnelConfig.getEngineConfig().getHttpConfig();
+    public JettyService(HttpConfig httpConfig) {
+        this.httpConfig = httpConfig;
         this.server = new Server();
 
         if (httpConfig.isEnabled()) {
@@ -129,7 +128,7 @@ public class JettyService {
 
         if (httpConfig.isEnableHttps()) {
             // Enable https
-            enableHttps(server, seaTunnelConfig);
+            enableHttps(server);
         }
     }
 
@@ -141,12 +140,11 @@ public class JettyService {
         int boundPort = httpConnector == null ? -1 : httpConnector.getLocalPort();
         return boundPort > 0
                 ? boundPort
-                : seaTunnelConfig.getEngineConfig().getHttpConfig().getPort();
+                : httpConfig.getPort();
     }
 
-    public void enableHttps(Server server, SeaTunnelConfig seaTunnelConfig) {
+    private void enableHttps(Server server) {
 
-        HttpConfig httpConfig = seaTunnelConfig.getEngineConfig().getHttpConfig();
         int httpsPort = httpConfig.getHttpsPort();
         String keyStorePath = httpConfig.getKeyStorePath();
         String keyStorePassword = httpConfig.getKeyStorePassword();
@@ -179,17 +177,16 @@ public class JettyService {
         return megabytes <= 0 ? -1L : megabytes * 1024L * 1024L;
     }
 
-    public void createJettyServer() {
+    public void createJettyServer(RestServices services) {
 
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.SESSIONS);
-        context.setContextPath(seaTunnelConfig.getEngineConfig().getHttpConfig().getContextPath());
+        context.setContextPath(httpConfig.getContextPath());
 
         // Add exception handling filter
         FilterHolder exceptionFilterHolder = new FilterHolder(new ExceptionHandlingFilter());
         context.addFilter(exceptionFilterHolder, "/*", EnumSet.of(DispatcherType.REQUEST));
 
         // Add basic authentication filter if enabled
-        HttpConfig httpConfig = seaTunnelConfig.getEngineConfig().getHttpConfig();
         if (httpConfig.isEnableBasicAuth()) {
             log.info("Basic authentication is enabled for web UI");
             FilterHolder basicAuthFilterHolder = new FilterHolder(new BasicAuthFilter(httpConfig));
@@ -212,46 +209,49 @@ public class JettyService {
         }
 
         context.addServlet(defaultServlet, "/");
+        JobInfoService jobInfoService = services.getJobInfo();
+        context.addServlet(
+                new ServletHolder(new ZetaRpcServlet(jobInfoService)), ZetaRpcClient.PATH);
 
-        ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeEngine));
-        ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(nodeEngine));
-        ServletHolder pendingJobsHolder = new ServletHolder(new PendingJobsServlet(nodeEngine));
-        ServletHolder finishedJobsHolder = new ServletHolder(new FinishedJobsServlet(nodeEngine));
+        ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(services.getOverview()));
+        ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(jobInfoService));
+        ServletHolder pendingJobsHolder = new ServletHolder(new PendingJobsServlet(services.getPendingJobs()));
+        ServletHolder finishedJobsHolder = new ServletHolder(new FinishedJobsServlet(jobInfoService));
         ServletHolder systemMonitoringHolder =
-                new ServletHolder(new SystemMonitoringServlet(nodeEngine));
+                new ServletHolder(new SystemMonitoringServlet(services.getSystemMonitoring()));
         ServletHolder workerResourceHolder =
-                new ServletHolder(new WorkerResourceServlet(nodeEngine));
-        ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(nodeEngine));
-        ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(nodeEngine));
+                new ServletHolder(new WorkerResourceServlet(services.getWorkerResource()));
+        ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(jobInfoService));
+        ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(services.getThreadDump()));
 
-        ServletHolder submitJobHolder = new ServletHolder(new SubmitJobServlet(nodeEngine));
+        ServletHolder submitJobHolder = new ServletHolder(new SubmitJobServlet(jobInfoService));
         ServletHolder submitJobByUploadFileHolder =
-                new ServletHolder(new SubmitJobByUploadFileServlet(nodeEngine));
+                new ServletHolder(new SubmitJobByUploadFileServlet(jobInfoService));
 
-        ServletHolder submitJobsHolder = new ServletHolder(new SubmitJobsServlet(nodeEngine));
-        ServletHolder stopJobHolder = new ServletHolder(new StopJobServlet(nodeEngine));
-        ServletHolder stopJobsHolder = new ServletHolder(new StopJobsServlet(nodeEngine));
-        ServletHolder encryptConfigHolder = new ServletHolder(new EncryptConfigServlet(nodeEngine));
-        ServletHolder updateTagsHandler = new ServletHolder(new UpdateTagsServlet(nodeEngine));
+        ServletHolder submitJobsHolder = new ServletHolder(new SubmitJobsServlet(jobInfoService));
+        ServletHolder stopJobHolder = new ServletHolder(new StopJobServlet(jobInfoService));
+        ServletHolder stopJobsHolder = new ServletHolder(new StopJobsServlet(jobInfoService));
+        ServletHolder encryptConfigHolder = new ServletHolder(new EncryptConfigServlet(services.getEncryptConfig()));
+        ServletHolder updateTagsHandler = new ServletHolder(new UpdateTagsServlet(services.getUpdateTags()));
 
         ServletHolder runningThreadsHolder =
-                new ServletHolder(new RunningThreadsServlet(nodeEngine));
+                new ServletHolder(new RunningThreadsServlet(services.getRunningThread()));
 
         ServletHolder allNodeLogServletHolder =
-                new ServletHolder(new AllNodeLogServlet(nodeEngine));
+                new ServletHolder(new AllNodeLogServlet(services.getLog(), httpConfig));
         ServletHolder currentNodeLogServlet =
-                new ServletHolder(new CurrentNodeLogServlet(nodeEngine));
-        ServletHolder allLogNameServlet = new ServletHolder(new AllLogNameServlet(nodeEngine));
-        ServletHolder loggersServlet = new ServletHolder(new LoggersServlet(nodeEngine));
+                new ServletHolder(new CurrentNodeLogServlet(services.getLog(), httpConfig));
+        ServletHolder allLogNameServlet = new ServletHolder(new AllLogNameServlet(services.getLog(), httpConfig));
+        ServletHolder loggersServlet = new ServletHolder(new LoggersServlet(services.getLoggerLevel()));
 
-        ServletHolder metricsServlet = new ServletHolder(new MetricsServlet(nodeEngine));
+        ServletHolder metricsServlet = new ServletHolder(new MetricsServlet(services.getMetricSamples()));
         ServletHolder realtimeMetricsServlet =
-                new ServletHolder(new RealtimeMetricsServlet(nodeEngine));
-        ServletHolder optionRulesHolder = new ServletHolder(new OptionRulesServlet(nodeEngine));
+                new ServletHolder(new RealtimeMetricsServlet(services.getMasterNode(), services.getRealtimeMetrics()));
+        ServletHolder optionRulesHolder = new ServletHolder(new OptionRulesServlet(services.getOptionRules()));
         ServletHolder checkpointOverviewHolder =
-                new ServletHolder(new CheckpointOverviewServlet(nodeEngine));
+                new ServletHolder(new CheckpointOverviewServlet(services.getCheckpointMonitorRest()));
         ServletHolder checkpointHistoryHolder =
-                new ServletHolder(new CheckpointHistoryServlet(nodeEngine));
+                new ServletHolder(new CheckpointHistoryServlet(services.getCheckpointMonitorRest()));
 
         context.addServlet(overviewHolder, convertUrlToPath(REST_URL_OVERVIEW));
         context.addServlet(runningJobsHolder, convertUrlToPath(REST_URL_RUNNING_JOBS));

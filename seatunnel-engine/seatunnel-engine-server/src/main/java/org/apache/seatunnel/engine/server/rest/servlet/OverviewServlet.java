@@ -17,14 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Request;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.rest.service.OverviewService;
 
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.internal.util.JsonUtil;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -40,9 +38,8 @@ public class OverviewServlet extends BaseServlet {
 
     private final OverviewService overviewService;
 
-    public OverviewServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.overviewService = new OverviewService(nodeEngine);
+    public OverviewServlet(OverviewService overviewService) {
+        this.overviewService = overviewService;
     }
 
     @Override
@@ -63,10 +60,11 @@ public class OverviewServlet extends BaseServlet {
         long startNs = System.nanoTime();
         Map<String, String> tags = getParameterMap(req);
 
-        JsonObject body =
-                JsonUtil.toJsonObject(
-                        JsonUtils.toMap(
-                                JsonUtils.toJsonString(overviewService.getOverviewInfo(tags))));
+        // Every overview value was rendered as its string form by the former Hazelcast helper, so
+        // the response shape stays unchanged.
+        ObjectNode body = JsonUtils.createObjectNode();
+        JsonUtils.toMap(JsonUtils.toJsonString(overviewService.getOverviewInfo(tags)))
+                .forEach((key, value) -> body.put(key, String.valueOf(value)));
 
         long costMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
         long dispatchDelayMs = receivedMs <= 0 ? -1 : Math.max(0, nowMs - receivedMs);

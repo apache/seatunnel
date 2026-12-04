@@ -34,10 +34,8 @@ import lombok.Data;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 
-import static com.hazelcast.internal.util.Preconditions.checkBackupCount;
-import static com.hazelcast.internal.util.Preconditions.checkNotNull;
-import static com.hazelcast.internal.util.Preconditions.checkPositive;
 
 @Data
 public class EngineConfig {
@@ -91,6 +89,28 @@ public class EngineConfig {
     private long stateCleanupDelayMillis =
             ServerConfigOptions.MasterServerConfigOptions.STATE_CLEANUP_DELAY_MILLIS.defaultValue();
 
+    private String clusterBackend = ServerConfigOptions.CLUSTER_BACKEND.defaultValue();
+    private String storeBackend = ServerConfigOptions.STORE_BACKEND.defaultValue();
+    private String rocksdbDir;
+
+    /** Validate the selected implementations before opening a cluster member or local store. */
+    public void validateBackends() {
+        if (!"hazelcast".equals(clusterBackend)) {
+            throw new IllegalArgumentException(
+                    "seatunnel.engine.cluster.backend=" + clusterBackend
+                            + " is unavailable in this build; supported: hazelcast");
+        }
+        if (!"hazelcast".equals(storeBackend) && !"rocksdb".equals(storeBackend)) {
+            throw new IllegalArgumentException(
+                    "Unknown seatunnel.engine.store.backend: " + storeBackend
+                            + "; supported: hazelcast, rocksdb");
+        }
+        if ("rocksdb".equals(storeBackend) && (rocksdbDir == null || rocksdbDir.trim().isEmpty())) {
+            throw new IllegalArgumentException(
+                    "seatunnel.engine.store.rocksdb-dir is required for the rocksdb backend");
+        }
+    }
+
     private ClusterRole clusterRole = ClusterRole.MASTER_AND_WORKER;
 
     private String eventReportHttpApi;
@@ -137,8 +157,16 @@ public class EngineConfig {
 
     private MetadataConfig metadataConfig = ServerConfigOptions.METADATA.defaultValue();
 
+    private static void checkPositive(long value, String message) {
+        if (value <= 0) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
     public void setBackupCount(int newBackupCount) {
-        checkBackupCount(newBackupCount, 0);
+        if (newBackupCount < 0 || newBackupCount > 6) {
+            throw new IllegalArgumentException("backup-count must be between 0 and 6");
+        }
         this.backupCount = newBackupCount;
     }
 
@@ -191,7 +219,7 @@ public class EngineConfig {
     }
 
     public void setTaskExecutionThreadShareMode(ThreadShareMode taskExecutionThreadShareMode) {
-        checkNotNull(queueType);
+        Objects.requireNonNull(queueType, "queueType");
         this.taskExecutionThreadShareMode = taskExecutionThreadShareMode;
     }
 
@@ -213,7 +241,7 @@ public class EngineConfig {
     }
 
     public EngineConfig setQueueType(QueueType queueType) {
-        checkNotNull(queueType);
+        Objects.requireNonNull(queueType, "queueType");
         this.queueType = queueType;
         return this;
     }

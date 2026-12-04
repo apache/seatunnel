@@ -23,7 +23,11 @@ This directory contains the scripts and scenario files used by the
 The workflow verifies that a savepoint written by the previous stable SeaTunnel
 release can be restored by the current `dev` distribution. A passing run means
 the current code can read the selected scenario's checkpoint, source state and
-sink state from the older release and finish the restored job.
+sink state from the older release and finish the restored job. For the 3.1.0
+baseline, the unmodified release CLI also lists the restored job, submits the
+output assertion job and cancels an endless restored job on the upgraded cluster.
+A Java client compiled against 3.1.0 runs with the current distribution's JARs
+to check binary linkage of the published SDK.
 
 ## Current Scenarios
 
@@ -31,7 +35,9 @@ sink state from the older release and finish the restored job.
 writes through the transactional `LocalFile` sink, creates a savepoint while the
 job is still running, starts the current `dev` distribution with the same
 checkpoint storage, restores the same job id, and verifies the restored output
-with the `Assert` sink.
+with the `Assert` sink. For 3.1.0 it also runs a batch job on a two-member
+cluster in both arrangements, first with the release master and current worker,
+then with the current master and release worker.
 
 `mysql-cdc-multitable-localfile` starts a MySQL 8 container, seeds two source
 tables, starts a multi-table `MySQL-CDC` job on the old release, writes through

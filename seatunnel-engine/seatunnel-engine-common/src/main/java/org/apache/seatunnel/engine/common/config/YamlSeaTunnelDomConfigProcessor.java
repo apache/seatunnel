@@ -141,6 +141,29 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
         return coordinatorServiceConfig;
     }
 
+    private void parseClusterBackend(Node section, EngineConfig engineConfig) {
+        for (Node field : childElements(section)) {
+            String name = cleanNodeName(field);
+            if (!ServerConfigOptions.CLUSTER_BACKEND.key().equals(name)) {
+                throw new InvalidConfigurationException("Unknown seatunnel.engine.cluster option: " + name);
+            }
+            engineConfig.setClusterBackend(getTextContent(field).trim());
+        }
+    }
+
+    private void parseStoreBackend(Node section, EngineConfig engineConfig) {
+        for (Node field : childElements(section)) {
+            String name = cleanNodeName(field);
+            if (ServerConfigOptions.STORE_BACKEND.key().equals(name)) {
+                engineConfig.setStoreBackend(getTextContent(field).trim());
+            } else if (ServerConfigOptions.ROCKSDB_DIR.key().equals(name)) {
+                engineConfig.setRocksdbDir(getTextContent(field).trim());
+            } else {
+                throw new InvalidConfigurationException("Unknown seatunnel.engine.store option: " + name);
+            }
+        }
+    }
+
     /**
      * Parses the top-level engine section, including stain trace sampling and file output options.
      */
@@ -148,7 +171,11 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
         final EngineConfig engineConfig = config.getEngineConfig();
         for (Node node : childElements(engineNode)) {
             String name = cleanNodeName(node);
-            if (ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT.key().equals(name)) {
+            if ("cluster".equals(name)) {
+                parseClusterBackend(node, engineConfig);
+            } else if ("store".equals(name)) {
+                parseStoreBackend(node, engineConfig);
+            } else if (ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT.key().equals(name)) {
                 engineConfig.setBackupCount(
                         getIntegerValue(
                                 ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT.key(),

@@ -18,30 +18,22 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.utils.RestUtil;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
-import com.hazelcast.cluster.impl.MemberImpl;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.spi.impl.NodeEngineImpl;
-import lombok.extern.slf4j.Slf4j;
-
-import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
-@Slf4j
-public class UpdateTagsService extends BaseService {
-    public UpdateTagsService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+public class UpdateTagsService {
+    private final Consumer<Map<String, String>> updateLocalTags;
+
+    public UpdateTagsService(Consumer<Map<String, String>> updateLocalTags) {
+        this.updateLocalTags = updateLocalTags;
     }
 
-    public JsonObject updateTags(byte[] requestBody) {
-        Map<String, Object> params = JsonUtils.toMap(requestHandle(requestBody));
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-
-        NodeEngineImpl nodeEngine = seaTunnelServer.getNodeEngine();
-        MemberImpl localMember = nodeEngine.getLocalMember();
-
+    public ObjectNode updateTags(byte[] requestBody) {
+        Map<String, Object> params = JsonUtils.toMap(RestUtil.parseRequestBody(requestBody));
         Map<String, String> tags =
                 params.entrySet().stream()
                         .collect(
@@ -51,15 +43,10 @@ public class UpdateTagsService extends BaseService {
                                                 value.getValue() != null
                                                         ? value.getValue().toString()
                                                         : ""));
-        // Read before the change, because updateAttribute replaces the whole tag set: without this
-        // copy the tags a job was scheduled against are gone with no record of what they were.
-        Map<String, String> previousTags = new HashMap<>(localMember.getAttributes());
-        localMember.updateAttribute(tags);
-        log.info(
-                "Node tags updated: node={}, {} -> {}",
-                localMember.getAddress(),
-                previousTags,
-                tags);
-        return new JsonObject().add("status", "success").add("message", "update node tags done.");
+        updateLocalTags.accept(tags);
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put("status", "success");
+        result.put("message", "update node tags done.");
+        return result;
     }
 }

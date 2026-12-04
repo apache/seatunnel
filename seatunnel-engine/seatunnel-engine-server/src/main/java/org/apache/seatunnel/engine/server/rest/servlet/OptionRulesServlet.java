@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 import org.apache.seatunnel.engine.server.rest.ErrResponse;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -36,9 +35,8 @@ public class OptionRulesServlet extends BaseServlet {
 
     private final OptionRulesService optionRulesService;
 
-    public OptionRulesServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.optionRulesService = new OptionRulesService(nodeEngine);
+    public OptionRulesServlet(OptionRulesService optionRulesService) {
+        this.optionRulesService = optionRulesService;
     }
 
     @Override

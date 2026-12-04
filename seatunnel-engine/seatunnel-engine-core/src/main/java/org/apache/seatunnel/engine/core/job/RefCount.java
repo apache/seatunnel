@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -36,12 +36,12 @@ public class RefCount implements IdentifiedDataSerializable {
 
     @Override
     public int getFactoryId() {
-        return JobDataSerializerHook.FACTORY_ID;
+        return LegacyJobTypeIds.FACTORY_ID;
     }
 
     @Override
     public int getClassId() {
-        return JobDataSerializerHook.CONNECTOR_JAR_REF_COUNT;
+        return LegacyJobTypeIds.CONNECTOR_JAR_REF_COUNT;
     }
 
     @Override

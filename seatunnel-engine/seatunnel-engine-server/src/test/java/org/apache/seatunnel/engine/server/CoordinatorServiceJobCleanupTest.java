@@ -30,6 +30,8 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -562,16 +564,21 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         runningJobInfoIMap.put(jobId, jobInfo);
         runningJobStateIMap.put(jobId, JobStatus.RUNNING);
 
-        IMap<Long, JobInfo> spiedRunningJobInfoIMap = Mockito.spy(runningJobInfoIMap);
+        JobInfoStateStore<JobInfo> spiedRunningJobInfoStore =
+                Mockito.spy(new HazelcastJobInfoStateStore(runningJobInfoIMap));
         doThrow(new RetryableHazelcastException("loading"))
-                .when(spiedRunningJobInfoIMap)
+                .when(spiedRunningJobInfoStore)
                 .get(jobId);
-        ReflectionUtils.setField(coordinatorService, "runningJobInfoIMap", spiedRunningJobInfoIMap);
+        ReflectionUtils.setField(
+                coordinatorService, "runningJobInfoStore", spiedRunningJobInfoStore);
 
         try {
             invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
         } finally {
-            ReflectionUtils.setField(coordinatorService, "runningJobInfoIMap", runningJobInfoIMap);
+            ReflectionUtils.setField(
+                    coordinatorService,
+                    "runningJobInfoStore",
+                    new HazelcastJobInfoStateStore(runningJobInfoIMap));
         }
 
         Long[] jobStateTimestamps = runningJobStateTimestampsIMap.get(jobId);

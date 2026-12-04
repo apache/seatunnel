@@ -17,12 +17,8 @@
 
 package org.apache.seatunnel.engine.server.task;
 
-import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.internal.metrics.MetricsCollectionContext;
 
 public abstract class CoordinatorTask extends AbstractTask {
 
@@ -45,15 +41,4 @@ public abstract class CoordinatorTask extends AbstractTask {
         return metricsContext;
     }
 
-    @Override
-    public void provideDynamicMetrics(
-            MetricDescriptor descriptor, MetricsCollectionContext context) {
-        if (null != metricsContext) {
-            metricsContext.provideDynamicMetrics(
-                    descriptor
-                            .copy()
-                            .withTag(MetricTags.TASK_NAME, this.getClass().getSimpleName()),
-                    context);
-        }
-    }
 }

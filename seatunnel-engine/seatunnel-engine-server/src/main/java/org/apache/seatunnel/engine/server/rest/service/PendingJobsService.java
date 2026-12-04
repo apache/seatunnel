@@ -17,29 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetPendingJobsOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
-
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Map;
 
-public class PendingJobsService extends BaseService {
-
-    public PendingJobsService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-    }
-
-    public PendingJobsResponse getPendingJobs(Map<String, String> tags, Long jobId, int limit) {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        if (seaTunnelServer == null) {
-            return (PendingJobsResponse)
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine, new GetPendingJobsOperation(tags, jobId, limit))
-                            .join();
-        }
-        return seaTunnelServer.getCoordinatorService().getPendingJobs(tags, jobId, limit);
-    }
+/** Queries jobs that are waiting for resources, optionally filtered by job or worker tags. */
+public interface PendingJobsService {
+    PendingJobsResponse getPendingJobs(Map<String, String> tags, Long jobId, int limit);
 }

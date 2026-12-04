@@ -39,6 +39,8 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
+import org.apache.seatunnel.engine.store.CheckpointControlStore;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -1006,6 +1008,15 @@ public class CheckpointCoordinatorTest
      * mocked, so the test never touches Hazelcast / Hadoop I/O.
      */
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
+        @SuppressWarnings("unchecked")
+        CheckpointControlStore<TaskLocation, TaskGroupLocation> store =
+                Mockito.mock(CheckpointControlStore.class);
+        return buildMinimalCoordinator(executorService, store);
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService,
+            CheckpointControlStore<TaskLocation, TaskGroupLocation> store) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
 
@@ -1020,9 +1031,6 @@ public class CheckpointCoordinatorTest
         CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
         CheckpointStorage mockStorage = Mockito.mock(CheckpointStorage.class);
         CheckpointIDCounter mockIdCounter = Mockito.mock(CheckpointIDCounter.class);
-        @SuppressWarnings("unchecked")
-        IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
-
         return new CheckpointCoordinator(
                 mockManager,
                 mockStorage,
@@ -1032,7 +1040,7 @@ public class CheckpointCoordinatorTest
                 mockIdCounter,
                 null,
                 executorService,
-                mockIMap,
+                store,
                 false,
                 null);
     }
@@ -1041,15 +1049,10 @@ public class CheckpointCoordinatorTest
     void testIsNoErrorCompletedUsesCheckpointStateMatrix() {
         ExecutorService executorService = Executors.newCachedThreadPool();
         try {
-            CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
             @SuppressWarnings("unchecked")
-            IMap<Object, Object> runningJobStateIMap =
-                    (IMap<Object, Object>)
-                            ReflectionUtils.getField(coordinator, "runningJobStateIMap")
-                                    .orElseThrow(
-                                            () ->
-                                                    new IllegalStateException(
-                                                            "runningJobStateIMap field not found"));
+            CheckpointControlStore<TaskLocation, TaskGroupLocation> store =
+                    Mockito.mock(CheckpointControlStore.class);
+            CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService, store);
             CheckpointCoordinatorStatus[] states = {
                 null,
                 CheckpointCoordinatorStatus.RUNNING,
@@ -1075,7 +1078,7 @@ public class CheckpointCoordinatorTest
                             coordinator, "latestCompletedCheckpoint", completedCheckpoint);
 
                     for (CheckpointCoordinatorStatus status : states) {
-                        Mockito.when(runningJobStateIMap.get(Mockito.any())).thenReturn(status);
+                        Mockito.when(store.getStatus()).thenReturn(status);
                         boolean expected =
                                 checkpointType.isFinalCheckpoint()
                                         && (status == CheckpointCoordinatorStatus.FINISHED

@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.ClusterRegistration;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -40,6 +43,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
@@ -63,6 +67,13 @@ import lombok.Getter;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.store.CheckpointOverviewStoreProvider;
+import java.util.ServiceLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.UUID;
 import java.sql.DriverManager;
 import java.util.Map;
 import java.util.Properties;
@@ -95,14 +106,19 @@ public class SeaTunnelServer
 
     @Getter private SeaTunnelEngineContext engineContext;
     @Getter private NodeEngineImpl nodeEngine;
+    @Getter private ZetaClusterBackend clusterBackend;
     @Getter private final LiveOperationRegistry liveOperationRegistry;
 
     private volatile SlotService slotService;
     @Getter private TaskExecutionService taskExecutionService;
+    private ClusterRegistration taskMetricsRegistration;
     @Getter private ClassLoaderService classLoaderService;
     private CoordinatorService coordinatorService;
     @Getter private CheckpointService checkpointService;
-    @Getter private CheckpointMonitorService checkpointMonitorService;
+    @Getter private volatile CheckpointMonitorService checkpointMonitorService;
+    private Path localCheckpointOverviewDirectory;
+    private CheckpointOverviewStoreProvider localCheckpointOverviewProvider;
+    private volatile CheckpointOverviewStateStore localCheckpointOverview;
     @Getter private ScheduledExecutorService monitorService;
     @Getter private volatile RealtimeMetricsService realtimeMetricsService;
     private volatile JettyService jettyService;
@@ -161,14 +177,23 @@ public class SeaTunnelServer
     @Override
     public void init(NodeEngine engine, Properties hzProperties) {
         this.nodeEngine = (NodeEngineImpl) engine;
+        this.clusterBackend =
+                new HazelcastClusterBackend(nodeEngine, Constant.SEATUNNEL_ID_GENERATOR_NAME);
         BaseService.retainRunningJobDagJsonCache();
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type
 
+        EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
+        if (!"hazelcast".equals(engineConfig.getStoreBackend())) {
+            localCheckpointOverviewProvider = findOverviewStoreProvider(engineConfig.getStoreBackend());
+            String member = nodeEngine.getConfig().getClusterName() + "\0" + nodeEngine.getThisAddress();
+            String memberDirectory = UUID.nameUUIDFromBytes(member.getBytes(StandardCharsets.UTF_8)).toString();
+            localCheckpointOverviewDirectory =
+                    Paths.get(engineConfig.getRocksdbDir(), localCheckpointOverviewProvider.identifier(), memberDirectory, "checkpoint-overview-v1");
+        }
         EngineStateStores stateStores =
-                new HazelcastEngineStateStores(
-                        nodeEngine,
-                        seaTunnelConfig.getEngineConfig().getJobMetricsPartitionCount());
+                new HazelcastEngineStateStores(nodeEngine, engineConfig.getJobMetricsPartitionCount(),
+                        usesLocalCheckpointOverview() ? () -> localCheckpointOverview : null);
         this.engineContext = SeaTunnelEngineContext.builder(stateStores).build();
 
         classLoaderService =
@@ -204,13 +229,45 @@ public class SeaTunnelServer
         // Start Jetty server
         if (seaTunnelConfig.getEngineConfig().getHttpConfig().isEnabled()
                 || seaTunnelConfig.getEngineConfig().getHttpConfig().isEnableHttps()) {
-            jettyService = new JettyService(nodeEngine, seaTunnelConfig);
-            jettyService.createJettyServer();
+            jettyService = new JettyService(seaTunnelConfig.getEngineConfig().getHttpConfig());
+            jettyService.createJettyServer(HazelcastRestServices.create(nodeEngine, this));
         }
 
         // a trick way to fix StatisticsDataReferenceCleaner thread class loader leak.
         // see https://issues.apache.org/jira/browse/HADOOP-19049
         FileSystem.Statistics statistics = new FileSystem.Statistics("SeaTunnel");
+    }
+
+    private static CheckpointOverviewStoreProvider findOverviewStoreProvider(String backend) {
+        for (CheckpointOverviewStoreProvider provider :
+                ServiceLoader.load(CheckpointOverviewStoreProvider.class, SeaTunnelServer.class.getClassLoader())) {
+            if (backend.equals(provider.identifier())) {
+                return provider;
+            }
+        }
+        throw new IllegalStateException("Missing checkpoint overview store provider for seatunnel.engine.store.backend=" + backend);
+    }
+
+    /** Whether the checkpoint monitoring view is local to the active coordinator. */
+    public boolean usesLocalCheckpointOverview() {
+        return localCheckpointOverviewDirectory != null;
+    }
+
+    synchronized void acquireCheckpointOverview() {
+        if (usesLocalCheckpointOverview()) {
+            releaseCheckpointOverview();
+            localCheckpointOverview = localCheckpointOverviewProvider.open(localCheckpointOverviewDirectory, UUID.randomUUID());
+            checkpointMonitorService = new CheckpointMonitorService(localCheckpointOverview,
+                    seaTunnelConfig.getEngineConfig().getCheckpointConfig().getMonitorHistorySize());
+        }
+    }
+
+    synchronized void releaseCheckpointOverview() {
+        if (localCheckpointOverview != null) {
+            checkpointMonitorService = null;
+            localCheckpointOverview.close();
+            localCheckpointOverview = null;
+        }
     }
 
     private void startMaster() {
@@ -236,7 +293,9 @@ public class SeaTunnelServer
                     ServerConfigOptions.MasterServerConfigOptions
                             .CHECKPOINT_MONITOR_HISTORY_SIZE_WARN_THRESHOLD);
         }
-        checkpointMonitorService = new CheckpointMonitorService(engineContext, monitorHistorySize);
+        if (!usesLocalCheckpointOverview()) {
+            checkpointMonitorService = new CheckpointMonitorService(engineContext, monitorHistorySize);
+        }
         monitorService = Executors.newSingleThreadScheduledExecutor();
         coordinatorService =
                 new CoordinatorService(
@@ -256,7 +315,7 @@ public class SeaTunnelServer
         taskExecutionService =
                 new TaskExecutionService(
                         classLoaderService, nodeEngine, engineContext, eventService);
-        nodeEngine.getMetricsRegistry().registerDynamicMetricsProvider(taskExecutionService);
+        taskMetricsRegistration = clusterBackend.registerMetrics(taskExecutionService::collectMetrics);
         taskExecutionService.start();
         getSlotService();
     }
@@ -272,6 +331,9 @@ public class SeaTunnelServer
             jettyService.shutdownJettyServer();
         }
         BaseService.releaseRunningJobDagJsonCache();
+        if (taskMetricsRegistration != null) {
+            taskMetricsRegistration.close();
+        }
         if (taskExecutionService != null) {
             taskExecutionService.shutdown();
         }
@@ -294,6 +356,7 @@ public class SeaTunnelServer
         }
 
         MetadataProviderManager.closeProviders();
+        releaseCheckpointOverview();
         engineContext.close();
     }
 
@@ -408,10 +471,7 @@ public class SeaTunnelServer
      * @param taskGroupLocation taskGroupLocation
      */
     public boolean taskIsEnded(@NonNull TaskGroupLocation taskGroupLocation) {
-        IMap<Object, Object> runningJobState =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-
-        Object taskState = runningJobState.get(taskGroupLocation);
+        Object taskState = engineContext.getStateStores().jobStateStore().get(taskGroupLocation);
         return taskState != null && ((ExecutionState) taskState).isEndState();
     }
 
@@ -420,7 +480,7 @@ public class SeaTunnelServer
         try {
             return Boolean.TRUE.equals(
                     RetryUtils.retryWithException(
-                            () -> nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress()),
+                            () -> clusterBackend.isLocalCoordinator(),
                             new RetryUtils.RetryMaterial(
                                     Constant.OPERATION_RETRY_TIME,
                                     true,

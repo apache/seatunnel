@@ -56,7 +56,7 @@ import static org.mockito.Mockito.when;
 
 class OptionRulesServiceTest {
 
-    private final OptionRulesService service = new OptionRulesService(null);
+    private final OptionRulesService service = new OptionRulesService();
 
     @Test
     void shouldReturnRuntimeSourceOptionRules() {
@@ -434,7 +434,7 @@ class OptionRulesServiceTest {
                 mockConstruction(
                         SeaTunnelSourcePluginDiscovery.class,
                         (discovery, context) -> when(discovery.getPlugins()).thenReturn(plugins))) {
-            response = new OptionRulesService(null).getOptionRules("source", "MixedChainSource");
+            response = new OptionRulesService().getOptionRules("source", "MixedChainSource");
         }
 
         assertEquals("MixedChainSource", response.getPluginName());

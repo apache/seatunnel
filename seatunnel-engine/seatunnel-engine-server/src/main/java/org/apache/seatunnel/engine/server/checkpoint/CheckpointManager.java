@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
@@ -50,6 +51,9 @@ import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
+import org.apache.seatunnel.engine.store.CheckpointControlStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastCheckpointControlStore;
 
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
@@ -61,6 +65,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -145,6 +150,40 @@ public class CheckpointManager {
             IMap<Object, Object> runningJobStateIMap,
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
+        this(
+                jobId,
+                isRestoreJob,
+                restoreMode,
+                restoreSourceJobId,
+                masterFailoverRestore,
+                nodeEngine,
+                jobMaster,
+                checkpointPlanMap,
+                checkpointConfig,
+                checkpointStorage,
+                executorService,
+                engineContext,
+                checkpointMonitorService,
+                (job, pipeline) ->
+                        new HazelcastCheckpointControlStore<>(runningJobStateIMap, job, pipeline));
+    }
+
+    public CheckpointManager(
+            long jobId,
+            boolean isRestoreJob,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            boolean masterFailoverRestore,
+            NodeEngine nodeEngine,
+            JobMaster jobMaster,
+            Map<Integer, CheckpointPlan> checkpointPlanMap,
+            CheckpointConfig checkpointConfig,
+            CheckpointStorage checkpointStorage,
+            ExecutorService executorService,
+            SeaTunnelEngineContext engineContext,
+            CheckpointMonitorService checkpointMonitorService,
+            BiFunction<Long, Integer, CheckpointControlStore<TaskLocation, TaskGroupLocation>>
+                    controlStores) {
         this.jobId = jobId;
         this.nodeEngine = nodeEngine;
         this.jobMaster = jobMaster;
@@ -204,7 +243,7 @@ public class CheckpointManager {
                                                 idCounter,
                                                 pipelineState,
                                                 executorService,
-                                                runningJobStateIMap,
+                                                controlStores.apply(jobId, plan.getPipelineId()),
                                                 isRestoreJob,
                                                 checkpointMonitorService);
                                     } catch (Exception e) {

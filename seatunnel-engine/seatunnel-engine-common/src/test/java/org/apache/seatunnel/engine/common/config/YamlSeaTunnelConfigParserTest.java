@@ -28,11 +28,38 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import static com.hazelcast.internal.config.DeclarativeConfigUtil.YAML_ACCEPTED_SUFFIXES;
 
 public class YamlSeaTunnelConfigParserTest {
+
+    @Test
+    public void testBackendSelection() {
+        EngineConfig defaults = new EngineConfig();
+        Assertions.assertEquals("hazelcast", defaults.getClusterBackend());
+        Assertions.assertEquals("hazelcast", defaults.getStoreBackend());
+        EngineConfig selected = parseBackends(
+                "    store:\n      rocksdb-dir: /tmp/zeta-overviews\n      backend: rocksdb\n");
+        Assertions.assertEquals("rocksdb", selected.getStoreBackend());
+        Assertions.assertEquals("/tmp/zeta-overviews", selected.getRocksdbDir());
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> parseBackends("    store:\n      backend: rocksdb\n"));
+        for (String backend : new String[] {"raft", "zookeeper", "kubernetes"}) {
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> parseBackends("    cluster:\n      backend: " + backend + "\n"));
+        }
+    }
+
+    private EngineConfig parseBackends(String sections) {
+        String yaml = "seatunnel:\n  engine:\n" + sections;
+        return new YamlSeaTunnelConfigBuilder(
+                        new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                .build()
+                .getEngineConfig();
+    }
 
     @Test
     public void testSeaTunnelConfig() {

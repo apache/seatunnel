@@ -20,12 +20,10 @@ package org.apache.seatunnel.resource.kubernetes.worker;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 
-import com.hazelcast.cluster.MembershipEvent;
-import com.hazelcast.cluster.MembershipListener;
-import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 /** Starts one fixed-slot application worker without Kubernetes API access. */
@@ -36,7 +34,7 @@ public final class SeatunnelKubernetesApplicationWorker {
 
     /**
      * Prepares worker configuration and creates its Engine member. Process termination uses
-     * Hazelcast's shutdown hook; application-wide resource cleanup belongs to the master.
+     * the member's shutdown hook; application-wide resource cleanup belongs to the master.
      *
      * @param args cluster name, master address and fixed slot count
      */
@@ -46,33 +44,12 @@ public final class SeatunnelKubernetesApplicationWorker {
         }
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         SeatunnelApplicationConfig.configure(config, args[0], args[1], Integer.parseInt(args[2]));
-        config.getHazelcastConfig().getNetworkConfig().setPortAutoIncrement(true);
-        config.getHazelcastConfig().setProperty("hazelcast.shutdownhook.enabled", "true");
-        config.getHazelcastConfig().setProperty("hazelcast.shutdownhook.policy", "GRACEFUL");
-        HazelcastInstanceImpl worker =
-                SeaTunnelServerStarter.createHazelcastInstance(
-                        config, null, new ResourceManagerFactory());
-        worker.getCluster().addMembershipListener(new MasterExitListener());
-    }
-
-    /**
-     * Exits this worker when the sole non-lite master member leaves, so an unclean master exit
-     * cannot leave lite workers alive and holding their full pod reservations until Job TTL.
-     */
-    private static final class MasterExitListener implements MembershipListener {
-        @Override
-        public void memberAdded(MembershipEvent membershipEvent) {}
-
-        @Override
-        public void memberRemoved(MembershipEvent membershipEvent) {
-            if (!membershipEvent.getMember().isLiteMember()) {
-                log.warn(
-                        "Application master {} left the cluster; shutting down worker",
-                        membershipEvent.getMember().getAddress());
-                // Halt instead of exiting gracefully: the master is gone, and running the shutdown
-                // hook here would only wait for Hazelcast to drain a lite member.
-                Runtime.getRuntime().halt(1);
-            }
-        }
+        config.configureApplicationWorkerProcess();
+        RunningSeaTunnelServer worker = SeaTunnelServerStarter.start(config, null, new ResourceManagerFactory());
+        worker.getServer().getClusterBackend().onCoordinatorMemberRemoved(address -> {
+            log.warn("Application master {} left the cluster; shutting down worker", address);
+            // The master is already gone; waiting for a graceful worker drain cannot make progress.
+            Runtime.getRuntime().halt(1);
+        });
     }
 }

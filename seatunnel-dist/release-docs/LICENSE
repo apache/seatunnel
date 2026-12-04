@@ -316,6 +316,9 @@ The text of each license is the standard Apache 2.0 license.
      (Apache-2.0) jna (net.java.dev.jna:jna:5.15.0 - https://github.com/java-native-access/jna)
      (Apache-2.0) jna-platform (net.java.dev.jna:jna-platform:5.15.0 - https://github.com/java-native-access/jna)
      (Apache-2.0) token-provider (org.apache.kerby:token-provider:1.0.1 - https://github.com/apache/directory-kerby)
+     (Apache-2.0) RocksDB JNI (org.rocksdb:rocksdbjni:9.10.0 - https://github.com/facebook/rocksdb/tree/v9.10.0)
+     RocksDB includes LevelDB code, xxHash and native compression libraries. Their
+     license texts and copyright notices are in licenses/LICENSE-rocksdbjni-native.txt.
      (Apache-2.0) snappy-java (org.xerial.snappy:snappy-java:1.0.5 - https://github.com/xerial/snappy-java)
      (Apache-2.0) snappy-java (org.xerial.snappy:snappy-java:1.1.8.3 - https://github.com/xerial/snappy-java)
      (Apache-2.0) snappy-java (org.xerial.snappy:snappy-java:1.1.1.3 - https://github.com/xerial/snappy-java)

@@ -21,7 +21,6 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
 import org.apache.seatunnel.engine.client.deployment.SeatunnelClientProvider;
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
@@ -50,7 +49,6 @@ import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesP
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesResource;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesSecret;
 
-import com.hazelcast.client.config.ClientConfig;
 import io.kubernetes.client.openapi.models.V1Pod;
 import lombok.extern.slf4j.Slf4j;
 
@@ -426,13 +424,7 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
         long timeout = options.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS);
         String host = awaitMaster(applicationId, timeout);
         String address = masterAddress(host, options.get(ApplicationOptions.MASTER_PORT));
-        ClientConfig config = ConfigProvider.locateAndGetClientConfig();
-        config.setClusterName(SeatunnelApplicationConfig.clusterName(applicationId));
-        config.getNetworkConfig().setAddresses(Collections.singletonList(address));
-        config.getConnectionStrategyConfig()
-                .getConnectionRetryConfig()
-                .setClusterConnectTimeoutMillis(timeout);
-        return () -> new SeaTunnelClient(config);
+        return SeaTunnelClient.forApplication(SeatunnelApplicationConfig.clusterName(applicationId), address, timeout)::get;
     }
 
     private static String masterAddress(String host, int port) {

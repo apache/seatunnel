@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.UpdateTagsService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -30,9 +29,8 @@ public class UpdateTagsServlet extends BaseServlet {
 
     private final UpdateTagsService updateTagsService;
 
-    public UpdateTagsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.updateTagsService = new UpdateTagsService(nodeEngine);
+    public UpdateTagsServlet(UpdateTagsService updateTagsService) {
+        this.updateTagsService = updateTagsService;
     }
 
     @Override

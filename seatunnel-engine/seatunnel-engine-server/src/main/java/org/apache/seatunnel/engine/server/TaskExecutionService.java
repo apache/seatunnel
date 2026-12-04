@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
@@ -53,6 +54,8 @@ import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
@@ -61,12 +64,7 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetrics
 import org.apache.commons.collections4.CollectionUtils;
 
 import com.hazelcast.instance.impl.NodeState;
-import com.hazelcast.internal.metrics.DynamicMetricsProvider;
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.internal.metrics.MetricsCollectionContext;
-import com.hazelcast.internal.metrics.MetricsRegistry;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.jet.impl.execution.init.CustomClassLoadedObject;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -146,7 +144,7 @@ import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_ID;
  * <p>Tasks are organized into TaskGroups, each tracked by a TaskGroupExecutionTracker that monitors
  * execution state and handles completion/cancellation.
  */
-public class TaskExecutionService implements DynamicMetricsProvider {
+public class TaskExecutionService {
 
     /** The name of the Hazelcast instance this service runs on. */
     private final String hzInstanceName;
@@ -266,12 +264,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         this.engineContext = engineContext;
         this.classLoaderService = classLoaderService;
         this.logger = nodeEngine.getLoggingService().getLogger(TaskExecutionService.class);
-
-        MetricsRegistry registry = nodeEngine.getMetricsRegistry();
-        MetricDescriptor descriptor =
-                registry.newMetricDescriptor()
-                        .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
-        registry.registerStaticMetrics(descriptor, this);
 
         scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
         scheduledExecutorService.scheduleAtFixedRate(
@@ -472,6 +464,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+        return deployTask(taskImmutableInfo, new HazelcastDeploymentPayloadCodec(nodeEngine.getSerializationService()));
+    }
+
+    /** Deploys task payloads using the acquired connector loader associated with each task. */
+    TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo, DeploymentPayloadCodec codec) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",
@@ -482,7 +480,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         try {
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiersList =
                     taskImmutableInfo.getConnectorJarIdentifiers();
-            List<Data> taskData = taskImmutableInfo.getTasksData();
+            List<byte[]> taskData = taskImmutableInfo.getTaskPayloads();
             ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
             List<Task> tasks = new ArrayList<>();
             ConcurrentHashMap<Long, Collection<URL>> taskJars = new ConcurrentHashMap<>();
@@ -506,16 +504,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         classLoaderService.getClassLoader(
                                 taskImmutableInfo.getJobId(), classLoaderJars);
                 acquiredClassLoaderJars.add(classLoaderJars);
-                Task task;
-                if (jars.isEmpty()) {
-                    task = nodeEngine.getSerializationService().toObject(taskData.get(i));
-                } else {
-                    task =
-                            CustomClassLoadedObject.deserializeWithCustomClassLoader(
-                                    nodeEngine.getSerializationService(),
-                                    classLoader,
-                                    taskData.get(i));
-                }
+                Task task = codec.decode(taskData.get(i), Task.class, jars.isEmpty() ? null : classLoader);
                 tasks.add(task);
                 classLoaders.put(task.getTaskID(), classLoader);
                 taskJars.put(task.getTaskID(), classLoaderJars);
@@ -901,19 +890,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         finishedExecutionContexts.remove(taskGroupLocation);
     }
 
-    @Override
-    public void provideDynamicMetrics(
-            MetricDescriptor descriptor, MetricsCollectionContext context) {
+    public void collectMetrics(ClusterMetricCollector collector) {
         try {
-            MetricDescriptor copy1 =
-                    descriptor.copy().withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
+            ClusterMetricCollector serviceMetrics =
+                    collector.withTag(MetricTags.SERVICE, getClass().getSimpleName());
             Map<TaskGroupLocation, TaskGroupContext> contextMap = new HashMap<>();
             contextMap.putAll(finishedExecutionContexts);
             contextMap.putAll(executionContexts);
             contextMap.forEach(
                     (taskGroupLocation, taskGroupContext) -> {
-                        MetricDescriptor copy2 =
-                                copy1.copy()
+                        ClusterMetricCollector groupMetrics =
+                                serviceMetrics
                                         .withTag(TASK_GROUP_LOCATION, taskGroupLocation.toString())
                                         .withTag(
                                                 JOB_ID,
@@ -930,12 +917,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 .forEach(
                                         task -> {
                                             Long taskID = task.getTaskID();
-                                            MetricDescriptor copy3 =
-                                                    copy2.copy()
-                                                            .withTag(
-                                                                    TASK_ID,
-                                                                    String.valueOf(taskID));
-                                            task.provideDynamicMetrics(copy3, context);
+                                            task.collectMetrics(
+                                                    groupMetrics.withTag(
+                                                            TASK_ID, String.valueOf(taskID)));
                                         });
                     });
         } catch (Throwable t) {

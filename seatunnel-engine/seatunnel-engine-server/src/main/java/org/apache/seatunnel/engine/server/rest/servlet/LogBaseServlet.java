@@ -20,9 +20,9 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.LogContentReader;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.http.HttpServletResponse;
@@ -33,8 +33,10 @@ import java.io.IOException;
 @Slf4j
 public class LogBaseServlet extends BaseServlet {
 
-    public LogBaseServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    protected final HttpConfig httpConfig;
+
+    public LogBaseServlet(HttpConfig httpConfig) {
+        this.httpConfig = httpConfig;
     }
 
     /**
@@ -73,7 +75,7 @@ public class LogBaseServlet extends BaseServlet {
             }
             String logContent =
                     LogContentReader.read(
-                            new File(canonicalFilePath).toPath(), maxLogResponseBytes());
+                            new File(canonicalFilePath).toPath(), httpConfig.getLogResponseMaxSizeBytes());
             write(resp, logContent);
         } catch (IOException e) {
             resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
@@ -82,13 +84,5 @@ public class LogBaseServlet extends BaseServlet {
             resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
             log.warn(String.format("Log file content is empty, get log path : %s", logFilePath));
         }
-    }
-
-    private long maxLogResponseBytes() {
-        return getSeaTunnelServer(false)
-                .getSeaTunnelConfig()
-                .getEngineConfig()
-                .getHttpConfig()
-                .getLogResponseMaxSizeBytes();
     }
 }

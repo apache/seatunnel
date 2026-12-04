@@ -18,6 +18,29 @@ long-running streaming jobs.
 
 ---
 
+## Cluster and monitoring stores
+
+Existing 3.1.0 configurations select Hazelcast for both cluster coordination and storage.
+The following example keeps job recovery metadata in Hazelcast and saves checkpoint monitoring
+overviews on the active coordinator's local disk.
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: hazelcast
+    store:
+      backend: rocksdb
+      rocksdb-dir: /var/lib/seatunnel/monitoring
+```
+
+`store.backend` defaults to `hazelcast`. Choosing `rocksdb` requires a writable local directory.
+A new coordinator term starts a fresh monitoring view. Historical monitoring entries from an
+earlier term may be unavailable after a master change. Checkpoint payloads, savepoints and
+job recovery metadata continue using their configured storage. The Raft, ZooKeeper and Kubernetes
+coordination modules are reserved for future implementations. This release accepts only
+`hazelcast` for `cluster.backend`.
+
 ## 1. Checkpoint Storage
 
 ### What is stored

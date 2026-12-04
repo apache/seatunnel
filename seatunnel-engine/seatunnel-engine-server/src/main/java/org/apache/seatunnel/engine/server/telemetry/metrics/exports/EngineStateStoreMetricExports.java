@@ -17,22 +17,15 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
+import com.hazelcast.instance.impl.Node;
+import io.prometheus.client.GaugeMetricFamily;
+import java.util.Arrays;
+import java.util.List;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 
-import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.instance.impl.Node;
-import com.hazelcast.map.IMap;
-import com.hazelcast.map.LocalMapStats;
-import io.prometheus.client.GaugeMetricFamily;
-
-import java.util.Arrays;
-import java.util.List;
-
 public class EngineStateStoreMetricExports extends AbstractCollector {
-
-    private static final String BACKEND = "hazelcast";
 
     private static final List<String> ENGINE_STATE_STORES =
             Arrays.asList(
@@ -87,25 +80,31 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
             GaugeMetricFamily localBackupEntries,
             GaugeMetricFamily localHeapCostBytes) {
         try {
-            IMap<?, ?> map = getNode().hazelcastInstance.getMap(storeName);
-            LocalMapStats localMapStats = map.getLocalMapStats();
-            List<String> localLabelValues = labelValues(localAddress(), storeName, BACKEND);
-            localOwnedEntries.addMetric(localLabelValues, localMapStats.getOwnedEntryCount());
-            localBackupEntries.addMetric(localLabelValues, localMapStats.getBackupEntryCount());
-            localHeapCostBytes.addMetric(localLabelValues, localMapStats.getHeapCost());
-        } catch (HazelcastInstanceNotActiveException e) {
-            getLogger(getClass())
-                    .fine(
-                            String.format(
-                                    "Skip state store metrics because Hazelcast is not active, store=%s, backend=%s",
-                                    storeName, BACKEND),
-                            e);
+            getServer()
+                    .getEngineContext()
+                    .getStateStores()
+                    .localStatistics(storeName)
+                    .ifPresent(
+                            stats -> {
+                                List<String> labels =
+                                        labelValues(localAddress(), storeName, stats.getBackend());
+                                localOwnedEntries.addMetric(labels, stats.getOwnedEntries());
+                                stats.getBackupEntries()
+                                        .ifPresent(
+                                                count ->
+                                                        localBackupEntries.addMetric(
+                                                                labels, count));
+                                stats.getHeapCostBytes()
+                                        .ifPresent(
+                                                bytes ->
+                                                        localHeapCostBytes.addMetric(
+                                                                labels, bytes));
+                            });
         } catch (Exception e) {
             getLogger(getClass())
                     .warning(
                             String.format(
-                                    "Failed to collect state store metrics, store=%s, backend=%s",
-                                    storeName, BACKEND),
+                                    "Failed to collect state store metrics, store=%s", storeName),
                             e);
         }
     }

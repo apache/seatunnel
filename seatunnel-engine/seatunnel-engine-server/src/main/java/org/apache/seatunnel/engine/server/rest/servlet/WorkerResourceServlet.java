@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -32,12 +31,7 @@ public class WorkerResourceServlet extends BaseServlet {
 
     private final WorkerResourceService workerResourceService;
 
-    public WorkerResourceServlet(NodeEngineImpl nodeEngine) {
-        this(nodeEngine, new WorkerResourceService(nodeEngine));
-    }
-
-    WorkerResourceServlet(NodeEngineImpl nodeEngine, WorkerResourceService workerResourceService) {
-        super(nodeEngine);
+    public WorkerResourceServlet(WorkerResourceService workerResourceService) {
         this.workerResourceService = workerResourceService;
     }
 

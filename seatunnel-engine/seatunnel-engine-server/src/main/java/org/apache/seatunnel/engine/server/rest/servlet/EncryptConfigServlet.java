@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -30,9 +29,8 @@ public class EncryptConfigServlet extends BaseServlet {
 
     private final EncryptConfigService encryptConfigService;
 
-    public EncryptConfigServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.encryptConfigService = new EncryptConfigService(nodeEngine);
+    public EncryptConfigServlet(EncryptConfigService encryptConfigService) {
+        this.encryptConfigService = encryptConfigService;
     }
 
     @Override

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
@@ -24,7 +26,6 @@ import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorSe
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Optional;
@@ -69,18 +70,18 @@ public class CheckpointMonitorRestServiceTest {
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.of(overview));
 
         long before = System.currentTimeMillis();
-        JsonObject result = serviceReturning(monitorService).getOverview(JOB_ID);
+        ObjectNode result = serviceReturning(monitorService).getOverview(JOB_ID);
         long after = System.currentTimeMillis();
 
-        long generatedAt = result.getLong("generatedAt", -1L);
+        long generatedAt = result.path("generatedAt").asLong(-1L);
         Assertions.assertTrue(
                 generatedAt >= before && generatedAt <= after,
                 "generatedAt should be the response time, but was " + generatedAt);
 
         // And it must not be confused with updatedAt, which the engine only
         // advances when a checkpoint event is recorded.
-        Assertions.assertEquals(1_000L, result.getLong("updatedAt", -1L));
-        Assertions.assertNotEquals(result.getLong("updatedAt", -1L), generatedAt);
+        Assertions.assertEquals(1_000L, result.path("updatedAt").asLong(-1L));
+        Assertions.assertNotEquals(result.path("updatedAt").asLong(-1L), generatedAt);
     }
 
     @Test
@@ -91,9 +92,9 @@ public class CheckpointMonitorRestServiceTest {
         CheckpointMonitorService monitorService = mock(CheckpointMonitorService.class);
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.empty());
 
-        JsonObject result = serviceReturning(monitorService).getOverview(JOB_ID);
+        ObjectNode result = serviceReturning(monitorService).getOverview(JOB_ID);
 
-        Assertions.assertTrue(result.getLong("generatedAt", -1L) > 0L);
+        Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
         Assertions.assertNull(result.get("pipelines"));
     }
 
@@ -102,10 +103,10 @@ public class CheckpointMonitorRestServiceTest {
         // enable-http without the monitor service running: getMonitorService()
         // returns null and the method returns early, before the branch that
         // adds updatedAt and pipelines.
-        JsonObject result = serviceReturning(null).getOverview(JOB_ID);
+        ObjectNode result = serviceReturning(null).getOverview(JOB_ID);
 
-        Assertions.assertTrue(result.getLong("generatedAt", -1L) > 0L);
-        Assertions.assertEquals(String.valueOf(JOB_ID), result.getString("jobId", null));
+        Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
+        Assertions.assertEquals(String.valueOf(JOB_ID), result.path("jobId").asText(null));
         Assertions.assertNull(result.get("updatedAt"));
     }
 }

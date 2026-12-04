@@ -26,6 +26,7 @@
     <name>SeaTunnel : Engine :</name>
 
     <modules>
+        <module>zeta-control-plane</module>
         <module>seatunnel-engine-client</module>
         <module>seatunnel-engine-common</module>
         <module>seatunnel-engine-server</module>

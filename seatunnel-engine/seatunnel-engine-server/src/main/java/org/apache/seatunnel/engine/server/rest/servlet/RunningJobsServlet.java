@@ -17,13 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Request;
 
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -38,9 +37,8 @@ public class RunningJobsServlet extends PageBaseServlet {
 
     private final JobInfoService jobInfoService;
 
-    public RunningJobsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+    public RunningJobsServlet(JobInfoService jobInfoService) {
+        this.jobInfoService = jobInfoService;
     }
 
     @Override
@@ -64,7 +62,7 @@ public class RunningJobsServlet extends PageBaseServlet {
                         && req.getRequestURI().endsWith(RestConstant.REST_URL_RUNNING_JOBS_SUMMARY);
         boolean full = !summary || Boolean.parseBoolean(req.getParameter("full"));
 
-        JsonArray runningJobs =
+        ArrayNode runningJobs =
                 full
                         ? jobInfoService.getRunningJobsJson()
                         : jobInfoService.getRunningJobsSummaryJson();

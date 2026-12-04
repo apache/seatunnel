@@ -27,7 +27,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.servlet.ServletException;
@@ -59,9 +58,8 @@ public class PendingJobsServlet extends BaseServlet {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
-    public PendingJobsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.pendingJobsService = new PendingJobsService(nodeEngine);
+    public PendingJobsServlet(PendingJobsService pendingJobsService) {
+        this.pendingJobsService = pendingJobsService;
     }
 
     @Override

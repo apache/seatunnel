@@ -37,7 +37,16 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStore;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -50,6 +59,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
@@ -774,6 +785,29 @@ public class CoordinatorServiceTest {
         Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
         SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
         Mockito.when(server.getEngineContext()).thenReturn(engineContext);
+        EngineStateStores stateStores = Mockito.mock(EngineStateStores.class);
+        Mockito.when(engineContext.getStateStores()).thenReturn(stateStores);
+        Mockito.when(stateStores.jobInfoStateStore())
+                .thenReturn(Mockito.mock(JobInfoStateStore.class));
+        Mockito.when(stateStores.jobStateStore()).thenReturn(Mockito.mock(JobStateStore.class));
+        Mockito.when(stateStores.stateTimestampStateStore())
+                .thenReturn(Mockito.mock(StateTimestampStateStore.class));
+        Mockito.when(stateStores.slotProfileStateStore())
+                .thenReturn(Mockito.mock(SlotProfileStateStore.class));
+        CleanupStateStore<Long, JobCleanupRecord> jobCleanupStore =
+                Mockito.mock(CleanupStateStore.class);
+        Mockito.when(jobCleanupStore.isEmpty()).thenReturn(true);
+        Mockito.when(stateStores.jobCleanupStateStore()).thenReturn(jobCleanupStore);
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStore =
+                Mockito.mock(CleanupStateStore.class);
+        Mockito.when(pipelineCleanupStore.isEmpty()).thenReturn(true);
+        Mockito.when(stateStores.pipelineCleanupStateStore()).thenReturn(pipelineCleanupStore);
+        Mockito.when(stateStores.finishedJobStateStore())
+                .thenReturn(Mockito.mock(FinishedJobStateStore.class));
+        Mockito.when(stateStores.finishedJobMetricsStore())
+                .thenReturn(Mockito.mock(FinishedJobStore.class));
+        Mockito.when(stateStores.finishedJobDAGInfoStore())
+                .thenReturn(Mockito.mock(FinishedJobStore.class));
 
         CoordinatorService coordinatorService =
                 new CoordinatorService(nodeEngine, server, server.getEngineContext(), engineConfig);
@@ -1051,7 +1085,10 @@ public class CoordinatorServiceTest {
     void testCollectRunningWorkerAddressesIgnoresNullOwnedSlotProfiles() throws Exception {
         Set<Long> runningJobIds = Collections.singleton(1L);
         Assertions.assertTrue(
-                CoordinatorService.collectRunningWorkerAddresses(null, runningJobIds).isEmpty());
+                CoordinatorService.collectRunningWorkerAddresses(
+                                (Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>>) null,
+                                runningJobIds)
+                        .isEmpty());
 
         Address worker = new Address("127.0.0.1", 5801);
         Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
@@ -1093,7 +1130,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertNotNull(jobMaster);
                             Assertions.assertTrue(
                                     jobMaster
-                                            .getRunningJobStateIMap()
+                                            .getRunningJobStateStore()
                                             .containsKey(jobInformation.jobId));
                         });
 
@@ -1129,7 +1166,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertNotNull(jobMaster);
                             Assertions.assertTrue(
                                     jobMaster
-                                            .getRunningJobStateIMap()
+                                            .getRunningJobStateStore()
                                             .containsKey(jobInformation.jobId));
                         });
 
@@ -1188,8 +1225,8 @@ public class CoordinatorServiceTest {
                         "batch_fake_to_console.conf",
                         "test_cleanup_running_job_state_imap");
         CoordinatorService coordinatorService = jobInformation.coordinatorService;
-        IMap<Object, Object> runningJobStateIMap =
-                coordinatorService.getJobMaster(jobInformation.jobId).getRunningJobStateIMap();
+        JobStateStore runningJobStateIMap =
+                coordinatorService.getJobMaster(jobInformation.jobId).getRunningJobStateStore();
 
         await().atMost(60000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
@@ -1202,7 +1239,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertNotNull(jobMaster);
                             Assertions.assertTrue(
                                     jobMaster
-                                            .getRunningJobStateIMap()
+                                            .getRunningJobStateStore()
                                             .containsKey(jobInformation.jobId));
                         });
 
@@ -1868,17 +1905,20 @@ public class CoordinatorServiceTest {
             runningJobInfoIMap.put(jobId, jobInfo);
             runningJobStateIMap.put(jobId, JobStatus.RUNNING);
 
-            IMap<Long, JobInfo> spiedRunningJobInfoIMap = Mockito.spy(runningJobInfoIMap);
+            JobInfoStateStore<JobInfo> spiedRunningJobInfoStore =
+                    Mockito.spy(new HazelcastJobInfoStateStore(runningJobInfoIMap));
             doThrow(new RetryableHazelcastException("loading"))
-                    .when(spiedRunningJobInfoIMap)
+                    .when(spiedRunningJobInfoStore)
                     .get(jobId);
             ReflectionUtils.setField(
-                    coordinatorService, "runningJobInfoIMap", spiedRunningJobInfoIMap);
+                    coordinatorService, "runningJobInfoStore", spiedRunningJobInfoStore);
             try {
                 invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
             } finally {
                 ReflectionUtils.setField(
-                        coordinatorService, "runningJobInfoIMap", runningJobInfoIMap);
+                        coordinatorService,
+                        "runningJobInfoStore",
+                        new HazelcastJobInfoStateStore(runningJobInfoIMap));
             }
 
             await().atMost(60, TimeUnit.SECONDS)

@@ -23,12 +23,10 @@ import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactor
 
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventHandler;
+import org.apache.seatunnel.engine.store.event.EventBuffer;
+import org.apache.seatunnel.engine.store.event.EventBufferBatch;
+import org.apache.seatunnel.engine.store.event.EventBufferUnavailableException;
 
-import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.ringbuffer.OverflowPolicy;
-import com.hazelcast.ringbuffer.ReadResultSet;
-import com.hazelcast.ringbuffer.Ringbuffer;
-import com.hazelcast.ringbuffer.impl.RingbufferProxy;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.ConnectionPool;
 import okhttp3.MediaType;
@@ -46,14 +44,13 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Reports job events from the local ringbuffer to an external HTTP endpoint with local fallback.
+ * Reports job events from the local event buffer to an external HTTP endpoint with local fallback.
  */
 @Slf4j
 public class JobEventHttpReportHandler implements EventHandler {
@@ -68,37 +65,37 @@ public class JobEventHttpReportHandler implements EventHandler {
     private final Map<String, String> httpHeaders;
     private final OkHttpClient httpClient;
     private final MediaType httpMediaType = MediaType.parse("application/json");
-    private final Ringbuffer ringbuffer;
+    private final EventBuffer<Event> eventBuffer;
     private volatile long committedEventIndex;
     private final ScheduledExecutorService scheduledExecutorService;
     private final Object localBufferLock = new Object();
     private final Deque<Event> localBuffer = new ArrayDeque<>();
     private final AtomicBoolean closing = new AtomicBoolean(false);
 
-    public JobEventHttpReportHandler(String httpEndpoint, Ringbuffer ringbuffer) {
-        this(httpEndpoint, REPORT_INTERVAL, ringbuffer);
+    public JobEventHttpReportHandler(String httpEndpoint, EventBuffer<Event> eventBuffer) {
+        this(httpEndpoint, REPORT_INTERVAL, eventBuffer);
     }
 
     public JobEventHttpReportHandler(
-            String httpEndpoint, Map<String, String> httpHeaders, Ringbuffer ringbuffer) {
-        this(httpEndpoint, httpHeaders, REPORT_INTERVAL, ringbuffer);
+            String httpEndpoint, Map<String, String> httpHeaders, EventBuffer<Event> eventBuffer) {
+        this(httpEndpoint, httpHeaders, REPORT_INTERVAL, eventBuffer);
     }
 
     public JobEventHttpReportHandler(
-            String httpEndpoint, Duration reportInterval, Ringbuffer ringbuffer) {
-        this(httpEndpoint, Collections.emptyMap(), reportInterval, ringbuffer);
+            String httpEndpoint, Duration reportInterval, EventBuffer<Event> eventBuffer) {
+        this(httpEndpoint, Collections.emptyMap(), reportInterval, eventBuffer);
     }
 
     public JobEventHttpReportHandler(
             String httpEndpoint,
             Map<String, String> httpHeaders,
             Duration reportInterval,
-            Ringbuffer ringbuffer) {
+            EventBuffer<Event> eventBuffer) {
         this.httpEndpoint = httpEndpoint;
         this.httpHeaders = httpHeaders;
-        this.ringbuffer = ringbuffer;
+        this.eventBuffer = eventBuffer;
         // Avoid a distributed operation on the coordinator initialization thread.
-        // The reporting task initializes this index from the current ringbuffer head.
+        // The reporting task initializes this index from the current event buffer head.
         this.committedEventIndex = -1;
         this.httpClient = createHttpClient();
         this.scheduledExecutorService =
@@ -119,7 +116,7 @@ public class JobEventHttpReportHandler implements EventHandler {
                 TimeUnit.SECONDS);
     }
 
-    /** Buffers the event locally first and then mirrors it into the distributed ringbuffer. */
+    /** Buffers the event locally first and then mirrors it into the distributed event buffer. */
     @Override
     public void handle(Event event) {
         if (closing.get()) {
@@ -127,15 +124,16 @@ public class JobEventHttpReportHandler implements EventHandler {
         }
         addToLocalBuffer(event);
         try {
-            ringbuffer.addAsync(event, OverflowPolicy.OVERWRITE);
-        } catch (HazelcastInstanceNotActiveException e) {
-            // Hazelcast is shutting down, keep event in local buffer for best-effort flush.
-            log.info("Skip writing event to ringbuffer because Hazelcast instance is not active");
+            eventBuffer.add(event);
+        } catch (EventBufferUnavailableException e) {
+            // The control plane is shutting down, keep the event in the local buffer for a
+            // best-effort flush.
+            log.info("Skip writing event to the event buffer because the cluster is unavailable");
         }
     }
 
     /**
-     * Flushes one batch from the ringbuffer so tests and shutdown hooks can share the same logic.
+     * Flushes one batch from the event buffer so tests and shutdown hooks can share the same logic.
      */
     @VisibleForTesting
     synchronized void report() throws IOException {
@@ -143,7 +141,7 @@ public class JobEventHttpReportHandler implements EventHandler {
     }
 
     private boolean reportFromRingbuffer() throws IOException {
-        long headSequence = ringbuffer.headSequence();
+        long headSequence = eventBuffer.headSequence();
         if (committedEventIndex < 0) {
             committedEventIndex = headSequence;
         } else if (headSequence > committedEventIndex) {
@@ -153,10 +151,8 @@ public class JobEventHttpReportHandler implements EventHandler {
                     committedEventIndex);
             committedEventIndex = headSequence;
         }
-        CompletionStage<ReadResultSet<Event>> completionStage =
-                ringbuffer.readManyAsync(
-                        committedEventIndex, 0, RingbufferProxy.MAX_BATCH_SIZE, null);
-        ReadResultSet<Event> resultSet = completionStage.toCompletableFuture().join();
+        EventBufferBatch<Event> resultSet =
+                eventBuffer.readMany(committedEventIndex, 0, EventBuffer.MAX_BATCH_SIZE);
         if (resultSet.size() <= 0) {
             return false;
         }
@@ -208,7 +204,8 @@ public class JobEventHttpReportHandler implements EventHandler {
     }
 
     /**
-     * Stops the scheduler and performs a best-effort final flush from both ringbuffer and buffer.
+     * Stops the scheduler and performs a best-effort final flush from both the event buffer and the
+     * local buffer.
      */
     @Override
     public void close() {
@@ -244,12 +241,12 @@ public class JobEventHttpReportHandler implements EventHandler {
                     while (cause instanceof CompletionException && cause.getCause() != null) {
                         cause = cause.getCause();
                     }
-                    if (cause instanceof HazelcastInstanceNotActiveException) {
+                    if (cause instanceof EventBufferUnavailableException) {
                         log.info(
-                                "Skip flushing ringbuffer because Hazelcast instance is not active; "
+                                "Skip flushing the event buffer because the cluster is unavailable; "
                                         + "flush events from local buffer");
                     } else {
-                        log.error("Failed to flush events from ringbuffer on close", e);
+                        log.error("Failed to flush events from the event buffer on close", e);
                     }
                 }
                 try {

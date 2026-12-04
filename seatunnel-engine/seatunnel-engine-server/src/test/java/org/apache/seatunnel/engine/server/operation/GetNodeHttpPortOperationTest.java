@@ -108,7 +108,7 @@ public class GetNodeHttpPortOperationTest
                     .getHttpConfig()
                     .setKeyManagerPassword("server_keystore_password");
 
-            JettyService service = new JettyService(instance.node.getNodeEngine(), config);
+            JettyService service = new JettyService(config.getEngineConfig().getHttpConfig());
             Assertions.assertEquals(occupied.getLocalPort(), service.getHttpPort());
         }
     }

@@ -17,12 +17,14 @@
 
 package org.apache.seatunnel.engine.core.dag.logical;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
-import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -93,35 +95,35 @@ public class LogicalDag implements IdentifiedDataSerializable {
         isStartWithSavePoint = startWithSavePoint;
     }
 
-    @NonNull public JsonObject getLogicalDagAsJson() {
-        JsonObject logicalDag = new JsonObject();
-        JsonArray vertices = new JsonArray();
+    @NonNull public ObjectNode getLogicalDagAsJson() {
+        ObjectNode logicalDag = JsonUtils.createObjectNode();
+        ArrayNode vertices = JsonUtils.createArrayNode();
 
         logicalVertexMap.values().stream()
                 .forEach(
                         v -> {
-                            JsonObject vertex = new JsonObject();
-                            vertex.add("id", v.getVertexId());
-                            vertex.add(
+                            ObjectNode vertex = JsonUtils.createObjectNode();
+                            vertex.put("id", v.getVertexId());
+                            vertex.put(
                                     "name",
                                     v.getAction().getName() + "(id=" + v.getVertexId() + ")");
-                            vertex.add("parallelism", v.getParallelism());
+                            vertex.put("parallelism", v.getParallelism());
                             vertices.add(vertex);
                         });
-        logicalDag.add("vertices", vertices);
+        logicalDag.set("vertices", vertices);
 
-        JsonArray edges = new JsonArray();
+        ArrayNode edges = JsonUtils.createArrayNode();
         this.edges.stream()
                 .forEach(
                         e -> {
-                            JsonObject edge = new JsonObject();
-                            edge.add(
+                            ObjectNode edge = JsonUtils.createObjectNode();
+                            edge.put(
                                     "inputVertex",
                                     logicalVertexMap
                                             .get(e.getInputVertexId())
                                             .getAction()
                                             .getName());
-                            edge.add(
+                            edge.put(
                                     "targetVertex",
                                     logicalVertexMap
                                             .get(e.getTargetVertexId())
@@ -130,18 +132,18 @@ public class LogicalDag implements IdentifiedDataSerializable {
                             edges.add(edge);
                         });
 
-        logicalDag.add("edges", edges);
+        logicalDag.set("edges", edges);
         return logicalDag;
     }
 
     @Override
     public int getFactoryId() {
-        return JobDataSerializerHook.FACTORY_ID;
+        return LegacyJobTypeIds.FACTORY_ID;
     }
 
     @Override
     public int getClassId() {
-        return JobDataSerializerHook.LOGICAL_DAG;
+        return LegacyJobTypeIds.LOGICAL_DAG;
     }
 
     @Override

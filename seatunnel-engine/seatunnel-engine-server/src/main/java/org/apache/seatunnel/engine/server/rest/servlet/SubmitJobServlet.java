@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -33,9 +32,8 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.CONFIG_FORMAT
 public class SubmitJobServlet extends BaseServlet {
     private final JobInfoService jobInfoService;
 
-    public SubmitJobServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+    public SubmitJobServlet(JobInfoService jobInfoService) {
+        this.jobInfoService = jobInfoService;
     }
 
     @Override

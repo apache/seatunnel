@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.RunningThreadService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -31,9 +30,8 @@ public class RunningThreadsServlet extends BaseServlet {
 
     private final RunningThreadService runningThreadService;
 
-    public RunningThreadsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.runningThreadService = new RunningThreadService(nodeEngine);
+    public RunningThreadsServlet(RunningThreadService runningThreadService) {
+        this.runningThreadService = runningThreadService;
     }
 
     @Override

@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.service.ThreadDumpService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -31,9 +30,8 @@ public class ThreadDumpServlet extends BaseServlet {
 
     private final ThreadDumpService threadDumpService;
 
-    public ThreadDumpServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.threadDumpService = new ThreadDumpService(nodeEngine);
+    public ThreadDumpServlet(ThreadDumpService threadDumpService) {
+        this.threadDumpService = threadDumpService;
     }
 
     @Override

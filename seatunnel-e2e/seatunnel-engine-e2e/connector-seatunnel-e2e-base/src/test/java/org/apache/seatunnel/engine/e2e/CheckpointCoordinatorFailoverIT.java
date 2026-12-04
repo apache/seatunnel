@@ -1041,7 +1041,10 @@ public class CheckpointCoordinatorFailoverIT {
         }
         IMap<Object, Object> runningJobStateIMap =
                 masterNode.getMap(Constant.IMAP_RUNNING_JOB_STATE);
-        Object stored = runningJobStateIMap.get(coordinator.getReadyToCloseImapKey());
+        // A 3.1.0 member and the new store must observe the same progress before a leader switch.
+        String legacyKey = "checkpoint_state_" + jobId + "_" + pipelineId + "_ready_to_close";
+        Assertions.assertEquals(legacyKey, coordinator.getReadyToCloseImapKey());
+        Object stored = runningJobStateIMap.get(legacyKey);
         return stored instanceof Set ? ((Set<?>) stored).size() : 0;
     }
 }

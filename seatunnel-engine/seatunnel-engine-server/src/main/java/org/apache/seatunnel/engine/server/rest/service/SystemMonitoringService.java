@@ -17,7 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import com.hazelcast.internal.json.JsonArray;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 public class SystemMonitoringService extends BaseService {
@@ -25,7 +26,7 @@ public class SystemMonitoringService extends BaseService {
         super(nodeEngine);
     }
 
-    public JsonArray getSystemMonitoringInformationJsonValues() {
+    public ArrayNode getSystemMonitoringInformationJsonValues() {
         return super.getSystemMonitoringInformationJsonValues();
     }
 }

@@ -43,11 +43,12 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestore
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
-import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
+import org.apache.seatunnel.engine.store.CheckpointControlStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastCheckpointControlStore;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -198,7 +199,7 @@ public class CheckpointCoordinator {
 
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final CheckpointControlStore<TaskLocation, TaskGroupLocation> controlStore;
 
     private final CheckpointMonitorService checkpointMonitorService;
 
@@ -206,11 +207,8 @@ public class CheckpointCoordinator {
     // processed with one savepoint operation in the same time.
     private PendingCheckpoint savepointPendingCheckpoint;
 
-    private final String checkpointStateImapKey;
 
-    private final String readyToCloseImapKey;
-
-    @SneakyThrows
+    /** Compatibility entry point for callers supplying the running-job map directly. */
     public CheckpointCoordinator(
             CheckpointManager manager,
             CheckpointStorage checkpointStorage,
@@ -224,14 +222,40 @@ public class CheckpointCoordinator {
             boolean isStartWithSavePoint,
             CheckpointMonitorService checkpointMonitorService) {
 
+        this(
+                manager,
+                checkpointStorage,
+                checkpointConfig,
+                jobId,
+                plan,
+                checkpointIdCounter,
+                pipelineState,
+                executorService,
+                new HazelcastCheckpointControlStore<>(runningJobStateIMap, jobId, plan.getPipelineId()),
+                isStartWithSavePoint,
+                checkpointMonitorService);
+    }
+
+    @SneakyThrows
+    CheckpointCoordinator(
+            CheckpointManager manager,
+            CheckpointStorage checkpointStorage,
+            CheckpointConfig checkpointConfig,
+            long jobId,
+            CheckpointPlan plan,
+            CheckpointIDCounter checkpointIdCounter,
+            PipelineState pipelineState,
+            ExecutorService executorService,
+            CheckpointControlStore<TaskLocation, TaskGroupLocation> controlStore,
+            boolean isStartWithSavePoint,
+            CheckpointMonitorService checkpointMonitorService) {
+
         this.executorService = executorService;
         this.checkpointManager = manager;
         this.checkpointStorage = checkpointStorage;
         this.jobId = jobId;
         this.pipelineId = plan.getPipelineId();
-        this.checkpointStateImapKey = "checkpoint_state_" + jobId + "_" + pipelineId;
-        this.readyToCloseImapKey = checkpointStateImapKey + "_ready_to_close";
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.controlStore = controlStore;
         this.plan = plan;
         this.coordinatorConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
@@ -268,7 +292,7 @@ public class CheckpointCoordinator {
 
         // For job restore from master node active switch
         CheckpointCoordinatorStatus checkpointCoordinatorStatus =
-                (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+                controlStore.getStatus();
 
         // This is not a new job
         if (isStartWithSavePoint) {
@@ -612,26 +636,16 @@ public class CheckpointCoordinator {
 
     private Set<TaskLocation> loadReadyToCloseStartingTask() {
         try {
-            Object stored = runningJobStateIMap.get(readyToCloseImapKey);
-            if (stored instanceof Set) {
-                Set<TaskLocation> result = (Set<TaskLocation>) stored;
-                LOG.info(
-                        "Loaded readyToCloseStartingTask from IMap, job id: {}, pipeline id: {}, value: {}",
-                        jobId,
-                        pipelineId,
-                        result);
-                return result;
-            }
-            return null;
+            return controlStore.getReadyToCloseTasks();
         } catch (Exception e) {
             LOG.error(
-                    "Failed to load readyToCloseStartingTask from IMap, job id: {}, pipeline id: {}.",
+                    "Failed to load ready-to-close tasks from the checkpoint store, job id: {}, pipeline id: {}.",
                     jobId,
                     pipelineId,
                     e);
             throw new RuntimeException(
-                    "Failed to load readyToCloseStartingTask from IMap, key: "
-                            + readyToCloseImapKey,
+                    "Failed to load ready-to-close tasks from the checkpoint store, key: "
+                            + getReadyToCloseImapKey(),
                     e);
         }
     }
@@ -640,16 +654,7 @@ public class CheckpointCoordinator {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        runningJobStateIMap.compute(
-                                readyToCloseImapKey,
-                                (k, exist) -> {
-                                    Set<TaskLocation> merged =
-                                            exist instanceof Set
-                                                    ? new HashSet<>((Set<TaskLocation>) exist)
-                                                    : new HashSet<>();
-                                    merged.addAll(readyToCloseStartingTask);
-                                    return merged;
-                                });
+                        controlStore.addReadyToCloseTasks(readyToCloseStartingTask);
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
@@ -659,13 +664,13 @@ public class CheckpointCoordinator {
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOG.error(
-                    "Failed to persist readyToCloseStartingTask to IMap after retries, key: {}."
+                    "Failed to persist ready-to-close tasks to the checkpoint store after retries, key: {}."
                             + " Failing the job to avoid an unrecoverable stuck state on master failover.",
-                    readyToCloseImapKey,
+                    getReadyToCloseImapKey(),
                     e);
             throw new RuntimeException(
-                    "Failed to persist readyToCloseStartingTask to IMap, key: "
-                            + readyToCloseImapKey,
+                    "Failed to persist ready-to-close tasks to the checkpoint store, key: "
+                            + getReadyToCloseImapKey(),
                     e);
         }
     }
@@ -757,9 +762,7 @@ public class CheckpointCoordinator {
                             .map(TaskLocation::getTaskGroupLocation)
                             .distinct()
                             .filter(
-                                    group ->
-                                            ExecutionState.FINISHED.equals(
-                                                    runningJobStateIMap.get(group)))
+                                    controlStore::isTaskGroupFinished)
                             .collect(Collectors.toSet());
             plan.getPipelineSubtasks().stream()
                     .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
@@ -1314,7 +1317,7 @@ public class CheckpointCoordinator {
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
             // preserves the IMap entry so restoreCoordinator() can recover from it.
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
-                runningJobStateIMap.remove(readyToCloseImapKey);
+                controlStore.clearReadyToCloseTasks();
             }
             scheduler.shutdownNow();
             // Non-reset cleanup leaves the scheduler shut down, so late callbacks cannot start
@@ -1541,7 +1544,7 @@ public class CheckpointCoordinator {
             return false;
         }
         CheckpointCoordinatorStatus status =
-                (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+                controlStore.getStatus();
         return latestCompletedCheckpoint.getCheckpointType().isFinalCheckpoint()
                 && (CheckpointCoordinatorStatus.FINISHED.equals(status)
                         || CheckpointCoordinatorStatus.SUSPEND.equals(status))
@@ -1577,20 +1580,19 @@ public class CheckpointCoordinator {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        Object currentStatus = runningJobStateIMap.get(checkpointStateImapKey);
+                        CheckpointCoordinatorStatus currentStatus = controlStore.replaceStatus(targetStatus);
                         if (currentStatus == null) {
                             LOG.warn(
                                     String.format(
                                             "%s has already been cleaned, skip persisting transition to %s",
-                                            checkpointStateImapKey, targetStatus));
+                                            getCheckpointStateImapKey(), targetStatus));
                             return null;
                         }
                         LOG.info(
                                 "Turn {} state from {} to {}",
-                                checkpointStateImapKey,
+                                getCheckpointStateImapKey(),
                                 currentStatus,
                                 targetStatus);
-                        runningJobStateIMap.set(checkpointStateImapKey, targetStatus);
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
@@ -1600,8 +1602,8 @@ public class CheckpointCoordinator {
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOG.warn(
-                    "Set {} state {} to IMap failed, skip do it",
-                    checkpointStateImapKey,
+                    "Set {} state {} to the checkpoint store failed, skip do it",
+                    getCheckpointStateImapKey(),
                     targetStatus);
         }
     }
@@ -1690,11 +1692,11 @@ public class CheckpointCoordinator {
     }
 
     public String getCheckpointStateImapKey() {
-        return checkpointStateImapKey;
+        return HazelcastCheckpointControlStore.statusKey(jobId, pipelineId);
     }
 
     public String getReadyToCloseImapKey() {
-        return readyToCloseImapKey;
+        return HazelcastCheckpointControlStore.readyToCloseKey(jobId, pipelineId);
     }
 
     /** Only for test */

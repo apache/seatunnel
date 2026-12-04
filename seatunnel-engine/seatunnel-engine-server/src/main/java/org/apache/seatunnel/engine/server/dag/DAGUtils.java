@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.actions.ActionUtils;
@@ -34,10 +35,10 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
+import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
 import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
 
-import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.SerializationService;
 import lombok.extern.slf4j.Slf4j;
 
@@ -58,20 +59,26 @@ public class DAGUtils {
             JobImmutableInformation jobImmutableInformation,
             SerializationService serializationService,
             List<ClassLoader> classLoaders) {
-        LogicalDag logicalDag =
-                serializationService.toObject(jobImmutableInformation.getLogicalDag());
-        ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
-        try {
-            List<Data> logicalVertexDataList = jobImmutableInformation.getLogicalVertexDataList();
-            for (int i = 0; i < jobImmutableInformation.getLogicalVertexDataList().size(); i++) {
-                Thread.currentThread().setContextClassLoader(classLoaders.get(i));
-                logicalDag.addLogicalVertex(
-                        serializationService.toObject(logicalVertexDataList.get(i)));
-            }
-            return logicalDag;
-        } finally {
-            Thread.currentThread().setContextClassLoader(classLoader);
+        return restoreLogicalDag(
+                jobImmutableInformation,
+                classLoaders,
+                new HazelcastDeploymentPayloadCodec(serializationService));
+    }
+
+    /** Restores each vertex using the class loader for its own connector jars. */
+    public static LogicalDag restoreLogicalDag(
+            JobImmutableInformation jobImmutableInformation,
+            List<ClassLoader> classLoaders,
+            DeploymentPayloadCodec codec) {
+        LogicalDag dag =
+                codec.decode(
+                        jobImmutableInformation.getLogicalDagPayload(), LogicalDag.class, null);
+        List<byte[]> vertices = jobImmutableInformation.getLogicalVertexPayloads();
+        for (int i = 0; i < vertices.size(); i++) {
+            dag.addLogicalVertex(
+                    codec.decode(vertices.get(i), LogicalVertex.class, classLoaders.get(i)));
         }
+        return dag;
     }
 
     public static LogicalDag restoreLogicalDag(
@@ -88,8 +95,9 @@ public class DAGUtils {
             }
             return restoreLogicalDag(jobImmutableInformation, serializationService, classLoaders);
         } finally {
-            for (Set<URL> urls : logicalVertexJarsList) {
-                classLoaderService.releaseClassLoader(jobImmutableInformation.getJobId(), urls);
+            for (int i = 0; i < classLoaders.size(); i++) {
+                classLoaderService.releaseClassLoader(
+                        jobImmutableInformation.getJobId(), logicalVertexJarsList.get(i));
             }
         }
     }

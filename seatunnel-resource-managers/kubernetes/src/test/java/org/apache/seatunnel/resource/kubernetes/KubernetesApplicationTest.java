@@ -28,6 +28,10 @@ import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
+import java.util.function.Consumer;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicationCli;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
@@ -52,11 +56,6 @@ import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
 import com.hazelcast.client.config.ClientConfig;
-import com.hazelcast.cluster.Cluster;
-import com.hazelcast.cluster.Member;
-import com.hazelcast.cluster.MembershipEvent;
-import com.hazelcast.cluster.MembershipListener;
-import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import io.kubernetes.client.openapi.models.V1ConfigMap;
 import io.kubernetes.client.openapi.models.V1JobCondition;
 import io.kubernetes.client.openapi.models.V1JobStatus;
@@ -119,12 +118,14 @@ class KubernetesApplicationTest {
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
             configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
-            HazelcastInstanceImpl worker = mock(HazelcastInstanceImpl.class);
-            Cluster cluster = mock(Cluster.class);
-            when(worker.getCluster()).thenReturn(cluster);
+            RunningSeaTunnelServer worker = mock(RunningSeaTunnelServer.class);
+            SeaTunnelServer server = mock(SeaTunnelServer.class);
+            ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
+            when(worker.getServer()).thenReturn(server);
+            when(server.getClusterBackend()).thenReturn(cluster);
             starter.when(
                             () ->
-                                    SeaTunnelServerStarter.createHazelcastInstance(
+                                    SeaTunnelServerStarter.start(
                                             any(SeaTunnelConfig.class),
                                             isNull(),
                                             any(ResourceManagerFactory.class)))
@@ -133,11 +134,11 @@ class KubernetesApplicationTest {
                     new String[] {"kubernetes-app", "master:5801", "2"});
             starter.verify(
                     () ->
-                            SeaTunnelServerStarter.createHazelcastInstance(
+                            SeaTunnelServerStarter.start(
                                     eq(config), isNull(), any(ResourceManagerFactory.class)));
             starter.verifyNoMoreInteractions();
             clients.verifyNoInteractions();
-            verify(cluster).addMembershipListener(any(MembershipListener.class));
+            verify(cluster).onCoordinatorMemberRemoved(any());
             assertEquals("kubernetes-app", config.getHazelcastConfig().getClusterName());
             assertEquals(
                     EngineConfig.ClusterRole.WORKER, config.getEngineConfig().getClusterRole());
@@ -170,12 +171,14 @@ class KubernetesApplicationTest {
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
             configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
-            HazelcastInstanceImpl worker = mock(HazelcastInstanceImpl.class);
-            Cluster cluster = mock(Cluster.class);
-            when(worker.getCluster()).thenReturn(cluster);
+            RunningSeaTunnelServer worker = mock(RunningSeaTunnelServer.class);
+            SeaTunnelServer server = mock(SeaTunnelServer.class);
+            ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
+            when(worker.getServer()).thenReturn(server);
+            when(server.getClusterBackend()).thenReturn(cluster);
             starter.when(
                             () ->
-                                    SeaTunnelServerStarter.createHazelcastInstance(
+                                    SeaTunnelServerStarter.start(
                                             any(SeaTunnelConfig.class),
                                             isNull(),
                                             any(ResourceManagerFactory.class)))
@@ -183,14 +186,10 @@ class KubernetesApplicationTest {
             SeatunnelKubernetesApplicationWorker.main(
                     new String[] {"kubernetes-app", "master:5801", "2"});
 
-            ArgumentCaptor<MembershipListener> listener =
-                    ArgumentCaptor.forClass(MembershipListener.class);
-            verify(cluster).addMembershipListener(listener.capture());
-            MembershipEvent event = mock(MembershipEvent.class);
-            Member member = mock(Member.class);
-            when(event.getMember()).thenReturn(member);
-            when(member.isLiteMember()).thenReturn(false);
-            assertEquals(1, catchSystemExit(() -> listener.getValue().memberRemoved(event)));
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Consumer<String>> listener = ArgumentCaptor.forClass(Consumer.class);
+            verify(cluster).onCoordinatorMemberRemoved(listener.capture());
+            assertEquals(1, catchSystemExit(() -> listener.getValue().accept("master:5801")));
         }
     }
 

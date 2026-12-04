@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastResourceQueries;
+
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
@@ -36,11 +40,10 @@ import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 
 import com.google.gson.Gson;
 import com.hazelcast.internal.ascii.TextCommandService;
+import com.hazelcast.internal.ascii.rest.HttpCommand;
 import com.hazelcast.internal.ascii.rest.HttpCommandProcessor;
 import com.hazelcast.internal.ascii.rest.HttpGetCommand;
 import com.hazelcast.internal.ascii.rest.RestValue;
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.util.JsonUtil;
 import com.hazelcast.internal.util.StringUtil;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import io.prometheus.client.exporter.common.TextFormat;
@@ -84,30 +87,19 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORK
 public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCommand> {
 
     private final Log4j2HttpGetCommandProcessor original;
-    private NodeEngineImpl nodeEngine;
-    private OverviewService overviewService;
-    private JobInfoService jobInfoService;
-    private SystemMonitoringService systemMonitoringService;
-    private ThreadDumpService threadDumpService;
-    private RunningThreadService runningThreadService;
-    private LogService logService;
-    private TraceTaskMappingService traceTaskMappingService;
-    private OptionRulesService optionRulesService;
-    private WorkerResourceService workerResourceService;
+    private final OverviewService overviewService;
+    private final JobInfoService jobInfoService;
+    private final SystemMonitoringService systemMonitoringService;
+    private final ThreadDumpService threadDumpService;
+    private final RunningThreadService runningThreadService;
+    private final LogService logService;
+    private final TraceTaskMappingService traceTaskMappingService;
+    private final OptionRulesService optionRulesService;
+    private final WorkerResourceService workerResourceService;
 
     public RestHttpGetCommandProcessor(TextCommandService textCommandService) {
 
         this(textCommandService, new Log4j2HttpGetCommandProcessor(textCommandService));
-        this.nodeEngine = this.textCommandService.getNode().getNodeEngine();
-        this.overviewService = new OverviewService(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
-        this.systemMonitoringService = new SystemMonitoringService(nodeEngine);
-        this.threadDumpService = new ThreadDumpService(nodeEngine);
-        this.runningThreadService = new RunningThreadService(nodeEngine);
-        this.logService = new LogService(nodeEngine);
-        this.traceTaskMappingService = new TraceTaskMappingService(nodeEngine);
-        this.optionRulesService = new OptionRulesService(nodeEngine);
-        this.workerResourceService = new WorkerResourceService(nodeEngine);
     }
 
     public RestHttpGetCommandProcessor(
@@ -117,16 +109,17 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
                 textCommandService,
                 textCommandService.getNode().getLogger(Log4j2HttpGetCommandProcessor.class));
         this.original = log4j2HttpGetCommandProcessor;
-        this.nodeEngine = this.textCommandService.getNode().getNodeEngine();
-        this.overviewService = new OverviewService(nodeEngine);
+        NodeEngineImpl nodeEngine = this.textCommandService.getNode().getNodeEngine();
+        HazelcastResourceQueries resources = new HazelcastResourceQueries(nodeEngine);
+        this.overviewService = new OverviewService(resources::getOverviewInfo);
         this.jobInfoService = new JobInfoService(nodeEngine);
         this.systemMonitoringService = new SystemMonitoringService(nodeEngine);
-        this.threadDumpService = new ThreadDumpService(nodeEngine);
-        this.runningThreadService = new RunningThreadService(nodeEngine);
+        this.threadDumpService = new ThreadDumpService();
+        this.runningThreadService = new RunningThreadService();
         this.logService = new LogService(nodeEngine);
         this.traceTaskMappingService = new TraceTaskMappingService(nodeEngine);
-        this.optionRulesService = new OptionRulesService(nodeEngine);
-        this.workerResourceService = new WorkerResourceService(nodeEngine);
+        this.optionRulesService = new OptionRulesService();
+        this.workerResourceService = resources;
     }
 
     /**
@@ -205,11 +198,12 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
                         .filter(pair -> pair.length == 2)
                         .collect(Collectors.toMap(pair -> pair[0], pair -> pair[1]));
 
-        this.prepareResponse(
-                command,
-                JsonUtil.toJsonObject(
-                        JsonUtils.toMap(
-                                JsonUtils.toJsonString(overviewService.getOverviewInfo(tags)))));
+        // Every overview value was rendered as its string form by the former Hazelcast helper, so
+        // the response shape stays unchanged.
+        ObjectNode overview = JsonUtils.createObjectNode();
+        JsonUtils.toMap(JsonUtils.toJsonString(overviewService.getOverviewInfo(tags)))
+                .forEach((key, value) -> overview.put(key, String.valueOf(value)));
+        this.prepareResponse(command, jsonResponse(overview));
     }
 
     private void getOptionRules(HttpGetCommand command, String uri) {
@@ -220,7 +214,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
                             .toJson(
                                     optionRulesService.getOptionRules(
                                             params.get("type"), params.get("plugin")));
-            this.prepareResponse(command, Json.parse(response).asObject());
+            this.prepareResponse(command, jsonResponse(parseJson(response)));
         } catch (java.util.NoSuchElementException e) {
             prepareResponse(SC_404, command, exceptionResponse(e));
         }
@@ -228,25 +222,26 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
 
     public void getThreadDump(HttpGetCommand command) {
 
-        this.prepareResponse(command, threadDumpService.getThreadDump());
+        this.prepareResponse(command, jsonResponse(threadDumpService.getThreadDump()));
     }
 
     private void getSystemMonitoringInformation(HttpGetCommand command) {
         this.prepareResponse(
-                command, systemMonitoringService.getSystemMonitoringInformationJsonValues());
+                command,
+                jsonResponse(systemMonitoringService.getSystemMonitoringInformationJsonValues()));
     }
 
     private void getWorkerResources(HttpGetCommand command) {
         String response = new Gson().toJson(workerResourceService.getWorkerResources());
-        this.prepareResponse(command, Json.parse(response).asObject());
+        this.prepareResponse(command, jsonResponse(parseJson(response)));
     }
 
     private void handleRunningJobsInfo(HttpGetCommand command) {
-        this.prepareResponse(command, jobInfoService.getRunningJobsJson());
+        this.prepareResponse(command, jsonResponse(jobInfoService.getRunningJobsJson()));
     }
 
     private void handleRunningJobsSummaryInfo(HttpGetCommand command) {
-        this.prepareResponse(command, jobInfoService.getRunningJobsSummaryJson());
+        this.prepareResponse(command, jsonResponse(jobInfoService.getRunningJobsSummaryJson()));
     }
 
     private void handleFinishedJobsInfo(HttpGetCommand command, String uri) {
@@ -261,18 +256,19 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
             state = uri.substring(indexEnd + 1);
         }
 
-        this.prepareResponse(command, jobInfoService.getJobsByStateJson(state));
+        this.prepareResponse(command, jsonResponse(jobInfoService.getJobsByStateJson(state)));
     }
 
     private void handleJobInfoById(HttpGetCommand command, String uri) {
         uri = StringUtil.stripTrailingSlash(uri);
         int indexEnd = uri.indexOf('/', URI_MAPS.length());
         String jobId = uri.substring(indexEnd + 1);
-        this.prepareResponse(command, jobInfoService.getJobInfoJson(Long.valueOf(jobId)));
+        this.prepareResponse(
+                command, jsonResponse(jobInfoService.getJobInfoJson(Long.valueOf(jobId))));
     }
 
     private void getRunningThread(HttpGetCommand command) {
-        this.prepareResponse(command, runningThreadService.getRunningThread());
+        this.prepareResponse(command, jsonResponse(runningThreadService.getRunningThread()));
     }
 
     /**
@@ -331,7 +327,8 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
             FormatType formatType = getFormatType(uri);
             switch (formatType) {
                 case JSON:
-                    this.prepareResponse(httpGetCommand, logService.allNodeLogFormatJson(jobId));
+                    this.prepareResponse(
+                            httpGetCommand, jsonResponse(logService.allNodeLogFormatJson(jobId)));
                     return;
                 case HTML:
                 default:
@@ -365,6 +362,20 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
             return param;
         }
         return StringUtils.EMPTY;
+    }
+
+    private static JsonNode parseJson(String json) {
+        try {
+            return JsonUtils.stringToJsonNode(json);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Response body is not valid JSON", e);
+        }
+    }
+
+    /** Wraps a Jackson tree as a JSON REST response without going through Hazelcast JSON types. */
+    private static RestValue jsonResponse(JsonNode node) {
+        return new RestValue(
+                node.toString().getBytes(StandardCharsets.UTF_8), HttpCommand.CONTENT_TYPE_JSON);
     }
 
     private static RestValue getRestValue(String logContent) {

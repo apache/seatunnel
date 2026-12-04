@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.common.config;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberSettings;
 import org.apache.seatunnel.engine.common.Constant;
 
 import com.hazelcast.config.Config;
@@ -62,6 +63,37 @@ public class SeaTunnelConfig {
                                 SeaTunnelProperties.SEATUNNEL_HOME.getName(),
                                 SeaTunnelProperties.SEATUNNEL_HOME.getDefaultValue()))
                 .getAbsolutePath();
+    }
+
+    /**
+     * Configures discovery for an isolated application before starting its member.
+     *
+     * @param clusterName cluster identity shared by the application's workers and master
+     * @param masterAddress required master endpoint for a worker, or null for the master
+     */
+    void configureApplicationMembership(String clusterName, String masterAddress) {
+        HazelcastMemberSettings.configureApplication(hazelcastConfig, clusterName, masterAddress);
+    }
+
+    /**
+     * Configures a master's fixed listening port and optional externally reachable endpoint.
+     *
+     * @param port listening port in the application deployment
+     * @param publicAddress advertised host and port, or null to use the default
+     */
+    public void setApplicationMasterEndpoint(int port, String publicAddress) {
+        HazelcastMemberSettings.setMasterEndpoint(hazelcastConfig, port, publicAddress);
+    }
+
+    /** Enables graceful process shutdown and automatic local port selection for an application worker. */
+    public void configureApplicationWorkerProcess() {
+        HazelcastMemberSettings.configureWorkerProcess(hazelcastConfig);
+    }
+
+    /** Starts this member as a worker that cannot hold the coordinator role or store cluster data. */
+    public void configureWorkerRole() {
+        engineConfig.setClusterRole(EngineConfig.ClusterRole.WORKER);
+        hazelcastConfig.setLiteMember(true);
     }
 
     public Config getHazelcastConfig() {

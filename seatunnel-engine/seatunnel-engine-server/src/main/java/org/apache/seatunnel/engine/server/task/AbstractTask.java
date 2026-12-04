@@ -17,7 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
@@ -25,6 +28,7 @@ import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import lombok.NonNull;
@@ -61,6 +65,16 @@ public abstract class AbstractTask implements Task {
         this.closeCalled = false;
         this.prepareCloseStatus = false;
         this.prepareCloseBarrierId = new AtomicLong(-1);
+    }
+
+    @Override
+    public void collectMetrics(ClusterMetricCollector collector) {
+        MetricsContext metrics = getMetricsContext();
+        if (metrics instanceof SeaTunnelMetricsContext) {
+            ((SeaTunnelMetricsContext) metrics)
+                    .collectMetrics(
+                            collector.withTag(MetricTags.TASK_NAME, getClass().getSimpleName()));
+        }
     }
 
     public abstract Set<URL> getJarsUrl();

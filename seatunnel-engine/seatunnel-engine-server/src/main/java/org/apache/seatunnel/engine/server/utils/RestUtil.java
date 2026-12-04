@@ -71,6 +71,18 @@ public class RestUtil {
         }
     }
 
+    /** Parses a required JSON request body, preserving the REST API's validation failures. */
+    public static JsonNode parseRequestBody(byte[] requestBody) {
+        if (requestBody.length == 0) {
+            throw new IllegalArgumentException("Request body is empty.");
+        }
+        try {
+            return convertByteToJsonNode(requestBody);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Invalid JSON format in request body.", e);
+        }
+    }
+
     public static Config buildConfig(JsonNode jsonNode) {
         Map<String, Object> objectMap = JsonUtils.toMap(jsonNode);
         return ConfigBuilder.of(objectMap);

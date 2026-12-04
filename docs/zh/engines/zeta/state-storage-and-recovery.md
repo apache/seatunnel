@@ -17,6 +17,26 @@ SeaTunnel Engine（Zeta）在作业执行过程中会持久化多类状态数据
 
 ---
 
+## 集群协调与监控存储
+
+沿用 3.1.0 配置时，集群协调和存储默认使用 Hazelcast。下面的配置将作业恢复元数据继续保存在
+Hazelcast 中，将 checkpoint 监控概览写入当前 Coordinator 所在节点的本地目录。
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: hazelcast
+    store:
+      backend: rocksdb
+      rocksdb-dir: /var/lib/seatunnel/monitoring
+```
+
+`store.backend` 默认值为 `hazelcast`。选择 `rocksdb` 时须提供可写的本地目录。Coordinator
+每次接管时开始记录新的监控视图；切换 Master 后，上一任期的监控历史可能无法查询。checkpoint
+快照、savepoint 和作业恢复元数据继续使用原有存储。Raft、ZooKeeper、Kubernetes 协调模块预留给后续实现，
+本版 `cluster.backend` 支持 `hazelcast`。
+
 ## 1. Checkpoint 存储
 
 ### 存储内容

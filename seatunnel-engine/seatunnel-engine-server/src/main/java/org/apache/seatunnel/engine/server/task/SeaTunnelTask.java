@@ -17,13 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task;
 
-import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.function.ConsumerWithException;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
@@ -32,8 +30,6 @@ import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.core.dag.actions.UnknownActionException;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
-import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
@@ -62,10 +58,6 @@ import org.apache.seatunnel.engine.server.task.group.AbstractTaskGroupWithInterm
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.internal.metrics.MetricsCollectionContext;
-import com.hazelcast.map.IMap;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
@@ -207,32 +199,14 @@ public abstract class SeaTunnelTask extends AbstractTask {
         return observabilityEnabled;
     }
 
+    /**
+     * Returns the options captured by the physical planner and serialized with this task. The
+     * 3.1.0 deployment descriptors contain this same field.
+     *
+     * @return deployed options, or an empty map when no options were supplied
+     */
     public Map<String, Object> getJobEnvOptions() {
-        try {
-            if (executionContext == null
-                    || executionContext.getTaskExecutionService() == null
-                    || executionContext.getTaskExecutionService().getNodeEngine() == null) {
-                return Collections.emptyMap();
-            }
-            NodeEngineImpl nodeEngine = executionContext.getTaskExecutionService().getNodeEngine();
-            IMap<Long, JobInfo> jobInfoMap =
-                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-            JobInfo jobInfo = jobInfoMap.get(jobID);
-            if (jobInfo == null || jobInfo.getJobImmutableInformation() == null) {
-                return Collections.emptyMap();
-            }
-            JobImmutableInformation immutable =
-                    nodeEngine
-                            .getSerializationService()
-                            .toObject(jobInfo.getJobImmutableInformation());
-            if (immutable == null || immutable.getJobConfig() == null) {
-                return Collections.emptyMap();
-            }
-            return immutable.getJobConfig().getEnvOptions();
-        } catch (Throwable t) {
-            log.debug("Resolve job env options failed, jobId={}", jobID, t);
-            return Collections.emptyMap();
-        }
+        return envOptions == null ? Collections.emptyMap() : envOptions;
     }
 
     private boolean resolveObservabilityEnabled() {
@@ -649,15 +623,4 @@ public abstract class SeaTunnelTask extends AbstractTask {
         return metricsContext;
     }
 
-    @Override
-    public void provideDynamicMetrics(
-            MetricDescriptor descriptor, MetricsCollectionContext context) {
-        if (null != metricsContext) {
-            metricsContext.provideDynamicMetrics(
-                    descriptor
-                            .copy()
-                            .withTag(MetricTags.TASK_NAME, this.getClass().getSimpleName()),
-                    context);
-        }
-    }
 }

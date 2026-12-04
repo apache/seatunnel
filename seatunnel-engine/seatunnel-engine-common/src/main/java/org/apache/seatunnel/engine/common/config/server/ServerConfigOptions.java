@@ -28,6 +28,26 @@ import java.util.Map;
 /** Declares the server-side configuration keys that are exposed through `seatunnel.yaml`. */
 public class ServerConfigOptions {
 
+    /** Options under seatunnel.engine.cluster. */
+    public static final Option<String> CLUSTER_BACKEND =
+            Options.key("backend")
+                    .stringType()
+                    .defaultValue("hazelcast")
+                    .withDescription("Cluster coordination backend.");
+
+    /** Options under seatunnel.engine.store. */
+    public static final Option<String> STORE_BACKEND =
+            Options.key("backend")
+                    .stringType()
+                    .defaultValue("hazelcast")
+                    .withDescription("Store for checkpoint monitoring overviews.");
+
+    public static final Option<String> ROCKSDB_DIR =
+            Options.key("rocksdb-dir")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Node-local directory for RocksDB monitoring data.");
+
     public static final Option<Boolean> CLASSLOADER_CACHE_MODE =
             Options.key("classloader-cache-mode")
                     .booleanType()

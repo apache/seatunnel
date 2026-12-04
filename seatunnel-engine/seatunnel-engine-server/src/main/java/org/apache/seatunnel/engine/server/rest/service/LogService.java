@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.utils.FileUtils;
@@ -28,8 +29,6 @@ import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Member;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple3;
@@ -131,18 +130,18 @@ public class LogService extends BaseLogService {
         return allLogNameList;
     }
 
-    public JsonArray allNodeLogFormatJson(String jobId) {
+    public ArrayNode allNodeLogFormatJson(String jobId) {
 
         return allLogNameList(jobId).stream()
                 .map(
                         tuple -> {
-                            JsonObject jsonObject = new JsonObject();
-                            jsonObject.add("node", tuple._1());
-                            jsonObject.add("logLink", tuple._2());
-                            jsonObject.add("logName", tuple._3());
+                            ObjectNode jsonObject = JsonUtils.createObjectNode();
+                            jsonObject.put("node", tuple._1());
+                            jsonObject.put("logLink", tuple._2());
+                            jsonObject.put("logName", tuple._3());
                             return jsonObject;
                         })
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     public String allNodeLogFormatHtml(String jobId) {

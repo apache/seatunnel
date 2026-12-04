@@ -24,14 +24,12 @@ import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactor
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.StainTraceEvent;
+import org.apache.seatunnel.engine.store.event.EventBuffer;
+import org.apache.seatunnel.engine.store.event.EventBufferBatch;
+import org.apache.seatunnel.engine.store.event.EventBufferUnavailableException;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 
-import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.ringbuffer.OverflowPolicy;
-import com.hazelcast.ringbuffer.ReadResultSet;
-import com.hazelcast.ringbuffer.Ringbuffer;
-import com.hazelcast.ringbuffer.impl.RingbufferProxy;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -46,7 +44,6 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -72,7 +69,7 @@ public class JobEventLocalFileHandler implements EventHandler {
     private final String baseDir;
     private final int maxEventsPerFile;
     private final long maxFileSizeBytes;
-    private final Ringbuffer ringbuffer;
+    private final EventBuffer<Event> eventBuffer;
     private volatile long committedEventIndex;
     private final ScheduledExecutorService scheduledExecutorService;
     private final Object localBufferLock = new Object();
@@ -82,26 +79,26 @@ public class JobEventLocalFileHandler implements EventHandler {
     private final Object writerLock = new Object();
     private final AtomicBoolean closing = new AtomicBoolean(false);
 
-    public JobEventLocalFileHandler(String baseDir, Ringbuffer ringbuffer) {
-        this(baseDir, REPORT_INTERVAL, ringbuffer, 10000, 10 * 1024 * 1024L);
+    public JobEventLocalFileHandler(String baseDir, EventBuffer<Event> eventBuffer) {
+        this(baseDir, REPORT_INTERVAL, eventBuffer, 10000, 10 * 1024 * 1024L);
     }
 
     public JobEventLocalFileHandler(
-            String baseDir, Duration reportInterval, Ringbuffer ringbuffer) {
-        this(baseDir, reportInterval, ringbuffer, 10000, 10 * 1024 * 1024L);
+            String baseDir, Duration reportInterval, EventBuffer<Event> eventBuffer) {
+        this(baseDir, reportInterval, eventBuffer, 10000, 10 * 1024 * 1024L);
     }
 
     public JobEventLocalFileHandler(
             String baseDir,
             Duration reportInterval,
-            Ringbuffer ringbuffer,
+            EventBuffer<Event> eventBuffer,
             int maxEventsPerFile,
             long maxFileSizeBytes) {
         this.baseDir = baseDir;
         this.maxEventsPerFile = maxEventsPerFile;
         this.maxFileSizeBytes = maxFileSizeBytes;
-        this.ringbuffer = ringbuffer;
-        this.committedEventIndex = ringbuffer.headSequence();
+        this.eventBuffer = eventBuffer;
+        this.committedEventIndex = eventBuffer.headSequence();
         this.scheduledExecutorService =
                 Executors.newSingleThreadScheduledExecutor(
                         new ThreadFactoryBuilder()
@@ -130,15 +127,15 @@ public class JobEventLocalFileHandler implements EventHandler {
         }
         addToLocalBuffer(event);
         try {
-            ringbuffer.addAsync(event, OverflowPolicy.OVERWRITE);
-        } catch (HazelcastInstanceNotActiveException e) {
-            log.info("Skip writing event to ringbuffer because Hazelcast instance is not active");
+            eventBuffer.add(event);
+        } catch (EventBufferUnavailableException e) {
+            log.info("Skip writing event to the event buffer because the cluster is unavailable");
         }
     }
 
     @VisibleForTesting
     /**
-     * Flushes one batch from the ringbuffer so tests and shutdown hooks can reuse the same path.
+     * Flushes one batch from the event buffer so tests and shutdown hooks can reuse the same path.
      */
     synchronized void report() throws IOException {
         reportFromRingbuffer(false);
@@ -146,7 +143,7 @@ public class JobEventLocalFileHandler implements EventHandler {
 
     private boolean reportFromRingbuffer(boolean allowWriterCreateDuringClosing)
             throws IOException {
-        long headSequence = ringbuffer.headSequence();
+        long headSequence = eventBuffer.headSequence();
         if (headSequence > committedEventIndex) {
             log.warn(
                     "The head sequence {} is greater than the committed event index {}",
@@ -154,10 +151,8 @@ public class JobEventLocalFileHandler implements EventHandler {
                     committedEventIndex);
             committedEventIndex = headSequence;
         }
-        CompletionStage<ReadResultSet<Event>> completionStage =
-                ringbuffer.readManyAsync(
-                        committedEventIndex, 0, RingbufferProxy.MAX_BATCH_SIZE, null);
-        ReadResultSet<Event> resultSet = completionStage.toCompletableFuture().join();
+        EventBufferBatch<Event> resultSet =
+                eventBuffer.readMany(committedEventIndex, 0, EventBuffer.MAX_BATCH_SIZE);
         if (resultSet.size() <= 0) {
             return false;
         }
@@ -399,7 +394,7 @@ public class JobEventLocalFileHandler implements EventHandler {
             // Scheduler has stopped cleanly; safe to call synchronized report().
             try {
                 reportFromRingbuffer(true);
-            } catch (HazelcastInstanceNotActiveException e) {
+            } catch (EventBufferUnavailableException e) {
                 // Hazelcast shutting down — drain from local buffer instead
             } catch (IOException e) {
                 log.error("Failed to flush events on close", e);
@@ -414,13 +409,13 @@ public class JobEventLocalFileHandler implements EventHandler {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            // Log how many ringbuffer events may have been skipped for observability.
+            // Log how many event buffer entries may have been skipped for observability.
             try {
-                long tail = ringbuffer.tailSequence();
+                long tail = eventBuffer.tailSequence();
                 long unsynced = tail - committedEventIndex + 1;
                 if (unsynced > 0) {
                     log.warn(
-                            "Scheduler timed out during close; up to {} ringbuffer event(s) were"
+                            "Scheduler timed out during close; up to {} event buffer entries were"
                                     + " not flushed to disk. Local buffer (cap={}) will be drained"
                                     + " as fallback.",
                             unsynced,
@@ -455,7 +450,7 @@ public class JobEventLocalFileHandler implements EventHandler {
             }
             try {
                 reportFromRingbuffer(true);
-            } catch (HazelcastInstanceNotActiveException e) {
+            } catch (EventBufferUnavailableException e) {
                 // Hazelcast shutting down — drain from local buffer instead
             } catch (IOException e) {
                 log.error("Failed to flush events on close", e);

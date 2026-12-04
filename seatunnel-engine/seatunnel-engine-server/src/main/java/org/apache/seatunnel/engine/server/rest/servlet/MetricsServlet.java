@@ -17,10 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import org.apache.seatunnel.engine.server.NodeExtension;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
+import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.exporter.common.TextFormat;
 
 import javax.servlet.ServletException;
@@ -29,14 +28,15 @@ import javax.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
 import java.io.StringWriter;
+import java.util.Enumeration;
+import java.util.function.Supplier;
 
 public class MetricsServlet extends BaseServlet {
 
-    private final NodeExtension nodeExtension;
+    private final Supplier<Enumeration<MetricFamilySamples>> metricSamples;
 
-    public MetricsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        nodeExtension = (NodeExtension) nodeEngine.getNode().getNodeExtension();
+    public MetricsServlet(Supplier<Enumeration<MetricFamilySamples>> metricSamples) {
+        this.metricSamples = metricSamples;
     }
 
     @Override
@@ -55,7 +55,7 @@ public class MetricsServlet extends BaseServlet {
         }
         try (StringWriter stringWriter = new StringWriter()) {
             TextFormat.writeFormat(
-                    contentType, stringWriter, nodeExtension.getMetricFamilySamples());
+                    contentType, stringWriter, metricSamples.get());
             write(resp, stringWriter.toString());
         }
     }

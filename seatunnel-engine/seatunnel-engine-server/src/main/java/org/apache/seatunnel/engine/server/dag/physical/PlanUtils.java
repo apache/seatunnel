@@ -17,6 +17,12 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import com.hazelcast.map.IMap;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -27,7 +33,6 @@ import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
@@ -36,6 +41,8 @@ import java.util.concurrent.ExecutorService;
 
 public class PlanUtils {
 
+    /** Entry point retained for callers compiled against SeaTunnel 3.1.0. */
+    @Deprecated
     public static Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> fromLogicalDAG(
             @NonNull LogicalDag logicalDag,
             @NonNull NodeEngine nodeEngine,
@@ -45,7 +52,33 @@ public class PlanUtils {
             @NonNull ClassLoaderService classLoaderService,
             @NonNull FlakeIdGenerator flakeIdGenerator,
             @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap,
+            @NonNull IMap runningJobStateTimestampsStore,
+            @NonNull QueueType queueType,
+            @NonNull EngineConfig engineConfig) {
+        return fromLogicalDAG(
+                logicalDag,
+                nodeEngine,
+                jobImmutableInformation,
+                initializationTimestamp,
+                executorService,
+                classLoaderService,
+                flakeIdGenerator::newId,
+                new HazelcastJobStateStore(runningJobStateIMap),
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsStore),
+                queueType,
+                engineConfig);
+    }
+
+    public static Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> fromLogicalDAG(
+            @NonNull LogicalDag logicalDag,
+            @NonNull NodeEngine nodeEngine,
+            @NonNull JobImmutableInformation jobImmutableInformation,
+            long initializationTimestamp,
+            @NonNull ExecutorService executorService,
+            @NonNull ClassLoaderService classLoaderService,
+            @NonNull ClusterIdGenerator clusterIdGenerator,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsStore,
             @NonNull QueueType queueType,
             @NonNull EngineConfig engineConfig) {
         return new PhysicalPlanGenerator(
@@ -57,9 +90,9 @@ public class PlanUtils {
                         initializationTimestamp,
                         executorService,
                         classLoaderService,
-                        flakeIdGenerator,
-                        runningJobStateIMap,
-                        runningJobStateTimestampsIMap,
+                        clusterIdGenerator,
+                        runningJobStateStore,
+                        runningJobStateTimestampsStore,
                         queueType)
                 .generate();
     }

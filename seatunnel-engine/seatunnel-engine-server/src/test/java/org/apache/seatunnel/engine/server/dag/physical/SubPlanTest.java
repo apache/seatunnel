@@ -25,6 +25,8 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
@@ -424,8 +426,8 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                 coordinatorVertexList,
                 jobImmutableInformation,
                 executorService,
-                runningJobStateIMap,
-                runningJobStateTimestampsIMap,
+                new HazelcastJobStateStore(runningJobStateIMap),
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
                 Collections.emptyMap());
     }
 

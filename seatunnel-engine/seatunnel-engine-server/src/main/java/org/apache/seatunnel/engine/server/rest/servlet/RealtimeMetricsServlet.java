@@ -17,10 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -30,6 +28,8 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * REST entry point for active-master realtime observability snapshots.
@@ -43,20 +43,23 @@ public class RealtimeMetricsServlet extends BaseServlet {
     private static final long DEFAULT_WINDOW_MS = TimeUnit.MINUTES.toMillis(3);
     private static final long MAX_WINDOW_MS = TimeUnit.MINUTES.toMillis(10);
 
-    public RealtimeMetricsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    private final BooleanSupplier masterNode;
+    private final Supplier<RealtimeMetricsService> realtimeMetrics;
+
+    public RealtimeMetricsServlet(BooleanSupplier masterNode, Supplier<RealtimeMetricsService> realtimeMetrics) {
+        this.masterNode = masterNode;
+        this.realtimeMetrics = realtimeMetrics;
     }
 
     /** Handles realtime metrics read endpoints under {@code /metrics/realtime}. */
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
-        SeaTunnelServer server = getSeaTunnelServer(true);
-        if (server == null) {
+        if (!masterNode.getAsBoolean()) {
             resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Not a master node");
             return;
         }
-        RealtimeMetricsService service = server.getRealtimeMetricsService();
+        RealtimeMetricsService service = realtimeMetrics.get();
         if (service == null) {
             resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
             return;

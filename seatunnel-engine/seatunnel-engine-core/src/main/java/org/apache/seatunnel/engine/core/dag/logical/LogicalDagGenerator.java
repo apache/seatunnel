@@ -21,8 +21,6 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import lombok.NonNull;
 
 import java.util.Collection;
@@ -34,7 +32,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 public class LogicalDagGenerator {
-    private static final ILogger LOGGER = Logger.getLogger(LogicalDagGenerator.class);
     private List<Action> actions;
     private JobConfig jobConfig;
     private IdGenerator idGenerator;
