@@ -1433,7 +1433,11 @@ class FacebookPagesIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     FacebookPagesRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
