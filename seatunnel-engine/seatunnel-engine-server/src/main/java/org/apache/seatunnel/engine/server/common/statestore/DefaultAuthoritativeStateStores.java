@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.workergroup.WorkerGroupStateStore;
 
 import java.util.Objects;
 
@@ -26,14 +27,17 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
 
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;
+    private final WorkerGroupStateStore workerGroupStore;
 
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
-            CounterStateStore<String> errorHandlerCounterStore) {
+            CounterStateStore<String> errorHandlerCounterStore,
+            WorkerGroupStateStore workerGroupStore) {
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
                 Objects.requireNonNull(errorHandlerCounterStore, "errorHandlerCounterStore");
+        this.workerGroupStore = Objects.requireNonNull(workerGroupStore, "workerGroupStore");
     }
 
     @Override
@@ -44,5 +48,10 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     @Override
     public CounterStateStore<String> errorHandlerCounterStore() {
         return errorHandlerCounterStore;
+    }
+
+    @Override
+    public WorkerGroupStateStore workerGroupStore() {
+        return workerGroupStore;
     }
 }

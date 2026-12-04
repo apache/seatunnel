@@ -84,6 +84,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
@@ -117,6 +118,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -126,6 +128,12 @@ import static org.apache.seatunnel.common.constants.JobMode.BATCH;
 
 public class JobMaster {
     private static final ILogger LOGGER = Logger.getLogger(JobMaster.class);
+
+    /**
+     * How often a slot request is repeated because the worker group changed while it ran. A change
+     * is rare, so more than one repetition already means several changes in a row.
+     */
+    private static final int MAX_WORKER_GROUP_CHANGE_RETRIES = 3;
 
     private final Object metricsLock = new Object();
 
@@ -140,6 +148,12 @@ public class JobMaster {
     private final FlakeIdGenerator flakeIdGenerator;
 
     private final ResourceManager resourceManager;
+
+    /**
+     * Worker group named by the job's env options. Slot requests of this job only consider workers
+     * that are members of it.
+     */
+    @Getter private volatile String workerGroup = WorkerGroupManager.DEFAULT_GROUP;
 
     private final JobHistoryService jobHistoryService;
 
@@ -247,6 +261,9 @@ public class JobMaster {
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
                 nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
+        workerGroup =
+                WorkerGroupManager.resolveJobWorkerGroup(
+                        jobImmutableInformation.getJobConfig().getEnvOptions());
         jobCheckpointConfig =
                 createJobCheckpointConfig(
                         engineConfig.getCheckpointConfig(), jobImmutableInformation.getJobConfig());
@@ -526,9 +543,40 @@ public class JobMaster {
     /**
      * Apply for resources
      *
+     * <p>The members of the job's worker group can change while the slots are being granted. In
+     * that case the slots are given back and requested again from the current members, so that a
+     * change that already took effect is not answered with a placement on a removed worker. Such a
+     * retry is not a shortage of resources and does not fail the job.
+     *
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
+        for (int attempt = 0; ; attempt++) {
+            AtomicBoolean workerGroupChanged = new AtomicBoolean(false);
+            boolean applied = preApplyResourcesOnce(subPlan, workerGroupChanged);
+            if (applied
+                    || !workerGroupChanged.get()
+                    || attempt >= MAX_WORKER_GROUP_CHANGE_RETRIES) {
+                return applied;
+            }
+            LOGGER.info(
+                    String.format(
+                            "The members of worker group %s changed while job %s was receiving "
+                                    + "slots, requesting the slots again.",
+                            workerGroup, jobImmutableInformation.getJobId()));
+        }
+    }
+
+    /**
+     * Requests the slots once and hands them to the physical plan when all of them were granted by
+     * workers that are still members of the job's worker group.
+     *
+     * @param subPlan pipeline to request slots for, or null for all pipelines
+     * @param workerGroupChanged set to true when the slots were granted but given back because the
+     *     membership changed meanwhile
+     * @return true if the slots were granted and handed to the physical plan
+     */
+    private boolean preApplyResourcesOnce(SubPlan subPlan, AtomicBoolean workerGroupChanged) {
 
         // When starting to apply for task resources, reset the worker's slot allocation information
         // Mainly used in two scenarios:
@@ -596,6 +644,13 @@ public class JobMaster {
                                         })
                                 .count()
                         == preApplyResourceFutures.size();
+
+        if (enoughResource
+                && !isPlacementInWorkerGroup(preApplyResourceFutures, reusedSlotProfiles)) {
+            // Not a shortage: take the release path below and let the caller request again.
+            workerGroupChanged.set(true);
+            enoughResource = false;
+        }
 
         if (enoughResource) {
             for (Map.Entry<TaskGroupLocation, CompletableFuture<SlotProfile>> entry :
@@ -674,6 +729,31 @@ public class JobMaster {
     }
 
     /**
+     * Tells whether the workers that just granted slots still belong to the job's worker group.
+     *
+     * <p>Slots retained from before a master failover belong to tasks that are already running. A
+     * membership change never touches a running job, so those slots are not checked.
+     *
+     * @param preApplyResourceFutures completed slot futures of this request
+     * @param reusedSlotProfiles slots retained from the previous master
+     * @return true when the placement may be deployed
+     */
+    private boolean isPlacementInWorkerGroup(
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
+            Set<SlotProfile> reusedSlotProfiles) {
+        if (!resourceManager.getWorkerGroupManager().isEnabled()) {
+            return true;
+        }
+        Set<Address> workers =
+                preApplyResourceFutures.values().stream()
+                        .map(CompletableFuture::join)
+                        .filter(slotProfile -> !reusedSlotProfiles.contains(slotProfile))
+                        .map(SlotProfile::getWorker)
+                        .collect(Collectors.toSet());
+        return resourceManager.isPlacementInWorkerGroup(workerGroup, workers);
+    }
+
+    /**
      * Pre-applies resources for every pipeline in this job.
      *
      * <p>Both maps are populated in place; there is nothing to return because the caller already
@@ -728,7 +808,10 @@ public class JobMaster {
                                     coordinator.getTaskGroupLocation(),
                                     reusableSlot == null
                                             ? ResourceUtils.applyResourceForTask(
-                                                    resourceManager, coordinator, subPlan.getTags())
+                                                    resourceManager,
+                                                    coordinator,
+                                                    subPlan.getTags(),
+                                                    workerGroup)
                                             : CompletableFuture.completedFuture(reusableSlot));
                             if (reusableSlot != null) {
                                 reusedSlotProfiles.add(reusableSlot);
@@ -748,7 +831,10 @@ public class JobMaster {
                                     task.getTaskGroupLocation(),
                                     reusableSlot == null
                                             ? ResourceUtils.applyResourceForTask(
-                                                    resourceManager, task, subPlan.getTags())
+                                                    resourceManager,
+                                                    task,
+                                                    subPlan.getTags(),
+                                                    workerGroup)
                                             : CompletableFuture.completedFuture(reusableSlot));
                             if (reusableSlot != null) {
                                 reusedSlotProfiles.add(reusableSlot);

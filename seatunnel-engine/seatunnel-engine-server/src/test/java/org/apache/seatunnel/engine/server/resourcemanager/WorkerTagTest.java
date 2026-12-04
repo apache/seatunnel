@@ -16,21 +16,27 @@
  */
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 public class WorkerTagTest extends AbstractSeaTunnelServerTest<WorkerTagTest> {
 
@@ -104,6 +110,56 @@ public class WorkerTagTest extends AbstractSeaTunnelServerTest<WorkerTagTest> {
         tag.put("group", "platform");
         tag.put("team", "team2");
         Assertions.assertThrows(NoEnoughResourceException.class, () -> testApplyResourceByTag(tag));
+    }
+
+    @Test
+    public void testWorkerGroupIsIgnoredWhileTheFeatureIsDisabled() throws Exception {
+        // No group is defined on this cluster. While the feature is disabled a group name must not
+        // narrow the candidate workers, so the request behaves like one without a group.
+        List<ResourceProfile> resourceProfiles = new ArrayList<>();
+        resourceProfiles.add(new ResourceProfile(CPU.of(0), Memory.of(100)));
+        List<SlotProfile> slotProfiles =
+                resourceManager
+                        .applyResources(jobId, resourceProfiles, null, "undefined-group")
+                        .get();
+
+        Assertions.assertEquals(1, slotProfiles.size());
+        resourceManager.releaseResources(jobId, slotProfiles).get();
+    }
+
+    @Test
+    public void testJobNamingWorkerGroupIsRejectedWhileTheFeatureIsDisabled() {
+        long namedGroupJobId = 501;
+        CompletionException error =
+                Assertions.assertThrows(
+                        CompletionException.class,
+                        () ->
+                                submitJob(
+                                                namedGroupJobId,
+                                                "batch_fake_to_console.conf",
+                                                Collections.singletonMap(
+                                                        EnvCommonOptions.WORKER_GROUP.key(), "A"))
+                                        .join());
+        Assertions.assertTrue(
+                error.getMessage().contains("worker groups are not enabled on this cluster"),
+                error.getMessage());
+        Assertions.assertNull(server.getCoordinatorService().getJobMaster(namedGroupJobId));
+
+        // Naming the built-in group is the same as naming no group.
+        long defaultGroupJobId = 502;
+        submitJob(
+                        defaultGroupJobId,
+                        "batch_fake_to_console.conf",
+                        Collections.singletonMap(EnvCommonOptions.WORKER_GROUP.key(), "default"))
+                .join();
+        Awaitility.await()
+                .atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.FINISHED,
+                                        server.getCoordinatorService()
+                                                .getJobStatus(defaultGroupJobId)));
     }
 
     private void testApplyResourceByTag(Map<String, String> tag)

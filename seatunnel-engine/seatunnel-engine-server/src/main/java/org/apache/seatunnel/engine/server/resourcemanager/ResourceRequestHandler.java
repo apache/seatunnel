@@ -36,6 +36,7 @@ import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
@@ -62,7 +64,10 @@ public class ResourceRequestHandler {
      * resourceProfile with same index in resourceProfile haven't requested successes yet.
      */
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
-    private final ConcurrentMap<Address, WorkerProfile> registerWorker;
+    /** Supplies the workers this request may use; read again for every slot and every retry. */
+    private final Supplier<Collection<WorkerProfile>> candidateWorkers;
+    /** Worker group of the job, or null when the request was made without one. */
+    private final String workerGroup;
 
     private static final int MAX_RETRY_TIMES = 3;
 
@@ -84,11 +89,39 @@ public class ResourceRequestHandler {
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker::values,
+                resourceManager,
+                slotAllocationStrategy,
+                null);
+    }
+
+    /**
+     * Creates a handler whose candidate workers are evaluated on demand.
+     *
+     * @param jobId job that will own the granted slots
+     * @param resourceProfile requested slot resource requirements
+     * @param candidateWorkers supplies the workers this request may use; it is called for every
+     *     slot and every retry, so it must be cheap and safe to call concurrently
+     * @param resourceManager manager that owns the worker registry and sends the slot operations
+     * @param slotAllocationStrategy strategy that picks one worker among the candidates
+     * @param workerGroup worker group of the job, or null when the request has none
+     */
+    public ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Supplier<Collection<WorkerProfile>> candidateWorkers,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            String workerGroup) {
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
         this.resourceProfile = resourceProfile;
-        this.registerWorker = registerWorker;
+        this.candidateWorkers = candidateWorkers;
+        this.workerGroup = workerGroup;
         this.resourceManager = resourceManager;
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
@@ -291,7 +324,7 @@ public class ResourceRequestHandler {
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
         List<WorkerProfile> workerProfiles =
-                Arrays.asList(registerWorker.values().toArray(new WorkerProfile[0]));
+                Arrays.asList(candidateWorkers.get().toArray(new WorkerProfile[0]));
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()
@@ -339,7 +372,7 @@ public class ResourceRequestHandler {
         }
         resourceManager.findNewWorker(needApplyResource, tags);
         resourceManager
-                .applyResources(jobId, needApplyResource, tags)
+                .applyResources(jobId, needApplyResource, tags, workerGroup)
                 .whenComplete(
                         withTryCatch(
                                 LOGGER,

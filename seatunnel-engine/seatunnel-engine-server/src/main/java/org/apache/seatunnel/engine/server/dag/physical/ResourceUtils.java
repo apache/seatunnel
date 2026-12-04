@@ -98,10 +98,30 @@ public class ResourceUtils {
 
     public static CompletableFuture<SlotProfile> applyResourceForTask(
             ResourceManager resourceManager, PhysicalVertex task, Map<String, String> tags) {
+        return applyResourceForTask(resourceManager, task, tags, null);
+    }
+
+    /**
+     * Requests one slot for a task from the workers of the job's worker group.
+     *
+     * @param resourceManager manager that owns the worker registry
+     * @param task task group that needs a slot
+     * @param tags required worker attributes; null or empty matches all registered workers
+     * @param workerGroup worker group named by the job; null means the built-in default group
+     * @return future of the granted slot, or null when no eligible worker is available
+     */
+    public static CompletableFuture<SlotProfile> applyResourceForTask(
+            ResourceManager resourceManager,
+            PhysicalVertex task,
+            Map<String, String> tags,
+            String workerGroup) {
         // TODO custom resource size
         try {
             return resourceManager.applyResource(
-                    task.getTaskGroupLocation().getJobId(), new ResourceProfile(), tags);
+                    task.getTaskGroupLocation().getJobId(),
+                    new ResourceProfile(),
+                    tags,
+                    workerGroup);
         } catch (NoEnoughResourceException e) {
             LOGGER.severe(
                     String.format(

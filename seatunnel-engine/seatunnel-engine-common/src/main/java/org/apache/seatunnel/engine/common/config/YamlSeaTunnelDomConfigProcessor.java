@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryLogsConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryMetricConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.config.server.WorkerGroupConfig;
 
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
@@ -343,6 +344,14 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setCoordinatorServiceConfig(parseCoordinatorServiceConfig(node));
+            } else if (ServerConfigOptions.MasterServerConfigOptions.WORKER_GROUP
+                    .key()
+                    .equals(name)) {
+                engineConfig.setWorkerGroupConfig(parseWorkerGroupConfig(node));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_NAME
+                    .key()
+                    .equals(name)) {
+                engineConfig.setWorkerName(getTextContent(node).trim());
             } else {
                 LOGGER.warning("Unrecognized element: " + name);
             }
@@ -353,6 +362,30 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             LOGGER.info("Dynamic slot is enabled, the schedule strategy is set to REJECT");
             engineConfig.setScheduleStrategy(ScheduleStrategy.REJECT);
         }
+    }
+
+    /**
+     * Parses the worker group section.
+     *
+     * <p>Only the feature switch is configured here. The groups and their members are not part of
+     * the configuration file: they are managed through the REST API and kept in the cluster state.
+     *
+     * @param workerGroupNode the {@code worker-group} node
+     * @return the worker group configuration
+     */
+    private WorkerGroupConfig parseWorkerGroupConfig(Node workerGroupNode) {
+        WorkerGroupConfig workerGroupConfig = new WorkerGroupConfig();
+        for (Node node : childElements(workerGroupNode)) {
+            String name = cleanNodeName(node);
+            if (ServerConfigOptions.MasterServerConfigOptions.WORKER_GROUP_ENABLED
+                    .key()
+                    .equals(name)) {
+                workerGroupConfig.setEnabled(getBooleanValue(getTextContent(node)));
+            } else {
+                LOGGER.warning("Unrecognized element: " + name);
+            }
+        }
+        return workerGroupConfig;
     }
 
     private CheckpointConfig parseCheckpointConfig(Node checkpointNode) {

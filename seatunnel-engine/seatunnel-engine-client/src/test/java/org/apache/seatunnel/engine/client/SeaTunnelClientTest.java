@@ -32,10 +32,14 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetWorkerGroupEnabledCodec;
+import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSubmitJobCodec;
 import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
 
 import org.junit.jupiter.api.AfterAll;
@@ -47,6 +51,8 @@ import org.junit.jupiter.api.condition.OS;
 import org.junitpioneer.jupiter.SetEnvironmentVariable;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.client.impl.protocol.ClientMessage;
+import com.hazelcast.client.impl.protocol.codec.builtin.FixedSizeTypesCodec;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.instance.impl.HazelcastInstanceFactory;
 import lombok.extern.slf4j.Slf4j;
@@ -59,6 +65,8 @@ import java.util.Map;
 import java.util.Spliterators;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -699,6 +707,116 @@ public class SeaTunnelClientTest {
         } finally {
             seaTunnelClient.close();
         }
+    }
+
+    /**
+     * The server of this test knows worker groups but has them disabled, so the client's support
+     * check passes and the server rejects the job when it is submitted.
+     */
+    @Test
+    public void testJobNamingWorkerGroupIsRejectedWhileTheFeatureIsDisabled() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        String filePath =
+                ContentFormatUtilTest.getResource("/batch_fake_to_console_worker_group.conf");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName("testJobNamingWorkerGroupIsRejectedWhileTheFeatureIsDisabled");
+
+        try (SeaTunnelClient seaTunnelClient = createSeaTunnelClient()) {
+            ClientJobExecutionEnvironment jobExecutionEnv =
+                    seaTunnelClient.createExecutionContext(filePath, jobConfig, SEATUNNEL_CONFIG);
+            Throwable error = Assertions.assertThrows(Throwable.class, jobExecutionEnv::execute);
+            Assertions.assertTrue(
+                    messagesOf(error).contains("worker groups are not enabled on this cluster"),
+                    messagesOf(error));
+        }
+    }
+
+    /**
+     * A server that predates worker groups does not know the message the client asks with. That is
+     * reproduced by sending a message type no server knows instead, so the failure travels through
+     * the real server and client. The job must then not be submitted at all, because such a server
+     * would ignore the option and run the job on any worker.
+     */
+    @Test
+    public void testJobNamingWorkerGroupIsNotSubmittedToServerWithoutSupport() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        String filePath =
+                ContentFormatUtilTest.getResource("/batch_fake_to_console_worker_group.conf");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName("testJobNamingWorkerGroupIsNotSubmittedToServerWithoutSupport");
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(ContentFormatUtilTest.getClusterName("SeaTunnelClientTest"));
+        AtomicInteger submitRequests = new AtomicInteger();
+        SeaTunnelHazelcastClient clientOfOldServer =
+                new SeaTunnelHazelcastClient(clientConfig) {
+                    @Override
+                    public <S> S requestOnMasterAndDecodeResponse(
+                            ClientMessage request, Function<ClientMessage, Object> decoder) {
+                        if (request.getMessageType()
+                                == SeaTunnelGetWorkerGroupEnabledCodec.REQUEST_MESSAGE_TYPE) {
+                            return super.requestOnMasterAndDecodeResponse(
+                                    messageOfUnknownType(), decoder);
+                        }
+                        return super.requestOnMasterAndDecodeResponse(request, decoder);
+                    }
+
+                    @Override
+                    public PassiveCompletableFuture<Void> requestOnMasterAndGetCompletableFuture(
+                            ClientMessage request) {
+                        if (request.getMessageType()
+                                == SeaTunnelSubmitJobCodec.REQUEST_MESSAGE_TYPE) {
+                            submitRequests.incrementAndGet();
+                        }
+                        return super.requestOnMasterAndGetCompletableFuture(request);
+                    }
+                };
+
+        try {
+            ClientJobExecutionEnvironment jobExecutionEnv =
+                    new ClientJobExecutionEnvironment(
+                            jobConfig,
+                            filePath,
+                            new ArrayList<>(),
+                            clientOfOldServer,
+                            SEATUNNEL_CONFIG,
+                            null);
+            SeaTunnelEngineException error =
+                    Assertions.assertThrows(
+                            SeaTunnelEngineException.class, jobExecutionEnv::execute);
+            Assertions.assertTrue(
+                    error.getMessage().contains("the cluster does not support worker groups"),
+                    messagesOf(error));
+            Assertions.assertTrue(
+                    messagesOf(error).contains("Unrecognized client message"), messagesOf(error));
+            Assertions.assertEquals(0, submitRequests.get());
+        } finally {
+            clientOfOldServer.shutdown();
+        }
+    }
+
+    private static ClientMessage messageOfUnknownType() {
+        ClientMessage clientMessage = ClientMessage.createForEncode();
+        clientMessage.setRetryable(true);
+        clientMessage.setOperationName("SeaTunnel.UnknownToTheServer");
+        ClientMessage.Frame initialFrame =
+                new ClientMessage.Frame(
+                        new byte[ClientMessage.PARTITION_ID_FIELD_OFFSET + Integer.BYTES],
+                        ClientMessage.UNFRAGMENTED_MESSAGE);
+        // 0xDE7F00 is in the SeaTunnel message range, but no server registers it.
+        FixedSizeTypesCodec.encodeInt(
+                initialFrame.content, ClientMessage.TYPE_FIELD_OFFSET, 0xDE7F00);
+        FixedSizeTypesCodec.encodeInt(
+                initialFrame.content, ClientMessage.PARTITION_ID_FIELD_OFFSET, -1);
+        clientMessage.add(initialFrame);
+        return clientMessage;
+    }
+
+    private static String messagesOf(Throwable error) {
+        StringBuilder messages = new StringBuilder();
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            messages.append(current).append('\n');
+        }
+        return messages.toString();
     }
 
     @Test

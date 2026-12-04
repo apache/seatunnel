@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.workergroup.WorkerGroupStateStore;
 
 /**
  * Bundle of authoritative control state that a new leader must trust during leader handoff.
@@ -46,6 +47,15 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      * @return error handler counter store
      */
     CounterStateStore<String> errorHandlerCounterStore();
+
+    /**
+     * Returns the store for the worker group definition.
+     *
+     * <p>A new active master reads the definition from this store before it schedules jobs.
+     *
+     * @return worker group definition store
+     */
+    WorkerGroupStateStore workerGroupStore();
 
     /**
      * Releases resources owned by authoritative stores.
