@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -66,6 +67,10 @@ public final class CheckpointRpc {
     /** Reports a checkpoint failure of a task to the coordinator. */
     public static final RpcMethod CHECKPOINT_ERROR_REPORT =
             new RpcMethod("Checkpoint", "checkpointErrorReport");
+
+    /** Reports the task state machine status of a task to the coordinator. */
+    public static final RpcMethod TASK_REPORT_STATUS =
+            new RpcMethod("Checkpoint", "taskReportStatus");
 
     private static final int MAGIC = 0x53544350;
     private static final int FORMAT_VERSION = 1;
@@ -204,6 +209,46 @@ public final class CheckpointRpc {
                 });
     }
 
+    /**
+     * Encodes a task state status report.
+     *
+     * @param taskLocation task that reported its state
+     * @param status state machine status
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskStatusRequest(
+            TaskLocation taskLocation, SeaTunnelTaskState status) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    out.writeInt(status.ordinal());
+                });
+    }
+
+    /**
+     * Decodes a task state status report.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskStatusRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed, of another version or reports an
+     *     unknown status
+     */
+    public static TaskStatusRequest decodeTaskStatusRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    SeaTunnelTaskState[] states = SeaTunnelTaskState.values();
+                    int ordinal = in.readInt();
+                    if (ordinal < 0 || ordinal >= states.length) {
+                        throw new ClusterException("Unknown task state ordinal " + ordinal);
+                    }
+                    return new TaskStatusRequest(location, states[ordinal]);
+                });
+    }
+
     /** @return frame bytes of a response that carries no field */
     public static byte[] encodeEmptyResponse() {
         return toBytes(CheckpointRpc::writeHeader);
@@ -293,6 +338,36 @@ public final class CheckpointRpc {
          */
         public boolean isSuccessful() {
             return successful;
+        }
+    }
+
+    /** Decoded task state status report. */
+    public static final class TaskStatusRequest {
+
+        private final TaskLocation taskLocation;
+        private final SeaTunnelTaskState status;
+
+        private TaskStatusRequest(TaskLocation taskLocation, SeaTunnelTaskState status) {
+            this.taskLocation = taskLocation;
+            this.status = status;
+        }
+
+        /**
+         * Returns the task that reported its state.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the reported state.
+         *
+         * @return state machine status
+         */
+        public SeaTunnelTaskState getStatus() {
+            return status;
         }
     }
 

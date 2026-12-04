@@ -302,13 +302,13 @@ public class CheckpointManager {
      * used by Task to report the {@link SeaTunnelTaskState} of the state machine.
      */
     public void reportedTask(TaskReportStatusOperation reportStatusOperation) {
+        reportedTask(reportStatusOperation.getLocation(), reportStatusOperation.getStatus());
+    }
+
+    public void reportedTask(TaskLocation location, SeaTunnelTaskState status) {
         // task address may change during restore.
-        log.debug(
-                "reported task({}) status {}",
-                reportStatusOperation.getLocation().getTaskID(),
-                reportStatusOperation.getStatus());
-        getCheckpointCoordinator(reportStatusOperation.getLocation())
-                .reportedTask(reportStatusOperation);
+        log.debug("reported task({}) status {}", location.getTaskID(), status);
+        getCheckpointCoordinator(location).reportedTask(location, status);
     }
 
     /**

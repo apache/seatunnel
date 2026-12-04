@@ -17,11 +17,9 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
@@ -70,20 +68,11 @@ public class TaskReportStatusOperation extends TracingOperation
 
     @Override
     public void runInternal() throws Exception {
-        CoordinatorService coordinatorService =
-                ((SeaTunnelServer) getService()).getCoordinatorService();
-        RetryUtils.retryWithException(
-                () -> {
-                    coordinatorService
-                            .getJobMaster(location.getJobId())
-                            .getCheckpointManager()
-                            .reportedTask(this);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        e -> true,
-                        Constant.OPERATION_RETRY_SLEEP));
+        SeaTunnelServer server = getService();
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.TASK_REPORT_STATUS,
+                                CheckpointRpc.encodeTaskStatusRequest(location, status)));
     }
 }

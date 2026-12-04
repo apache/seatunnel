@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -136,6 +137,28 @@ class CheckpointRpcServiceTest {
         Mockito.verify(task).notifyCheckpointEnd(11L);
         Mockito.verify(task).notifyCheckpointComplete(11L);
         Mockito.verify(task).notifyCheckpointAborted(12L);
+    }
+
+    @Test
+    void taskStatusReportRoundTripsAndReachesTheCheckpointManager() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+
+        CheckpointRpc.TaskStatusRequest decoded =
+                CheckpointRpc.decodeTaskStatusRequest(
+                        CheckpointRpc.encodeTaskStatusRequest(
+                                location, SeaTunnelTaskState.READY_START));
+        Assertions.assertEquals(location.getTaskID(), decoded.getTaskLocation().getTaskID());
+        Assertions.assertEquals(SeaTunnelTaskState.READY_START, decoded.getStatus());
+
+        CheckpointRpcService.register(dispatcher, server);
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.TASK_REPORT_STATUS,
+                        CheckpointRpc.encodeTaskStatusRequest(
+                                location, SeaTunnelTaskState.READY_START)));
+
+        Mockito.verify(checkpointManager)
+                .reportedTask(Mockito.eq(location), Mockito.eq(SeaTunnelTaskState.READY_START));
     }
 
     @Test

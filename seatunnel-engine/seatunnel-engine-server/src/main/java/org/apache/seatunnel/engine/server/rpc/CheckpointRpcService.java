@@ -125,6 +125,25 @@ public final class CheckpointRpcService {
                                     decoded.getTaskLocation(), decoded.getErrorMsg());
                     return CheckpointRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                CheckpointRpc.TASK_REPORT_STATUS,
+                request -> {
+                    CheckpointRpc.TaskStatusRequest decoded =
+                            CheckpointRpc.decodeTaskStatusRequest(request);
+                    RetryUtils.retryWithException(
+                            () -> {
+                                checkpointManager(server, decoded.getTaskLocation().getJobId())
+                                        .reportedTask(
+                                                decoded.getTaskLocation(), decoded.getStatus());
+                                return null;
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    exception -> true,
+                                    Constant.OPERATION_RETRY_SLEEP));
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -140,6 +159,7 @@ public final class CheckpointRpcService {
         registry.unregister(CheckpointRpc.CHECKPOINT_END);
         registry.unregister(CheckpointRpc.CHECKPOINT_FINISHED);
         registry.unregister(CheckpointRpc.CHECKPOINT_ERROR_REPORT);
+        registry.unregister(CheckpointRpc.TASK_REPORT_STATUS);
     }
 
     private static CheckpointManager checkpointManager(SeaTunnelServer server, long jobId) {

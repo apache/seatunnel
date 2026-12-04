@@ -333,12 +333,16 @@ public class CheckpointCoordinator {
      * @param operation the task status report containing task location and status
      */
     protected void reportedTask(TaskReportStatusOperation operation) {
-        pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
+        reportedTask(operation.getLocation(), operation.getStatus());
+    }
+
+    protected void reportedTask(TaskLocation location, SeaTunnelTaskState status) {
+        pipelineTaskStatus.put(location.getTaskID(), status);
         CompletableFuture.runAsync(
                         () -> {
-                            switch (operation.getStatus()) {
+                            switch (status) {
                                 case WAITING_RESTORE:
-                                    restoreTaskState(operation.getLocation());
+                                    restoreTaskState(location);
                                     break;
                                 case READY_START:
                                     allTaskReady();
