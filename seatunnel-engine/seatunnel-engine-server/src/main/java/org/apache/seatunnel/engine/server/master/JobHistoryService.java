@@ -24,7 +24,6 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.job.JobStatusData;
@@ -32,6 +31,7 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
@@ -166,23 +166,25 @@ public class JobHistoryService implements AutoCloseable {
                     this.finishedJobStateStore.addExpiryListener(
                             (jobId, jobState) ->
                                     incrementFinishedJobCleanupTotal(
-                                            Constant.IMAP_FINISHED_JOB_STATE));
+                                            EngineStateStoreNames.FINISHED_JOB_STATE));
             metricsListenerId =
                     this.finishedJobMetricsStore.addExpiryListener(
                             (jobId, jobMetrics) ->
                                     incrementFinishedJobCleanupTotal(
-                                            Constant.IMAP_FINISHED_JOB_METRICS));
+                                            EngineStateStoreNames.FINISHED_JOB_METRICS));
             dagInfoListenerId =
                     this.finishedJobDAGInfoStore.addExpiryListener(this::onDagInfoExpired);
         } catch (RuntimeException e) {
             // A failed constructor is never published to the coordinator, so it must release
             // registrations already acquired before propagating the original failure.
             removeExpiryListenerQuietly(
-                    this.finishedJobStateStore, stateListenerId, Constant.IMAP_FINISHED_JOB_STATE);
+                    this.finishedJobStateStore,
+                    stateListenerId,
+                    EngineStateStoreNames.FINISHED_JOB_STATE);
             removeExpiryListenerQuietly(
                     this.finishedJobMetricsStore,
                     metricsListenerId,
-                    Constant.IMAP_FINISHED_JOB_METRICS);
+                    EngineStateStoreNames.FINISHED_JOB_METRICS);
             throw e;
         }
         this.finishedJobStateListenerId = stateListenerId;
@@ -211,15 +213,15 @@ public class JobHistoryService implements AutoCloseable {
         removeExpiryListenerQuietly(
                 finishedJobStateStore,
                 finishedJobStateListenerId,
-                Constant.IMAP_FINISHED_JOB_STATE);
+                EngineStateStoreNames.FINISHED_JOB_STATE);
         removeExpiryListenerQuietly(
                 finishedJobMetricsStore,
                 finishedJobMetricsListenerId,
-                Constant.IMAP_FINISHED_JOB_METRICS);
+                EngineStateStoreNames.FINISHED_JOB_METRICS);
         removeExpiryListenerQuietly(
                 finishedJobDAGInfoStore,
                 finishedJobDAGInfoListenerId,
-                Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO);
     }
 
     /**
@@ -460,23 +462,26 @@ public class JobHistoryService implements AutoCloseable {
 
     public Map<String, Long> getFinishedJobRecordCounts() {
         Map<String, Long> counts = new HashMap<>();
-        counts.put(Constant.IMAP_FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
-        counts.put(Constant.IMAP_FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
-        counts.put(Constant.IMAP_FINISHED_JOB_VERTEX_INFO, (long) finishedJobDAGInfoStore.size());
+        counts.put(EngineStateStoreNames.FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
+        counts.put(
+                EngineStateStoreNames.FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
+        counts.put(
+                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
+                (long) finishedJobDAGInfoStore.size());
         return counts;
     }
 
     public Map<String, Long> getFinishedJobCleanupTotals() {
         Map<String, Long> counts = new HashMap<>();
         counts.put(
-                Constant.IMAP_FINISHED_JOB_STATE,
-                getFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_STATE));
+                EngineStateStoreNames.FINISHED_JOB_STATE,
+                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_STATE));
         counts.put(
-                Constant.IMAP_FINISHED_JOB_METRICS,
-                getFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_METRICS));
+                EngineStateStoreNames.FINISHED_JOB_METRICS,
+                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_METRICS));
         counts.put(
-                Constant.IMAP_FINISHED_JOB_VERTEX_INFO,
-                getFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_VERTEX_INFO));
+                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
+                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO));
         return counts;
     }
 
@@ -546,7 +551,7 @@ public class JobHistoryService implements AutoCloseable {
      * @param jobDagInfo expired DAG information
      */
     private void onDagInfoExpired(Long jobId, JobDAGInfo jobDagInfo) {
-        incrementFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        incrementFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO);
         if (jobDagInfo == null) {
             return;
         }
