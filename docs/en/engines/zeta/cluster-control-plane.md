@@ -154,6 +154,33 @@ It reads through the Raft group-management API, so any reachable voter can answe
 non-zero when no controller answers. `leader: none` or a `CANDIDATE` role means an election is in
 progress or the quorum is lost.
 
+### Changing the controller set
+
+Adding or removing a controller is a committed configuration change, so every replica ends up with
+the same voter list and `quorum status` shows it. `--voters` only has to reach the group; the command
+reads the current configuration from the group before the change.
+
+```bash
+# add a controller
+./bin/seatunnel-metadata.sh quorum controller add \
+  --voters "1@host1:5803,2@host2:5803,3@host3:5803" \
+  --controller 4@host4:5803 --metadata-dir /data/seatunnel/metadata
+
+# remove a controller
+./bin/seatunnel-metadata.sh quorum controller remove \
+  --voters "1@host1:5803,2@host2:5803,3@host3:5803,4@host4:5803" \
+  --controller 4 --metadata-dir /data/seatunnel/metadata
+```
+
+Start the new controller before adding it: same cluster id, metadata directory initialized with
+`format`, and a `cluster.controller.voters` list that includes itself. It joins as a follower; the
+leader catches it up and then commits the larger configuration, so the change does not complete if
+the new controller never becomes reachable. Remove a controller while the rest of the quorum is
+healthy, then stop that process; the removed process keeps running until it is stopped, but no
+longer counts for quorum. Update `cluster.controller.voters` on the remaining nodes and restart them
+so a later process start uses the committed list. The last controller cannot be removed, and an id
+that is already or not yet a voter is refused before anything is sent.
+
 ## Converting a Hazelcast configuration
 
 An existing deployment already names its cluster and its members in `hazelcast.yaml`. The converter

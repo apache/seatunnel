@@ -132,6 +132,30 @@ replicas:
 命令通过 Raft 的组管理 API 读取，因此任一可达的 voter 都能回答；没有控制器响应时以非零状态退出。
 `leader: none` 或 `CANDIDATE` 角色表示正在选举或已失去多数派。
 
+### 变更控制器成员
+
+增加或删除控制器是一次提交的配置变更，因此各副本最终持有相同的 voter 列表，`quorum status`
+也能看到。`--voters` 只需能连接到组即可；命令会先读取组内当前配置，再执行变更。
+
+```bash
+# 增加控制器
+./bin/seatunnel-metadata.sh quorum controller add \
+  --voters "1@host1:5803,2@host2:5803,3@host3:5803" \
+  --controller 4@host4:5803 --metadata-dir /data/seatunnel/metadata
+
+# 删除控制器
+./bin/seatunnel-metadata.sh quorum controller remove \
+  --voters "1@host1:5803,2@host2:5803,3@host3:5803,4@host4:5803" \
+  --controller 4 --metadata-dir /data/seatunnel/metadata
+```
+
+新增控制器要先启动：使用同一个集群 ID，元数据目录已用 `format` 初始化，并且
+`cluster.controller.voters` 包含它自己。新控制器以 Follower 加入，Leader 将其日志追平后才提交更大的
+配置，因此新控制器始终不可达时变更不会完成。删除控制器应在其余多数派健康时执行，成功后再停止该进程；
+被删除的进程会继续运行到被停止，但已不计入多数派。随后更新其余节点的
+`cluster.controller.voters` 并重启，使下次启动使用已提交的列表。最后一个控制器不能被删除；已经是
+voter 或还不是 voter 的 id 在发送请求前就会被拒绝。
+
 ## 转换 Hazelcast 配置
 
 已有部署的集群名与成员列表写在 `hazelcast.yaml` 中。转换工具读取该文件，输出可粘贴进

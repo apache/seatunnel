@@ -61,11 +61,14 @@ public final class RatisMetadataClient implements Closeable {
 
     private final RaftClient client;
     private final RaftPeerId firstPeer;
+    private final Map<String, String> configuredPeers;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private RatisMetadataClient(RaftClient client, RaftPeerId firstPeer) {
+    private RatisMetadataClient(
+            RaftClient client, RaftPeerId firstPeer, Map<String, String> configuredPeers) {
         this.client = client;
         this.firstPeer = firstPeer;
+        this.configuredPeers = configuredPeers;
     }
 
     public static Builder newBuilder() {
@@ -108,15 +111,109 @@ public final class RatisMetadataClient implements Closeable {
      * @throws ClusterUnavailableException when no peer answers
      */
     public QuorumStatus readStatus() {
-        if (closed.get()) {
-            throw new ClusterUnavailableException("Metadata client is closed");
-        }
+        ensureOpen();
         try {
             return QuorumStatus.from(
                     client.getGroupManagementApi(firstPeer).info(client.getGroupId()));
         } catch (IOException e) {
             throw new ClusterUnavailableException("Failed to read the quorum status", e);
         }
+    }
+
+    /**
+     * Adds a controller by committing a new voter configuration.
+     *
+     * <p>The new controller must already be running with this group id and a metadata directory
+     * initialized with the cluster id; the leader stages it, catches it up and commits the new
+     * configuration. The current configuration is read from the group, not from the peers this
+     * client was built with, so repeated membership changes do not depend on the caller updating
+     * its peer list.
+     *
+     * @param peerId id of the controller to add
+     * @param address Raft transport address of the controller
+     * @return the quorum view after the change
+     * @throws IllegalArgumentException when the id is already a voter
+     * @throws ClusterUnavailableException when no leader can commit the configuration
+     */
+    public QuorumStatus addPeer(String peerId, String address) {
+        Objects.requireNonNull(peerId, "peerId");
+        Objects.requireNonNull(address, "address");
+        ensureOpen();
+        Map<String, String> target = currentConfiguration();
+        if (target.containsKey(peerId)) {
+            throw new IllegalArgumentException(
+                    "Controller '"
+                            + peerId
+                            + "' is already a voter; remove it before changing its address");
+        }
+        target.put(peerId, address);
+        return reconfigure(target, "add controller '" + peerId + "'");
+    }
+
+    /**
+     * Removes a controller by committing a new voter configuration.
+     *
+     * <p>The removed controller should be stopped afterwards; until the change is committed it is
+     * still part of the quorum.
+     *
+     * @param peerId id of the controller to remove
+     * @return the quorum view after the change
+     * @throws IllegalArgumentException when the id is not a voter or is the last one
+     * @throws ClusterUnavailableException when no leader can commit the configuration
+     */
+    public QuorumStatus removePeer(String peerId) {
+        Objects.requireNonNull(peerId, "peerId");
+        ensureOpen();
+        Map<String, String> target = currentConfiguration();
+        if (target.remove(peerId) == null) {
+            throw new IllegalArgumentException("Controller '" + peerId + "' is not a voter");
+        }
+        if (target.isEmpty()) {
+            throw new IllegalArgumentException("Cannot remove the last controller of a quorum");
+        }
+        return reconfigure(target, "remove controller '" + peerId + "'");
+    }
+
+    private void ensureOpen() {
+        if (closed.get()) {
+            throw new ClusterUnavailableException("Metadata client is closed");
+        }
+    }
+
+    /** Reads the committed voter list from the group, falling back to the configured peers. */
+    private Map<String, String> currentConfiguration() {
+        Map<String, String> target = new LinkedHashMap<>();
+        for (QuorumStatus.Replica replica : readStatus().getReplicas()) {
+            target.put(replica.getId(), replica.getAddress());
+        }
+        if (target.isEmpty()) {
+            target.putAll(configuredPeers);
+        }
+        return target;
+    }
+
+    private QuorumStatus reconfigure(Map<String, String> target, String what) {
+        List<RaftPeer> peers = new ArrayList<>(target.size());
+        for (Map.Entry<String, String> peer : target.entrySet()) {
+            peers.add(
+                    RaftPeer.newBuilder().setId(peer.getKey()).setAddress(peer.getValue()).build());
+        }
+        RaftClientReply reply;
+        try {
+            reply = client.admin().setConfiguration(peers);
+        } catch (IOException e) {
+            throw new ClusterUnavailableException("Failed to " + what + " through the quorum", e);
+        }
+        if (!reply.isSuccess()) {
+            Exception exception = reply.getException();
+            throw new ClusterUnavailableException(
+                    "Failed to "
+                            + what
+                            + ": "
+                            + (exception == null ? "unknown reply" : exception.getMessage()),
+                    exception);
+        }
+        return readStatus();
     }
 
     @Override
@@ -220,7 +317,8 @@ public final class RatisMetadataClient implements Closeable {
                             .setRaftGroup(group)
                             .setProperties(clientProperties)
                             .build();
-            return new RatisMetadataClient(client, raftPeers.get(0).getId());
+            return new RatisMetadataClient(
+                    client, raftPeers.get(0).getId(), new LinkedHashMap<>(peers));
         }
     }
 }

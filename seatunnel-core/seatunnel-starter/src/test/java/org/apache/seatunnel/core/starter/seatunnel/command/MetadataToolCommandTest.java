@@ -155,6 +155,46 @@ class MetadataToolCommandTest {
     }
 
     @Test
+    void rejectsInvalidControllerChangesAgainstARunningQuorum() throws Exception {
+        Path directory = tempDir.resolve("membership");
+        int port = freePort();
+        String address = "127.0.0.1:" + port;
+
+        try (RatisControlPlane plane =
+                RatisControlPlane.newBuilder()
+                        .setServerId("n1")
+                        .setMetadataDirectory(directory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .setLeaseExpiryIntervalMillis(100L)
+                        .start()) {
+            await(plane::isCoordinator, 30_000, "ready coordinator");
+
+            MetadataToolCommandArgs removeUnknown = new MetadataToolCommandArgs();
+            removeUnknown.setParameters(Arrays.asList("quorum", "controller", "remove"));
+            removeUnknown.setVoters(Collections.singletonList("n1@" + address));
+            removeUnknown.setMetadataDirectory(directory.toString());
+            removeUnknown.setController("n9");
+            CommandExecuteException removeError =
+                    assertThrows(
+                            CommandExecuteException.class,
+                            () -> new MetadataToolCommand(removeUnknown).execute());
+            assertTrue(removeError.getCause().getMessage().contains("is not a voter"));
+
+            MetadataToolCommandArgs addExisting = new MetadataToolCommandArgs();
+            addExisting.setParameters(Arrays.asList("quorum", "controller", "add"));
+            addExisting.setVoters(Collections.singletonList("n1@" + address));
+            addExisting.setMetadataDirectory(directory.toString());
+            addExisting.setController("n1@127.0.0.1:" + freePort());
+            CommandExecuteException addError =
+                    assertThrows(
+                            CommandExecuteException.class,
+                            () -> new MetadataToolCommand(addExisting).execute());
+            assertTrue(addError.getCause().getMessage().contains("is already a voter"));
+        }
+    }
+
+    @Test
     void refusesToFormatADirectoryFromAnotherCluster() {
         Path directory = tempDir.resolve("metadata");
         MetadataDirectoryFormat.initialize(directory, "prod");
@@ -199,6 +239,18 @@ class MetadataToolCommandTest {
         missingClusterName.setParameters(Collections.singletonList("format"));
         missingClusterName.setMetadataDirectory("/data/metadata");
         assertThrows(ParameterException.class, missingClusterName::validateCommandOptions);
+
+        MetadataToolCommandArgs missingController = new MetadataToolCommandArgs();
+        missingController.setParameters(Arrays.asList("quorum", "controller", "add"));
+        missingController.setVoters(Collections.singletonList("1@host1:5803"));
+        missingController.setMetadataDirectory("/data/metadata");
+        assertThrows(ParameterException.class, missingController::validateCommandOptions);
+
+        MetadataToolCommandArgs unknownQuorumCommand = new MetadataToolCommandArgs();
+        unknownQuorumCommand.setParameters(Arrays.asList("quorum", "controller", "replace"));
+        unknownQuorumCommand.setVoters(Collections.singletonList("1@host1:5803"));
+        unknownQuorumCommand.setMetadataDirectory("/data/metadata");
+        assertThrows(ParameterException.class, unknownQuorumCommand::validateCommandOptions);
     }
 
     @Test
@@ -218,6 +270,44 @@ class MetadataToolCommandTest {
                         false,
                         MetadataToolCommandArgs::validateCommandOptions);
         assertEquals("quorum-status", quorum.getOperation());
+
+        MetadataToolCommandArgs add =
+                CommandLineUtils.parse(
+                        new String[] {
+                            "quorum",
+                            "controller",
+                            "add",
+                            "--voters",
+                            "1@host1:5803",
+                            "--controller",
+                            "4@host4:5803",
+                            "--metadata-dir",
+                            "/data/metadata"
+                        },
+                        new MetadataToolCommandArgs(),
+                        "seatunnel-metadata.sh",
+                        false,
+                        MetadataToolCommandArgs::validateCommandOptions);
+        assertEquals("quorum-controller-add", add.getOperation());
+
+        MetadataToolCommandArgs remove =
+                CommandLineUtils.parse(
+                        new String[] {
+                            "quorum",
+                            "controller",
+                            "remove",
+                            "--voters",
+                            "1@host1:5803",
+                            "--controller",
+                            "4",
+                            "--cluster-id",
+                            UUID.randomUUID().toString()
+                        },
+                        new MetadataToolCommandArgs(),
+                        "seatunnel-metadata.sh",
+                        false,
+                        MetadataToolCommandArgs::validateCommandOptions);
+        assertEquals("quorum-controller-remove", remove.getOperation());
 
         MetadataToolCommandArgs format =
                 CommandLineUtils.parse(

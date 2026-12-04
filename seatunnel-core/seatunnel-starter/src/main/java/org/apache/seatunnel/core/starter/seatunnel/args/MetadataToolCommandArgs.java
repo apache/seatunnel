@@ -41,6 +41,10 @@ import java.util.List;
  *       [--cluster-id <uuid>]}
  *   <li>{@code seatunnel-metadata.sh quorum status --voters <id@host:port,...> --metadata-dir <dir>
  *       | --cluster-id <uuid>}
+ *   <li>{@code seatunnel-metadata.sh quorum controller add --voters <id@host:port,...> --controller
+ *       <id@host:port> --metadata-dir <dir> | --cluster-id <uuid>}
+ *   <li>{@code seatunnel-metadata.sh quorum controller remove --voters <id@host:port,...>
+ *       --controller <id> --metadata-dir <dir> | --cluster-id <uuid>}
  * </ul>
  *
  * <p>The operation is a positional argument so the tool reads like the other SeaTunnel launchers; a
@@ -51,7 +55,9 @@ import java.util.List;
 public class MetadataToolCommandArgs extends CommandArgs {
 
     /** Optional operation words, for example {@code metadata inspect}. */
-    @Parameter(description = "[metadata] inspect|format|quorum status")
+    @Parameter(
+            description =
+                    "[metadata] inspect|format|quorum status|quorum controller add|quorum controller remove")
     private List<String> parameters = new ArrayList<>();
 
     @Parameter(
@@ -81,9 +87,18 @@ public class MetadataToolCommandArgs extends CommandArgs {
 
     @Parameter(
             names = {"--voters"},
-            description = "Controllers as id@host:port, comma separated (quorum status)",
+            description =
+                    "Controllers to contact as id@host:port, comma separated (quorum status and "
+                            + "controller changes)",
             splitter = com.beust.jcommander.converters.CommaParameterSplitter.class)
     private List<String> voters = new ArrayList<>();
+
+    @Parameter(
+            names = {"--controller"},
+            description =
+                    "Controller to change: id@host:port to add, id to remove (quorum controller "
+                            + "add|remove)")
+    private String controller;
 
     @Override
     public Command<?> buildCommand() {
@@ -93,11 +108,20 @@ public class MetadataToolCommandArgs extends CommandArgs {
     /**
      * Returns the requested operation, dropping an optional leading {@code metadata} word.
      *
-     * @return {@code inspect}, {@code format} or {@code quorum-status}
+     * @return {@code inspect}, {@code format}, {@code quorum-status}, {@code quorum-controller-add}
+     *     or {@code quorum-controller-remove}
      */
     public String getOperation() {
         List<String> words = operationWords();
         if (!words.isEmpty() && "quorum".equalsIgnoreCase(words.get(0))) {
+            if (words.size() >= 3 && "controller".equalsIgnoreCase(words.get(1))) {
+                if ("add".equalsIgnoreCase(words.get(2))) {
+                    return "quorum-controller-add";
+                }
+                if ("remove".equalsIgnoreCase(words.get(2))) {
+                    return "quorum-controller-remove";
+                }
+            }
             return "quorum-status";
         }
         return words.isEmpty() ? "inspect" : words.get(0);
@@ -111,14 +135,24 @@ public class MetadataToolCommandArgs extends CommandArgs {
      */
     public void validateCommandOptions() {
         List<String> words = operationWords();
-        boolean quorumStatus = !words.isEmpty() && "quorum".equalsIgnoreCase(words.get(0));
-        if (quorumStatus) {
-            if (words.size() != 2 || !"status".equalsIgnoreCase(words.get(1))) {
+        boolean quorum = !words.isEmpty() && "quorum".equalsIgnoreCase(words.get(0));
+        if (quorum) {
+            boolean status = words.size() == 2 && "status".equalsIgnoreCase(words.get(1));
+            boolean controllerChange =
+                    words.size() == 3
+                            && "controller".equalsIgnoreCase(words.get(1))
+                            && ("add".equalsIgnoreCase(words.get(2))
+                                    || "remove".equalsIgnoreCase(words.get(2)));
+            if (!status && !controllerChange) {
                 throw new ParameterException(
-                        "unsupported quorum command " + words + ", supported: [quorum status]");
+                        "unsupported quorum command "
+                                + words
+                                + ", supported: [quorum status, quorum controller add, "
+                                + "quorum controller remove]");
             }
             if (voters == null || voters.isEmpty()) {
-                throw new ParameterException("--voters is required for quorum status");
+                throw new ParameterException(
+                        "--voters is required for quorum status and controller changes");
             }
             for (String voter : voters) {
                 try {
@@ -131,7 +165,20 @@ public class MetadataToolCommandArgs extends CommandArgs {
             boolean hasDirectory = metadataDirectory != null && !metadataDirectory.trim().isEmpty();
             if (!hasId && !hasDirectory) {
                 throw new ParameterException(
-                        "--cluster-id or --metadata-dir is required for quorum status");
+                        "--cluster-id or --metadata-dir is required for quorum commands");
+            }
+            if (controllerChange) {
+                if (controller == null || controller.trim().isEmpty()) {
+                    throw new ParameterException(
+                            "--controller is required for quorum controller " + words.get(2));
+                }
+                if ("add".equalsIgnoreCase(words.get(2)) || controller.contains("@")) {
+                    try {
+                        ControllerVoter.parse(controller.trim());
+                    } catch (IllegalArgumentException e) {
+                        throw new ParameterException(e.getMessage());
+                    }
+                }
             }
             return;
         }
@@ -139,7 +186,8 @@ public class MetadataToolCommandArgs extends CommandArgs {
             throw new ParameterException(
                     "unexpected arguments "
                             + words.subList(1, words.size())
-                            + ", supported: [inspect, format, quorum status]");
+                            + ", supported: [inspect, format, quorum status, "
+                            + "quorum controller add, quorum controller remove]");
         }
         String operation = words.isEmpty() ? "inspect" : words.get(0);
         if ("inspect".equalsIgnoreCase(operation)) {

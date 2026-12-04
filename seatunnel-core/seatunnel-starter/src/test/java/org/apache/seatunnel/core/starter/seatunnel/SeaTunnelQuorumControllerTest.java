@@ -80,6 +80,19 @@ class SeaTunnelQuorumControllerTest {
         }
     }
 
+    @Test
+    void runsAControllerFromAMergedRoleConfiguration() throws Exception {
+        String address = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("merged");
+        SeaTunnelConfig config =
+                config(metadataDirectory, "1", ControllerVoter.parse("1@" + address));
+        config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config)) {
+            await(plane::isCoordinator, 30_000, "merged-role controller leader");
+        }
+    }
+
     private SeaTunnelConfig config(
             Path metadataDirectory, String nodeId, ControllerVoter... voters) {
         SeaTunnelConfig config = new SeaTunnelConfig();

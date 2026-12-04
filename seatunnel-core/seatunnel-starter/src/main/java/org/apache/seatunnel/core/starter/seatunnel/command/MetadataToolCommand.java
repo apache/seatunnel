@@ -40,6 +40,8 @@ import java.util.UUID;
  * <p>{@code inspect} renders a metadata snapshot as stable text without starting a cluster. {@code
  * format} initializes a controller metadata directory and records the cluster identity, which a
  * later start verifies, so a directory left over from another cluster is refused instead of reused.
+ * {@code quorum status} reads the live leader, term and replica positions, and {@code quorum
+ * controller add|remove} changes the voter list through a committed configuration.
  */
 public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
 
@@ -51,10 +53,15 @@ public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
 
     @Override
     public void execute() throws CommandExecuteException {
-        if ("format".equalsIgnoreCase(args.getOperation())) {
+        String operation = args.getOperation();
+        if ("format".equalsIgnoreCase(operation)) {
             format();
-        } else if ("quorum-status".equalsIgnoreCase(args.getOperation())) {
+        } else if ("quorum-status".equalsIgnoreCase(operation)) {
             quorumStatus();
+        } else if ("quorum-controller-add".equalsIgnoreCase(operation)) {
+            changeController(true);
+        } else if ("quorum-controller-remove".equalsIgnoreCase(operation)) {
+            changeController(false);
         } else {
             inspect();
         }
@@ -62,6 +69,40 @@ public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
 
     /** Reads the live quorum view through the controllers. */
     private void quorumStatus() throws CommandExecuteException {
+        try (RatisMetadataClient client = openQuorumClient()) {
+            writeOrPrint(describe(client.readStatus()));
+        } catch (RuntimeException e) {
+            throw new CommandExecuteException(
+                    "Failed to read the quorum status from " + args.getVoters(), e);
+        }
+    }
+
+    /**
+     * Adds or removes one controller through a committed configuration change.
+     *
+     * <p>Adding requires the new controller to be running already; removing takes effect once the
+     * leader commits the smaller configuration, after which the removed process should be stopped.
+     */
+    private void changeController(boolean add) throws CommandExecuteException {
+        String target = args.getController().trim();
+        String action = add ? "add" : "remove";
+        try (RatisMetadataClient client = openQuorumClient()) {
+            QuorumStatus status;
+            if (add) {
+                ControllerVoter voter = ControllerVoter.parse(target);
+                status = client.addPeer(voter.getId(), voter.address());
+            } else {
+                String id = target.contains("@") ? ControllerVoter.parse(target).getId() : target;
+                status = client.removePeer(id);
+            }
+            writeOrPrint(describe(status));
+        } catch (RuntimeException e) {
+            throw new CommandExecuteException(
+                    "Failed to " + action + " controller '" + target + "'", e);
+        }
+    }
+
+    private RatisMetadataClient openQuorumClient() throws CommandExecuteException {
         String clusterId = args.getClusterId();
         if (clusterId == null || clusterId.trim().isEmpty()) {
             Path directory = Paths.get(args.getMetadataDirectory());
@@ -75,23 +116,18 @@ public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
                                                             + " is not initialized; pass "
                                                             + "--cluster-id or run format first"));
         }
-        List<String> voters = args.getVoters();
         RatisMetadataClient.Builder builder = RatisMetadataClient.newBuilder();
         try {
             builder.setGroupId(UUID.fromString(clusterId.trim()));
         } catch (IllegalArgumentException e) {
             throw new CommandExecuteException("Cluster id '" + clusterId + "' is not a UUID", e);
         }
+        List<String> voters = args.getVoters();
         for (String voter : voters) {
             ControllerVoter parsed = ControllerVoter.parse(voter);
             builder.addPeer(parsed.getId(), parsed.address());
         }
-
-        try (RatisMetadataClient client = builder.build()) {
-            writeOrPrint(describe(client.readStatus()));
-        } catch (RuntimeException e) {
-            throw new CommandExecuteException("Failed to read the quorum status from " + voters, e);
-        }
+        return builder.build();
     }
 
     private static String describe(QuorumStatus status) {

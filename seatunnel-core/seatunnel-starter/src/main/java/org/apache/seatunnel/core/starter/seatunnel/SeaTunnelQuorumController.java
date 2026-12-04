@@ -112,6 +112,9 @@ public class SeaTunnelQuorumController {
                     "A worker-only role cannot run a controller; use role master or "
                             + "master_and_worker on a single-node cluster");
         }
+        // This process only replicates metadata, so it is a controller. Stating that explicitly
+        // also satisfies the multi-controller rule that refuses a merged master-and-worker role.
+        engineConfig.setClusterRole(EngineConfig.ClusterRole.MASTER);
         ClusterConfigurationValidator.validate(engineConfig);
 
         String nodeId = clusterConfig.getNodeId();
