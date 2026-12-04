@@ -39,6 +39,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
@@ -177,6 +178,22 @@ class RatisMetadataReplicationTest {
             assertEquals(1, server.snapshot().getFinishedJobs().size());
             assertFalse(repository.slot("slot-x").isPresent());
             assertTrue(repository.runningJobs().isEmpty());
+        }
+    }
+
+    @Test
+    void exposesTheLeaderAsTheCoordinatorDirectory() throws Exception {
+        UUID groupId = UUID.randomUUID();
+        int port = freePort();
+        String address = "127.0.0.1:" + port;
+
+        try (RatisMetadataServer server = newServer(groupId, address)) {
+            await(server::isLeaderReady, 30_000, "single-node Raft leader");
+            RatisCoordinatorDirectory directory = new RatisCoordinatorDirectory(server);
+
+            assertTrue(directory.isCoordinator());
+            assertEquals(Optional.of(address), directory.coordinatorAddress());
+            assertEquals(server.getCurrentTerm(), directory.generation());
         }
     }
 

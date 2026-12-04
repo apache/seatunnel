@@ -61,6 +61,26 @@ public final class RpcMethod {
         return service + "/" + name;
     }
 
+    /**
+     * Parses a qualified name produced by {@link #qualifiedName()}.
+     *
+     * @param qualifiedName {@code service/name}
+     * @return method identity
+     * @throws IllegalArgumentException when the name does not have exactly one separator
+     */
+    public static RpcMethod parse(String qualifiedName) {
+        if (qualifiedName == null) {
+            throw new IllegalArgumentException("qualifiedName must not be null");
+        }
+        int separator = qualifiedName.indexOf('/');
+        if (separator <= 0 || separator != qualifiedName.lastIndexOf('/')) {
+            throw new IllegalArgumentException(
+                    "Invalid qualified RPC method name: " + qualifiedName);
+        }
+        return new RpcMethod(
+                qualifiedName.substring(0, separator), qualifiedName.substring(separator + 1));
+    }
+
     @Override
     public boolean equals(Object other) {
         if (this == other) {
