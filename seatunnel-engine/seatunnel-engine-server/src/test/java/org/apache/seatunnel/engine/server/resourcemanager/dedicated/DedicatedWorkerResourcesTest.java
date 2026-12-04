@@ -127,6 +127,25 @@ class DedicatedWorkerResourcesTest {
     }
 
     @Test
+    void stopFailsRequestsWaitingForAReplacement() throws Exception {
+        DedicatedHostAllocator allocator = allocator(1, 8192);
+        FakeHostAwareDriver driver = new FakeHostAwareDriver();
+        DedicatedWorkerResources<ResourceID> resources =
+                resources(allocator, driver, ignored -> {});
+        resources.prepare(3, null, null);
+        resources.awaitWorkerRegistration();
+        CompletableFuture<Void> waiter = resources.getWaitQueue().awaitWorker(JOB_ID, 5000);
+
+        resources.stop();
+
+        Exception failure = assertThrows(Exception.class, () -> waiter.get(2, TimeUnit.SECONDS));
+        assertTrue(
+                rootMessage(failure).contains("is stopping"),
+                "A stopping job must not leave slot requests waiting: " + rootMessage(failure));
+        resources.close();
+    }
+
+    @Test
     void failsWhenNoHostCanPlaceEveryDerivedWorker() throws Exception {
         DedicatedHostAllocator allocator = allocator(1, 4096);
         FakeHostAwareDriver driver = new FakeHostAwareDriver();

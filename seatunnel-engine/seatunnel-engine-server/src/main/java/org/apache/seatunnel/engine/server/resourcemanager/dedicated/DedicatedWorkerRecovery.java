@@ -44,9 +44,10 @@ import java.util.function.Supplier;
  * startup failures fails the job through the supplied sink. A worker that survives the window
  * resets the counter.
  *
- * <p>This is the count side of the design's declarative resource management. Waiting for the
- * replacement to register, and suspending {@code applyResource} until its slots are reported,
- * happens in the coordinator once worker registration exists.
+ * <p>This is the count side of the design's declarative resource management. Suspending {@code
+ * applyResource} until a replacement is reported is handled by {@link DedicatedWorkerWaitQueue}:
+ * the recovery loop wakes it through the optional {@code workerAvailable} listener and fails it
+ * through the circuit breaker, so the two stay connected without sharing state.
  */
 public final class DedicatedWorkerRecovery<WorkerType extends ResourceIDRetrievable>
         implements AutoCloseable {
