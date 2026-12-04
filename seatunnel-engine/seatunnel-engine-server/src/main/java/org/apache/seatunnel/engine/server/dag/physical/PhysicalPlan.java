@@ -39,7 +39,6 @@ import com.hazelcast.map.IMap;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -83,8 +82,22 @@ public class PhysicalPlan {
 
     private EngineConfig engineConfig;
 
+    /**
+     * Task-group slot futures of the current execution attempt. Written by the admission thread,
+     * the {@code ResourceMatcher} thread and per-pipeline restore monitors, hence concurrent. The
+     * check-grant-publish sequence of one pipeline's allocation is serialized by {@link
+     * #getAllocationLock()}, so a slot set is never written twice for one attempt.
+     */
     private Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
-            new HashMap<>();
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Guards one pipeline's check-grant-publish allocation sequence inside this plan: the whole-job
+     * pre-apply, per-pipeline restore and the declarative matcher all reach the same allocation
+     * routine, and without this lock two of them can take the same missing-slot decision
+     * concurrently and overwrite each other's futures.
+     */
+    private final Object allocationLock = new Object();
 
     /** Whether we make the job end when pipeline turn to end state. */
     private boolean makeJobEndWhenPipelineEnded = true;
@@ -456,5 +469,10 @@ public class PhysicalPlan {
     public void setPreApplyResourceFutures(
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures) {
         this.preApplyResourceFutures = preApplyResourceFutures;
+    }
+
+    /** Monitor serializing one pipeline's check-grant-publish allocation inside this plan. */
+    public Object getAllocationLock() {
+        return allocationLock;
     }
 }

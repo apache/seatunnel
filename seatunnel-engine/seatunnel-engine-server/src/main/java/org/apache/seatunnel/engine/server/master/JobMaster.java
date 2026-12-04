@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -116,7 +117,10 @@ import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -127,6 +131,13 @@ import static org.apache.seatunnel.common.constants.JobMode.BATCH;
 
 public class JobMaster {
     private static final ILogger LOGGER = Logger.getLogger(JobMaster.class);
+
+    /**
+     * Upper bound for one aggregate slot grant to return. Bounded completion keeps a stalled
+     * allocation from blocking the admission thread or the single matcher thread forever; an
+     * abandoned grant is released when its request eventually completes.
+     */
+    private static final long GRANT_COMPLETION_TIMEOUT_SECONDS = 30;
 
     private final Object metricsLock = new Object();
 
@@ -667,12 +678,18 @@ public class JobMaster {
     /**
      * Fixed-slot declarative pre-apply: cover task groups with failover-reusable slots where
      * possible and register the rest into the {@link ResourceMatcher}. No slot request is sent from
-     * this method; the matcher grants slots on every worker-truth update.
+     * this method itself; grants happen through {@link #tryAllocateWaitingPipeline}.
+     *
+     * <p>Under the {@code REJECT} schedule strategy the legacy admission contract is preserved: a
+     * job is only admitted when <b>every</b> pipeline is satisfied, and a partial result releases
+     * the freshly granted slots again so the failed admission leaves no ownership behind. Under
+     * {@code WAIT} the job may start with the pipelines that fit while the rest wait declaratively
+     * — that partial admission is what keeps a job whose demand exceeds the cluster capacity from
+     * staying PENDING forever.
      *
      * @return {@code true} when the caller may proceed — per-pipeline callers always can (the
-     *     pipeline is either covered or registered and waiting); whole-job callers only when at
-     *     least one pipeline can run now, so a job with zero available slots stays in the pending
-     *     queue instead of starting with nothing to deploy
+     *     pipeline is either covered or registered and waiting); whole-job callers per the strategy
+     *     contract above
      */
     private boolean preApplyResourcesFixedSlot(SubPlan subPlan) {
         List<SubPlan> pipelines =
@@ -680,18 +697,88 @@ public class JobMaster {
                         ? Collections.singletonList(subPlan)
                         : physicalPlan.getPipelineList();
         boolean anySatisfied = false;
+        boolean allSatisfied = true;
+        int satisfiedPipelines = 0;
+        // Slot grants made by this attempt, in futures order. Only needed to undo a partial
+        // admission under REJECT; grants are published into the plan's futures map as they are
+        // made, so a failed whole-job admission must not leave them behind.
+        List<CompletableFuture<SlotProfile>> grantsOfThisAttempt = new ArrayList<>();
         for (SubPlan pipeline : pipelines) {
             // cover with failover-reusable slots first, then allocate what fits now; whatever
             // cannot be satisfied registers into the matcher and waits declaratively
             if (applyReusableSlots(pipeline)) {
                 anySatisfied = true;
+                satisfiedPipelines++;
             } else if (tryAllocateWaitingPipeline(pipeline)) {
                 anySatisfied = true;
+                satisfiedPipelines++;
+                collectFreshGrants(pipeline, grantsOfThisAttempt);
             } else {
+                allSatisfied = false;
                 getResourceMatcher().register(this, pipeline);
             }
         }
+        if (ScheduleStrategy.REJECT.equals(engineConfig.getScheduleStrategy()) && !allSatisfied) {
+            LOGGER.info(
+                    String.format(
+                            "Fixed-slot REJECT admission of job %s keeps the legacy"
+                                    + " all-pipelines contract: %d of %d pipelines fit, releasing the"
+                                    + " fresh grants",
+                            jobImmutableInformation.getJobId(),
+                            satisfiedPipelines,
+                            pipelines.size()));
+            undoFreshGrants(grantsOfThisAttempt);
+            return false;
+        }
         return anySatisfied;
+    }
+
+    /** Collects the slot futures this attempt freshly granted for the pipeline. */
+    private void collectFreshGrants(
+            SubPlan pipeline, List<CompletableFuture<SlotProfile>> grantsOfThisAttempt) {
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                physicalPlan.getPreApplyResourceFutures();
+        Stream.concat(
+                        pipeline.getCoordinatorVertexList().stream(),
+                        pipeline.getPhysicalVertexList().stream())
+                .map(PhysicalVertex::getTaskGroupLocation)
+                .map(futures::get)
+                .filter(future -> future != null && !future.isCompletedExceptionally())
+                .forEach(grantsOfThisAttempt::add);
+    }
+
+    /** Releases fresh grants of a failed partial admission and drops their published futures. */
+    private void undoFreshGrants(List<CompletableFuture<SlotProfile>> grantsOfThisAttempt) {
+        List<SlotProfile> slots = new ArrayList<>();
+        for (CompletableFuture<SlotProfile> future : grantsOfThisAttempt) {
+            try {
+                SlotProfile slot = future.join();
+                if (slot != null) {
+                    slots.add(slot);
+                }
+            } catch (Exception e) {
+                // failed grants hold no slots
+            }
+        }
+        if (!slots.isEmpty()) {
+            try {
+                resourceManager.releaseResources(jobImmutableInformation.getJobId(), slots).join();
+            } catch (Exception e) {
+                LOGGER.warning(
+                        String.format(
+                                "Releasing the fresh grants of the rejected admission of job %s"
+                                        + " failed: %s",
+                                jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
+            }
+        }
+        // A released slot must not stay published; the pipeline state process would redeploy onto
+        // profiles the worker no longer owns. The job ends as failed here, but a restored attempt
+        // must start from a clean coverage view.
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                physicalPlan.getPreApplyResourceFutures();
+        for (CompletableFuture<SlotProfile> future : grantsOfThisAttempt) {
+            futures.values().removeIf(published -> published == future);
+        }
     }
 
     /**
@@ -764,48 +851,108 @@ public class JobMaster {
 
     /**
      * Matcher/pre-apply grant attempt for one pipeline: requests the task groups that are not yet
-     * covered in one all-or-nothing allocation. Deploying the covered pipeline is up to the caller:
-     * the whole-job pre-apply leaves it to the pipeline state process, the matcher round restarts
-     * the state process. On failure partial allocations are released by the request handler and the
-     * pipeline stays registered for the next match round.
+     * covered in one all-or-nothing allocation and publishes the granted futures into the plan's
+     * pre-applied map. Deploying the covered pipeline is up to the caller: the whole-job pre-apply
+     * leaves it to the pipeline state process, the matcher round restarts the state process. On
+     * failure partial allocations are released by the request handler and the pipeline stays
+     * registered for the next match round.
+     *
+     * <p>Single-owner allocation: the whole-job pre-apply, per-pipeline restore and the matcher all
+     * reach this routine, so the check-grant-publish sequence runs under the plan's allocation lock
+     * — two callers can never take the same missing-slot decision concurrently. Terminal state is
+     * re-checked before the request and again after the grant returns: a grant that completes after
+     * cancellation is released instead of published, so it can never recreate ownership for a job
+     * that is already tearing down.
      *
      * @return {@code true} when every task group of the pipeline is now covered
      */
     public boolean tryAllocateWaitingPipeline(SubPlan subPlan) {
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
-                physicalPlan.getPreApplyResourceFutures();
-        List<TaskGroupLocation> needApplyLocations =
-                Stream.concat(
-                                subPlan.getCoordinatorVertexList().stream(),
-                                subPlan.getPhysicalVertexList().stream())
-                        .map(PhysicalVertex::getTaskGroupLocation)
-                        .filter(
-                                location -> {
-                                    CompletableFuture<SlotProfile> existing = futures.get(location);
-                                    return existing == null || existing.isCompletedExceptionally();
-                                })
-                        .collect(Collectors.toList());
-        if (needApplyLocations.isEmpty()) {
-            return true;
-        }
-        // No master-view gate here: the heartbeat view of free slots can be transiently stale or
-        // reordered (release acknowledgments race each other into heartbeat), while the real grant
-        // decision happens on the worker's live slot state inside the request below. Gating on the
-        // view would reject an admission that the worker would happily grant — fatal under the
-        // REJECT schedule strategy, where a pre-apply false fails the whole job on the spot.
-        // ResourceRequestHandler#preCheckWorkerResource already provides the cheap view-level
-        // check, and it sends no RPC at all when no worker looks available.
-        CompletableFuture<List<SlotProfile>> aggregateFuture =
-                ResourceUtils.applyResourceForSubPlan(
-                        resourceManager,
-                        subPlan.getPipelineLocation().getJobId(),
-                        needApplyLocations,
-                        subPlan.getTags());
-        if (aggregateFuture == null) {
-            return false;
-        }
-        try {
-            List<SlotProfile> slots = aggregateFuture.join();
+        synchronized (physicalPlan.getAllocationLock()) {
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                    physicalPlan.getPreApplyResourceFutures();
+            List<TaskGroupLocation> needApplyLocations =
+                    Stream.concat(
+                                    subPlan.getCoordinatorVertexList().stream(),
+                                    subPlan.getPhysicalVertexList().stream())
+                            .map(PhysicalVertex::getTaskGroupLocation)
+                            .filter(
+                                    location -> {
+                                        CompletableFuture<SlotProfile> existing =
+                                                futures.get(location);
+                                        return existing == null
+                                                || existing.isCompletedExceptionally();
+                                    })
+                            .collect(Collectors.toList());
+            if (needApplyLocations.isEmpty()) {
+                return true;
+            }
+            if (isJobOrPipelineEnding(subPlan)) {
+                LOGGER.fine(
+                        String.format(
+                                "Skip slot allocation for ending pipeline %s",
+                                subPlan.getPipelineFullName()));
+                return false;
+            }
+            // No master-view gate here: the heartbeat view of free slots can be transiently stale
+            // or reordered (release acknowledgments race each other into heartbeat), while the
+            // real grant decision happens on the worker's live slot state inside the request
+            // below. Gating on the view would reject an admission that the worker would happily
+            // grant — fatal under the REJECT schedule strategy, where a pre-apply false fails the
+            // whole job on the spot. ResourceRequestHandler#preCheckWorkerResource already
+            // provides the cheap view-level check, and it sends no RPC at all when no worker
+            // looks available.
+            CompletableFuture<List<SlotProfile>> aggregateFuture =
+                    ResourceUtils.applyResourceForSubPlan(
+                            resourceManager,
+                            subPlan.getPipelineLocation().getJobId(),
+                            needApplyLocations,
+                            subPlan.getTags());
+            if (aggregateFuture == null) {
+                return false;
+            }
+            List<SlotProfile> slots;
+            try {
+                slots = aggregateFuture.get(GRANT_COMPLETION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                // Bounded completion: one stalled allocation must not block unrelated eligible
+                // waiters on the admission thread or the single matcher thread. The grant stays
+                // owned by this request, so release it whenever it eventually completes.
+                LOGGER.warning(
+                        String.format(
+                                "Slot grant attempt for pipeline %s is still pending after %ds,"
+                                        + " giving up this round",
+                                subPlan.getPipelineFullName(), GRANT_COMPLETION_TIMEOUT_SECONDS));
+                aggregateFuture.whenComplete(
+                        (granted, error) -> {
+                            if (granted != null) {
+                                releaseSlotsQuietly(granted);
+                            }
+                        });
+                return false;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (ExecutionException e) {
+                LOGGER.fine(
+                        String.format(
+                                "Resource matcher allocation for pipeline %s failed, stays"
+                                        + " waiting: %s",
+                                subPlan.getPipelineFullName(),
+                                e.getCause() != null ? e.getCause().getMessage() : e.getMessage()));
+                return false;
+            }
+            // Late grant: the job or the pipeline can reach a terminal state while the request is
+            // in flight. Publishing here would recreate ownership after cancellation (and restart
+            // a stopped state process), so the grant is rejected and released instead.
+            if (isJobOrPipelineEnding(subPlan)) {
+                LOGGER.info(
+                        String.format(
+                                "Discarding late slot grant for pipeline %s, the job is no longer"
+                                        + " allocating",
+                                subPlan.getPipelineFullName()));
+                releaseSlotsQuietly(slots);
+                return false;
+            }
             for (int i = 0; i < needApplyLocations.size(); i++) {
                 TaskGroupLocation location = needApplyLocations.get(i);
                 futures.put(location, CompletableFuture.completedFuture(slots.get(i)));
@@ -822,13 +969,35 @@ public class JobMaster {
                             "Resource matcher granted %d slots to pipeline %s",
                             slots.size(), subPlan.getPipelineFullName()));
             return true;
-        } catch (CompletionException e) {
-            LOGGER.fine(
+        }
+    }
+
+    /**
+     * Whether the job or the pipeline has left the allocatable state. Allocations are legal while a
+     * pipeline is CREATED (whole-job admission precedes the state process) or SCHEDULED (the
+     * declarative wait); anything failing, canceling or terminal rejects further grants.
+     */
+    private boolean isJobOrPipelineEnding(SubPlan subPlan) {
+        JobStatus jobStatus = physicalPlan.getJobStatus();
+        if (jobStatus.isEndState()
+                || JobStatus.FAILING.equals(jobStatus)
+                || JobStatus.CANCELING.equals(jobStatus)) {
+            return true;
+        }
+        PipelineStatus pipelineStatus = subPlan.getCurrPipelineStatus();
+        return pipelineStatus.isEndState()
+                || PipelineStatus.FAILING.equals(pipelineStatus)
+                || PipelineStatus.CANCELING.equals(pipelineStatus);
+    }
+
+    private void releaseSlotsQuietly(List<SlotProfile> slots) {
+        try {
+            resourceManager.releaseResources(jobImmutableInformation.getJobId(), slots).join();
+        } catch (Exception e) {
+            LOGGER.warning(
                     String.format(
-                            "Resource matcher allocation for pipeline %s failed, stays waiting: %s",
-                            subPlan.getPipelineFullName(),
-                            e.getCause() != null ? e.getCause().getMessage() : e.getMessage()));
-            return false;
+                            "Releasing the discarded slot grant of job %s failed: %s",
+                            jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
         }
     }
 
