@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -45,7 +46,13 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        result =
+                ResourceRpc.decodeSlotAndWorkerProfileResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        ResourceRpc.REQUEST_SLOT,
+                                        ResourceRpc.encodeRequestSlotRequest(
+                                                jobID, resourceProfile)));
     }
 
     @Override

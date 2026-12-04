@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -33,11 +34,12 @@ public class SyncWorkerProfileOperation extends Operation implements IdentifiedD
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        if (server.getSlotService() != null) {
-            result = server.getSlotService().getWorkerProfile();
-        } else {
-            result = null;
-        }
+        result =
+                ResourceRpc.decodeWorkerProfileResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        ResourceRpc.SYNC_WORKER_PROFILE,
+                                        ResourceRpc.encodeEmptyRequest()));
     }
 
     @Override

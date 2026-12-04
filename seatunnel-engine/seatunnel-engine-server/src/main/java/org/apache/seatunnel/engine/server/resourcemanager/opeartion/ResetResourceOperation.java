@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -29,7 +30,9 @@ public class ResetResourceOperation extends Operation implements IdentifiedDataS
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        server.getSlotService().reset();
+        ResourceRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(ResourceRpc.RESET_RESOURCE, ResourceRpc.encodeEmptyRequest()));
     }
 
     @Override

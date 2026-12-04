@@ -17,22 +17,19 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
-import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
-import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 
-@Slf4j
 public class ReleaseSlotOperation extends TracingOperation implements IdentifiedDataSerializable {
 
     private long jobID;
@@ -49,16 +46,12 @@ public class ReleaseSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        try {
-            server.getSlotService().releaseSlot(jobID, slotProfile);
-        } catch (WrongTargetSlotException ignore) {
-            log.warn(
-                    "wrong target release operation with job {} and slot profile {}, exception: {}",
-                    jobID,
-                    slotProfile,
-                    ExceptionUtils.getMessage(ignore));
-        }
-        result = server.getSlotService().getWorkerProfile();
+        result =
+                ResourceRpc.decodeWorkerProfileResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        ResourceRpc.RELEASE_SLOT,
+                                        ResourceRpc.encodeReleaseSlotRequest(jobID, slotProfile)));
     }
 
     @Override
