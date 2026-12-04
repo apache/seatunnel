@@ -23,6 +23,10 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceIDRetrievable;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Set;
+
 /**
  * A driver that launches a worker on a host chosen by the caller.
  *
@@ -46,4 +50,19 @@ public interface HostAwareResourceManagerDriver<WorkerType extends ResourceIDRet
      * @return a non-null future containing the launched worker's platform identity
      */
     CompletableFuture<WorkerType> requestWorker(WorkerSpecification specification, String hostId);
+
+    /**
+     * Takes over workers that a previous driver instance launched on one host.
+     *
+     * <p>The caller knows where each worker runs from the placement ledger or the agent report, so
+     * adoption is addressed by host. The driver checks that the worker still exists before
+     * accepting it; a worker that already exited is left for the caller to replace.
+     *
+     * @param hostId host the workers run on
+     * @param workers workers of this application recorded on that host
+     * @return the subset the driver now owns; the caller releases the rest
+     */
+    default Set<WorkerType> adoptWorkers(String hostId, Collection<WorkerType> workers) {
+        return Collections.emptySet();
+    }
 }

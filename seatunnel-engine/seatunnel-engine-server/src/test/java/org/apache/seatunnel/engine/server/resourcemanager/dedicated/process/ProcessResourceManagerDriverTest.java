@@ -25,9 +25,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -127,6 +129,39 @@ class ProcessResourceManagerDriverTest {
         driver.close();
 
         assertEquals(2, agent.terminated.size());
+        assertEquals(0, driver.ownedWorkers());
+    }
+
+    @Test
+    void adoptsOnlyWorkersTheAgentStillReports() throws Exception {
+        FakeAgent agent = new FakeAgent();
+        agent.launch(new WorkerLaunchRequest(42, "42-1", 2048, 1, 2));
+        ProcessResourceManagerDriver driver = driver("host-1", agent, new RecordingHandler(), 0);
+
+        Set<ResourceID> adopted =
+                driver.adoptWorkers(
+                        "host-1", Arrays.asList(new ResourceID("42-1"), new ResourceID("42-9")));
+
+        assertEquals(Collections.singleton(new ResourceID("42-1")), adopted);
+        assertEquals(1, driver.ownedWorkers());
+        assertTrue(
+                driver.adoptWorkers("host-1", Collections.singleton(new ResourceID("42-1")))
+                        .isEmpty());
+
+        driver.releaseWorker(new ResourceID("42-1")).get(5, TimeUnit.SECONDS);
+
+        assertEquals(Collections.singletonList("42-1"), agent.terminated);
+        assertEquals(0, driver.ownedWorkers());
+    }
+
+    @Test
+    void adoptsNothingWhenNoAgentServesTheHost() {
+        ProcessResourceManagerDriver driver =
+                driver("host-1", new FakeAgent(), new RecordingHandler(), 0);
+
+        assertTrue(
+                driver.adoptWorkers("host-2", Collections.singleton(new ResourceID("42-1")))
+                        .isEmpty());
         assertEquals(0, driver.ownedWorkers());
     }
 

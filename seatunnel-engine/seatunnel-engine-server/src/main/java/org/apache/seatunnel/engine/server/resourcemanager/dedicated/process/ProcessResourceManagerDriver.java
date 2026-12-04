@@ -27,9 +27,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
@@ -132,6 +136,46 @@ public final class ProcessResourceManagerDriver
         }
         owned.put(resourceId, agent);
         return CompletableFuture.completedFuture(resourceId);
+    }
+
+    /**
+     * Takes over workers a previous driver instance launched on one host.
+     *
+     * <p>Only processes the agent still reports are adopted, so a worker that exited while the
+     * coordinator was changing is left for the caller to replace instead of being kept as a phantom
+     * owned worker. Adopted workers are polled and released like launched ones.
+     */
+    @Override
+    public Set<ResourceID> adoptWorkers(String hostId, Collection<ResourceID> workers) {
+        if (closed.get() || workers == null || workers.isEmpty()) {
+            return Collections.emptySet();
+        }
+        WorkerAgent agent = agents.agentFor(hostId).orElse(null);
+        if (agent == null) {
+            return Collections.emptySet();
+        }
+        List<WorkerProcessInfo> processes;
+        try {
+            processes = agent.processes();
+        } catch (RuntimeException e) {
+            LOG.warn(
+                    "Cannot list workers on host {} while adopting job {} workers",
+                    hostId,
+                    jobId,
+                    e);
+            return Collections.emptySet();
+        }
+        Set<ResourceID> adopted = new LinkedHashSet<>();
+        for (ResourceID worker : workers) {
+            if (worker == null) {
+                continue;
+            }
+            if (contains(processes, worker.getResourceIdString())
+                    && owned.putIfAbsent(worker, agent) == null) {
+                adopted.add(worker);
+            }
+        }
+        return adopted;
     }
 
     @Override
