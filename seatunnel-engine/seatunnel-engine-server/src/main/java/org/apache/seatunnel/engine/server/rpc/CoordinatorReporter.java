@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -51,4 +52,14 @@ public interface CoordinatorReporter {
      * @param metrics metrics keyed by task location; may be empty
      */
     void reportMetrics(Map<TaskLocation, SeaTunnelMetricsContext> metrics);
+
+    /**
+     * Hands one job lifecycle event to the coordinator.
+     *
+     * <p>Events are progress notifications, not state transitions: a failed send is logged and
+     * dropped so an unavailable coordinator never blocks the data plane.
+     *
+     * @param event event raised by a task
+     */
+    void reportEvent(Event event);
 }

@@ -17,14 +17,19 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
 import org.apache.seatunnel.engine.server.service.slot.QuorumSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
@@ -63,6 +68,32 @@ class TaskExecutionServiceQuorumTest {
                 Mockito.mock(SeaTunnelEngineContext.class),
                 Mockito.mock(EventService.class),
                 Mockito.mock(TaskPayloadSerializer.class));
+    }
+
+    @Test
+    void reportsEventsAndStatusThroughTheCoordinatorReporter() {
+        TaskExecutionService service =
+                new TaskExecutionService(
+                        Mockito.mock(ClassLoaderService.class),
+                        null,
+                        Mockito.mock(SeaTunnelEngineContext.class),
+                        null,
+                        Mockito.mock(TaskPayloadSerializer.class));
+        CoordinatorReporter reporter = Mockito.mock(CoordinatorReporter.class);
+        service.setCoordinatorReporter(reporter);
+        try {
+            ReaderOpenEvent event = new ReaderOpenEvent();
+            service.reportEvent(event);
+            Mockito.verify(reporter).reportEvent(event);
+
+            TaskGroupLocation location = new TaskGroupLocation(1L, 1, 1L);
+            TaskExecutionState state = new TaskExecutionState(location, ExecutionState.FAILED);
+            service.notifyTaskStatusToMaster(location, state);
+            Mockito.verify(reporter).reportTaskStatus(location, state);
+            Assertions.assertFalse(service.isTaskGroupEnded(location));
+        } finally {
+            service.shutdown();
+        }
     }
 
     @Test

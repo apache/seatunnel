@@ -272,6 +272,10 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                             ClusterDurations.parseMillis(
                                     value, "cluster.controller.election-timeout"));
                     break;
+                case "rpc-port":
+                    controllerConfig.setRpcPort(
+                            getIntegerValue("cluster.controller.rpc-port", value));
+                    break;
                 default:
                     LOGGER.warn("Unrecognized element: cluster.controller." + name);
             }
@@ -330,6 +334,12 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 case "rpc-failure-threshold":
                     workerConfig.setRpcFailureThreshold(
                             getIntegerValue("cluster.worker.rpc-failure-threshold", value));
+                    break;
+                case "host":
+                    workerConfig.setHost(value);
+                    break;
+                case "rpc-port":
+                    workerConfig.setRpcPort(getIntegerValue("cluster.worker.rpc-port", value));
                     break;
                 default:
                     LOGGER.warn("Unrecognized element: cluster.worker." + name);

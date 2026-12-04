@@ -56,6 +56,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
+import org.apache.seatunnel.engine.server.rpc.TaskRpcTransport;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -261,6 +262,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * operations for task status and metrics; the quorum assembly installs its own reporter.
      */
     private volatile CoordinatorReporter coordinatorReporter;
+
+    /**
+     * Carries coordinator-directed operations of deployed tasks. When set, execution contexts send
+     * their {@code RpcOperation}s through it instead of the Hazelcast operation service.
+     */
+    private volatile TaskRpcTransport taskRpcTransport;
 
     /**
      * Creates a new TaskExecutionService.
@@ -707,7 +714,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     task -> {
                                         TaskExecutionContext taskExecutionContext =
                                                 new TaskExecutionContext(
-                                                        task, nodeEngine, engineContext, this);
+                                                        task,
+                                                        nodeEngine,
+                                                        engineContext,
+                                                        this,
+                                                        taskRpcTransport);
                                         task.setTaskExecutionContext(taskExecutionContext);
                                         taskExecutionContextMap.put(
                                                 task.getTaskID(), taskExecutionContext);
@@ -780,6 +791,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void setCoordinatorReporter(CoordinatorReporter coordinatorReporter) {
         this.coordinatorReporter = coordinatorReporter;
+    }
+
+    /**
+     * Installs the transport that carries coordinator-directed operations of deployed tasks.
+     *
+     * <p>It replaces the Hazelcast operation path for operations that are already engine RPC
+     * frames. A worker assembled without Hazelcast installs it before starting the service.
+     *
+     * @param taskRpcTransport transport to the coordinator, or {@code null} to keep the Hazelcast
+     *     path
+     */
+    public void setTaskRpcTransport(TaskRpcTransport taskRpcTransport) {
+        this.taskRpcTransport = taskRpcTransport;
     }
 
     /**
@@ -1311,8 +1335,40 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         context.getTaskGroup().getTaskGroupLocation()));
     }
 
+    /**
+     * Reports a job lifecycle event.
+     *
+     * <p>The Hazelcast plane keeps its event buffer. A node without a Hazelcast member hands the
+     * event to the coordinator reporter instead, which forwards it over the engine RPC surface.
+     *
+     * @param e event raised by a task
+     */
     public void reportEvent(Event e) {
-        eventService.reportEvent(e);
+        EventService events = eventService;
+        if (events != null) {
+            events.reportEvent(e);
+            return;
+        }
+        CoordinatorReporter reporter = this.coordinatorReporter;
+        if (reporter != null) {
+            reporter.reportEvent(e);
+            return;
+        }
+        logger.debug("Dropping event {}: this node has no event buffer or coordinator", e);
+    }
+
+    /**
+     * Answers whether a task group that ran on this node has finished executing.
+     *
+     * <p>A group that was never deployed here is not ended, so callers retrying an operation keep
+     * their normal retry budget instead of giving up on an unknown location.
+     *
+     * @param taskGroupLocation task group to inspect
+     * @return {@code true} when the group ran here and no longer executes
+     */
+    public boolean isTaskGroupEnded(TaskGroupLocation taskGroupLocation) {
+        return !executionContexts.containsKey(taskGroupLocation)
+                && finishedExecutionContexts.containsKey(taskGroupLocation);
     }
 
     /**

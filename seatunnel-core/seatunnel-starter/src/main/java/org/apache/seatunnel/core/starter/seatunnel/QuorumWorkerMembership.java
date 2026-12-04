@@ -37,6 +37,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -51,6 +52,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * handshake against every controller in the voter list. It then registers through the coordinator
  * the handshake reported and renews the lease at the configured heartbeat interval.
  *
+ * <p>Discovery is separate from registration because a worker has to know the cluster id before it
+ * can start its own engine RPC listener, while the coordinator can only accept the registration
+ * once that listener has bound its port. {@link #discover} learns the id, the caller binds the
+ * listener and passes the advertised address to {@link #start}.
+ *
  * <p>When the lease can no longer be renewed within the worker-side timeout, {@link
  * SelfIsolationPolicy} fires: the membership stops heartbeating and reports {@link #isIsolated()},
  * which is the signal for the data plane to stop its tasks before the coordinator fences the
@@ -63,9 +69,12 @@ public final class QuorumWorkerMembership implements AutoCloseable {
     private static final long SAFETY_MARGIN_MILLIS = 1_000L;
 
     private final GrpcRpcClient client;
+    private final String clusterId;
     private final String workerId;
     private final String processInstanceId;
+    private final String workerAddress;
     private final String controlPlaneAddress;
+    private final long coordinatorGeneration;
     private final SelfIsolationPolicy isolationPolicy;
     private final ScheduledExecutorService scheduler;
     private final AtomicLong epoch = new AtomicLong(-1L);
@@ -74,15 +83,21 @@ public final class QuorumWorkerMembership implements AutoCloseable {
 
     private QuorumWorkerMembership(
             GrpcRpcClient client,
+            String clusterId,
             String workerId,
             String processInstanceId,
+            String workerAddress,
             String controlPlaneAddress,
+            long coordinatorGeneration,
             SelfIsolationPolicy isolationPolicy,
             long heartbeatIntervalMillis) {
         this.client = client;
+        this.clusterId = clusterId;
         this.workerId = workerId;
         this.processInstanceId = processInstanceId;
+        this.workerAddress = workerAddress;
         this.controlPlaneAddress = controlPlaneAddress;
+        this.coordinatorGeneration = coordinatorGeneration;
         this.isolationPolicy = isolationPolicy;
         this.scheduler =
                 Executors.newSingleThreadScheduledExecutor(
@@ -99,13 +114,16 @@ public final class QuorumWorkerMembership implements AutoCloseable {
     }
 
     /**
-     * Discovers the coordinator, registers this process and starts the heartbeat loop.
+     * Discovers the cluster id and the current coordinator without registering.
+     *
+     * <p>The returned discovery owns an open client; pass it to {@link #start}, which takes over
+     * the client, or close it when the worker cannot start.
      *
      * @param seaTunnelConfig parsed engine configuration
-     * @return the registered membership, owned by the caller
-     * @throws Exception when no controller is reachable or the registration is rejected
+     * @return discovery result, owned by the caller
+     * @throws Exception when no controller is reachable or none knows a ready coordinator
      */
-    public static QuorumWorkerMembership start(SeaTunnelConfig seaTunnelConfig) throws Exception {
+    public static WorkerDiscovery discover(SeaTunnelConfig seaTunnelConfig) throws Exception {
         EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
         if (engineConfig.getMode() == ExecutionMode.LOCAL) {
             throw new IllegalStateException(
@@ -172,25 +190,76 @@ public final class QuorumWorkerMembership implements AutoCloseable {
                                     new StaticCoordinatorDirectory(
                                             true, handshake.getCoordinatorAddress()))
                             .build();
-            ClusterWorkerConfig worker = clusterConfig.getWorker();
-            WorkerLeaseConfig leaseConfig =
-                    new WorkerLeaseConfig(
-                            worker.getLeaseTimeoutMillis(),
-                            0.8d,
-                            worker.getRpcFailureThreshold(),
-                            SAFETY_MARGIN_MILLIS);
-            QuorumWorkerMembership membership =
-                    new QuorumWorkerMembership(
-                            client,
-                            workerId(clusterConfig),
-                            UUID.randomUUID().toString(),
-                            handshake.getCoordinatorAddress(),
-                            new SelfIsolationPolicy(leaseConfig),
-                            worker.getHeartbeatIntervalMillis());
-            membership.register();
-            return membership;
+            return new WorkerDiscovery(
+                    client,
+                    clusterId,
+                    handshake.getCoordinatorAddress(),
+                    handshake.getGeneration(),
+                    workerId(clusterConfig),
+                    UUID.randomUUID().toString());
         } finally {
             discovery.close();
+        }
+    }
+
+    /**
+     * Registers this process and starts the heartbeat loop.
+     *
+     * <p>The discovery's client becomes owned by the membership and is closed with it.
+     *
+     * @param discovery result of {@link #discover}
+     * @param workerAddress address peers use to reach this worker's engine RPC listener
+     * @param seaTunnelConfig parsed engine configuration
+     * @return the registered membership, owned by the caller
+     */
+    public static QuorumWorkerMembership start(
+            WorkerDiscovery discovery, String workerAddress, SeaTunnelConfig seaTunnelConfig) {
+        Objects.requireNonNull(discovery, "discovery");
+        Objects.requireNonNull(workerAddress, "workerAddress");
+        ClusterWorkerConfig worker =
+                seaTunnelConfig.getEngineConfig().getClusterConfig().getWorker();
+        WorkerLeaseConfig leaseConfig =
+                new WorkerLeaseConfig(
+                        worker.getLeaseTimeoutMillis(),
+                        0.8d,
+                        worker.getRpcFailureThreshold(),
+                        SAFETY_MARGIN_MILLIS);
+        QuorumWorkerMembership membership =
+                new QuorumWorkerMembership(
+                        discovery.getClient(),
+                        discovery.getClusterId(),
+                        discovery.getWorkerId(),
+                        discovery.getProcessInstanceId(),
+                        workerAddress,
+                        discovery.getCoordinatorAddress(),
+                        discovery.getGeneration(),
+                        new SelfIsolationPolicy(leaseConfig),
+                        worker.getHeartbeatIntervalMillis());
+        try {
+            membership.register();
+        } catch (RuntimeException e) {
+            membership.close();
+            throw e;
+        }
+        return membership;
+    }
+
+    /**
+     * Discovers and registers in one step.
+     *
+     * @param seaTunnelConfig parsed engine configuration
+     * @param workerAddress address peers use to reach this worker's engine RPC listener
+     * @return the registered membership, owned by the caller
+     * @throws Exception when discovery fails
+     */
+    public static QuorumWorkerMembership start(
+            SeaTunnelConfig seaTunnelConfig, String workerAddress) throws Exception {
+        WorkerDiscovery discovery = discover(seaTunnelConfig);
+        try {
+            return start(discovery, workerAddress, seaTunnelConfig);
+        } catch (RuntimeException e) {
+            discovery.close();
+            throw e;
         }
     }
 
@@ -217,7 +286,7 @@ public final class QuorumWorkerMembership implements AutoCloseable {
                                 MembershipRpc.REGISTER_WORKER,
                                 0,
                                 MembershipRpc.encodeRegisterWorkerRequest(
-                                        workerId, processInstanceId, controlPlaneAddress)));
+                                        workerId, processInstanceId, workerAddress)));
         if (!registered.isAccepted()) {
             throw new ClusterException(
                     "Worker "
@@ -228,9 +297,10 @@ public final class QuorumWorkerMembership implements AutoCloseable {
         epoch.set(registered.getEpoch());
         lastSuccessfulHeartbeatNanos.set(System.nanoTime());
         LOG.info(
-                "Worker {} process {} registered with epoch {}",
+                "Worker {} process {} registered at {} with epoch {}",
                 workerId,
                 processInstanceId,
+                workerAddress,
                 registered.getEpoch());
     }
 
@@ -288,9 +358,110 @@ public final class QuorumWorkerMembership implements AutoCloseable {
         return isolated;
     }
 
+    /** @return cluster id the controllers report in their handshakes */
+    public String getClusterId() {
+        return clusterId;
+    }
+
+    /** @return coordinator the worker registered with */
+    public String getCoordinatorAddress() {
+        return controlPlaneAddress;
+    }
+
+    /** @return coordinator generation observed during discovery */
+    public long getCoordinatorGeneration() {
+        return coordinatorGeneration;
+    }
+
+    /** @return stable worker identity */
+    public String getWorkerId() {
+        return workerId;
+    }
+
+    /** @return address this worker registered with */
+    public String getWorkerAddress() {
+        return workerAddress;
+    }
+
+    /** @return client that follows the coordinator; closed with this membership */
+    public GrpcRpcClient getClient() {
+        return client;
+    }
+
     @Override
     public void close() {
         scheduler.shutdownNow();
         client.close();
+    }
+
+    /**
+     * Result of {@link #discover}: everything a worker needs before it registers.
+     *
+     * <p>The cluster id is needed to start the worker's own engine RPC listener, and the
+     * coordinator address and generation are needed to send reports.
+     */
+    public static final class WorkerDiscovery implements AutoCloseable {
+
+        private final GrpcRpcClient client;
+        private final String clusterId;
+        private final String coordinatorAddress;
+        private final long generation;
+        private final String workerId;
+        private final String processInstanceId;
+        private boolean handedOver;
+
+        private WorkerDiscovery(
+                GrpcRpcClient client,
+                String clusterId,
+                String coordinatorAddress,
+                long generation,
+                String workerId,
+                String processInstanceId) {
+            this.client = client;
+            this.clusterId = clusterId;
+            this.coordinatorAddress = coordinatorAddress;
+            this.generation = generation;
+            this.workerId = workerId;
+            this.processInstanceId = processInstanceId;
+        }
+
+        public String getClusterId() {
+            return clusterId;
+        }
+
+        public String getCoordinatorAddress() {
+            return coordinatorAddress;
+        }
+
+        public long getGeneration() {
+            return generation;
+        }
+
+        public String getWorkerId() {
+            return workerId;
+        }
+
+        public String getProcessInstanceId() {
+            return processInstanceId;
+        }
+
+        GrpcRpcClient getClient() {
+            handedOver = true;
+            return client;
+        }
+
+        /**
+         * Closes the client when it has not been handed to a membership.
+         *
+         * <p>After a successful {@link #start} the membership owns the client, so closing the
+         * discovery again is a no-op.
+         */
+        @Override
+        public void close() {
+            if (!handedOver) {
+                handedOver = true;
+                client.close();
+            }
+        }
     }
 }

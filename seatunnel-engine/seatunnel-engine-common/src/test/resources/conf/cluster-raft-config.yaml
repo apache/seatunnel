@@ -28,7 +28,10 @@ seatunnel:
         metadata-dir: /tmp/seatunnel-metadata
         coordinator-eligible: false
         election-timeout: 5s
+        rpc-port: 5804
       worker:
         heartbeat-interval: 5s
         lease-timeout: 60s
         rpc-failure-threshold: 3
+        host: 10.0.0.5
+        rpc-port: 5805

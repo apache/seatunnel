@@ -151,9 +151,11 @@ class SeaTunnelQuorumControllerTest {
         try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
                 GrpcRpcServer rpcServer = SeaTunnelQuorumController.startRpc(config, plane)) {
             await(plane.server()::isLeaderReady, 30_000, "ready leader");
-            try (QuorumWorkerMembership worker = QuorumWorkerMembership.start(config)) {
+            try (QuorumWorkerMembership worker =
+                    QuorumWorkerMembership.start(config, "127.0.0.1:0")) {
                 assertTrue(worker.getEpoch() > 0);
                 assertFalse(worker.isIsolated());
+                assertEquals("127.0.0.1:0", worker.getWorkerAddress());
             }
         }
     }

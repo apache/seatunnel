@@ -39,9 +39,12 @@ seatunnel:
 `backend: raft` is parsed and validated, but engine nodes still start the Hazelcast control plane.
 Selecting `raft` on an engine node therefore fails at startup with an explicit message instead of
 silently running Hazelcast while the operator believes metadata is replicated. The quorum
-controller is available as its own process (`seatunnel-quorum-controller.sh`, below) and replicates
-metadata, but it does not yet serve the data plane. Keep `hazelcast` in production until the quorum
-control plane is enabled in a later change.
+controller (`seatunnel-quorum-controller.sh`) and the quorum worker
+(`seatunnel-quorum-worker.sh`, below) run as their own processes and talk over the engine gRPC
+protocol. The worker starts no Hazelcast member and serves the worker-facing RPC methods, but jobs
+cannot run end to end yet: the coordinator-side services (job scheduling, checkpoint coordination)
+and member-directed task routing are still being wired. Keep `hazelcast` in production until the
+quorum control plane is complete.
 
 ## Quorum settings
 
@@ -64,6 +67,8 @@ seatunnel:
         heartbeat-interval: 5s
         lease-timeout: 60s
         rpc-failure-threshold: 2
+        host: host1
+        rpc-port: 5805
 ```
 
 | Key | Default | Meaning |
@@ -79,6 +84,8 @@ seatunnel:
 | `cluster.worker.heartbeat-interval` | `5s` | Worker heartbeat period. |
 | `cluster.worker.lease-timeout` | `60s` | Worker lease. A worker isolates itself at 0.8× this value, before the coordinator fences it after the lease plus a safety margin. |
 | `cluster.worker.rpc-failure-threshold` | `2` | Consecutive explicit transport rejections after which a worker is fenced without waiting for the lease. |
+| `cluster.worker.host` | local host name | Address a worker advertises to the coordinator. When set it is also the interface the worker's engine RPC listener binds; leave it unset to bind every interface and advertise the local host name. |
+| `cluster.worker.rpc-port` | `0` | Engine RPC port of a worker. `0` lets the OS pick a free port; the coordinator learns the actual port from the registered address. Set a fixed port when a firewall cannot open a range. |
 
 `controller.voters` accepts a YAML list or a comma-separated string, so the same value can be
 supplied by an environment that renders configuration as a single scalar.
@@ -118,6 +125,11 @@ context can send that frame through the engine gRPC transport instead of the Haz
 service. When no transport is configured the same operations keep using the Hazelcast path, and
 their serialized form is unchanged.
 
+A quorum worker also reports its metric snapshots and job events to the coordinator over the same
+surface, so task progress does not need a Hazelcast event buffer. Pulling metrics from a worker
+with the Hazelcast API is refused with an explicit error instead of returning an empty sample; read
+them from the coordinator.
+
 Member-directed operations, such as split delivery from an enumerator to a reader on another
 worker, still need the Hazelcast operation service; a task that runs without a Hazelcast node
 fails such a send with a control-plane error instead of a null pointer. This is one of the pieces
@@ -142,6 +154,25 @@ configuration, a `hazelcast` backend, a worker-only role, a missing node id, and
 multi-controller cluster, a metadata directory that was not initialized — format every controller
 with the same `--cluster-id` first. The process logs its group id and address and then waits to be
 elected leader; on SIGTERM it closes the Ratis server and releases `controller.lock`.
+
+## Running a worker process
+
+A quorum worker runs as its own process and starts no Hazelcast member. It discovers the cluster id
+from the controllers, binds its engine RPC listener on `cluster.worker.host` and
+`cluster.worker.rpc-port`, registers that address with the coordinator and renews the lease with
+`cluster.worker.heartbeat-interval`.
+
+```bash
+./bin/seatunnel-quorum-worker.sh
+SEATUNNEL_CONFIG=/etc/seatunnel/seatunnel.yaml ./bin/seatunnel-quorum-worker.sh
+```
+
+The process needs `cluster.backend: raft` and a cluster role other than `master`, and at least one
+controller must already be the ready leader: a worker cannot register while an election is in
+progress. It serves the worker-facing task and resource methods over gRPC, reports task state,
+metrics and job events to the coordinator, and exposes a fixed slot count from `slot-num`. If no
+heartbeat succeeds within 0.8 × `cluster.worker.lease-timeout`, the worker isolates itself and stops
+its data plane before the coordinator fences it.
 
 ## Reading quorum status
 

@@ -29,6 +29,55 @@ public class ClusterWorkerConfig {
     private long heartbeatIntervalMillis = 5_000L;
     private long leaseTimeoutMillis = 60_000L;
     private int rpcFailureThreshold = 2;
+    private String host;
+    private int rpcPort;
+
+    /**
+     * Returns the address workers advertise to the coordinator.
+     *
+     * @return configured host, or {@code null} when the node derives it from the local host
+     */
+    public String getHost() {
+        return host;
+    }
+
+    /**
+     * Sets the host workers advertise to the coordinator.
+     *
+     * <p>It is also the interface the worker's engine RPC listener binds when it is set, so a
+     * multi-homed host can pick the network the cluster runs on. Leaving it unset binds every
+     * interface and advertises the local host name.
+     *
+     * @param host advertised host; blank clears it
+     */
+    public void setHost(String host) {
+        this.host = host == null || host.trim().isEmpty() ? null : host.trim();
+    }
+
+    /**
+     * Returns the worker's engine RPC port.
+     *
+     * @return configured port, {@code 0} meaning an OS-assigned port
+     */
+    public int getRpcPort() {
+        return rpcPort;
+    }
+
+    /**
+     * Sets the worker's engine RPC port.
+     *
+     * <p>{@code 0} lets the OS pick a free port; the coordinator learns the actual port from the
+     * address the worker registers with. A fixed port suits firewalls that cannot open a range.
+     *
+     * @param rpcPort port between 0 and 65535
+     */
+    public void setRpcPort(int rpcPort) {
+        if (rpcPort < 0 || rpcPort > 65535) {
+            throw new IllegalArgumentException(
+                    "Worker RPC port must be between 0 and 65535, got " + rpcPort);
+        }
+        this.rpcPort = rpcPort;
+    }
 
     public long getHeartbeatIntervalMillis() {
         return heartbeatIntervalMillis;

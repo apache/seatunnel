@@ -1,0 +1,357 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.core.starter.seatunnel;
+
+import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
+import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
+import org.apache.seatunnel.engine.cluster.serialization.JavaTaskPayloadSerializer;
+import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
+import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
+import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
+import org.apache.seatunnel.engine.rpc.NodeRole;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
+import org.apache.seatunnel.engine.server.SeaTunnelHealthMonitor;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.inmemory.InMemoryEngineStateStores;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.QuorumTaskMetricsSource;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpcService;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
+import org.apache.seatunnel.engine.server.rpc.GrpcTaskRpcTransport;
+import org.apache.seatunnel.engine.server.rpc.QuorumCoordinatorReporter;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpcService;
+import org.apache.seatunnel.engine.server.rpc.TaskRpcService;
+import org.apache.seatunnel.engine.server.service.slot.QuorumSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.hazelcast.cluster.Address;
+
+import java.net.InetAddress;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+
+/**
+ * One data-plane worker of the quorum control plane.
+ *
+ * <p>The process starts no Hazelcast member. It owns the task execution service, a fixed-slot
+ * service, an in-process state-store bundle and one engine RPC listener, registers with the
+ * coordinator through {@link QuorumWorkerMembership}, and reports task state, metrics and job
+ * events back over the engine gRPC transport.
+ *
+ * <p>The node serves the worker-facing engine methods. Coordinator-only methods stay on the
+ * controller: a handler that needs a coordinator fails with a control-plane error that names the
+ * controller instead of a null pointer.
+ *
+ * <p>Usage: {@code seatunnel-quorum-worker.sh [-c config/seatunnel.yaml]}.
+ */
+@Experimental
+public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
+
+    private static final Logger LOG = LoggerFactory.getLogger(QuorumWorkerNode.class);
+
+    private final SeaTunnelConfig seaTunnelConfig;
+    private final ClusterWorkerConfig workerConfig;
+    private final InMemoryRpcDispatcher dispatcher = new InMemoryRpcDispatcher();
+
+    private volatile boolean running;
+    private SeaTunnelEngineContext engineContext;
+    private ClassLoaderService classLoaderService;
+    private TaskExecutionService taskExecutionService;
+    private QuorumSlotService slotService;
+    private TaskMetricsSource taskMetricsSource;
+    private GrpcRpcServer rpcServer;
+    private QuorumWorkerMembership membership;
+    private GrpcTaskRpcTransport taskRpcTransport;
+    private QuorumWorkerMembership.WorkerDiscovery discovery;
+    private String workerAddress;
+
+    private QuorumWorkerNode(SeaTunnelConfig seaTunnelConfig) {
+        this.seaTunnelConfig = seaTunnelConfig;
+        this.workerConfig = seaTunnelConfig.getEngineConfig().getClusterConfig().getWorker();
+    }
+
+    /**
+     * Validates the configuration, starts the node and registers it with the coordinator.
+     *
+     * @param seaTunnelConfig parsed engine configuration
+     * @return the started node, owned by the caller
+     * @throws Exception when the configuration cannot run a quorum worker, no controller answers or
+     *     the worker's RPC listener cannot bind
+     */
+    public static QuorumWorkerNode start(SeaTunnelConfig seaTunnelConfig) throws Exception {
+        QuorumWorkerNode node = new QuorumWorkerNode(seaTunnelConfig);
+        try {
+            node.startComponents();
+            return node;
+        } catch (Throwable t) {
+            node.close();
+            throw t;
+        }
+    }
+
+    private void startComponents() throws Exception {
+        EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
+        if (engineConfig.getMode() == ExecutionMode.LOCAL) {
+            throw new IllegalStateException(
+                    "A local-mode configuration cannot run a quorum worker; run this script "
+                            + "with the cluster seatunnel.yaml");
+        }
+        ClusterConfig clusterConfig = engineConfig.getClusterConfig();
+        if (clusterConfig.getBackend() != ClusterBackend.RAFT) {
+            throw new IllegalStateException(
+                    "cluster.backend is "
+                            + clusterConfig.getBackend()
+                            + "; set cluster.backend: raft to run a quorum worker");
+        }
+        if (engineConfig.getClusterRole() == EngineConfig.ClusterRole.MASTER) {
+            throw new IllegalStateException(
+                    "A master-only role cannot run a quorum worker; use role worker, and start "
+                            + "controllers with seatunnel-quorum-controller.sh");
+        }
+
+        // The cluster id is needed before this worker can start its own listener, and the listener
+        // must exist before the worker registers the address peers will call.
+        discovery = QuorumWorkerMembership.discover(seaTunnelConfig);
+        String bindHost = workerConfig.getHost() == null ? "0.0.0.0" : workerConfig.getHost();
+        String advertisedHost = advertisedHost(workerConfig);
+        rpcServer =
+                GrpcRpcServer.builder()
+                        .setClusterId(discovery.getClusterId())
+                        .setHost(bindHost)
+                        .setPort(workerConfig.getRpcPort())
+                        .setRole(NodeRole.WORKER)
+                        .setWorkerMode(engineConfig.getWorkerMode().name().toLowerCase(Locale.ROOT))
+                        .setRegistry(dispatcher)
+                        .build();
+        workerAddress = advertisedHost + ":" + rpcServer.getPort();
+
+        engineContext = SeaTunnelEngineContext.builder(new InMemoryEngineStateStores()).build();
+        classLoaderService =
+                new DefaultClassLoaderService(engineConfig.isClassloaderCacheMode(), null);
+        taskMetricsSource = new QuorumTaskMetricsSource();
+        taskExecutionService =
+                new TaskExecutionService(
+                        classLoaderService,
+                        null,
+                        engineContext,
+                        null,
+                        new JavaTaskPayloadSerializer());
+        slotService =
+                new QuorumSlotService(
+                        new Address(advertisedHost, rpcServer.getPort()),
+                        taskExecutionService,
+                        engineConfig.getSlotServiceConfig());
+        slotService.init();
+
+        // Register before the coordinator learns the address, so the first call it makes after the
+        // registration always finds its handler.
+        TaskRpcService.register(dispatcher, this);
+        CheckpointRpcService.register(dispatcher, this);
+        ResourceRpcService.register(dispatcher, this);
+
+        membership = QuorumWorkerMembership.start(discovery, workerAddress, seaTunnelConfig);
+        discovery.close();
+
+        GrpcRpcClient client = membership.getClient();
+        long generation = membership.getCoordinatorGeneration();
+        taskRpcTransport = new GrpcTaskRpcTransport(client, membership::getCoordinatorGeneration);
+        CoordinatorReporter reporter =
+                new QuorumCoordinatorReporter(
+                        (method, payload) -> client.callCoordinator(method, generation, payload),
+                        this::isRunning);
+        taskExecutionService.setCoordinatorReporter(reporter);
+        taskExecutionService.setTaskRpcTransport(taskRpcTransport);
+        taskExecutionService.start();
+        running = true;
+
+        LOG.info(
+                "Quorum worker {} started at {} with {} fixed slot(s); report generation {}",
+                membership.getWorkerId(),
+                workerAddress,
+                engineConfig.getSlotServiceConfig().getSlotNum(),
+                generation);
+    }
+
+    private static String advertisedHost(ClusterWorkerConfig workerConfig) throws Exception {
+        if (workerConfig.getHost() != null) {
+            return workerConfig.getHost();
+        }
+        // Binding every interface but advertising the local host name keeps the registered
+        // address reachable from other nodes instead of inviting them to call 0.0.0.0.
+        return InetAddress.getLocalHost().getHostName();
+    }
+
+    /** @return the address this worker registered with the coordinator */
+    public String getWorkerAddress() {
+        return workerAddress;
+    }
+
+    /** @return the worker id this process registered */
+    public String getWorkerId() {
+        return membership == null ? null : membership.getWorkerId();
+    }
+
+    /** @return the membership lease epoch */
+    public long getEpoch() {
+        return membership == null ? -1L : membership.getEpoch();
+    }
+
+    /** @return whether the lease could not be renewed and the data plane must stop */
+    public boolean isIsolated() {
+        return membership != null && membership.isIsolated();
+    }
+
+    @Override
+    public SeaTunnelEngineContext getEngineContext() {
+        return engineContext;
+    }
+
+    @Override
+    public TaskExecutionService getTaskExecutionService() {
+        return taskExecutionService;
+    }
+
+    @Override
+    public CoordinatorService getCoordinatorService() {
+        throw new ClusterUnavailableException(
+                "This is a quorum worker and has no coordinator service; call the controller "
+                        + "that owns job "
+                        + "coordination instead");
+    }
+
+    @Override
+    public SlotService getSlotService() {
+        return slotService;
+    }
+
+    @Override
+    public TaskMetricsSource getTaskMetricsSource() {
+        return taskMetricsSource;
+    }
+
+    @Override
+    public TaskLogManagerService getTaskLogManagerService() {
+        // Task logging is a coordinator-side feature today; the worker has no log manager.
+        return null;
+    }
+
+    @Override
+    public SeaTunnelHealthMonitor getSeaTunnelHealthMonitor() {
+        return null;
+    }
+
+    @Override
+    public boolean taskIsEnded(TaskGroupLocation taskGroupLocation) {
+        return taskExecutionService != null
+                && taskExecutionService.isTaskGroupEnded(taskGroupLocation);
+    }
+
+    @Override
+    public void updateMetrics(Map<TaskLocation, SeaTunnelMetricsContext> localMap) {
+        engineContext.getStateStores().metricsSnapshotStore().merge(localMap);
+    }
+
+    @Override
+    public String printMessage(String message) {
+        LOG.info("{}:{}", workerAddress, message);
+        return message;
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public int getHttpPort() {
+        // The worker serves no REST endpoint on the quorum control plane yet.
+        return -1;
+    }
+
+    @Override
+    public void close() {
+        running = false;
+        QuorumWorkerMembership currentMembership = membership;
+        if (currentMembership != null) {
+            LOG.info(
+                    "Stopping quorum worker {} at {}",
+                    currentMembership.getWorkerId(),
+                    workerAddress);
+        }
+        if (taskExecutionService != null) {
+            taskExecutionService.shutdown();
+        }
+        if (slotService != null) {
+            slotService.close();
+        }
+        if (classLoaderService != null) {
+            classLoaderService.close();
+        }
+        if (taskRpcTransport != null) {
+            taskRpcTransport.close();
+        }
+        if (currentMembership != null) {
+            currentMembership.close();
+        }
+        if (discovery != null) {
+            discovery.close();
+        }
+        if (rpcServer != null) {
+            rpcServer.close();
+        }
+        if (engineContext != null) {
+            engineContext.close();
+        }
+    }
+
+    /**
+     * Runs one quorum worker process until the JVM stops.
+     *
+     * @param args ignored; configuration comes from {@code seatunnel.config}
+     */
+    public static void main(String[] args) {
+        try (QuorumWorkerNode ignored = start(ConfigProvider.locateAndGetSeaTunnelConfig())) {
+            new CountDownLatch(1).await();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            System.err.println("Quorum worker cannot start: " + e.getMessage());
+            System.exit(1);
+        } catch (Exception e) {
+            System.err.println("Quorum worker failed: " + e.getMessage());
+            System.exit(1);
+        }
+    }
+}

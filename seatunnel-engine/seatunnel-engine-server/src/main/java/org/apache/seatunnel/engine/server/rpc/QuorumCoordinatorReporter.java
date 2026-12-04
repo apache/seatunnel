@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
@@ -101,6 +103,23 @@ public final class QuorumCoordinatorReporter implements CoordinatorReporter {
                     "Failed to report metrics for {} task(s); the next interval will retry",
                     metrics.size(),
                     e);
+        }
+    }
+
+    @Override
+    public void reportEvent(Event event) {
+        if (event == null) {
+            return;
+        }
+        try {
+            client.invoke(
+                    CoordinatorRpc.REPORT_JOB_EVENTS,
+                    CoordinatorRpc.encodeJobEventsRequest(Collections.singletonList(event)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warn("Job event report was interrupted; the event is dropped");
+        } catch (Exception e) {
+            LOG.warn("Failed to report job event {}; the event is dropped", event, e);
         }
     }
 }

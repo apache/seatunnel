@@ -33,7 +33,7 @@ seatunnel:
 
 ## 当前可用性
 
-`backend: raft` 会被解析并校验，但引擎节点仍然启动 Hazelcast 控制面。因此引擎节点选择 `raft` 会在启动时明确报错，而不是在运维人员以为元数据已复制的情况下静默运行 Hazelcast。仲裁控制器已可作为独立进程运行（见下文 `seatunnel-quorum-controller.sh`），并会复制元数据，但尚未承载数据面。在后续变更把仲裁控制面接入引擎之前，生产环境请保持 `hazelcast`。
+`backend: raft` 会被解析并校验，但引擎节点仍然启动 Hazelcast 控制面。因此引擎节点选择 `raft` 会在启动时明确报错，而不是在运维人员以为元数据已复制的情况下静默运行 Hazelcast。仲裁控制器（`seatunnel-quorum-controller.sh`）与仲裁 Worker（`seatunnel-quorum-worker.sh`，见下文）都可作为独立进程运行，并通过引擎 gRPC 协议通信。Worker 不启动 Hazelcast 成员，会提供面向 Worker 的 RPC 方法，但作业尚不能端到端运行：协调者侧的作业调度与检查点协调、成员定向的任务路由仍在接入中。在仲裁控制面完成之前，生产环境请保持 `hazelcast`。
 
 ## 仲裁配置
 
@@ -56,6 +56,8 @@ seatunnel:
         heartbeat-interval: 5s
         lease-timeout: 60s
         rpc-failure-threshold: 2
+        host: host1
+        rpc-port: 5805
 ```
 
 | 配置项 | 默认值 | 说明 |
@@ -71,6 +73,8 @@ seatunnel:
 | `cluster.worker.heartbeat-interval` | `5s` | Worker 心跳周期。 |
 | `cluster.worker.lease-timeout` | `60s` | Worker 租约。Worker 在 0.8 倍该值后自我隔离，早于协调者在租约加安全余量后的围栏。 |
 | `cluster.worker.rpc-failure-threshold` | `2` | 连续明确传输失败次数达到该值即快速判定失联，不必等待租约到期。 |
+| `cluster.worker.host` | 本机主机名 | Worker 向协调者公布的地址。配置后同时作为 Worker 引擎 RPC 监听绑定的网卡；不配置时绑定所有网卡并公布本机主机名。 |
+| `cluster.worker.rpc-port` | `0` | Worker 的引擎 RPC 端口。`0` 表示由操作系统分配空闲端口，协调者从注册地址中获知实际端口；防火墙无法开放端口段时配置固定端口。 |
 
 `controller.voters` 既接受 YAML 列表，也接受逗号分隔的字符串，便于以标量形式生成配置的环境使用。
 
@@ -99,6 +103,9 @@ Leader 身份的控制器同时停止接受写入和评估租约。已结束作�
 一帧引擎 RPC”，因此执行上下文可以通过引擎 gRPC 传输发送，而不再依赖 Hazelcast 操作服务；未配置该
 传输时仍走原有的 Hazelcast 路径，序列化格式保持不变。
 
+仲裁 Worker 还通过同一套接口把指标快照与作业事件上报给协调者，因此任务进度不再依赖 Hazelcast
+事件缓冲。通过 Hazelcast 接口从 Worker 拉取指标会返回明确错误，而不是空样本；请从协调者读取。
+
 成员定向操作（例如枚举器把分片下发给另一个 Worker 上的 Reader）目前仍依赖 Hazelcast 操作服务。
 没有 Hazelcast 节点的任务执行到此类发送时会得到明确的控制面错误，而不是空指针。这也是
 `backend: raft` 承载数据面之前仍缺少的能力之一，详见[当前可用性](#当前可用性)。
@@ -118,6 +125,22 @@ SEATUNNEL_CONFIG=/etc/seatunnel/seatunnel.yaml ./bin/seatunnel-quorum-controller
 本地模式配置、`hazelcast` 后端、仅 Worker 角色、缺少 node-id，以及多控制器集群中尚未初始化的元数据
 目录 —— 这种情况下先用同一个 `--cluster-id` 格式化每个控制器。进程会打印组 ID 与地址，然后等待被
 选举为 Leader；收到 SIGTERM 时关闭 Ratis 服务并释放 `controller.lock`。
+
+## 运行 Worker 进程
+
+仲裁 Worker 作为独立进程运行，不启动 Hazelcast 成员。它先从控制器发现集群 ID，在
+`cluster.worker.host` 与 `cluster.worker.rpc-port` 上绑定引擎 RPC 监听，把该地址注册给协调者，
+并按 `cluster.worker.heartbeat-interval` 续租。
+
+```bash
+./bin/seatunnel-quorum-worker.sh
+SEATUNNEL_CONFIG=/etc/seatunnel/seatunnel.yaml ./bin/seatunnel-quorum-worker.sh
+```
+
+该进程要求 `cluster.backend: raft`、集群角色不是 `master`，并且至少有一个控制器已是就绪的
+Leader：选举进行中时 Worker 无法注册。它通过 gRPC 提供面向 Worker 的任务与资源方法，向协调者上报
+任务状态、指标与作业事件，并按 `slot-num` 提供固定数量的 slot。如果连续 0.8 倍
+`cluster.worker.lease-timeout` 内没有一次心跳成功，Worker 会自我隔离并停止数据面，早于协调者围栏。
 
 ## 查看仲裁状态
 

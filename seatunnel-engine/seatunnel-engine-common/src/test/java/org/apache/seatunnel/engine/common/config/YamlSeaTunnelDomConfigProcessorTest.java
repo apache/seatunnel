@@ -110,9 +110,12 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals("/tmp/seatunnel-metadata", cluster.getController().getMetadataDirectory());
         assertFalse(cluster.getController().isCoordinatorEligible());
         assertEquals(5000L, cluster.getController().getElectionTimeoutMillis());
+        assertEquals(5804, cluster.getController().getRpcPort());
         assertEquals(5000L, cluster.getWorker().getHeartbeatIntervalMillis());
         assertEquals(60000L, cluster.getWorker().getLeaseTimeoutMillis());
         assertEquals(3, cluster.getWorker().getRpcFailureThreshold());
+        assertEquals("10.0.0.5", cluster.getWorker().getHost());
+        assertEquals(5805, cluster.getWorker().getRpcPort());
         assertEquals(
                 ControlPlaneCapabilities.RAFT,
                 config.getEngineConfig().getControlPlaneCapabilities());

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -105,6 +106,37 @@ class QuorumCoordinatorReporterTest {
         Map<TaskLocation, SeaTunnelMetricsContext> decoded =
                 CoordinatorRpc.decodeMetricsSnapshotRequest(payload.get());
         Assertions.assertEquals(Collections.singleton(location), decoded.keySet());
+    }
+
+    @Test
+    void reportsJobEventsWithTheCoordinatorFrame() {
+        AtomicReference<RpcMethod> method = new AtomicReference<>();
+        AtomicReference<byte[]> payload = new AtomicReference<>();
+        QuorumCoordinatorReporter reporter =
+                new QuorumCoordinatorReporter(
+                        (invoked, request) -> {
+                            method.set(invoked);
+                            payload.set(request);
+                            return new byte[0];
+                        },
+                        () -> true);
+
+        reporter.reportEvent(new ReaderOpenEvent());
+
+        Assertions.assertEquals(CoordinatorRpc.REPORT_JOB_EVENTS, method.get());
+        Assertions.assertEquals(1, CoordinatorRpc.decodeJobEventsRequest(payload.get()).size());
+    }
+
+    @Test
+    void aFailedJobEventReportDoesNotPropagate() {
+        QuorumCoordinatorReporter reporter =
+                new QuorumCoordinatorReporter(
+                        (invoked, request) -> {
+                            throw new ClusterUnavailableException("not reachable");
+                        },
+                        () -> true);
+
+        Assertions.assertDoesNotThrow(() -> reporter.reportEvent(new ReaderOpenEvent()));
     }
 
     @Test
