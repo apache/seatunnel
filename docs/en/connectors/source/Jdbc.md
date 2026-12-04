@@ -325,6 +325,7 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | IRIS      | Presto       | Highgo   |
 | YashanDB  | DSQL         | CockroachDB |
 | DuckDB    |              |          |
+| GoldenDB  | Generic      |          |
 
 Dameng `NCHAR` source columns are mapped to SeaTunnel `STRING`.
 Dameng `TIMESTAMP WITH LOCAL TIME ZONE` source columns are mapped to `TIMESTAMP_TZ`, and `INTERVAL` source columns are mapped to `STRING`.
