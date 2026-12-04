@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.operation.LiveOperationRegistry;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpcService;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpcService;
 import org.apache.seatunnel.engine.server.rpc.ResourceRpcService;
 import org.apache.seatunnel.engine.server.rpc.TaskRpcService;
@@ -213,6 +214,8 @@ public class SeaTunnelServer
         TaskRpcService.register(rpcDispatcher, this);
         ResourceRpcService.unregister(rpcDispatcher);
         ResourceRpcService.register(rpcDispatcher, this);
+        CheckpointRpcService.unregister(rpcDispatcher);
+        CheckpointRpcService.register(rpcDispatcher, this);
 
         seaTunnelHealthMonitor = new SeaTunnelHealthMonitor(((NodeEngineImpl) engine).getNode());
 
@@ -295,6 +298,7 @@ public class SeaTunnelServer
         CoordinatorRpcService.unregister(rpcDispatcher);
         TaskRpcService.unregister(rpcDispatcher);
         ResourceRpcService.unregister(rpcDispatcher);
+        CheckpointRpcService.unregister(rpcDispatcher);
 
         if (jettyService != null) {
             jettyService.shutdownJettyServer();

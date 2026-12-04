@@ -391,14 +391,16 @@ public class CheckpointManager {
 
     public void triggerSchemaChangeBeforeCheckpoint(
             TriggerSchemaChangeBeforeCheckpointOperation operation) {
+        triggerSchemaChangeBeforeCheckpoint(operation.getTaskLocation());
+    }
+
+    public void triggerSchemaChangeBeforeCheckpoint(TaskLocation taskLocation) {
         log.debug(
                 "checkpoint manager received schema-change-before checkpoint operation {}",
-                operation.getTaskLocation());
-        CheckpointCoordinator coordinator = getCheckpointCoordinator(operation.getTaskLocation());
+                taskLocation);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(taskLocation);
         if (coordinator.isCompleted()) {
-            log.info(
-                    "The checkpoint coordinator({}) is completed",
-                    operation.getTaskLocation().getPipelineId());
+            log.info("The checkpoint coordinator({}) is completed", taskLocation.getPipelineId());
             return;
         }
 
@@ -407,14 +409,16 @@ public class CheckpointManager {
 
     public void triggerSchemaChangeAfterCheckpoint(
             TriggerSchemaChangeAfterCheckpointOperation operation) {
+        triggerSchemaChangeAfterCheckpoint(operation.getTaskLocation());
+    }
+
+    public void triggerSchemaChangeAfterCheckpoint(TaskLocation taskLocation) {
         log.debug(
                 "checkpoint manager received schema-change-after checkpoint operation {}",
-                operation.getTaskLocation());
-        CheckpointCoordinator coordinator = getCheckpointCoordinator(operation.getTaskLocation());
+                taskLocation);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(taskLocation);
         if (coordinator.isCompleted()) {
-            log.info(
-                    "The checkpoint coordinator({}) is completed",
-                    operation.getTaskLocation().getPipelineId());
+            log.info("The checkpoint coordinator({}) is completed", taskLocation.getPipelineId());
             return;
         }
 

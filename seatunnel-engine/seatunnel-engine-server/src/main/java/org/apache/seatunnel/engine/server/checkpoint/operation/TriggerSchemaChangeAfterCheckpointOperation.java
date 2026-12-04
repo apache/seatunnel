@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.checkpoint.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -65,12 +66,13 @@ public class TriggerSchemaChangeAfterCheckpointOperation extends TracingOperatio
 
     @Override
     public void runInternal() {
+        SeaTunnelServer server = getService();
         log.debug("call TriggerSchemaChangeAfterCheckpointOperation start {}", taskLocation);
-        ((SeaTunnelServer) getService())
-                .getCoordinatorService()
-                .getJobMaster(taskLocation.getJobId())
-                .getCheckpointManager()
-                .triggerSchemaChangeAfterCheckpoint(this);
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.SCHEMA_CHANGE_AFTER,
+                                CheckpointRpc.encodeTaskLocationRequest(taskLocation)));
         log.debug("call TriggerSchemaChangeAfterCheckpointOperation finished {}", taskLocation);
     }
 }

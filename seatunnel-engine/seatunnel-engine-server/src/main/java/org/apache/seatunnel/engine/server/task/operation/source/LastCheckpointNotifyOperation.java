@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -44,10 +45,11 @@ public class LastCheckpointNotifyOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService()
-                .getJobMaster(jobId)
-                .getCheckpointManager()
-                .readyToClose(taskLocation);
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.LAST_CHECKPOINT_NOTIFY,
+                                CheckpointRpc.encodeJobTaskRequest(jobId, taskLocation)));
     }
 
     @Override

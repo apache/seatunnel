@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -43,10 +44,11 @@ public class CloseIdleReaderOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService()
-                .getJobMaster(jobId)
-                .getCheckpointManager()
-                .readyToCloseIdleTask(taskLocation);
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.CLOSE_IDLE_READER,
+                                CheckpointRpc.encodeJobTaskRequest(jobId, taskLocation)));
     }
 
     @Override
