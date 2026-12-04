@@ -21,6 +21,10 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointMeta;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointRequest;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointWriter;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -35,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.savepoint.serialization.SavepointWireCodec;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.AfterEach;
@@ -50,6 +55,7 @@ import com.hazelcast.spi.exception.RetryableHazelcastException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -313,7 +319,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
-    void testSubmitStartWithSavePointClearsStaleTerminalState() {
+    void testSubmitStartWithSavePointClearsStaleTerminalState() throws Exception {
         CoordinatorService coordinatorService = server.getCoordinatorService();
         long jobId = System.currentTimeMillis();
         long initializationTimestamp = 100L;
@@ -339,6 +345,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                         stateKeys(jobId),
                         System.currentTimeMillis()));
 
+        storeSavepointBundle(jobId);
         Assertions.assertDoesNotThrow(
                 () ->
                         coordinatorService
@@ -634,6 +641,47 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                         Collections.emptyList(),
                         Collections.emptyList());
         return nodeEngine.getSerializationService().toData(jobImmutableInformation);
+    }
+
+    /**
+     * Stores a completed savepoint bundle with both pipelines of the two-source fixture, so a
+     * restore submit has real state to resume from instead of being rejected by the no-state guard.
+     */
+    private void storeSavepointBundle(long jobId) throws Exception {
+        SavepointStorage savepointStorage =
+                (SavepointStorage) server.getCheckpointService().getCheckpointStorage();
+        String savepointId = "savepoint-cleanup-" + jobId;
+        SavepointRequest request =
+                new SavepointRequest(
+                        String.valueOf(jobId),
+                        savepointId,
+                        "attempt-" + jobId,
+                        new LinkedHashSet<>(Arrays.asList(1, 2)));
+        SavepointWriter writer = savepointStorage.beginSavepoint(request);
+        long now = System.currentTimeMillis();
+        for (int pipelineId : new int[] {1, 2}) {
+            CompletedCheckpoint checkpoint =
+                    new CompletedCheckpoint(
+                            jobId,
+                            pipelineId,
+                            1L,
+                            now,
+                            CheckpointType.SAVEPOINT_TYPE,
+                            now,
+                            new HashMap<>(),
+                            new HashMap<>());
+            writer.writePipeline(
+                    PipelineState.builder()
+                            .jobId(String.valueOf(jobId))
+                            .pipelineId(pipelineId)
+                            .checkpointId(1L)
+                            .states(
+                                    SavepointWireCodec.encode(
+                                            SavepointWireCodec.fromCompletedCheckpoint(checkpoint)))
+                            .build());
+        }
+        writer.commitSavepoint(
+                new SavepointMeta(1, savepointId, String.valueOf(jobId), "test", now, null, null));
     }
 
     private void storeCheckpoint(long jobId) throws CheckpointStorageException {
