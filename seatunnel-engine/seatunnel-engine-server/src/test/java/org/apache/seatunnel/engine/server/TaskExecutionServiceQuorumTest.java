@@ -19,13 +19,21 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.service.slot.QuorumSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
 
 class TaskExecutionServiceQuorumTest {
@@ -55,5 +63,37 @@ class TaskExecutionServiceQuorumTest {
                 Mockito.mock(SeaTunnelEngineContext.class),
                 Mockito.mock(EventService.class),
                 Mockito.mock(TaskPayloadSerializer.class));
+    }
+
+    @Test
+    void fixedSlotsAreAssignedExhaustedAndReleased() throws Exception {
+        TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
+        SlotServiceConfig config = new SlotServiceConfig();
+        config.setSlotNum(2);
+        config.setDynamicSlot(false);
+        QuorumSlotService slots =
+                new QuorumSlotService(new Address("127.0.0.1", 5804), service, config);
+        slots.init();
+        ResourceProfile request = new ResourceProfile(CPU.of(0), Memory.of(64L * 1024 * 1024));
+
+        SlotAndWorkerProfile first = slots.requestSlot(1L, request);
+        SlotAndWorkerProfile second = slots.requestSlot(2L, request);
+        SlotAndWorkerProfile third = slots.requestSlot(3L, request);
+
+        Assertions.assertNotNull(first.getSlotProfile());
+        Assertions.assertNotNull(second.getSlotProfile());
+        Assertions.assertNull(third.getSlotProfile());
+        Assertions.assertEquals(1L, first.getSlotProfile().getOwnerJobID());
+        Assertions.assertSame(
+                service, slots.getSlotContext(first.getSlotProfile()).getTaskExecutionService());
+        Assertions.assertEquals(2, slots.getWorkerProfile().getAssignedSlots().length);
+
+        Assertions.assertThrows(
+                WrongTargetSlotException.class,
+                () -> slots.releaseSlot(99L, first.getSlotProfile()));
+
+        slots.releaseSlot(1L, first.getSlotProfile());
+        Assertions.assertNotNull(slots.requestSlot(4L, request).getSlotProfile());
+        slots.close();
     }
 }
