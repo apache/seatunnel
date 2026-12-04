@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.WebUiFragmentRedirectFilter;
+import org.apache.seatunnel.engine.server.rest.service.WorkerGroupService;
 import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.AllNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointHistoryServlet;
@@ -54,6 +55,8 @@ import org.apache.seatunnel.engine.server.rest.servlet.SubmitJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.SystemMonitoringServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.ThreadDumpServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.UpdateTagsServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.WorkerGroupsRecoveryServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.WorkerGroupsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceServlet;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -84,6 +87,8 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_OPTI
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_OVERVIEW;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_PENDING_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_REALTIME_METRICS;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_RECOVER_WORKER_GROUPS;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_RESUME_WORKER_GROUPS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_RUNNING_JOB;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_RUNNING_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_RUNNING_JOBS_SUMMARY;
@@ -96,6 +101,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SUBM
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SYSTEM_MONITORING_INFORMATION;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_THREAD_DUMP;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_UPDATE_TAGS;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORKER_GROUPS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORKER_RESOURCES;
 
 /** The Jetty service for SeaTunnel engine server. */
@@ -221,6 +227,13 @@ public class JettyService {
                 new ServletHolder(new SystemMonitoringServlet(nodeEngine));
         ServletHolder workerResourceHolder =
                 new ServletHolder(new WorkerResourceServlet(nodeEngine));
+        ServletHolder workerGroupsHolder = new ServletHolder(new WorkerGroupsServlet(nodeEngine));
+        ServletHolder recoverWorkerGroupsHolder =
+                new ServletHolder(
+                        new WorkerGroupsRecoveryServlet(nodeEngine, WorkerGroupService::recover));
+        ServletHolder resumeWorkerGroupsHolder =
+                new ServletHolder(
+                        new WorkerGroupsRecoveryServlet(nodeEngine, WorkerGroupService::resume));
         ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(nodeEngine));
         ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(nodeEngine));
 
@@ -261,6 +274,11 @@ public class JettyService {
         context.addServlet(
                 systemMonitoringHolder, convertUrlToPath(REST_URL_SYSTEM_MONITORING_INFORMATION));
         context.addServlet(workerResourceHolder, convertUrlToPath(REST_URL_WORKER_RESOURCES));
+        context.addServlet(workerGroupsHolder, convertUrlToPath(REST_URL_WORKER_GROUPS));
+        context.addServlet(
+                recoverWorkerGroupsHolder, convertUrlToPath(REST_URL_RECOVER_WORKER_GROUPS));
+        context.addServlet(
+                resumeWorkerGroupsHolder, convertUrlToPath(REST_URL_RESUME_WORKER_GROUPS));
         context.addServlet(jobInfoHolder, convertUrlToPath(REST_URL_JOB_INFO));
         context.addServlet(jobInfoHolder, convertUrlToPath(REST_URL_RUNNING_JOB));
         context.addServlet(threadDumpHolder, convertUrlToPath(REST_URL_THREAD_DUMP));

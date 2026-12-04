@@ -43,6 +43,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
+import java.util.Map;
 
 @Slf4j
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -157,6 +158,33 @@ public abstract class AbstractSeaTunnelServerTest<T extends AbstractSeaTunnelSer
                 server.getCoordinatorService()
                         .submitJob(jobId, data, jobImmutableInformation.isStartWithSavePoint());
         voidPassiveCompletableFuture.join();
+    }
+
+    /**
+     * Submits a job built from a config file with additional env options.
+     *
+     * @param jobId id of the new job
+     * @param path job config file on the test classpath
+     * @param envOptions env options that are added to the ones from the config file
+     * @return the submission future, so that a test can assert on a rejected submission
+     */
+    protected PassiveCompletableFuture<Void> submitJob(
+            Long jobId, String path, Map<String, Object> envOptions) {
+        LogicalDag testLogicalDag = TestUtils.createTestLogicalPlan(path, jobId.toString(), jobId);
+        testLogicalDag.getJobConfig().getEnvOptions().putAll(envOptions);
+
+        JobImmutableInformation jobImmutableInformation =
+                new JobImmutableInformation(
+                        jobId,
+                        "Test",
+                        false,
+                        nodeEngine.getSerializationService(),
+                        testLogicalDag,
+                        Collections.emptyList(),
+                        Collections.emptyList());
+
+        Data data = nodeEngine.getSerializationService().toData(jobImmutableInformation);
+        return server.getCoordinatorService().submitJob(jobId, data, false);
     }
 
     @AfterAll

@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
 import com.hazelcast.cluster.impl.MemberImpl;
@@ -54,6 +56,27 @@ public class UpdateTagsService extends BaseService {
         // Read before the change, because updateAttribute replaces the whole tag set: without this
         // copy the tags a job was scheduled against are gone with no record of what they were.
         Map<String, String> previousTags = new HashMap<>(localMember.getAttributes());
+        EngineConfig engineConfig = seaTunnelServer.getSeaTunnelConfig().getEngineConfig();
+        // The worker name identifies this node in worker groups and is not a tag, but it is
+        // carried in the same attribute set. On a node that takes part in worker groups, because
+        // it has a `worker-name` or has worker groups enabled, the name must survive the
+        // replacement and cannot be set from here. On every other node the key is an ordinary
+        // tag, as it was before worker groups existed.
+        if (engineConfig.getWorkerName() != null
+                || engineConfig.getWorkerGroupConfig().isEnabled()) {
+            String workerName = previousTags.get(Constant.WORKER_NAME_ATTRIBUTE);
+            if (tags.containsKey(Constant.WORKER_NAME_ATTRIBUTE)
+                    && !tags.get(Constant.WORKER_NAME_ATTRIBUTE).equals(workerName)) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "The tag '%s' is reserved for the worker name and can only be set "
+                                        + "with `worker-name` in seatunnel.yaml.",
+                                Constant.WORKER_NAME_ATTRIBUTE));
+            }
+            if (workerName != null) {
+                tags.put(Constant.WORKER_NAME_ATTRIBUTE, workerName);
+            }
+        }
         localMember.updateAttribute(tags);
         log.info(
                 "Node tags updated: node={}, {} -> {}",

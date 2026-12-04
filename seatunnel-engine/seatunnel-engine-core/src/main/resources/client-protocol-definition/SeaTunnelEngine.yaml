@@ -317,3 +317,19 @@ methods:
           nullable: false
           since: 2.0
           doc: ''
+
+  - id: 16
+    name: getWorkerGroupEnabled
+    since: 2.0
+    doc: 'Tells whether worker groups are enabled. A server without worker group support does not know this method.'
+    request:
+      retryable: true
+      partitionIdentifier: -1
+      params: []
+    response:
+      params:
+        - name: response
+          type: boolean
+          nullable: false
+          since: 2.0
+          doc: ''

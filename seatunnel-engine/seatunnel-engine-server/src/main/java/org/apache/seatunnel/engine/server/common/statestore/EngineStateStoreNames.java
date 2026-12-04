@@ -30,4 +30,10 @@ public class EngineStateStoreNames {
     public static final String ERROR_HANDLER_COUNTER = "engine_error-handler-counter-map";
     public static final String RUNNING_JOB_METRICS = "engine_runningJobMetrics";
     public static final String CHECKPOINT_MONITOR = "engine_checkpoint_monitor";
+
+    /**
+     * Holds the worker group definition. The {@code engine} prefix places it under the same IMap
+     * persistence configuration as the job state.
+     */
+    public static final String WORKER_GROUPS = "engine_workerGroups";
 }

@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobInfoCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobMetricsCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobStatusCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetRunningJobMetricsCodec;
+import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetWorkerGroupEnabledCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelListJobStatusCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelPrintMessageCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSavePointJobCodec;
@@ -117,5 +118,9 @@ public class SeaTunnelMessageTaskFactoryProvider implements MessageTaskFactoryPr
                 SeaTunnelGetCheckpointHistoryCodec.REQUEST_MESSAGE_TYPE,
                 (clientMessage, connection) ->
                         new GetCheckpointHistoryTask(clientMessage, node, connection));
+        factories.put(
+                SeaTunnelGetWorkerGroupEnabledCodec.REQUEST_MESSAGE_TYPE,
+                (clientMessage, connection) ->
+                        new GetWorkerGroupEnabledTask(clientMessage, node, connection));
     }
 }
