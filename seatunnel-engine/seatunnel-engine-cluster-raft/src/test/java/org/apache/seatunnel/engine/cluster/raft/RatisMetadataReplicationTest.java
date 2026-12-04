@@ -1,0 +1,177 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.cluster.raft;
+
+import org.apache.seatunnel.engine.cluster.exception.ClusterException;
+import org.apache.seatunnel.engine.cluster.metadata.JobLifecycleState;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataCodec;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataRecords;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataStateMachine;
+
+import org.apache.ratis.statemachine.SnapshotInfo;
+import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class RatisMetadataReplicationTest {
+
+    @TempDir Path tempDir;
+
+    @Test
+    void commitsBatchesAndServesThemFromTheLocalMirror() throws Exception {
+        UUID groupId = UUID.randomUUID();
+        int port = freePort();
+        String address = "127.0.0.1:" + port;
+
+        try (RatisMetadataServer server = newServer(groupId, address);
+                RatisMetadataClient client = newClient(groupId, address)) {
+            await(server::isLeaderReady, 30_000, "single-node Raft leader");
+
+            RatisMetadataClient.MetadataCommit commit =
+                    client.submit(
+                            Arrays.asList(
+                                    new MetadataRecords.JobSubmitted(
+                                            1, "job", 100, JobLifecycleState.CREATED, "digest"),
+                                    new MetadataRecords.JobStateChanged(
+                                            1, JobLifecycleState.RUNNING, 200),
+                                    new MetadataRecords.SlotAssigned("slot-a", 1, 0)));
+            assertTrue(commit.getLogIndex() >= 1);
+
+            await(
+                    () -> server.snapshot().getJobs().containsKey(1L),
+                    10_000,
+                    "metadata applied to the local mirror");
+            assertEquals(JobLifecycleState.RUNNING, server.snapshot().getJobs().get(1L).getState());
+            assertTrue(server.snapshot().getSlots().containsKey("slot-a"));
+        }
+    }
+
+    @Test
+    void rejectsAnInvalidBatchWithoutPartiallyApplyingIt() throws Exception {
+        UUID groupId = UUID.randomUUID();
+        int port = freePort();
+        String address = "127.0.0.1:" + port;
+
+        try (RatisMetadataServer server = newServer(groupId, address);
+                RatisMetadataClient client = newClient(groupId, address)) {
+            await(server::isLeaderReady, 30_000, "single-node Raft leader");
+
+            assertThrows(
+                    ClusterException.class,
+                    () ->
+                            client.submit(
+                                    Arrays.asList(
+                                            new MetadataRecords.JobSubmitted(
+                                                    1,
+                                                    "job",
+                                                    100,
+                                                    JobLifecycleState.CREATED,
+                                                    "digest"),
+                                            new MetadataRecords.JobStateChanged(
+                                                    2, JobLifecycleState.RUNNING, 200))));
+
+            assertTrue(server.snapshot().getJobs().isEmpty());
+        }
+    }
+
+    @Test
+    void writesAndReloadsASnapshot() throws Exception {
+        UUID groupId = UUID.randomUUID();
+        int port = freePort();
+        String address = "127.0.0.1:" + port;
+
+        try (RatisMetadataServer server = newServer(groupId, address);
+                RatisMetadataClient client = newClient(groupId, address)) {
+            await(server::isLeaderReady, 30_000, "single-node Raft leader");
+            client.submit(
+                    Arrays.asList(
+                            new MetadataRecords.JobSubmitted(
+                                    7, "snapshot-job", 100, JobLifecycleState.CREATED, "digest"),
+                            new MetadataRecords.JobStateChanged(7, JobLifecycleState.RUNNING, 200),
+                            new MetadataRecords.WorkerRegistered(
+                                    "w1", "process-1", 1, "host-a:5801")));
+            await(() -> server.snapshot().getJobs().containsKey(7L), 10_000, "state applied");
+
+            long snapshotIndex = server.takeSnapshot();
+            assertTrue(snapshotIndex >= 1);
+
+            SnapshotInfo info = server.getStateMachine().getLatestSnapshot();
+            assertTrue(info instanceof SingleFileSnapshotInfo);
+            Path snapshotFile = ((SingleFileSnapshotInfo) info).getFile().getPath();
+            assertTrue(Files.exists(snapshotFile));
+
+            MetadataSnapshot decoded =
+                    MetadataCodec.decodeSnapshot(Files.readAllBytes(snapshotFile));
+            assertEquals(server.snapshot().getJobs(), decoded.getJobs());
+            assertEquals(server.snapshot().getWorkers(), decoded.getWorkers());
+
+            MetadataStateMachine restored = new MetadataStateMachine();
+            restored.restore(decoded);
+            assertEquals(JobLifecycleState.RUNNING, restored.job(7).get().getState());
+        }
+    }
+
+    private RatisMetadataServer newServer(UUID groupId, String address) throws IOException {
+        return RatisMetadataServer.newBuilder()
+                .setServerId("n1")
+                .setGroupId(groupId)
+                .setStorageDirectory(tempDir.toFile())
+                .addPeer("n1", address)
+                .start();
+    }
+
+    private static RatisMetadataClient newClient(UUID groupId, String address) {
+        return RatisMetadataClient.newBuilder().setGroupId(groupId).addPeer("n1", address).build();
+    }
+
+    private static void await(BooleanSupplier condition, long timeoutMillis, String what) {
+        long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for " + what, e);
+            }
+        }
+        throw new IllegalStateException("Timed out waiting for " + what);
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+}
