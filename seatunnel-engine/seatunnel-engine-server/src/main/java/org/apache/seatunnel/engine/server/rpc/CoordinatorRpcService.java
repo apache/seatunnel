@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.event.Event;
+import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -26,6 +28,7 @@ import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -127,6 +130,16 @@ public final class CoordinatorRpcService {
                             JobMetricsUtil.toJsonString(
                                     server.getCoordinatorService().getRunningJobMetrics()));
                 });
+        registry.register(
+                CoordinatorRpc.REPORT_JOB_EVENTS,
+                request -> {
+                    List<Event> events = CoordinatorRpc.decodeJobEventsRequest(request);
+                    EventProcessor processor = server.getCoordinatorService().getEventProcessor();
+                    for (Event event : events) {
+                        processor.process(event);
+                    }
+                    return CoordinatorRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -145,5 +158,6 @@ public final class CoordinatorRpcService {
         registry.unregister(CoordinatorRpc.JOB_DIAGNOSTICS);
         registry.unregister(CoordinatorRpc.JOB_METRICS);
         registry.unregister(CoordinatorRpc.RUNNING_JOB_METRICS);
+        registry.unregister(CoordinatorRpc.REPORT_JOB_EVENTS);
     }
 }

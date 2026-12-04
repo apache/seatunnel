@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 
@@ -26,7 +27,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Wire format of the coordinator control surface.
@@ -72,6 +77,10 @@ public final class CoordinatorRpc {
     /** Renders the metrics of every running job. */
     public static final RpcMethod RUNNING_JOB_METRICS =
             new RpcMethod("Coordinator", "runningJobMetrics");
+
+    /** Reports job lifecycle events to the event processor of the coordinator. */
+    public static final RpcMethod REPORT_JOB_EVENTS =
+            new RpcMethod("Coordinator", "reportJobEvents");
 
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;
@@ -265,6 +274,79 @@ public final class CoordinatorRpc {
                 in -> {
                     readHeader(in);
                     return readString(in);
+                });
+    }
+
+    /**
+     * Encodes job lifecycle events.
+     *
+     * @param events events to report
+     * @return frame bytes
+     */
+    public static byte[] encodeJobEventsRequest(List<Event> events) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    if (events == null) {
+                        out.writeInt(-1);
+                        return;
+                    }
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    try (ObjectOutputStream objectOut = new ObjectOutputStream(buffer)) {
+                        objectOut.writeObject(events);
+                    }
+                    byte[] serialized = buffer.toByteArray();
+                    out.writeInt(serialized.length);
+                    out.write(serialized);
+                });
+    }
+
+    /**
+     * Decodes job lifecycle events.
+     *
+     * @param payload frame bytes produced by {@link #encodeJobEventsRequest}
+     * @return reported events, empty when the frame carried none
+     * @throws ClusterException when the frame is malformed, of another version or carries an
+     *     unreadable event list
+     */
+    @SuppressWarnings("unchecked")
+    public static List<Event> decodeJobEventsRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    int length = in.readInt();
+                    if (length < 0) {
+                        return Collections.emptyList();
+                    }
+                    byte[] serialized = new byte[length];
+                    in.readFully(serialized);
+                    try (ObjectInputStream objectIn =
+                            new ObjectInputStream(new ByteArrayInputStream(serialized))) {
+                        return (List<Event>) objectIn.readObject();
+                    } catch (ClassNotFoundException e) {
+                        throw new ClusterException("Unable to decode job events", e);
+                    }
+                });
+    }
+
+    /** @return frame bytes of a response that carries no field */
+    public static byte[] encodeEmptyResponse() {
+        return toBytes(CoordinatorRpc::writeHeader);
+    }
+
+    /**
+     * Validates a response that carries no field.
+     *
+     * @param payload frame bytes produced by {@link #encodeEmptyResponse}
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static void decodeEmptyResponse(byte[] payload) {
+        fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return Boolean.TRUE;
                 });
     }
 

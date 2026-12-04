@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.event.Event;
+import org.apache.seatunnel.api.event.EventProcessor;
+import org.apache.seatunnel.api.event.EventType;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -29,6 +32,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+
+import java.util.Arrays;
+import java.util.List;
 
 class CoordinatorRpcServiceTest {
 
@@ -58,6 +64,28 @@ class CoordinatorRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_DIAGNOSTICS).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.JOB_METRICS).isPresent());
         Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.RUNNING_JOB_METRICS).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CoordinatorRpc.REPORT_JOB_EVENTS).isPresent());
+    }
+
+    @Test
+    void jobEventsRoundTripAndReachTheEventProcessor() {
+        EventProcessor processor = Mockito.mock(EventProcessor.class);
+        Mockito.when(coordinatorService.getEventProcessor()).thenReturn(processor);
+        List<Event> events = Arrays.asList(new TestEvent(1L), new TestEvent(2L));
+
+        List<Event> decoded =
+                CoordinatorRpc.decodeJobEventsRequest(
+                        CoordinatorRpc.encodeJobEventsRequest(events));
+        Assertions.assertEquals(2, decoded.size());
+        Assertions.assertEquals(1L, decoded.get(0).getCreatedTime());
+
+        CoordinatorRpcService.register(dispatcher, server);
+        CoordinatorRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CoordinatorRpc.REPORT_JOB_EVENTS,
+                        CoordinatorRpc.encodeJobEventsRequest(events)));
+
+        Mockito.verify(processor, Mockito.times(2)).process(Mockito.any(Event.class));
     }
 
     @Test
@@ -177,5 +205,36 @@ class CoordinatorRpcServiceTest {
         CoordinatorRpcService.unregister(dispatcher);
 
         Assertions.assertTrue(dispatcher.methods().isEmpty());
+    }
+
+    private static final class TestEvent implements Event {
+
+        private static final long serialVersionUID = 1L;
+        private final long createdTime;
+        private String jobId;
+
+        private TestEvent(long createdTime) {
+            this.createdTime = createdTime;
+        }
+
+        @Override
+        public long getCreatedTime() {
+            return createdTime;
+        }
+
+        @Override
+        public void setJobId(String jobId) {
+            this.jobId = jobId;
+        }
+
+        @Override
+        public String getJobId() {
+            return jobId;
+        }
+
+        @Override
+        public EventType getEventType() {
+            return EventType.JOB_STATUS;
+        }
     }
 }
