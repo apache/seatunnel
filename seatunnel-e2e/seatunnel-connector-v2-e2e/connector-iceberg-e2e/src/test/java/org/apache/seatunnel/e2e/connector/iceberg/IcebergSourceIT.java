@@ -127,6 +127,9 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
     /** Prefix of every row printed by the {@code Console} sink of the two snapshot jobs. */
     private static final String ROW_MARKER = "SeaTunnelRow#kind=INSERT : ";
 
+    /** Number of trailing container-log lines used to locate the snapshot taken before the job. */
+    private static final int LOG_ANCHOR_LINES = 20;
+
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
             container -> {
@@ -290,18 +293,39 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
 
     /**
      * Returns the container-log tail appended after {@code logsBefore}, or an empty string when the
-     * earlier snapshot is not a prefix of the current log.
+     * earlier snapshot cannot be located in the current log.
      *
-     * <p>The container log only grows while the container runs, so the snapshot taken before the
-     * submit is normally a prefix of the log read afterwards. A rotated or truncated log breaks
-     * that assumption; the empty result then leaves the assertion on the job output instead of
-     * matching rows that this job did not print.
+     * <p>The Flink wrapper concatenates the JobManager log, then the TaskManager log, so a
+     * JobManager line appended while the job runs is inserted before the previous TaskManager
+     * portion instead of at the end. The complete old snapshot is therefore not necessarily a
+     * prefix of the current log. The last lines of the snapshot are stable (the JobManager keeps
+     * appending after its own tail, while the TaskManager tail stays where it was), so they are
+     * used as an anchor and everything after the anchor is the content this job added. An empty
+     * result means the anchor was not found, and the assertion then relies on the job output
+     * instead of matching rows that this job did not print.
      */
     private static String logsAppendedSince(String logsBefore, String currentLogs) {
-        if (!currentLogs.startsWith(logsBefore)) {
+        if (logsBefore == null || logsBefore.isEmpty()) {
+            return currentLogs;
+        }
+        String anchor = lastLines(logsBefore, LOG_ANCHOR_LINES);
+        int anchorStart = currentLogs.lastIndexOf(anchor);
+        if (anchorStart < 0) {
             return "";
         }
-        return currentLogs.substring(logsBefore.length());
+        return currentLogs.substring(anchorStart + anchor.length());
+    }
+
+    /** Returns the last {@code lineCount} lines of {@code logs}, or the whole text when shorter. */
+    private static String lastLines(String logs, int lineCount) {
+        int start = logs.length();
+        for (int i = 0; i < lineCount; i++) {
+            start = logs.lastIndexOf('\n', start - 1);
+            if (start < 0) {
+                return logs;
+            }
+        }
+        return logs.substring(start + 1);
     }
 
     /**
