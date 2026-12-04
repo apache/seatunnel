@@ -50,12 +50,13 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolSta
 
 import org.apache.hadoop.fs.FileSystem;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.internal.services.ManagedService;
 import com.hazelcast.internal.services.MembershipAwareService;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.jet.impl.LiveOperationRegistry;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -88,7 +89,7 @@ public class SeaTunnelServer
         DriverManager.getDrivers();
     }
 
-    private static final ILogger LOGGER = Logger.getLogger(SeaTunnelServer.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(SeaTunnelServer.class);
 
     /** Pause between two checks whether the coordinator service became active. */
     private static final long COORDINATOR_ACTIVATION_POLL_MILLIS = 200L;
@@ -313,7 +314,7 @@ public class SeaTunnelServer
                 this.getCoordinatorService().memberRemoved(event);
             }
         } catch (SeaTunnelEngineException e) {
-            LOGGER.severe("Error when handle member removed event", e);
+            LOGGER.error("Error when handle member removed event", e);
         }
     }
 
@@ -336,7 +337,7 @@ public class SeaTunnelServer
                     && !coordinatorService.isCoordinatorActive()
                     && isMasterNode()) {
                 try {
-                    LOGGER.warning(
+                    LOGGER.warn(
                             "This is master node, waiting the coordinator service init finished");
                     Thread.sleep(retryPause);
                     retryCount++;

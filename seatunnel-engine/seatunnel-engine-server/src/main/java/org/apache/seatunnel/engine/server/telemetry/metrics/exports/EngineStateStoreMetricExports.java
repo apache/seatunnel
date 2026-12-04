@@ -95,14 +95,14 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
             localHeapCostBytes.addMetric(localLabelValues, localMapStats.getHeapCost());
         } catch (HazelcastInstanceNotActiveException e) {
             getLogger(getClass())
-                    .fine(
+                    .debug(
                             String.format(
                                     "Skip state store metrics because Hazelcast is not active, store=%s, backend=%s",
                                     storeName, BACKEND),
                             e);
         } catch (Exception e) {
             getLogger(getClass())
-                    .warning(
+                    .warn(
                             String.format(
                                     "Failed to collect state store metrics, store=%s, backend=%s",
                                     storeName, BACKEND),

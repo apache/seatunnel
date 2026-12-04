@@ -47,14 +47,14 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryMetricConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import com.hazelcast.config.InvalidConfigurationException;
 import com.hazelcast.internal.config.AbstractDomConfigProcessor;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -71,7 +71,8 @@ import static com.hazelcast.internal.config.DomConfigHelper.getIntegerValue;
 
 /** Builds {@link SeaTunnelConfig} from the YAML DOM tree used by the engine startup path. */
 public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor {
-    private static final ILogger LOGGER = Logger.getLogger(YamlSeaTunnelDomConfigProcessor.class);
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(YamlSeaTunnelDomConfigProcessor.class);
 
     private final SeaTunnelConfig config;
 
@@ -123,7 +124,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 slotServiceConfig.setAllocateStrategy(
                         AllocateStrategy.valueOf(getTextContent(node).toUpperCase()));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return slotServiceConfig;
@@ -146,7 +147,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                 ServerConfigOptions.MasterServerConfigOptions.CORE_THREAD_NUM.key(),
                                 getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return coordinatorServiceConfig;
@@ -211,7 +212,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     builder.portRange(value.trim());
                     break;
                 default:
-                    LOGGER.warning("Unrecognized element: dedicated-worker." + name);
+                    LOGGER.warn("Unrecognized element: dedicated-worker." + name);
             }
         }
         return builder.build();
@@ -245,7 +246,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     clusterConfig.setWorker(parseClusterWorkerConfig(node));
                     break;
                 default:
-                    LOGGER.warning("Unrecognized element: cluster." + name);
+                    LOGGER.warn("Unrecognized element: cluster." + name);
             }
         }
         return clusterConfig;
@@ -272,7 +273,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                     value, "cluster.controller.election-timeout"));
                     break;
                 default:
-                    LOGGER.warning("Unrecognized element: cluster.controller." + name);
+                    LOGGER.warn("Unrecognized element: cluster.controller." + name);
             }
         }
         return controllerConfig;
@@ -331,7 +332,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                             getIntegerValue("cluster.worker.rpc-failure-threshold", value));
                     break;
                 default:
-                    LOGGER.warning("Unrecognized element: cluster.worker." + name);
+                    LOGGER.warn("Unrecognized element: cluster.worker." + name);
             }
         }
         return workerConfig;
@@ -546,7 +547,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if ("cluster".equals(name)) {
                 engineConfig.setClusterConfig(parseClusterConfig(node));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -614,7 +615,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .equals(name)) {
                 checkpointConfig.setRetainAfterJobCancelled(getBooleanValue(getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -645,7 +646,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 Map<String, String> pluginConfig = parseCheckpointPluginConfig(node);
                 checkpointStorageConfig.setStoragePluginConfig(pluginConfig);
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return checkpointStorageConfig;
@@ -715,7 +716,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 connectorJarStorageConfig.setConnectorJarHAStorageConfig(
                         parseConnectorJarHAStorageConfig(node));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return connectorJarStorageConfig;
@@ -747,7 +748,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 connectorJarHAStorageConfig.setStoragePluginConfig(
                         connectorJarHAStoragePluginConfig);
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return connectorJarHAStorageConfig;
@@ -772,7 +773,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if (ServerConfigOptions.TELEMETRY_LOGS.key().equals(name)) {
                 telemetryConfig.setLogs(parseTelemetryLogsConfig(node));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -786,7 +787,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             if (ServerConfigOptions.TELEMETRY_METRIC_ENABLED.key().equals(name)) {
                 metricConfig.setEnabled(getBooleanValue(getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -800,7 +801,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             if (ServerConfigOptions.TELEMETRY_LOGS_SCHEDULED_DELETION_ENABLE.key().equals(name)) {
                 logsConfig.setEnabled(getBooleanValue(getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -906,7 +907,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                         .key(),
                                 getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return httpConfig;

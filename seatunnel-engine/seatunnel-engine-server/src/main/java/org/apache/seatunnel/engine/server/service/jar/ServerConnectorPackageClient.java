@@ -20,8 +20,9 @@ package org.apache.seatunnel.engine.server.service.jar;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.io.File;
@@ -37,7 +38,8 @@ import java.util.stream.Collectors;
 
 public class ServerConnectorPackageClient {
 
-    private static final ILogger LOGGER = Logger.getLogger(ServerConnectorPackageClient.class);
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(ServerConnectorPackageClient.class);
 
     private final NodeEngineImpl nodeEngine;
 
@@ -63,7 +65,7 @@ public class ServerConnectorPackageClient {
                                     return Optional.empty();
                                 }
                             } catch (MalformedURLException e) {
-                                LOGGER.warning(
+                                LOGGER.warn(
                                         String.format("Cannot get plugin URL: {%s}", storageFile));
                                 return Optional.empty();
                             }
@@ -92,7 +94,7 @@ public class ServerConnectorPackageClient {
                     fos.write(connectorJarByteData);
                 }
             } else {
-                LOGGER.warning(
+                LOGGER.warn(
                         String.format(
                                 "File storage for an existing file %s. "
                                         + "This may indicate a duplicate download. Ignoring newest download.",
@@ -100,7 +102,7 @@ public class ServerConnectorPackageClient {
             }
             success = true;
         } catch (IOException ioe) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "The connector jar package file %s storage failed.", storageFile));
         } finally {
@@ -108,7 +110,7 @@ public class ServerConnectorPackageClient {
                 // delete storageFile from a failed download
                 if (!storageFile.delete() && storageFile.exists()) {
                     // An exception occurred and the file that failed to write needs to be cleared.
-                    LOGGER.warning(
+                    LOGGER.warn(
                             String.format(
                                     "Could not delete the corrupted connector jar package file %s.",
                                     storageFile));
@@ -129,7 +131,7 @@ public class ServerConnectorPackageClient {
 
     private void deleteConnectorJarInternal(File storageFile) {
         if (!storageFile.delete() && storageFile.exists()) {
-            LOGGER.warning(String.format("Failed to delete connector jar file %s", storageFile));
+            LOGGER.warn(String.format("Failed to delete connector jar file %s", storageFile));
         }
     }
 }

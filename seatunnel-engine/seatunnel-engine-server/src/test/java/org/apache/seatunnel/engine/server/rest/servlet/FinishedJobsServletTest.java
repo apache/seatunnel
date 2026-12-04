@@ -17,15 +17,16 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.http.HttpServletRequest;
@@ -80,7 +81,8 @@ class FinishedJobsServletTest {
     @Test
     void shouldReturnBareArrayWhenNoPageRequested() throws Exception {
         withParams();
-        when(jobInfoService.getJobsByStateJson("")).thenReturn(new JsonArray().add("job"));
+        when(jobInfoService.getJobsByStateJson(""))
+                .thenReturn(JsonUtils.createArrayNode().add("job"));
 
         servlet.doGet(request, response);
 
@@ -93,12 +95,12 @@ class FinishedJobsServletTest {
     void shouldUsePagedOverloadAndWriteEnvelopeWhenPageRequested() throws Exception {
         withParams("page", "1", "rows", "2");
         when(jobInfoService.getJobsByStateJson("", 0, 2))
-                .thenReturn(page(new JsonArray().add("a").add("b"), 7));
+                .thenReturn(page(JsonUtils.createArrayNode().add("a").add("b"), 7));
 
         servlet.doGet(request, response);
 
-        JsonObject written = Json.parse(output.toString()).asObject();
-        Assertions.assertEquals(2, written.get("data").asArray().size());
+        ObjectNode written = (ObjectNode) JsonUtils.stringToJsonNode(output.toString());
+        Assertions.assertEquals(2, ((ArrayNode) written.get("data")).size());
         Assertions.assertEquals(7, written.get("total").asInt());
         verify(jobInfoService, never()).getJobsByStateJson(anyString());
     }
@@ -107,19 +109,21 @@ class FinishedJobsServletTest {
     @Test
     void shouldReturnEmptyPageWhenStartEqualsTotal() throws Exception {
         withParams("page", "3", "rows", "5");
-        when(jobInfoService.getJobsByStateJson("", 10, 5)).thenReturn(page(new JsonArray(), 10));
+        when(jobInfoService.getJobsByStateJson("", 10, 5))
+                .thenReturn(page(JsonUtils.createArrayNode(), 10));
 
         servlet.doGet(request, response);
 
-        JsonObject written = Json.parse(output.toString()).asObject();
-        Assertions.assertEquals(0, written.get("data").asArray().size());
+        ObjectNode written = (ObjectNode) JsonUtils.stringToJsonNode(output.toString());
+        Assertions.assertEquals(0, ((ArrayNode) written.get("data")).size());
         Assertions.assertEquals(10, written.get("total").asInt());
     }
 
     @Test
     void shouldRejectPageStartingBeyondTotal() throws Exception {
         withParams("page", "4", "rows", "5");
-        when(jobInfoService.getJobsByStateJson("", 15, 5)).thenReturn(page(new JsonArray(), 10));
+        when(jobInfoService.getJobsByStateJson("", 15, 5))
+                .thenReturn(page(JsonUtils.createArrayNode(), 10));
 
         Assertions.assertEquals("Page number exceeds total pages", assertRejected().getMessage());
     }
@@ -173,7 +177,7 @@ class FinishedJobsServletTest {
                 IllegalArgumentException.class, () -> servlet.doGet(request, response));
     }
 
-    private JobInfoService.JobPage page(JsonArray data, int total) {
+    private JobInfoService.JobPage page(ArrayNode data, int total) {
         return new JobInfoService.JobPage(data, total);
     }
 }

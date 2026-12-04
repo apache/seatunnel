@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Comparator;
@@ -28,18 +31,18 @@ public class RunningThreadService extends BaseService {
         super(nodeEngine);
     }
 
-    public JsonArray getRunningThread() {
+    public ArrayNode getRunningThread() {
         return Thread.getAllStackTraces().keySet().stream()
                 .sorted(Comparator.comparing(Thread::getName))
                 .map(
                         stackTraceElements -> {
-                            JsonObject jobInfoJson = new JsonObject();
-                            jobInfoJson.add("threadName", stackTraceElements.getName());
-                            jobInfoJson.add(
+                            ObjectNode jobInfoJson = JsonUtils.createObjectNode();
+                            jobInfoJson.put("threadName", stackTraceElements.getName());
+                            jobInfoJson.put(
                                     "classLoader",
                                     String.valueOf(stackTraceElements.getContextClassLoader()));
                             return jobInfoJson;
                         })
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 }

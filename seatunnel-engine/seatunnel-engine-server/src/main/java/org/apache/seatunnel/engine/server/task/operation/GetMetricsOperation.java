@@ -21,9 +21,11 @@ import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.server.metrics.ZetaMetricsCollector;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -58,7 +60,7 @@ public class GetMetricsOperation extends Operation implements IdentifiedDataSeri
 
     @Override
     public void run() {
-        ILogger logger = getLogger();
+        Logger logger = LoggerFactory.getLogger(getClass());
 
         Address callerAddress = getCallerAddress();
 

@@ -29,9 +29,10 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetClusterHealthMetricsCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelPrintMessageCodec;
 
+import org.slf4j.Logger;
+
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Member;
-import com.hazelcast.logging.ILogger;
 import lombok.Getter;
 import lombok.NonNull;
 
@@ -148,7 +149,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
         MetadataProviderManager.closeProviders();
     }
 
-    public ILogger getLogger() {
+    public Logger getLogger() {
         return hazelcastClient.getLogger(getClass());
     }
 
@@ -248,7 +249,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
     }
 
     static Map<String, String> parseHealthMetricsString(
-            String metrics, String memberAddress, ILogger logger) {
+            String metrics, String memberAddress, Logger logger) {
         Map<String, String> kvMap = new LinkedHashMap<>();
         if (metrics == null || metrics.isEmpty()) {
             return kvMap;
@@ -295,11 +296,11 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
     }
 
     private static void logInvalidHealthMetricsIfNeeded(
-            String metrics, String memberAddress, List<String> invalidTokens, ILogger logger) {
+            String metrics, String memberAddress, List<String> invalidTokens, Logger logger) {
         if (logger == null || invalidTokens == null || invalidTokens.isEmpty()) {
             return;
         }
-        if (!logger.isWarningEnabled()) {
+        if (!logger.isWarnEnabled()) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -314,7 +315,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
         String address = memberAddress == null ? "unknown" : memberAddress;
         String prefix =
                 truncateForLog(metrics == null ? "" : metrics, INVALID_METRICS_LOG_PREFIX_MAX_LEN);
-        logger.warning(
+        logger.warn(
                 "Invalid zeta health metrics token(s) from member "
                         + address
                         + ", tokens="

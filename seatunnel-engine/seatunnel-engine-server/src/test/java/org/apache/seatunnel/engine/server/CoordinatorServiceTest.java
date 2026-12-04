@@ -64,11 +64,12 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junitpioneer.jupiter.SetEnvironmentVariable;
 import org.mockito.Mockito;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -765,11 +766,11 @@ public class CoordinatorServiceTest {
     private CoordinatorService newMockCoordinatorService(
             SeaTunnelServer server, EngineConfig engineConfig) {
         NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
-        ILogger logger = Mockito.mock(ILogger.class);
+        Logger logger = Mockito.mock(Logger.class);
         HazelcastInstanceImpl hazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
         IMap<Object, Object> map = Mockito.mock(IMap.class);
         Mockito.when(map.entrySet()).thenReturn(Collections.emptySet());
-        Mockito.when(nodeEngine.getLogger(Mockito.any(Class.class))).thenReturn(logger);
+        Mockito.when(LoggerFactory.getLogger(Mockito.any(Class.class))).thenReturn(logger);
         Mockito.when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
         Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
         SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);

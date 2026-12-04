@@ -48,11 +48,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
@@ -78,7 +78,7 @@ import static org.awaitility.Awaitility.await;
 @DisabledOnOs(OS.WINDOWS)
 public class ConnectorPackageClientTest {
 
-    protected static ILogger LOGGER;
+    protected static Logger LOGGER;
 
     private static String testClusterName = "ConnectorPackageClientTest";
     private static SeaTunnelConfig SEATUNNEL_CONFIG;
@@ -87,7 +87,7 @@ public class ConnectorPackageClientTest {
 
     @BeforeAll
     public static void beforeClass() throws Exception {
-        LOGGER = Logger.getLogger(ConnectorPackageClientTest.class);
+        LOGGER = LoggerFactory.getLogger(ConnectorPackageClientTest.class);
         String yaml =
                 "seatunnel:\n"
                         + "    engine:\n"

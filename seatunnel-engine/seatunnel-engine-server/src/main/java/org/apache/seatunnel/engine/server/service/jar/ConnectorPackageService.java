@@ -28,10 +28,11 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.task.operation.SendConnectorJarToMemberNodeOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.extern.slf4j.Slf4j;
@@ -42,7 +43,7 @@ import java.util.List;
 @Slf4j
 public class ConnectorPackageService {
 
-    private static final ILogger LOGGER = Logger.getLogger(ConnectorPackageService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(ConnectorPackageService.class);
 
     private final SeaTunnelServer seaTunnelServer;
 

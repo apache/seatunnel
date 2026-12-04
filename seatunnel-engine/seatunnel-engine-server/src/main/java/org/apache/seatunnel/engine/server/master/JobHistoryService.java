@@ -39,10 +39,11 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.telemetry.log.operation.CleanLogOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import org.slf4j.Logger;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.EntryExpiredListener;
 import com.hazelcast.spi.impl.NodeEngine;
@@ -85,7 +86,7 @@ public class JobHistoryService implements AutoCloseable {
      */
     private final IMap<Object, Object> runningJobStateIMap;
 
-    private final ILogger logger;
+    private final Logger logger;
 
     /**
      * key: job id; <br>
@@ -138,7 +139,7 @@ public class JobHistoryService implements AutoCloseable {
     public JobHistoryService(
             NodeEngine nodeEngine,
             IMap<Object, Object> runningJobStateIMap,
-            ILogger logger,
+            Logger logger,
             Map<Long, PendingJobInfo> pendingJobMasterMap,
             Map<Long, JobMaster> runningJobMasterMap,
             IMap<Long, JobState> finishedJobStateImap,
@@ -237,7 +238,7 @@ public class JobHistoryService implements AutoCloseable {
         try {
             return objectMapper.writeValueAsString(status);
         } catch (JsonProcessingException e) {
-            logger.severe("Failed to list all job", e);
+            logger.error("Failed to list all job", e);
             throw new SeaTunnelEngineException(e);
         }
     }
@@ -352,7 +353,7 @@ public class JobHistoryService implements AutoCloseable {
             try {
                 return objectMapper.writeValueAsString(jobStatus);
             } catch (JsonProcessingException e) {
-                logger.severe("serialize jobStateMapper err", e);
+                logger.error("serialize jobStateMapper err", e);
                 ObjectNode objectNode = objectMapper.createObjectNode();
                 objectNode.put("err", "serialize jobStateMapper err");
                 return objectNode.toString();
@@ -424,7 +425,7 @@ public class JobHistoryService implements AutoCloseable {
                                     pipelineStateMapperMap.put(pipelineLocation, pipelineStateData);
                                 });
             } catch (Exception e) {
-                logger.warning("get job pipeline state err", e);
+                logger.warn("get job pipeline state err", e);
             }
         }
         JobStatus jobStatus =
@@ -500,10 +501,10 @@ public class JobHistoryService implements AutoCloseable {
             imap.removeEntryListener(registrationId);
         } catch (HazelcastInstanceNotActiveException e) {
             // The node is already stopping; its event service owns the remaining cleanup.
-            logger.fine(
+            logger.debug(
                     "Hazelcast stopped while removing finished job listener " + registrationId, e);
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     "Failed to remove finished job expiration listener "
                             + registrationId
                             + " of "
@@ -589,7 +590,7 @@ public class JobHistoryService implements AutoCloseable {
                                     }
                                 });
             } catch (Exception e) {
-                logger.warning("clean job log err", e);
+                logger.warn("clean job log err", e);
             }
         }
     }

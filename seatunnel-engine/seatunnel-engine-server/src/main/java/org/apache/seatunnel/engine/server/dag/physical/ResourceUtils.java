@@ -26,8 +26,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lombok.NonNull;
 
 import java.util.HashMap;
@@ -37,7 +38,7 @@ import java.util.concurrent.CompletionException;
 
 public class ResourceUtils {
 
-    private static final ILogger LOGGER = Logger.getLogger(ResourceUtils.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(ResourceUtils.class);
 
     public static Map<TaskGroupLocation, SlotProfile> applyResourceForPipeline(
             @NonNull JobMaster jobMaster, @NonNull SubPlan subPlan) {
@@ -58,7 +59,7 @@ public class ResourceUtils {
                             slotProfiles.put(key, slotProfile);
                         }
                     } catch (CompletionException | CancellationException e) {
-                        LOGGER.warning("Failed to join future for task group location: " + key, e);
+                        LOGGER.warn("Failed to join future for task group location: " + key, e);
                     }
                 });
 
@@ -103,7 +104,7 @@ public class ResourceUtils {
             return resourceManager.applyResource(
                     task.getTaskGroupLocation().getJobId(), new ResourceProfile(), tags);
         } catch (NoEnoughResourceException e) {
-            LOGGER.severe(
+            LOGGER.error(
                     String.format(
                             "Job Resource not enough, jobId: %s, message: %s",
                             task.getTaskGroupLocation().getJobId(), ExceptionUtils.getMessage(e)));

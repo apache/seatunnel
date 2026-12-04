@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.core.Hazelcast;
@@ -274,7 +275,7 @@ class JobHistoryServiceJobCountTest {
         return new JobHistoryService(
                 proxy.getOriginal().node.nodeEngine,
                 runningStates,
-                members.get(0).getLoggingService().getLogger(JobHistoryServiceJobCountTest.class),
+                LoggerFactory.getLogger(JobHistoryServiceJobCountTest.class),
                 pendingJobs,
                 runningMasters,
                 finished,

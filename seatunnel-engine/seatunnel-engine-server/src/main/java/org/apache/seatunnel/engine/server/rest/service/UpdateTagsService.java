@@ -17,11 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
 import com.hazelcast.cluster.impl.MemberImpl;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -35,7 +36,7 @@ public class UpdateTagsService extends BaseService {
         super(nodeEngine);
     }
 
-    public JsonObject updateTags(byte[] requestBody) {
+    public ObjectNode updateTags(byte[] requestBody) {
         Map<String, Object> params = JsonUtils.toMap(requestHandle(requestBody));
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
 
@@ -60,6 +61,9 @@ public class UpdateTagsService extends BaseService {
                 localMember.getAddress(),
                 previousTags,
                 tags);
-        return new JsonObject().add("status", "success").add("message", "update node tags done.");
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put("status", "success");
+        result.put("message", "update node tags done.");
+        return result;
     }
 }

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
@@ -39,8 +41,6 @@ import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
@@ -74,7 +74,7 @@ public class JobInfoService extends BaseService {
         super(nodeEngine);
     }
 
-    public JsonObject getJobInfoJson(Long jobId) {
+    public ObjectNode getJobInfoJson(Long jobId) {
         IMap<Object, Object> jobInfoMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
         JobInfo jobInfo = (JobInfo) jobInfoMap.get(jobId);
@@ -111,19 +111,20 @@ public class JobInfoService extends BaseService {
             return getJobInfoJson(
                     finishedJobState, finishedJobMetrics.toJsonString(), finishedJobDAGInfo);
         } else {
-            return new JsonObject()
-                    .add(RestConstant.JOB_ID, jobId.toString())
-                    .add(RestConstant.FOUND, false);
+            ObjectNode notFound = JsonUtils.createObjectNode();
+            notFound.put(RestConstant.JOB_ID, jobId.toString());
+            notFound.put(RestConstant.FOUND, false);
+            return notFound;
         }
     }
 
-    public JsonArray getJobsByStateJson(String state) {
+    public ArrayNode getJobsByStateJson(String state) {
         IMap<Long, JobDAGInfo> finishedJobDAGInfo =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
 
         return matchingJobStates(state).stream()
                 .map(jobState -> toJobInfoJson(jobState, finishedJobDAGInfo))
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     /**
@@ -152,12 +153,12 @@ public class JobInfoService extends BaseService {
 
         List<JobState> matches = matchingJobStates(state);
 
-        JsonArray data =
+        ArrayNode data =
                 matches.stream()
                         .skip(start)
                         .limit(rows)
                         .map(jobState -> toJobInfoJson(jobState, finishedJobDAGInfo))
-                        .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                        .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
 
         return new JobPage(data, matches.size());
     }
@@ -183,7 +184,7 @@ public class JobInfoService extends BaseService {
                 .collect(Collectors.toList());
     }
 
-    private JsonObject toJobInfoJson(JobState jobState, IMap<Long, JobDAGInfo> finishedJobDAGInfo) {
+    private ObjectNode toJobInfoJson(JobState jobState, IMap<Long, JobDAGInfo> finishedJobDAGInfo) {
         Long jobId = jobState.getJobId();
         return getJobInfoJson(
                 jobState,
@@ -193,15 +194,15 @@ public class JobInfoService extends BaseService {
 
     /** A page of job listings plus the number of matches before the page was taken. */
     public static final class JobPage {
-        private final JsonArray data;
+        private final ArrayNode data;
         private final int total;
 
-        public JobPage(JsonArray data, int total) {
+        public JobPage(ArrayNode data, int total) {
             this.data = data;
             this.total = total;
         }
 
-        public JsonArray getData() {
+        public ArrayNode getData() {
             return data;
         }
 
@@ -232,7 +233,7 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    public JsonArray getRunningJobsJson() {
+    public ArrayNode getRunningJobsJson() {
         IMap<Long, JobInfo> values = getRunningJobInfoMap();
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
         return values.entrySet().stream()
@@ -245,7 +246,7 @@ public class JobInfoService extends BaseService {
                         jobInfoEntry ->
                                 convertToJson(
                                         jobInfoEntry.getValue(), jobInfoEntry.getKey(), false))
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     /**
@@ -253,14 +254,14 @@ public class JobInfoService extends BaseService {
      *
      * <p>It avoids rebuilding DAG and fetching full metrics to prevent occasional long latency.
      */
-    public JsonArray getRunningJobsSummaryJson() {
+    public ArrayNode getRunningJobsSummaryJson() {
         long startNs = System.nanoTime();
         IMap<Long, JobInfo> values = getRunningJobInfoMap();
         IMap<Object, Object> jobStateMap = getRunningJobStateMap();
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
 
         long decodeTotalNs = 0L;
-        JsonArray out = new JsonArray();
+        ArrayNode out = JsonUtils.createArrayNode();
 
         Set<Long> jobIds = new HashSet<>();
         for (Map.Entry<Long, JobInfo> entry : values.entrySet()) {
@@ -297,12 +298,12 @@ public class JobInfoService extends BaseService {
                 // ignore
             }
 
-            out.add(
-                    new JsonObject()
-                            .add(RestConstant.JOB_ID, String.valueOf(jobId))
-                            .add(RestConstant.JOB_NAME, jobName)
-                            .add(RestConstant.JOB_STATUS, jobStatus)
-                            .add(RestConstant.CREATE_TIME, createTime));
+            ObjectNode summary = JsonUtils.createObjectNode();
+            summary.put(RestConstant.JOB_ID, String.valueOf(jobId));
+            summary.put(RestConstant.JOB_NAME, jobName);
+            summary.put(RestConstant.JOB_STATUS, jobStatus);
+            summary.put(RestConstant.CREATE_TIME, createTime);
+            out.add(summary);
         }
 
         if (!runningJobBasicInfoCache.isEmpty() && !jobIds.isEmpty()) {
@@ -426,29 +427,31 @@ public class JobInfoService extends BaseService {
         return !status.isEndState();
     }
 
-    public JsonObject stopJob(byte[] requestBody) {
+    public ObjectNode stopJob(byte[] requestBody) {
         Map<String, Object> map = JsonUtils.toMap(requestHandle(requestBody));
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
         handleStopJob(map, seaTunnelServer, nodeEngine.getNode());
-        return new JsonObject().add(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
+        return result;
     }
 
-    public JsonArray stopJobs(byte[] requestBody) {
-        JsonArray jsonResponse = new JsonArray();
+    public ArrayNode stopJobs(byte[] requestBody) {
+        ArrayNode jsonResponse = JsonUtils.createArrayNode();
         List<Map> jobList = JsonUtils.toList(requestHandle(requestBody).toString(), Map.class);
 
         jobList.forEach(
                 job -> {
                     handleStopJob(job, getSeaTunnelServer(false), nodeEngine.getNode());
-                    jsonResponse.add(
-                            new JsonObject()
-                                    .add(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID)));
+                    ObjectNode stopped = JsonUtils.createObjectNode();
+                    stopped.put(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID));
+                    jsonResponse.add(stopped);
                 });
 
         return jsonResponse;
     }
 
-    public JsonObject submitJob(Map<String, String> requestParams, byte[] requestBody) {
+    public ObjectNode submitJob(Map<String, String> requestParams, byte[] requestBody) {
 
         if (requestParams.containsKey(RestConstant.DRY_RUN)
                 && requestParams.get(RestConstant.DRY_RUN) != null) {
@@ -482,7 +485,7 @@ public class JobInfoService extends BaseService {
         return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
     }
 
-    public JsonObject submitJob(Map<String, String> requestParams, Config config) {
+    public ObjectNode submitJob(Map<String, String> requestParams, Config config) {
         if (requestParams.containsKey(RestConstant.DRY_RUN)
                 && requestParams.get(RestConstant.DRY_RUN) != null) {
             throw new IllegalArgumentException("Dry-run is only supported via CLI");
@@ -496,7 +499,7 @@ public class JobInfoService extends BaseService {
         return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
     }
 
-    public JsonArray submitJobs(byte[] requestBody) {
+    public ArrayNode submitJobs(byte[] requestBody) {
         List<Tuple2<Map<String, String>, Config>> configTuples =
                 RestUtil.buildConfigList(requestHandle(requestBody));
 
@@ -520,7 +523,7 @@ public class JobInfoService extends BaseService {
                                     seaTunnelServer,
                                     nodeEngine.getNode());
                         })
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     private void validateCheckpointRestoreRequest(Map<String, String> requestParams) {

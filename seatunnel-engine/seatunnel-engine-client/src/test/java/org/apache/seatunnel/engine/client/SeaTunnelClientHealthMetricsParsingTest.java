@@ -19,8 +19,7 @@ package org.apache.seatunnel.engine.client;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
-
-import com.hazelcast.logging.ILogger;
+import org.slf4j.Logger;
 
 import java.lang.reflect.Field;
 import java.util.Map;
@@ -74,8 +73,8 @@ public class SeaTunnelClientHealthMetricsParsingTest {
     @Test
     public void testParseHealthMetricsStringLogMalformedTokenWhenLoggerEnabled() {
         long originalLastLogTime = setLastInvalidMetricsLogTimeMs(0L);
-        ILogger logger = Mockito.mock(ILogger.class);
-        Mockito.when(logger.isWarningEnabled()).thenReturn(true);
+        Logger logger = Mockito.mock(Logger.class);
+        Mockito.when(logger.isWarnEnabled()).thenReturn(true);
 
         try {
             Map<String, String> parsed =
@@ -85,7 +84,7 @@ public class SeaTunnelClientHealthMetricsParsingTest {
             Assertions.assertEquals("12,34%", parsed.get("load.process"));
             Assertions.assertEquals("8", parsed.get("processors"));
             Mockito.verify(logger)
-                    .warning(Mockito.contains("Invalid zeta health metrics token(s) from member"));
+                    .warn(Mockito.contains("Invalid zeta health metrics token(s) from member"));
         } finally {
             setLastInvalidMetricsLogTimeMs(originalLastLogTime);
         }
@@ -102,13 +101,13 @@ public class SeaTunnelClientHealthMetricsParsingTest {
     @Test
     public void testParseHealthMetricsStringLogRateLimit() {
         long originalLastLogTime = setLastInvalidMetricsLogTimeMs(0L);
-        ILogger logger = Mockito.mock(ILogger.class);
-        Mockito.when(logger.isWarningEnabled()).thenReturn(true);
+        Logger logger = Mockito.mock(Logger.class);
+        Mockito.when(logger.isWarnEnabled()).thenReturn(true);
 
         try {
             SeaTunnelClient.parseHealthMetricsString("broken1, broken2", "127.0.0.1:5801", logger);
             SeaTunnelClient.parseHealthMetricsString("broken3, broken4", "127.0.0.1:5802", logger);
-            Mockito.verify(logger, Mockito.times(1)).warning(Mockito.anyString());
+            Mockito.verify(logger, Mockito.times(1)).warn(Mockito.anyString());
         } finally {
             setLastInvalidMetricsLogTimeMs(originalLastLogTime);
         }

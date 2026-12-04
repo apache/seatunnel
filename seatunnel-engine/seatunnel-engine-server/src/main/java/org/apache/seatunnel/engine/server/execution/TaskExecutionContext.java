@@ -24,9 +24,11 @@ import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -57,8 +59,8 @@ public class TaskExecutionContext {
         return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
     }
 
-    public ILogger getLogger() {
-        return nodeEngine.getLogger(task.getClass());
+    public Logger getLogger() {
+        return LoggerFactory.getLogger(task.getClass());
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {

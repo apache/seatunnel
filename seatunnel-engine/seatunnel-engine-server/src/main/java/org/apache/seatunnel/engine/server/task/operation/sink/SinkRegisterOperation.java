@@ -26,9 +26,10 @@ import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -37,7 +38,7 @@ import java.io.IOException;
 
 public class SinkRegisterOperation extends TracingOperation implements IdentifiedDataSerializable {
 
-    private static final ILogger LOGGER = Logger.getLogger(SinkRegisterOperation.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(SinkRegisterOperation.class);
     private TaskLocation writerTaskID;
     private TaskLocation committerTaskID;
 

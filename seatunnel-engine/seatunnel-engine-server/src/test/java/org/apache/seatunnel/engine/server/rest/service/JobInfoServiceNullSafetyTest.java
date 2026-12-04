@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
@@ -31,8 +35,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
@@ -147,9 +149,9 @@ class JobInfoServiceNullSafetyTest {
 
         Assertions.assertEquals(2, page.getData().size());
         Assertions.assertEquals(
-                "4", page.getData().get(0).asObject().getString(RestConstant.JOB_ID, null));
+                "4", ((ObjectNode) page.getData().get(0)).path(RestConstant.JOB_ID).asText(null));
         Assertions.assertEquals(
-                "3", page.getData().get(1).asObject().getString(RestConstant.JOB_ID, null));
+                "3", ((ObjectNode) page.getData().get(1)).path(RestConstant.JOB_ID).asText(null));
     }
 
     private JobHistoryService.JobState buildJobState(Long jobId, Long startTime, Long finishTime) {
@@ -172,10 +174,10 @@ class JobInfoServiceNullSafetyTest {
         when(finishedJobStateMap.get(jobId)).thenReturn(jobState);
         when(finishedJobMetricsMap.get(jobId)).thenReturn(null);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobId);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobId);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals(jobId.toString(), result.getString(RestConstant.JOB_ID, null));
+        Assertions.assertEquals(jobId.toString(), result.path(RestConstant.JOB_ID).asText(null));
         Assertions.assertNull(result.get(RestConstant.FOUND));
     }
 
@@ -187,7 +189,8 @@ class JobInfoServiceNullSafetyTest {
         when(jobMetrics.toJsonString()).thenReturn("{}");
 
         JobDAGInfo dagInfo = mock(JobDAGInfo.class);
-        JsonObject dagJson = new JsonObject().add("key", "value");
+        ObjectNode dagJson = JsonUtils.createObjectNode();
+        dagJson.put("key", "value");
         when(dagInfo.toJsonObject()).thenReturn(dagJson);
 
         when(runningJobInfoMap.get(jobId)).thenReturn(null);
@@ -195,10 +198,10 @@ class JobInfoServiceNullSafetyTest {
         when(finishedJobMetricsMap.get(jobId)).thenReturn(jobMetrics);
         when(finishedJobVertexInfoMap.get(jobId)).thenReturn(dagInfo);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobId);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobId);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals(jobId.toString(), result.getString(RestConstant.JOB_ID, null));
+        Assertions.assertEquals(jobId.toString(), result.path(RestConstant.JOB_ID).asText(null));
         Assertions.assertEquals(dagJson.toString(), result.get(RestConstant.JOB_DAG).toString());
         Assertions.assertNull(result.get(RestConstant.FOUND));
     }
@@ -209,11 +212,11 @@ class JobInfoServiceNullSafetyTest {
         when(finishedJobStateMap.get(jobId)).thenReturn(null);
         when(finishedJobMetricsMap.get(jobId)).thenReturn(null);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobId);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobId);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals(jobId.toString(), result.getString(RestConstant.JOB_ID, null));
-        Assertions.assertFalse(result.getBoolean(RestConstant.FOUND, true));
+        Assertions.assertEquals(jobId.toString(), result.path(RestConstant.JOB_ID).asText(null));
+        Assertions.assertFalse(result.path(RestConstant.FOUND).asBoolean(true));
         Assertions.assertNull(result.get(RestConstant.JOB_STATUS));
     }
 
@@ -226,17 +229,18 @@ class JobInfoServiceNullSafetyTest {
         JobInfoService service =
                 new JobInfoService(nodeEngine) {
                     @Override
-                    protected JsonObject convertToJson(JobInfo jobInfo, long id) {
-                        return new JsonObject()
-                                .add(RestConstant.JOB_ID, String.valueOf(id))
-                                .add(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
+                    protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
+                        ObjectNode result = JsonUtils.createObjectNode();
+                        result.put(RestConstant.JOB_ID, String.valueOf(id));
+                        result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
+                        return result;
                     }
                 };
 
-        JsonObject result = service.getJobInfoJson(jobId);
+        ObjectNode result = service.getJobInfoJson(jobId);
 
         Assertions.assertEquals(
-                JobStatus.RUNNING.name(), result.getString(RestConstant.JOB_STATUS, null));
+                JobStatus.RUNNING.name(), result.path(RestConstant.JOB_STATUS).asText(null));
         Assertions.assertNull(result.get(RestConstant.FOUND));
     }
 
@@ -255,14 +259,15 @@ class JobInfoServiceNullSafetyTest {
                 .thenThrow(new RuntimeException("dag unavailable"));
         when(finishedJobVertexInfoMap.get(jobWithFinishTime)).thenReturn(null);
 
-        JsonArray result = jobInfoService.getJobsByStateJson("");
+        ArrayNode result = jobInfoService.getJobsByStateJson("");
 
         Assertions.assertEquals(2, result.size());
         Assertions.assertEquals(
                 jobWithFinishTime.toString(),
-                result.get(0).asObject().getString(RestConstant.JOB_ID, null));
+                ((ObjectNode) result.get(0)).path(RestConstant.JOB_ID).asText(null));
         Assertions.assertEquals(
-                jobId.toString(), result.get(1).asObject().getString(RestConstant.JOB_ID, null));
+                jobId.toString(),
+                ((ObjectNode) result.get(1)).path(RestConstant.JOB_ID).asText(null));
     }
 
     private Object invokeDecodeJobBasicInfo(JobInfo jobInfo) throws Exception {

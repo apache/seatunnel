@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingExcep
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.ArrayUtils;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
@@ -31,6 +32,7 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -65,12 +67,7 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Cluster;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.instance.impl.Node;
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.internal.json.JsonValue;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.internal.util.JsonUtil;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -167,12 +164,12 @@ public abstract class BaseService {
     private static volatile ScheduledExecutorService runningJobDagCacheCleaner;
 
     static final class RunningJobDagJsonCacheEntry {
-        private final JsonObject dagJson;
+        private final ObjectNode dagJson;
         private final JobDAGInfo dagInfo;
         private final long createMs;
         private volatile long lastAccessMs;
 
-        private RunningJobDagJsonCacheEntry(JsonObject dagJson, JobDAGInfo dagInfo, long nowMs) {
+        private RunningJobDagJsonCacheEntry(ObjectNode dagJson, JobDAGInfo dagInfo, long nowMs) {
             this.dagJson = dagJson;
             this.dagInfo = dagInfo;
             this.createMs = nowMs;
@@ -350,7 +347,7 @@ public abstract class BaseService {
         return seaTunnelServer;
     }
 
-    protected JsonObject convertToJson(JobInfo jobInfo, long jobId) {
+    protected ObjectNode convertToJson(JobInfo jobInfo, long jobId) {
         return convertToJson(jobInfo, jobId, true);
     }
 
@@ -360,9 +357,9 @@ public abstract class BaseService {
      *     trip when the request is not served by the master, so diagnostics are only collected for
      *     a request about one job.
      */
-    protected JsonObject convertToJson(JobInfo jobInfo, long jobId, boolean withDiagnostics) {
+    protected ObjectNode convertToJson(JobInfo jobInfo, long jobId, boolean withDiagnostics) {
 
-        JsonObject jobInfoJson = new JsonObject();
+        ObjectNode jobInfoJson = JsonUtils.createObjectNode();
         JobImmutableInformation jobImmutableInformation =
                 nodeEngine.getSerializationService().toObject(jobInfo.getJobImmutableInformation());
 
@@ -399,7 +396,7 @@ public abstract class BaseService {
 
         long nowMs = System.currentTimeMillis();
         RunningJobDagJsonCacheEntry cached = RUNNING_JOB_DAG_JSON_CACHE.get(jobId);
-        JsonObject jobDagJson = cached == null ? null : cached.dagJson;
+        ObjectNode jobDagJson = cached == null ? null : cached.dagJson;
         JobDAGInfo jobDAGInfo = cached == null ? null : cached.dagInfo;
         if (cached != null) {
             cached.lastAccessMs = nowMs;
@@ -434,43 +431,44 @@ public abstract class BaseService {
         }
         maybeCleanupRunningJobDagCacheOnAccess(nowMs);
 
-        jobInfoJson
-                .add(RestConstant.JOB_ID, String.valueOf(jobId))
-                .add(RestConstant.JOB_NAME, logicalDag.getJobConfig().getName())
-                .add(RestConstant.JOB_STATUS, jobStatus.toString())
-                .add(
-                        RestConstant.ENV_OPTIONS,
-                        JsonUtil.toJsonObject(logicalDag.getJobConfig().getEnvOptions()))
-                .add(
-                        RestConstant.CREATE_TIME,
-                        DateTimeUtils.toString(
-                                jobImmutableInformation.getCreateTime(),
-                                DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(RestConstant.START_TIME, getJobStartTime(jobId))
-                .add(RestConstant.JOB_DAG, jobDagJson)
-                .add(
-                        RestConstant.PLUGIN_JARS_URLS,
-                        (JsonValue)
-                                jobImmutableInformation.getPluginJarsUrls().stream()
-                                        .map(
-                                                url -> {
-                                                    JsonObject jarUrl = new JsonObject();
-                                                    jarUrl.add(
-                                                            RestConstant.JAR_PATH, url.toString());
-                                                    return jarUrl;
-                                                })
-                                        .collect(JsonArray::new, JsonArray::add, JsonArray::add))
-                .add(
-                        RestConstant.IS_START_WITH_SAVE_POINT,
-                        jobImmutableInformation.isStartWithSavePoint())
-                .add(
-                        RestConstant.METRICS,
-                        metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
+        jobInfoJson.put(RestConstant.JOB_ID, String.valueOf(jobId));
+        jobInfoJson.put(RestConstant.JOB_NAME, logicalDag.getJobConfig().getName());
+        jobInfoJson.put(RestConstant.JOB_STATUS, jobStatus.toString());
+        // The former Hazelcast helper rendered every environment value as its string form, so the
+        // shape of this payload is unchanged.
+        ObjectNode envOptionsJsonObject = JsonUtils.createObjectNode();
+        logicalDag
+                .getJobConfig()
+                .getEnvOptions()
+                .forEach((key, value) -> envOptionsJsonObject.put(key, String.valueOf(value)));
+        jobInfoJson.set(RestConstant.ENV_OPTIONS, envOptionsJsonObject);
+        jobInfoJson.put(
+                RestConstant.CREATE_TIME,
+                DateTimeUtils.toString(
+                        jobImmutableInformation.getCreateTime(),
+                        DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
+        jobInfoJson.put(RestConstant.START_TIME, getJobStartTime(jobId));
+        jobInfoJson.set(RestConstant.JOB_DAG, jobDagJson);
+        ArrayNode pluginJars =
+                jobImmutableInformation.getPluginJarsUrls().stream()
+                        .map(
+                                url -> {
+                                    ObjectNode jarUrl = JsonUtils.createObjectNode();
+                                    jarUrl.put(RestConstant.JAR_PATH, url.toString());
+                                    return jarUrl;
+                                })
+                        .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
+        jobInfoJson.set(RestConstant.PLUGIN_JARS_URLS, pluginJars);
+        jobInfoJson.put(
+                RestConstant.IS_START_WITH_SAVE_POINT,
+                jobImmutableInformation.isStartWithSavePoint());
+        jobInfoJson.set(
+                RestConstant.METRICS, metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
 
         if (withDiagnostics) {
-            JsonObject diagnostics = getJobDiagnostics(jobId, seaTunnelServer);
+            ObjectNode diagnostics = getJobDiagnostics(jobId, seaTunnelServer);
             if (diagnostics != null) {
-                jobInfoJson.add(RestConstant.DIAGNOSTICS, diagnostics);
+                jobInfoJson.set(RestConstant.DIAGNOSTICS, diagnostics);
             }
         }
 
@@ -486,7 +484,7 @@ public abstract class BaseService {
      * be obtained. Diagnostics are auxiliary information, so a failure here never fails the
      * job-info response.
      */
-    private JsonObject getJobDiagnostics(long jobId, SeaTunnelServer masterSeaTunnelServer) {
+    private ObjectNode getJobDiagnostics(long jobId, SeaTunnelServer masterSeaTunnelServer) {
         try {
             // the caller resolved it with getSeaTunnelServer(true), so it is either null or this
             // node is the master and no further isMasterNode() check is needed
@@ -498,7 +496,7 @@ public abstract class BaseService {
                             NodeEngineUtil.sendOperationToMasterNode(
                                             nodeEngine, new GetJobDiagnosticsOperation(jobId))
                                     .join();
-            return response == null ? null : Json.parse(response).asObject();
+            return response == null ? null : (ObjectNode) JsonUtils.stringToJsonNode(response);
         } catch (Throwable t) {
             log.debug("Get job {} diagnostics failed: {}", jobId, t.getMessage());
             return null;
@@ -553,39 +551,38 @@ public abstract class BaseService {
         return "";
     }
 
-    protected JsonObject getJobInfoJson(
+    protected ObjectNode getJobInfoJson(
             JobHistoryService.JobState jobState, String jobMetrics, JobDAGInfo jobDAGInfo) {
-        return new JsonObject()
-                .add(RestConstant.JOB_ID, String.valueOf(jobState.getJobId()))
-                .add(RestConstant.JOB_NAME, jobState.getJobName())
-                .add(RestConstant.JOB_STATUS, jobState.getJobStatus().toString())
-                .add(RestConstant.ERROR_MSG, jobState.getErrorMessage())
-                .add(
-                        RestConstant.CREATE_TIME,
-                        DateTimeUtils.toString(
-                                jobState.getSubmitTime(),
-                                DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(
-                        RestConstant.START_TIME,
-                        jobState.getStartTime() == null
-                                ? ""
-                                : DateTimeUtils.toString(
-                                        jobState.getStartTime(),
-                                        DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(
-                        RestConstant.FINISH_TIME,
-                        jobState.getFinishTime() == null
-                                ? ""
-                                : DateTimeUtils.toString(
-                                        jobState.getFinishTime(),
-                                        DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS))
-                .add(
-                        RestConstant.JOB_DAG,
-                        jobDAGInfo != null ? jobDAGInfo.toJsonObject() : new JsonObject())
-                .add(RestConstant.PLUGIN_JARS_URLS, new JsonArray())
-                .add(
-                        RestConstant.METRICS,
-                        metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put(RestConstant.JOB_ID, String.valueOf(jobState.getJobId()));
+        result.put(RestConstant.JOB_NAME, jobState.getJobName());
+        result.put(RestConstant.JOB_STATUS, jobState.getJobStatus().toString());
+        result.put(RestConstant.ERROR_MSG, jobState.getErrorMessage());
+        result.put(
+                RestConstant.CREATE_TIME,
+                DateTimeUtils.toString(
+                        jobState.getSubmitTime(), DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
+        result.put(
+                RestConstant.START_TIME,
+                jobState.getStartTime() == null
+                        ? ""
+                        : DateTimeUtils.toString(
+                                jobState.getStartTime(),
+                                DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
+        result.put(
+                RestConstant.FINISH_TIME,
+                jobState.getFinishTime() == null
+                        ? ""
+                        : DateTimeUtils.toString(
+                                jobState.getFinishTime(),
+                                DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS));
+        result.set(
+                RestConstant.JOB_DAG,
+                jobDAGInfo != null ? jobDAGInfo.toJsonObject() : JsonUtils.createObjectNode());
+        result.set(RestConstant.PLUGIN_JARS_URLS, JsonUtils.createArrayNode());
+        result.set(
+                RestConstant.METRICS, metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
+        return result;
     }
 
     private Map<String, Object> getJobMetrics(String jobMetrics, JobDAGInfo jobDAGInfo) {
@@ -1223,12 +1220,12 @@ public abstract class BaseService {
                                                         .sum()));
     }
 
-    public JsonObject metricsToJsonObject(Map<String, Object> jobMetrics) {
-        JsonObject members = new JsonObject();
+    public ObjectNode metricsToJsonObject(Map<String, Object> jobMetrics) {
+        ObjectNode members = JsonUtils.createObjectNode();
         jobMetrics.forEach(
                 (key, value) -> {
                     if (value instanceof Map) {
-                        members.add(key, metricsToJsonObject((Map<String, Object>) value));
+                        members.set(key, metricsToJsonObject((Map<String, Object>) value));
                     } else {
                         String strValue;
                         if (value instanceof Float
@@ -1243,7 +1240,7 @@ public abstract class BaseService {
                         } else {
                             strValue = value.toString();
                         }
-                        members.add(key, strValue);
+                        members.put(key, strValue);
                     }
                 });
         return members;
@@ -1315,7 +1312,7 @@ public abstract class BaseService {
                 .collect(Collectors.joining("&", "?", ""));
     }
 
-    protected JsonObject submitJobInternal(
+    protected ObjectNode submitJobInternal(
             Config config,
             Map<String, String> requestParams,
             SeaTunnelServer seaTunnelServer,
@@ -1370,9 +1367,10 @@ public abstract class BaseService {
             submitJob(node, seaTunnelServer, jobImmutableInformation, jobConfig);
         }
 
-        return new JsonObject()
-                .add(RestConstant.JOB_ID, String.valueOf(jobId))
-                .add(RestConstant.JOB_NAME, jobConfig.getName());
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put(RestConstant.JOB_ID, String.valueOf(jobId));
+        result.put(RestConstant.JOB_NAME, jobConfig.getName());
+        return result;
     }
 
     private RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
@@ -1412,7 +1410,7 @@ public abstract class BaseService {
      * with its address and an {@code error} marker, so consumers can tell which member is missing
      * and why instead of receiving an anonymous empty object.
      */
-    protected JsonArray getSystemMonitoringInformationJsonValues() {
+    protected ArrayNode getSystemMonitoringInformationJsonValues() {
         Cluster cluster = nodeEngine.getHazelcastInstance().getCluster();
 
         Set<Member> members = cluster.getMembers();
@@ -1439,20 +1437,20 @@ public abstract class BaseService {
                 .getHealthMetricsTimeoutSeconds();
     }
 
-    private JsonObject unfinishedMember(Address address, String reason) {
-        JsonObject memberInfo = new JsonObject();
+    private ObjectNode unfinishedMember(Address address, String reason) {
+        ObjectNode memberInfo = JsonUtils.createObjectNode();
         if (address != null) {
-            memberInfo.add("host", address.getHost());
-            memberInfo.add("port", address.getPort());
+            memberInfo.put("host", address.getHost());
+            memberInfo.put("port", address.getPort());
         }
-        memberInfo.add("error", reason);
+        memberInfo.put("error", reason);
         return memberInfo;
     }
 
-    JsonArray collectHealthMetrics(Map<Address, InternalCompletableFuture<Object>> futures) {
+    ArrayNode collectHealthMetrics(Map<Address, InternalCompletableFuture<Object>> futures) {
         int timeoutSeconds = getHealthMetricsTimeoutSeconds();
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-        JsonArray jsonValues = new JsonArray();
+        ArrayNode jsonValues = JsonUtils.createArrayNode();
         for (Map.Entry<Address, InternalCompletableFuture<Object>> entry : futures.entrySet()) {
             Address address = entry.getKey();
             InternalCompletableFuture<Object> future = entry.getValue();
@@ -1489,8 +1487,8 @@ public abstract class BaseService {
         return jsonValues;
     }
 
-    private JsonObject parseSystemMonitoringMetrics(String input, Address memberAddress) {
-        JsonObject jobInfo = new JsonObject();
+    private ObjectNode parseSystemMonitoringMetrics(String input, Address memberAddress) {
+        ObjectNode jobInfo = JsonUtils.createObjectNode();
         if (input == null || input.isEmpty()) {
             return jobInfo;
         }
@@ -1520,7 +1518,7 @@ public abstract class BaseService {
                     equalIndex == trimmed.length() - 1
                             ? ""
                             : trimmed.substring(equalIndex + 1).trim();
-            jobInfo.add(key, value);
+            jobInfo.put(key, value);
         }
 
         if (!invalidTokens.isEmpty() && log.isWarnEnabled() && shouldLogInvalidMetrics()) {

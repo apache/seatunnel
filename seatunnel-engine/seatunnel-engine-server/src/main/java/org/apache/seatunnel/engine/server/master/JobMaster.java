@@ -88,13 +88,14 @@ import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOp
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.Getter;
@@ -119,12 +120,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_MODE_FAILED;
 import static org.apache.seatunnel.common.constants.JobMode.BATCH;
+import static org.apache.seatunnel.engine.server.utils.EngineLoggerUtils.withTryCatch;
 
 public class JobMaster {
-    private static final ILogger LOGGER = Logger.getLogger(JobMaster.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(JobMaster.class);
 
     private final Object metricsLock = new Object();
 
@@ -567,7 +568,7 @@ public class JobMaster {
                                                 return false;
                                             } catch (CompletionException e) {
                                                 long failed = failedCount.incrementAndGet();
-                                                LOGGER.warning(
+                                                LOGGER.warn(
                                                         String.format(
                                                                 "Pre resource application failed for job: %s, success: %d, failed: %d/%d, error: %s",
                                                                 jobImmutableInformation.getJobId(),
@@ -592,7 +593,7 @@ public class JobMaster {
                             new ExecutionAddress(worker.getHost(), worker.getPort()));
 
                 } catch (Exception e) {
-                    LOGGER.warning("history execution plan add worker failed", e);
+                    LOGGER.warn("history execution plan add worker failed", e);
                 }
             }
             if (isSubPlan) {
@@ -621,7 +622,7 @@ public class JobMaster {
                                                                     return value != null
                                                                             && value.join() != null;
                                                                 } catch (CompletionException e) {
-                                                                    LOGGER.warning(
+                                                                    LOGGER.warn(
                                                                             String.format(
                                                                                     "Filtering failed resource for job %s during release: %s",
                                                                                     jobImmutableInformation
@@ -650,7 +651,7 @@ public class JobMaster {
                                 ExceptionUtil::isOperationNeedRetryException,
                                 Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
-                LOGGER.warning(
+                LOGGER.warn(
                         String.format(
                                 "Pre resource application failed %s",
                                 ExceptionUtils.getMessage(e)));
@@ -727,7 +728,7 @@ public class JobMaster {
 
         preApplyResourceFutures.putAll(coordinatorFutures);
         preApplyResourceFutures.putAll(taskFutures);
-        LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());
+        LOGGER.debug("preApplyResourceFutures size: " + preApplyResourceFutures.size());
     }
 
     /**
@@ -757,7 +758,7 @@ public class JobMaster {
         try {
             physicalPlan.startJob();
         } catch (Throwable e) {
-            LOGGER.severe(
+            LOGGER.error(
                     String.format(
                             "Job %s (%s) run error with: %s",
                             physicalPlan.getJobImmutableInformation().getJobConfig().getName(),
@@ -814,7 +815,7 @@ public class JobMaster {
                                     entry.getValue().getPluginName(),
                                     error);
                     failedTables.add(failedTable);
-                    LOGGER.warning(
+                    LOGGER.warn(
                             "Skip failed sink table during cluster save mode: "
                                     + MultiTableFailureHelper.formatFailedTableLine(failedTable),
                             error);
@@ -906,7 +907,7 @@ public class JobMaster {
 
         CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
         if (coordinatorService == null) {
-            LOGGER.warning(String.format("Skip delayed cleanup scheduling for job %s", jobId));
+            LOGGER.warn(String.format("Skip delayed cleanup scheduling for job %s", jobId));
             return;
         }
         coordinatorService.schedulePendingJobCleanup(jobId, cleanupRecord);
@@ -988,7 +989,7 @@ public class JobMaster {
                             ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "release the task group resource failed %s, with exception: %s ",
                             taskGroupLocation, ExceptionUtils.getMessage(e)));
@@ -1031,7 +1032,7 @@ public class JobMaster {
                             exception -> ExceptionUtil.isOperationNeedRetryException(exception),
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "release the pipeline %s resource failed, with exception: %s ",
                             subPlan.getPipelineFullName(), ExceptionUtils.getMessage(e)));
@@ -1169,7 +1170,7 @@ public class JobMaster {
                     // HazelcastInstanceNotActiveException. It means that the node is
                     // offline, so waiting for the taskGroup to restore can be successful
                     catch (HazelcastInstanceNotActiveException e) {
-                        LOGGER.warning(
+                        LOGGER.warn(
                                 String.format(
                                         "%s get current job metrics with exception: %s.",
                                         Arrays.toString(taskGroupLocations.toArray()),
@@ -1289,7 +1290,7 @@ public class JobMaster {
         try {
             cleanTaskGroupContext(pipelineLocation);
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     "Failed to clean task-group contexts before restoring " + pipelineLocation, e);
         }
         removePipelineMetrics(pipelineLocation);
@@ -1303,7 +1304,7 @@ public class JobMaster {
         try {
             seaTunnelServer.removeMetrics(pipelineLocation);
         } catch (Exception e) {
-            LOGGER.severe(
+            LOGGER.error(
                     String.format("failed to remove metrics for pipeline %s", pipelineLocation), e);
         }
     }
@@ -1332,7 +1333,7 @@ public class JobMaster {
                         if (e instanceof InterruptedException) {
                             Thread.currentThread().interrupt();
                         }
-                        LOGGER.warning(
+                        LOGGER.warn(
                                 String.format(
                                         "%s clean TaskGroupContext with exception: %s.",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)));
@@ -1469,7 +1470,7 @@ public class JobMaster {
         } catch (Exception e) {
             // Inspect every pipeline future below so a fast failure does not short-circuit the
             // stop-with-savepoint decision while another pipeline is still completing.
-            LOGGER.fine(
+            LOGGER.debug(
                     "Savepoint aggregate future completed exceptionally; inspect every pipeline future before deciding stop-with-savepoint result",
                     e);
         }

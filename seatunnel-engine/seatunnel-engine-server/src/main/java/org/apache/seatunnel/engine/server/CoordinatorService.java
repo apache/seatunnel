@@ -88,12 +88,14 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolSta
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.services.MembershipServiceEvent;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.ringbuffer.Ringbuffer;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -135,7 +137,7 @@ public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
-    private final ILogger logger;
+    private final Logger logger;
 
     private volatile ResourceManager resourceManager;
 
@@ -276,7 +278,7 @@ public class CoordinatorService {
         this.engineContext = engineContext;
         this.engineConfig = engineConfig;
         this.resourceManagerFactory = resourceManagerFactory;
-        this.logger = nodeEngine.getLogger(getClass());
+        this.logger = LoggerFactory.getLogger(getClass());
         this.executorService = createCoordinatorExecutor();
 
         int metricsFetchThreads =
@@ -343,11 +345,11 @@ public class CoordinatorService {
                             if (!isPendingJobSchedulerCurrent(scheduleEpoch)) {
                                 return;
                             }
-                            logger.severe("Error in pending job schedule thread", e);
+                            logger.error("Error in pending job schedule thread", e);
                             try {
                                 Thread.sleep(3000L);
                             } catch (InterruptedException ex) {
-                                logger.severe("Pending job schedule thread interrupted", ex);
+                                logger.error("Pending job schedule thread interrupted", ex);
                                 Thread.currentThread().interrupt();
                                 return;
                             }
@@ -425,17 +427,17 @@ public class CoordinatorService {
         PendingJobInfo pendingJobInfo = reservePendingJobInfo();
         if (Objects.isNull(pendingJobInfo)) {
             // This situation almost never happens because pendingJobSchedule is single-threaded
-            logger.warning("The peek job info is null");
+            logger.warn("The peek job info is null");
             Thread.sleep(3000);
             return;
         }
         Long jobId = pendingJobInfo.getJobId();
         final JobMaster jobMaster = pendingJobInfo.getJobMaster();
-        logger.fine(
+        logger.debug(
                 String.format(
                         "Start pending job schedule, pendingJob Size : %s",
                         pendingJobQueue.size()));
-        logger.fine(
+        logger.debug(
                 String.format(
                         "Start calculating whether pending task resources are enough: %s", jobId));
 
@@ -466,7 +468,7 @@ public class CoordinatorService {
                                     pendingJobInfo, Collections.emptyMap(), getResourceManager());
                     pendingJobInfo.recordSnapshot(diagnostic);
                 } catch (Exception e) {
-                    logger.warning(
+                    logger.warn(
                             String.format(
                                     "Collect pending diagnostic for job %s failed: %s",
                                     jobId, ExceptionUtils.getMessage(e)));
@@ -479,7 +481,7 @@ public class CoordinatorService {
                     try {
                         Thread.sleep(3000);
                     } catch (InterruptedException e) {
-                        logger.severe(ExceptionUtils.getMessage(e));
+                        logger.error(ExceptionUtils.getMessage(e));
                     }
                     return;
                 } else {
@@ -703,12 +705,12 @@ public class CoordinatorService {
                 processPendingPipelineCleanup(entry.getKey(), entry.getValue());
             }
         } catch (HazelcastInstanceNotActiveException e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Skip pending pipeline cleanup: hazelcast not active: %s",
                             ExceptionUtils.getMessage(e)));
         } catch (Throwable t) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Unexpected exception in pending pipeline cleanup: %s",
                             ExceptionUtils.getMessage(t)),
@@ -779,12 +781,12 @@ public class CoordinatorService {
                                 .get();
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
                     } catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "%s clean TaskGroupContext failed: %s",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)));
                     } catch (Exception e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "%s clean TaskGroupContext failed: %s",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)),
@@ -812,7 +814,7 @@ public class CoordinatorService {
         try {
             pendingPipelineCleanupIMap.remove(pipelineLocation, record);
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Remove pending pipeline cleanup record failed: %s",
                             ExceptionUtils.getMessage(e)),
@@ -878,7 +880,7 @@ public class CoordinatorService {
                     try {
                         processPendingJobCleanup(jobId, pendingJobCleanupIMap.get(jobId));
                     } catch (Exception e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "Delayed job cleanup failed for job %s: %s",
                                         jobId, ExceptionUtils.getMessage(e)),
@@ -936,7 +938,7 @@ public class CoordinatorService {
         try {
             pendingJobCleanupIMap.remove(jobId, record);
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Remove pending job cleanup record failed for job %s: %s",
                             jobId, ExceptionUtils.getMessage(e)),
@@ -989,7 +991,7 @@ public class CoordinatorService {
             seaTunnelServer.removeMetrics(pipelineLocation);
             return true;
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Failed to remove metrics context for pipeline %s: %s",
                             pipelineLocation, ExceptionUtils.getMessage(e)),
@@ -1048,7 +1050,7 @@ public class CoordinatorService {
                                         ExceptionUtil::isOperationNeedRetryException,
                                         Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "Failed to read job state for job %s during zombie pre-filter,"
                                         + " skipping: %s",
@@ -1069,7 +1071,7 @@ public class CoordinatorService {
                 logger.info("Waiting for worker registered");
                 Thread.sleep(1000);
             } catch (InterruptedException e) {
-                logger.severe(ExceptionUtils.getMessage(e));
+                logger.error(ExceptionUtils.getMessage(e));
                 throw new SeaTunnelEngineException("wait worker register error", e);
             }
         }
@@ -1092,7 +1094,9 @@ public class CoordinatorService {
                                                                     entry.getValue());
                                                         }
                                                     } catch (Exception e) {
-                                                        logger.severe(e);
+                                                        logger.error(
+                                                                "Failed to restore a job from an active master switch",
+                                                                e);
                                                     }
                                                     logger.info(
                                                             String.format(
@@ -1107,7 +1111,7 @@ public class CoordinatorService {
                     CompletableFuture.allOf(collect.toArray(new CompletableFuture[0]));
             voidCompletableFuture.get();
         } catch (Exception e) {
-            logger.severe(ExceptionUtils.getMessage(e));
+            logger.error(ExceptionUtils.getMessage(e));
             throw new SeaTunnelEngineException(e);
         }
     }
@@ -1288,12 +1292,12 @@ public class CoordinatorService {
             }
         } catch (Exception e) {
             isActive = false;
-            logger.severe("check new active master error, will retry later.", e);
+            logger.error("check new active master error, will retry later.", e);
             seaTunnelServer.stopRealtimeMetricsService();
             try {
                 clearCoordinatorService();
             } catch (Exception ex) {
-                logger.warning("clear coordinator service failed.", ex);
+                logger.warn("clear coordinator service failed.", ex);
             }
         }
     }
@@ -1347,7 +1351,7 @@ public class CoordinatorService {
         try {
             boolean terminated = executorService.awaitTermination(20, TimeUnit.SECONDS);
             if (!terminated) {
-                logger.warning(
+                logger.warn(
                         "Coordinator service executorService did not terminate within 20 seconds.");
             }
         } catch (InterruptedException e) {
@@ -1375,7 +1379,7 @@ public class CoordinatorService {
         } catch (Exception e) {
             // Continue the shutdown: the event processor and the remaining cleanup must still
             // run even when a resource manager refuses to close.
-            logger.warning("close resource manager error: " + e);
+            logger.warn("close resource manager error: " + e);
         }
 
         try {
@@ -1426,7 +1430,7 @@ public class CoordinatorService {
         // successfully.
         // This avoids potential issues like redundant job restores or other anomalies.
         if (getJobMaster(jobId) != null) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "The job %s is currently running; no need to submit again.", jobId));
             jobSubmitFuture.complete(null);
@@ -1499,7 +1503,7 @@ public class CoordinatorService {
                         jobSubmitFuture.complete(null);
                     } catch (Throwable e) {
                         String errorMsg = ExceptionUtils.getMessage(e);
-                        logger.severe(String.format("submit job %s error %s ", jobId, errorMsg));
+                        logger.error(String.format("submit job %s error %s ", jobId, errorMsg));
                         jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
                     }
                     if (!jobSubmitFuture.isCompletedExceptionally()) {
@@ -1550,7 +1554,7 @@ public class CoordinatorService {
             SavePointFailedException exception =
                     new SavePointFailedException(
                             "The job with id '" + jobId + "' not running, save point failed");
-            logger.warning(exception);
+            logger.warn(exception.getMessage(), exception);
             voidCompletableFuture.completeExceptionally(exception);
         } else {
             voidCompletableFuture =
@@ -1567,7 +1571,7 @@ public class CoordinatorService {
                                         try {
                                             waitForJobComplete(jobId).get();
                                         } catch (Throwable e) {
-                                            logger.warning(
+                                            logger.warn(
                                                     String.format(
                                                             "The job with id '%s' waiting state complete failed",
                                                             jobId));
@@ -1618,7 +1622,7 @@ public class CoordinatorService {
             // Cancel pending tasks
             if (isPendingJob) {
                 pendingJobQueue.removeById(jobId);
-                logger.fine(String.format("Cancel pending tasks : %s", jobId));
+                logger.debug(String.format("Cancel pending tasks : %s", jobId));
             }
             return new PassiveCompletableFuture<>(
                     CompletableFuture.supplyAsync(
@@ -1640,7 +1644,7 @@ public class CoordinatorService {
             boolean isPendingJob = pendingJobQueue.contains(jobId);
             if (isPendingJob) {
                 pendingJobQueue.removeById(jobId);
-                logger.fine(String.format("Stop pending tasks : %s", jobId));
+                logger.debug(String.format("Stop pending tasks : %s", jobId));
             }
             return new PassiveCompletableFuture<>(
                     CompletableFuture.supplyAsync(
@@ -1716,7 +1720,7 @@ public class CoordinatorService {
                     // HazelcastInstanceNotActiveException. It means that the node is
                     // offline, so waiting for the taskGroup to restore can be successful
                     catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "get metrics with exception: %s.",
                                         ExceptionUtils.getMessage(e)));
@@ -1778,13 +1782,13 @@ public class CoordinatorService {
                     metrics.add(rawJobMetrics);
                 }
             } catch (TimeoutException e) {
-                logger.warning(String.format("get metrics timeout from worker %s", address));
+                logger.warn(String.format("get metrics timeout from worker %s", address));
             } catch (HazelcastInstanceNotActiveException e) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "get metrics with exception: %s.", ExceptionUtils.getMessage(e)));
             } catch (Exception e) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "get metrics from worker %s failed: %s",
                                 address, ExceptionUtils.getMessage(e)));
@@ -1910,17 +1914,17 @@ public class CoordinatorService {
                                     address)
                             .get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            logger.warning(String.format("get metrics timeout from worker %s", address));
+            logger.warn(String.format("get metrics timeout from worker %s", address));
             return null;
         } catch (HazelcastInstanceNotActiveException e) {
-            logger.warning(
+            logger.warn(
                     String.format("get metrics with exception: %s.", ExceptionUtils.getMessage(e)));
             return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "get metrics from worker %s failed: %s",
                             address, ExceptionUtils.getMessage(e)));
@@ -2398,13 +2402,13 @@ public class CoordinatorService {
         }
         try {
             if (!scheduler.awaitTermination(20, TimeUnit.SECONDS)) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "%s did not terminate within 20 seconds, forcing shutdown.",
                                 schedulerName));
                 scheduler.shutdownNow();
                 if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                    logger.warning(
+                    logger.warn(
                             String.format(
                                     "%s did not terminate after forced shutdown.", schedulerName));
                 }

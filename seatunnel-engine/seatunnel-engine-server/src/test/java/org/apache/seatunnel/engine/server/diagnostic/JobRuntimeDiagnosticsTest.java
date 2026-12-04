@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.diagnostic;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -32,8 +35,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
@@ -91,18 +92,16 @@ public class JobRuntimeDiagnosticsTest {
                                 "restore 1: java.net.ConnectException: Connection refused",
                                 "restore 2: java.sql.SQLException: Access denied")));
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
-        JsonObject pipeline =
-                diagnostics.get(JobRuntimeDiagnostics.PIPELINES).asArray().get(0).asObject();
-        JsonArray causes = pipeline.get(JobRuntimeDiagnostics.RESTORE_CAUSES).asArray();
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode pipeline = (ObjectNode) diagnostics.get(JobRuntimeDiagnostics.PIPELINES).get(0);
+        ArrayNode causes = (ArrayNode) pipeline.get(JobRuntimeDiagnostics.RESTORE_CAUSES);
 
         Assertions.assertEquals(2, causes.size());
         // Oldest first: anything reading this as a sequence depends on that order.
         Assertions.assertEquals(
-                "restore 1: java.net.ConnectException: Connection refused",
-                causes.get(0).asString());
+                "restore 1: java.net.ConnectException: Connection refused", causes.get(0).asText());
         Assertions.assertEquals(
-                "restore 2: java.sql.SQLException: Access denied", causes.get(1).asString());
+                "restore 2: java.sql.SQLException: Access denied", causes.get(1).asText());
     }
 
     @Test
@@ -111,12 +110,11 @@ public class JobRuntimeDiagnosticsTest {
         // unconditionally.
         mockPipelines(mockSubPlan(1, PipelineStatus.RUNNING, 0, 100));
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
-        JsonObject pipeline =
-                diagnostics.get(JobRuntimeDiagnostics.PIPELINES).asArray().get(0).asObject();
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode pipeline = (ObjectNode) diagnostics.get(JobRuntimeDiagnostics.PIPELINES).get(0);
 
         Assertions.assertTrue(
-                pipeline.get(JobRuntimeDiagnostics.RESTORE_CAUSES).asArray().isEmpty());
+                ((ArrayNode) pipeline.get(JobRuntimeDiagnostics.RESTORE_CAUSES)).isEmpty());
     }
 
     private SubPlan mockSubPlan(int pipelineId, PipelineStatus status, int restoreNum, int maxNum) {
@@ -158,43 +156,43 @@ public class JobRuntimeDiagnosticsTest {
                 mockSubPlan(1, PipelineStatus.RUNNING, 7, 100),
                 mockSubPlan(2, PipelineStatus.RUNNING, 2, 100));
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
 
         Assertions.assertEquals(
-                String.valueOf(JOB_ID), diagnostics.getString(JobRuntimeDiagnostics.JOB_ID, null));
-        JsonObject jobStateTimestamps =
-                diagnostics.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS).asObject();
-        Assertions.assertEquals(1000L, jobStateTimestamps.getLong(JobStatus.CREATED.name(), -1L));
-        Assertions.assertEquals(3000L, jobStateTimestamps.getLong(JobStatus.RUNNING.name(), -1L));
+                String.valueOf(JOB_ID),
+                diagnostics.path(JobRuntimeDiagnostics.JOB_ID).asText(null));
+        ObjectNode jobStateTimestamps =
+                (ObjectNode) diagnostics.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS);
+        Assertions.assertEquals(
+                1000L, jobStateTimestamps.path(JobStatus.CREATED.name()).asLong(-1L));
+        Assertions.assertEquals(
+                3000L, jobStateTimestamps.path(JobStatus.RUNNING.name()).asLong(-1L));
         // states never entered must not be rendered at all
         Assertions.assertNull(jobStateTimestamps.get(JobStatus.FAILED.name()));
 
-        JsonArray pipelines = diagnostics.get(JobRuntimeDiagnostics.PIPELINES).asArray();
+        ArrayNode pipelines = (ArrayNode) diagnostics.get(JobRuntimeDiagnostics.PIPELINES);
         Assertions.assertEquals(2, pipelines.size());
-        JsonObject firstPipeline = pipelines.get(0).asObject();
-        Assertions.assertEquals(1, firstPipeline.getInt(JobRuntimeDiagnostics.PIPELINE_ID, -1));
+        ObjectNode firstPipeline = (ObjectNode) pipelines.get(0);
+        Assertions.assertEquals(1, firstPipeline.path(JobRuntimeDiagnostics.PIPELINE_ID).asInt(-1));
         Assertions.assertEquals(
                 PipelineStatus.RUNNING.name(),
-                firstPipeline.getString(JobRuntimeDiagnostics.PIPELINE_STATUS, null));
-        Assertions.assertEquals(7, firstPipeline.getInt(JobRuntimeDiagnostics.RESTORE_COUNT, -1));
+                firstPipeline.path(JobRuntimeDiagnostics.PIPELINE_STATUS).asText(null));
         Assertions.assertEquals(
-                100, firstPipeline.getInt(JobRuntimeDiagnostics.MAX_RESTORE_COUNT, -1));
+                7, firstPipeline.path(JobRuntimeDiagnostics.RESTORE_COUNT).asInt(-1));
+        Assertions.assertEquals(
+                100, firstPipeline.path(JobRuntimeDiagnostics.MAX_RESTORE_COUNT).asInt(-1));
         Assertions.assertEquals(
                 3500L,
                 firstPipeline
-                        .get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
-                        .asObject()
-                        .getLong(PipelineStatus.RUNNING.name(), -1L));
+                        .path(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
+                        .path(PipelineStatus.RUNNING.name())
+                        .asLong(-1L));
         // the second pipeline has no timestamps entry at all, which must not fail the payload
         Assertions.assertTrue(
-                pipelines
-                        .get(1)
-                        .asObject()
-                        .get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
-                        .asObject()
+                ((ObjectNode) pipelines.get(1).get(JobRuntimeDiagnostics.STATE_TIMESTAMPS))
                         .isEmpty());
         Assertions.assertEquals(
-                9, diagnostics.getInt(JobRuntimeDiagnostics.TOTAL_PIPELINE_RESTORE_COUNT, -1));
+                9, diagnostics.path(JobRuntimeDiagnostics.TOTAL_PIPELINE_RESTORE_COUNT).asInt(-1));
     }
 
     @Test
@@ -202,17 +200,18 @@ public class JobRuntimeDiagnosticsTest {
         when(stateTimestampsMap.get(JOB_ID)).thenReturn(jobTimestamps());
         when(coordinatorService.getJobMaster(JOB_ID)).thenReturn(null);
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
 
         Assertions.assertEquals(
                 2000L,
                 diagnostics
-                        .get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
-                        .asObject()
-                        .getLong(JobStatus.SCHEDULED.name(), -1L));
-        Assertions.assertTrue(diagnostics.get(JobRuntimeDiagnostics.PIPELINES).asArray().isEmpty());
+                        .path(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
+                        .path(JobStatus.SCHEDULED.name())
+                        .asLong(-1L));
+        Assertions.assertTrue(
+                ((ArrayNode) diagnostics.get(JobRuntimeDiagnostics.PIPELINES)).isEmpty());
         Assertions.assertEquals(
-                0, diagnostics.getInt(JobRuntimeDiagnostics.TOTAL_PIPELINE_RESTORE_COUNT, -1));
+                0, diagnostics.path(JobRuntimeDiagnostics.TOTAL_PIPELINE_RESTORE_COUNT).asInt(-1));
     }
 
     @Test
@@ -222,11 +221,12 @@ public class JobRuntimeDiagnosticsTest {
                 .when(coordinatorService)
                 .getJobMaster(JOB_ID);
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
 
-        Assertions.assertTrue(diagnostics.get(JobRuntimeDiagnostics.PIPELINES).asArray().isEmpty());
+        Assertions.assertTrue(
+                ((ArrayNode) diagnostics.get(JobRuntimeDiagnostics.PIPELINES)).isEmpty());
         Assertions.assertFalse(
-                diagnostics.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS).asObject().isEmpty());
+                ((ObjectNode) diagnostics.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)).isEmpty());
     }
 
     @Test
@@ -234,10 +234,10 @@ public class JobRuntimeDiagnosticsTest {
         when(stateTimestampsMap.get(JOB_ID)).thenReturn(null);
         when(coordinatorService.getJobMaster(JOB_ID)).thenReturn(null);
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
 
         Assertions.assertTrue(
-                diagnostics.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS).asObject().isEmpty());
+                ((ObjectNode) diagnostics.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)).isEmpty());
     }
 
     @Test
@@ -247,19 +247,17 @@ public class JobRuntimeDiagnosticsTest {
         mockPipelines(mockSubPlan(1, null, 0, 3));
         when(stateTimestampsMap.get(new PipelineLocation(JOB_ID, 1))).thenReturn(new Long[] {null});
 
-        JsonObject diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
+        ObjectNode diagnostics = JobRuntimeDiagnostics.build(server, JOB_ID);
 
         Assertions.assertEquals(
                 1000L,
                 diagnostics
-                        .get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
-                        .asObject()
-                        .getLong(JobStatus.values()[0].name(), -1L));
-        JsonObject pipeline =
-                diagnostics.get(JobRuntimeDiagnostics.PIPELINES).asArray().get(0).asObject();
+                        .path(JobRuntimeDiagnostics.STATE_TIMESTAMPS)
+                        .path(JobStatus.values()[0].name())
+                        .asLong(-1L));
+        ObjectNode pipeline = (ObjectNode) diagnostics.get(JobRuntimeDiagnostics.PIPELINES).get(0);
         Assertions.assertTrue(pipeline.get(JobRuntimeDiagnostics.PIPELINE_STATUS).isNull());
-        Assertions.assertEquals(
-                Collections.emptyList(),
-                pipeline.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS).asObject().names());
+        Assertions.assertTrue(
+                ((ObjectNode) pipeline.get(JobRuntimeDiagnostics.STATE_TIMESTAMPS)).isEmpty());
     }
 }

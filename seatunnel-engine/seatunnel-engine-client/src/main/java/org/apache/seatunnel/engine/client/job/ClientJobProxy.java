@@ -33,13 +33,14 @@ import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobStatusCode
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSubmitJobCodec;
 import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelWaitForJobCompleteCodec;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.client.impl.protocol.ClientMessage;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import lombok.NonNull;
 
 public class ClientJobProxy implements Job {
-    private static final ILogger LOGGER = Logger.getLogger(ClientJobProxy.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(ClientJobProxy.class);
     private final SeaTunnelHazelcastClient seaTunnelHazelcastClient;
     private final Long jobId;
     private JobResult jobResult;
@@ -108,7 +109,7 @@ public class ClientJobProxy implements Job {
                 throw new SeaTunnelEngineException("failed to fetch job result");
             }
         } catch (Exception e) {
-            LOGGER.severe(
+            LOGGER.error(
                     String.format(
                             "Job (%s) end with unknown state, and throw Exception: %s",
                             jobId, ExceptionUtils.getMessage(e)));

@@ -153,7 +153,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
                         connectorPackageService = server.getConnectorPackageService();
                     } catch (Exception e) {
                         getLogger(getClass())
-                                .fine(
+                                .debug(
                                         "Connector package service is not enabled; exporting fallback metrics");
                     }
                     addMetric(
@@ -241,7 +241,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
             runnable.run();
         } catch (Exception e) {
             getLogger(getClass())
-                    .warning(
+                    .warn(
                             String.format(
                                     "Failed to collect logical state store metrics, group=%s, backend=%s",
                                     metricGroup, BACKEND),

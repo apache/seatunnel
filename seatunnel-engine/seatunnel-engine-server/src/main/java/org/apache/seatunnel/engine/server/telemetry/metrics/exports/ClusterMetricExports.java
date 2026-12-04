@@ -72,7 +72,7 @@ public class ClusterMetricExports extends AbstractCollector {
                     masterAddr.getInetAddress().getHostAddress() + ":" + masterAddr.getPort();
         } catch (UnknownHostException e) {
             getLogger(ClusterMetricExports.class)
-                    .warning("Skip cluster_info metric: unable to resolve master address", e);
+                    .warn("Skip cluster_info metric: unable to resolve master address", e);
             return;
         }
         GaugeMetricFamily metricFamily =

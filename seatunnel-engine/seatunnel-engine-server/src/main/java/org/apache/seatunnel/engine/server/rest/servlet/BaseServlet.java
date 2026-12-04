@@ -17,13 +17,14 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
 
 import com.google.gson.Gson;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -54,13 +55,13 @@ public class BaseServlet extends HttpServlet {
         resp.getWriter().write(new Gson().toJson(obj));
     }
 
-    protected void writeJson(HttpServletResponse resp, JsonArray jsonArray) throws IOException {
+    protected void writeJson(HttpServletResponse resp, ArrayNode jsonArray) throws IOException {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentType("application/json; charset=UTF-8");
         resp.getWriter().write(jsonArray.toString());
     }
 
-    protected void writeJson(HttpServletResponse resp, JsonObject jsonObject) throws IOException {
+    protected void writeJson(HttpServletResponse resp, ObjectNode jsonObject) throws IOException {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentType("application/json; charset=UTF-8");
         resp.getWriter().write(jsonObject.toString());
@@ -72,7 +73,7 @@ public class BaseServlet extends HttpServlet {
         resp.getWriter().write(json == null ? "null" : json);
     }
 
-    protected void writeJson(HttpServletResponse resp, JsonArray jsonArray, int statusCode)
+    protected void writeJson(HttpServletResponse resp, ArrayNode jsonArray, int statusCode)
             throws IOException {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentType("application/json; charset=UTF-8");
@@ -80,7 +81,7 @@ public class BaseServlet extends HttpServlet {
         resp.getWriter().write(jsonArray.toString());
     }
 
-    protected void writeJson(HttpServletResponse resp, JsonObject jsonObject, int statusCode)
+    protected void writeJson(HttpServletResponse resp, ObjectNode jsonObject, int statusCode)
             throws IOException {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentType("application/json; charset=UTF-8");
