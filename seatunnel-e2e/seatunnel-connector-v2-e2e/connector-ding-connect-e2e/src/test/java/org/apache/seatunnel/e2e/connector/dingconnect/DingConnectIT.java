@@ -683,8 +683,7 @@ class DingConnectIT extends TestSuiteBase {
                 s.name,
                 List.of(catalog("GetCountries", "{\"CountryIso\":\"IE\"}").put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -718,7 +717,7 @@ class DingConnectIT extends TestSuiteBase {
                                 catalog("GetCurrencies", next).put("mode", "partial")));
         assertRows(s.name, List.of(expected("countries", "IE", first)));
         program("resource-restored", List.of(catalog("GetCurrencies", next)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.restoreJob(s, id));
         consumed("resource-restored", 1);
         assertRows(
                 s.name,
@@ -734,7 +733,7 @@ class DingConnectIT extends TestSuiteBase {
         String id = saveBlocked(s, List.of(catalog("GetPromotions", row).put("mode", "partial")));
         assertRows(s.name, List.of());
         program("promotion-restored", List.of(catalog("GetPromotions", row)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(engine.restoreJob(s, id));
         consumed("promotion-restored", 1);
         assertRows(
                 s.name,
@@ -753,8 +752,7 @@ class DingConnectIT extends TestSuiteBase {
         String row = "{\"CountryIso\":\"IE\"}";
         program(s.name, List.of(catalog("GetCountries", row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -770,8 +768,7 @@ class DingConnectIT extends TestSuiteBase {
         }
         consumed(s.name, 1);
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> engine.restoreJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -862,8 +859,7 @@ class DingConnectIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -936,7 +932,7 @@ class DingConnectIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return engine.executeJob(settings, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1031,7 +1027,7 @@ class DingConnectIT extends TestSuiteBase {
             return config;
         }
 
-        String[] variables() {
+        ObjectNode sourceConfig() {
             ObjectNode source =
                     JSON.createObjectNode()
                             .put("plugin_name", "DingConnect")
@@ -1055,7 +1051,7 @@ class DingConnectIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1155,9 +1151,40 @@ class DingConnectIT extends TestSuiteBase {
                     PEER);
         }
 
+        private Container.ExecResult executeJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, false);
+        }
+
+        private Container.ExecResult restoreJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, true);
+        }
+
+        private Container.ExecResult runJob(Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            Path template = ContainerUtil.getResourcesFile(settings.file()).toPath();
+            // Jar discovery reads the resource on the host before starting the SeaTunnel CLI.
+            String configText =
+                    Files.readString(template)
+                            .replace("DingConnect {}", "DingConnect " + settings.sourceConfig());
+            Path config = Files.createTempFile(template.getParent(), "dingconnect-", ".conf");
+            try {
+                Files.writeString(config, configText);
+                String resource = "/" + config.getFileName();
+                String output = "api.output=" + settings.name;
+                return restore
+                        ? super.restoreJob(resource, jobId, output)
+                        : super.executeJob(resource, jobId, output);
+            } finally {
+                Files.deleteIfExists(config);
+            }
+        }
+
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/dingconnect.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
@@ -1168,7 +1195,11 @@ class DingConnectIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     DingConnectRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
