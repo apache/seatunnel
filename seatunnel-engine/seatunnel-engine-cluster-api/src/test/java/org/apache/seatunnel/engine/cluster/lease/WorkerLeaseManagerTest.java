@@ -18,9 +18,11 @@
 package org.apache.seatunnel.engine.cluster.lease;
 
 import org.apache.seatunnel.engine.cluster.membership.WorkerMember;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -123,6 +125,19 @@ class WorkerLeaseManagerTest {
         assertFalse(leases.reportRpcFailure("w1", "process-2", 1L).isPresent());
         assertFalse(leases.reportRpcFailure("w1", "process-1", 2L).isPresent());
         assertEquals(0, leases.worker("w1").get().getConsecutiveRpcFailures());
+    }
+
+    @Test
+    void restoresCommittedMembershipAndContinuesEpochs() {
+        WorkerLeaseManager restored = new WorkerLeaseManager(config(), now::get);
+        restored.restore(
+                Collections.singletonList(
+                        new MetadataSnapshot.WorkerEntry(
+                                "w1", "process-1", 5, "host-a:5801", false, null)));
+
+        assertTrue(restored.heartbeat("w1", "process-1", 5L).isAccepted());
+        assertEquals(6L, restored.register("w1", "process-2", "host-a:5801").getEpoch());
+        assertEquals(1, restored.activeMembers().size());
     }
 
     @Test

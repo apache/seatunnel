@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.cluster.lease;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.membership.WorkerMember;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -206,6 +207,34 @@ public final class WorkerLeaseManager {
             }
         }
         return expired;
+    }
+
+    /**
+     * Seeds the manager from committed membership metadata.
+     *
+     * <p>A coordinator that just took over has an empty in-memory lease table but a complete set of
+     * committed {@code WorkerRegistered}/{@code WorkerFenced} records. Seeding adopts those members
+     * and continues the epoch sequence above every seeded epoch, so a worker that reconnects with
+     * its committed epoch is accepted and a new process still supersedes the old one.
+     *
+     * @param entries committed worker entries
+     */
+    public synchronized void restore(Collection<MetadataSnapshot.WorkerEntry> entries) {
+        long now = clock.getAsLong();
+        long highestEpoch = nextEpoch - 1;
+        for (MetadataSnapshot.WorkerEntry entry : entries) {
+            LeasedWorker worker =
+                    new LeasedWorker(
+                            entry.getWorkerId(),
+                            entry.getProcessInstanceId(),
+                            entry.getAddress(),
+                            entry.getWorkerEpoch(),
+                            now);
+            worker.fenced = entry.isFenced();
+            workers.put(entry.getWorkerId(), worker);
+            highestEpoch = Math.max(highestEpoch, entry.getWorkerEpoch());
+        }
+        nextEpoch = highestEpoch + 1;
     }
 
     /** @return all live workers, excluding fenced ones */
