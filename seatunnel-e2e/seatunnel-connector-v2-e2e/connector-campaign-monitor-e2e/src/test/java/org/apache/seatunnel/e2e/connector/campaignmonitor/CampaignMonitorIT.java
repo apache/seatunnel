@@ -573,8 +573,7 @@ class CampaignMonitorIT extends TestSuiteBase {
         program(stop.name, List.of(reply(ADMINS, body).put("mode", "partial")));
         String job = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(
-                        () -> engine.executeJob("/campaignmonitor.conf", job, stop.variables()));
+                tasks.submit(() -> engine.executeJob("/campaignmonitor.conf", job, stop));
         try {
             await(stop.name + ".started");
             success(engine.cancelJob(job));
@@ -617,7 +616,7 @@ class CampaignMonitorIT extends TestSuiteBase {
                                 pending.deepCopy().put("mode", "partial")));
         String after = "child-restored";
         program(after, List.of(reply(CLIENTS, roots), pending));
-        success(engine.restoreJob("/campaignmonitor.conf", job, settings.variables()));
+        success(engine.restoreJob("/campaignmonitor.conf", job, settings));
         Map<String, JsonNode> expected = new HashMap<>();
         expect(expected, "people", "common@example.test", A, null, person);
         expect(expected, "people", "common@example.test", B, null, person);
@@ -640,7 +639,7 @@ class CampaignMonitorIT extends TestSuiteBase {
         String name = "parent-changed";
         program(name, List.of(reply(CLIENTS, array(client(B, "Second")))));
         failure(
-                engine.restoreJob("/campaignmonitor.conf", job, settings.variables()),
+                engine.restoreJob("/campaignmonitor.conf", job, settings),
                 "checkpoint page changed");
         consumed(name, 1);
         assertRows(settings.name, Collections.emptyMap());
@@ -656,11 +655,7 @@ class CampaignMonitorIT extends TestSuiteBase {
         String job = jobId();
         Future<Container.ExecResult> running =
                 tasks.submit(
-                        () ->
-                                engine.executeJob(
-                                        "/campaignmonitor-terminal.conf",
-                                        job,
-                                        settings.variables()));
+                        () -> engine.executeJob("/campaignmonitor-terminal.conf", job, settings));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -678,11 +673,7 @@ class CampaignMonitorIT extends TestSuiteBase {
         program(after, List.of());
         Future<Container.ExecResult> resumed =
                 tasks.submit(
-                        () ->
-                                engine.restoreJob(
-                                        "/campaignmonitor-terminal.conf",
-                                        job,
-                                        settings.variables()));
+                        () -> engine.restoreJob("/campaignmonitor-terminal.conf", job, settings));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -734,10 +725,7 @@ class CampaignMonitorIT extends TestSuiteBase {
         program(settings.name, scripted);
         String job = jobId();
         Future<Container.ExecResult> running =
-                tasks.submit(
-                        () ->
-                                engine.executeJob(
-                                        "/campaignmonitor.conf", job, settings.variables()));
+                tasks.submit(() -> engine.executeJob("/campaignmonitor.conf", job, settings));
         try {
             await(settings.name + ".started");
             long initial = engine.getCompletedCheckpointCount(job);
@@ -871,7 +859,7 @@ class CampaignMonitorIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob("/campaignmonitor.conf", jobId(), settings.variables());
+        return engine.executeJob("/campaignmonitor.conf", jobId(), settings);
     }
 
     private static String jobId() {
@@ -993,12 +981,6 @@ class CampaignMonitorIT extends TestSuiteBase {
                                     "api.scan_pages=" + scanPages,
                                     "api.items=" + items,
                                     "api.page_size=" + pageSize));
-            if (start != null) {
-                values.add("api.start=" + start);
-            }
-            if (end != null) {
-                values.add("api.end=" + end);
-            }
             return values.toArray(new String[0]);
         }
     }
@@ -1090,9 +1072,48 @@ class CampaignMonitorIT extends TestSuiteBase {
                     ROOT);
         }
 
+        private Container.ExecResult executeJob(String file, String jobId, Settings settings)
+                throws IOException, InterruptedException {
+            return runJob(file, jobId, settings, false);
+        }
+
+        private Container.ExecResult restoreJob(String file, String jobId, Settings settings)
+                throws IOException, InterruptedException {
+            return runJob(file, jobId, settings, true);
+        }
+
+        private Container.ExecResult runJob(
+                String file, String jobId, Settings settings, boolean restore)
+                throws IOException, InterruptedException {
+            Path template = ContainerUtil.getResourcesFile(file).toPath();
+            // Resolve optional dates before the engine's initial HOCON resolution drops them.
+            String configText =
+                    Files.readString(template)
+                            .replace(
+                                    "start_date = ${?api.start}",
+                                    dateOption("start_date", settings.start))
+                            .replace(
+                                    "end_date = ${?api.end}", dateOption("end_date", settings.end));
+            Path config = Files.createTempFile(template.getParent(), "campaignmonitor-", ".conf");
+            try {
+                Files.writeString(config, configText);
+                String jobFile = "/" + config.getFileName();
+                return restore
+                        ? super.restoreJob(jobFile, jobId, settings.variables())
+                        : super.executeJob(jobFile, jobId, settings.variables());
+            } finally {
+                Files.deleteIfExists(config);
+            }
+        }
+
+        private static String dateOption(String key, String value) {
+            return value == null ? "" : key + " = " + JSON.getNodeFactory().textNode(value);
+        }
+
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/campaignmonitor.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
@@ -1103,7 +1124,11 @@ class CampaignMonitorIT extends TestSuiteBase {
                     ROOT
                             + "/classes:"
                             + ROOT
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     CampaignMonitorRecoveryProbe.class.getName(),
                     ROOT + "/trusted.pem",
                     mode);
