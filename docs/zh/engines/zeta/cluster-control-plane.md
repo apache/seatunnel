@@ -86,6 +86,24 @@ seatunnel:
 引擎 RPC 握手还会校验 `worker-mode`：声明不同模式的节点会被拒绝，报错中给出双方的模式，避免混合
 集群把任务静默调度到错误类型的 Worker 上。
 
+## 转换 Hazelcast 配置
+
+已有部署的集群名与成员列表写在 `hazelcast.yaml` 中。转换工具读取该文件，输出可粘贴进
+`seatunnel.yaml` 的 `seatunnel.engine.cluster` 段：
+
+```bash
+./bin/seatunnel-config-convert.sh \
+  --input config/hazelcast.yaml \
+  --metadata-dir /data/seatunnel/metadata
+```
+
+每个显式的 `tcp-ip` 成员转换为一个投票控制器，按列表顺序编号；成员地址中的 Hazelcast 端口会被
+丢弃，因为该端口随 Hazelcast 控制面一起消失。Raft 传输端口由 `--controller-port` 指定（默认
+`5803`），所有控制器一致。`--output <file>` 把 YAML 写入文件而不是标准输出。
+
+只有 `tcp-ip` 成员列表可被转换。multicast、云发现与 Kubernetes 发现在运行时才确定成员，转换工具会
+报告发现到的加入方式并停止，而不是编造投票列表；请在 `tcp-ip` 中列出控制器，或手工编写投票列表。
+
 ## 查看元数据快照
 
 控制器会把元数据快照写入 `cluster.controller.metadata-dir`。快照可以拷走：从控制器或备份中

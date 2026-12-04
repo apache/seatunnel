@@ -99,6 +99,26 @@ Nodes also check `worker-mode` in the engine RPC handshake. A node that announce
 is rejected with a message naming both modes, so a mixed cluster cannot silently place tasks on the
 wrong kind of worker.
 
+## Converting a Hazelcast configuration
+
+An existing deployment already names its cluster and its members in `hazelcast.yaml`. The converter
+reads that file and prints the `seatunnel.engine.cluster` section to paste into `seatunnel.yaml`:
+
+```bash
+./bin/seatunnel-config-convert.sh \
+  --input config/hazelcast.yaml \
+  --metadata-dir /data/seatunnel/metadata
+```
+
+Each explicit `tcp-ip` member becomes one voting controller, numbered in list order; its Hazelcast
+port is dropped because that port disappears with the Hazelcast control plane. The Raft transport
+port is set by `--controller-port` (default `5803`) for every controller. `--output <file>` writes
+the YAML to a file instead of standard output.
+
+Only a `tcp-ip` member list can be translated. Multicast, cloud discovery and Kubernetes discovery
+name members at runtime, so the converter reports which mechanism it found and stops instead of
+inventing a voter list; list the controllers in `tcp-ip` or write the voters by hand.
+
 ## Inspecting metadata snapshots
 
 A controller writes metadata snapshots under `cluster.controller.metadata-dir`. Snapshots are
