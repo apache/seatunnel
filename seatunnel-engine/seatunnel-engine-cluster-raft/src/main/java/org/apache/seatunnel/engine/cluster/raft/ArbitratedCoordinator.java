@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException
 import org.apache.seatunnel.engine.cluster.lease.LeaseWorkerMembership;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseManager;
+import org.apache.seatunnel.engine.cluster.lease.WorkerRegistrationService;
 import org.apache.seatunnel.engine.cluster.metadata.JobLifecycleState;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataInvariantException;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataRecord;
@@ -65,7 +66,7 @@ import java.util.stream.Collectors;
  * and does not close them.
  */
 @Experimental
-public final class ArbitratedCoordinator {
+public final class ArbitratedCoordinator implements WorkerRegistrationService {
 
     private final RatisMetadataServer server;
     private final MetadataStateMachine view;
