@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.cluster.raft;
 
+import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseManager;
 import org.apache.seatunnel.engine.cluster.metadata.JobLifecycleState;
@@ -35,6 +36,7 @@ import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ArbitratedCoordinatorTest {
@@ -109,6 +111,50 @@ class ArbitratedCoordinatorTest {
             assertEquals(
                     "process-2", server.snapshot().getWorkers().get("w1").getProcessInstanceId());
             assertFalse(server.snapshot().getWorkers().get("w1").isFenced());
+        }
+    }
+
+    @Test
+    void purgesFinishedJobsThroughOneCommittedRecord() throws Exception {
+        UUID groupId = UUID.randomUUID();
+        String address = "127.0.0.1:" + freePort();
+
+        try (RatisMetadataServer server = newServer(groupId, address);
+                RatisMetadataClient client = newClient(groupId, address)) {
+            await(server::isLeaderReady, 30_000, "single-node Raft leader");
+            ArbitratedCoordinator coordinator = newCoordinator(server, client, new AtomicLong(0L));
+
+            long older = coordinator.submitJob("older", 100, JobLifecycleState.CREATED, "digest");
+            coordinator.completeJob(
+                    new JobTerminalState(
+                            older,
+                            JobLifecycleState.FINISHED,
+                            200,
+                            "vertex",
+                            "metrics",
+                            Collections.emptyList()));
+            long newer = coordinator.submitJob("newer", 100, JobLifecycleState.CREATED, "digest");
+            coordinator.completeJob(
+                    new JobTerminalState(
+                            newer,
+                            JobLifecycleState.FINISHED,
+                            500,
+                            "vertex",
+                            "metrics",
+                            Collections.emptyList()));
+
+            assertEquals(1, coordinator.purgeFinishedJobsOlderThan(300, 10));
+            assertFalse(server.snapshot().getFinishedJobs().containsKey(older));
+            assertTrue(server.snapshot().getFinishedJobs().containsKey(newer));
+
+            coordinator.purgeFinishedJobs(Collections.singletonList(newer));
+            assertFalse(server.snapshot().getFinishedJobs().containsKey(newer));
+
+            long running =
+                    coordinator.submitJob("running", 100, JobLifecycleState.CREATED, "digest");
+            assertThrows(
+                    ClusterException.class,
+                    () -> coordinator.purgeFinishedJobs(Collections.singletonList(running)));
         }
     }
 

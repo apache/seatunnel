@@ -82,7 +82,9 @@ supplied by an environment that renders configuration as a single scalar.
 While a controller is the ready leader it also evaluates worker leases on a timer. A worker that
 misses `worker.lease-timeout` plus the safety margin is fenced in the metadata log, so the next
 leader sees the same membership; a controller that loses leadership stops both accepting writes
-and evaluating leases.
+and evaluating leases. Finished-job history is removed only through a leader-committed record that
+names the jobs, so every replica drops exactly the same entries instead of diverging on local
+timers.
 
 ## Startup validation
 

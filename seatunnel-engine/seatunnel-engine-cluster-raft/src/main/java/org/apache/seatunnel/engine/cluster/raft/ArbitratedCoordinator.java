@@ -35,10 +35,14 @@ import org.apache.seatunnel.engine.cluster.repository.JobTerminalState;
 import org.apache.seatunnel.engine.cluster.repository.StateMachineJobMetadataRepository;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 
 /**
  * Coordinator facade over the arbitrated control plane.
@@ -251,6 +255,60 @@ public final class ArbitratedCoordinator {
         jobRepository.commitJobTerminalState(terminalState);
     }
 
+    /**
+     * Removes finished jobs from the authoritative metadata as one deterministic log record.
+     *
+     * <p>Replicas must not drop history on their own timers: two controllers would delete different
+     * entries and diverge. The leader therefore names the jobs, and every replica removes exactly
+     * those entries. A job that is still running, still holds slots or still needs cleanup is
+     * rejected by the state machine.
+     *
+     * @param jobIds finished jobs to remove
+     */
+    public void purgeFinishedJobs(Collection<Long> jobIds) {
+        requireCoordinator();
+        if (jobIds == null || jobIds.isEmpty()) {
+            return;
+        }
+        committer.commit(
+                Collections.singletonList(
+                        new MetadataRecords.PurgeFinishedJobs(new ArrayList<>(jobIds))));
+    }
+
+    /**
+     * Purges the oldest finished jobs whose finish time is before the cutoff.
+     *
+     * @param finishBeforeMillis exclusive upper bound on the finish time, in epoch millis
+     * @param maxJobs maximum number of jobs to remove in this record
+     * @return number of jobs removed, or 0 when none is old enough
+     */
+    public int purgeFinishedJobsOlderThan(long finishBeforeMillis, int maxJobs) {
+        requireCoordinator();
+        if (maxJobs <= 0) {
+            throw new IllegalArgumentException("maxJobs must be positive, got " + maxJobs);
+        }
+        List<Long> expired =
+                listFinishedJobs().stream()
+                        .filter(entry -> entry.getFinishTime() < finishBeforeMillis)
+                        .sorted(
+                                Comparator.comparingLong(
+                                                MetadataSnapshot.FinishedJobEntry::getFinishTime)
+                                        .thenComparingLong(
+                                                MetadataSnapshot.FinishedJobEntry::getJobId))
+                        .limit(maxJobs)
+                        .map(MetadataSnapshot.FinishedJobEntry::getJobId)
+                        .collect(Collectors.toList());
+        if (expired.isEmpty()) {
+            return 0;
+        }
+        purgeFinishedJobs(expired);
+        return expired.size();
+    }
+
+    private List<MetadataSnapshot.FinishedJobEntry> listFinishedJobs() {
+        return new ArrayList<>(view.snapshot().getFinishedJobs().values());
+    }
+
     private boolean commitFence(WorkerLeaseManager.LeaseExpiry expiry) {
         Optional<MetadataSnapshot.WorkerEntry> current = view.worker(expiry.workerId());
         if (current.isPresent()
@@ -260,7 +318,7 @@ public final class ArbitratedCoordinator {
         }
         try {
             committer.commit(
-                    java.util.Collections.singletonList(
+                    Collections.singletonList(
                             new MetadataRecords.WorkerFenced(
                                     expiry.workerId(),
                                     expiry.getWorkerEpoch(),
