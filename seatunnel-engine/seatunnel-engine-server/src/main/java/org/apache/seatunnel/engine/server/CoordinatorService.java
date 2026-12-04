@@ -646,13 +646,9 @@ public class CoordinatorService {
                         logger,
                         pendingJobQueue.getJobIdMap(),
                         runningJobMasterMap,
-                        nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE),
-                        nodeEngine
-                                .getHazelcastInstance()
-                                .getMap(Constant.IMAP_FINISHED_JOB_METRICS),
-                        nodeEngine
-                                .getHazelcastInstance()
-                                .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO),
+                        engineContext.getStateStores().finishedJobStateStore(),
+                        engineContext.getStateStores().finishedJobMetricsStore(),
+                        engineContext.getStateStores().finishedJobDAGInfoStore(),
                         engineConfig.getHistoryJobExpireMinutes());
         eventProcessor =
                 createJobEventProcessor(
@@ -1669,7 +1665,7 @@ public class CoordinatorService {
         }
         JobStatus jobStatus = runningJobMaster.getJobStatus();
         if (jobStatus == null) {
-            return resolveHistoryStatus(jobHistoryService.getFinishedJobStateImap().get(jobId));
+            return resolveHistoryStatus(jobHistoryService.getFinishedJobStateStore().get(jobId));
         }
         return jobStatus;
     }
@@ -2061,7 +2057,7 @@ public class CoordinatorService {
         if (historyService.getJobDAGInfo(jobId) == null) {
             historyService.storeJobInfo(jobId, restoreJobDAGInfo(jobImmutableInformation));
         }
-        if (historyService.getFinishedJobStateImap().containsKey(jobId)) {
+        if (historyService.getFinishedJobStateStore().containsKey(jobId)) {
             return;
         }
         historyService.storeFinishedJobState(

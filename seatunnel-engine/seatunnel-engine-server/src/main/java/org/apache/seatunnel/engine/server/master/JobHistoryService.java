@@ -32,6 +32,10 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -43,10 +47,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.slf4j.Logger;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.map.IMap;
-import com.hazelcast.map.listener.EntryExpiredListener;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -65,7 +66,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -101,16 +101,16 @@ public class JobHistoryService implements AutoCloseable {
      */
     private final Map<Long, PendingJobInfo> pendingJobInfoMap;
 
-    /** finishedJobVertexInfoImap key is jobId and value is JobDAGInfo */
-    private final IMap<Long, JobDAGInfo> finishedJobDAGInfoImap;
+    /** key: job id; value: the DAG information of the finished job. */
+    private final FinishedJobDAGInfoStore finishedJobDAGInfoStore;
 
     /**
-     * finishedJobStateImap key is jobId and value is jobState(json) JobStateData Indicates the
-     * status of the job, pipeline, and task
+     * key: job id; value: the finished job state, including the status of the job, pipelines and
+     * tasks.
      */
-    @Getter private final IMap<Long, JobState> finishedJobStateImap;
+    @Getter private final FinishedJobStateStore finishedJobStateStore;
 
-    private final IMap<Long, JobMetrics> finishedJobMetricsImap;
+    private final FinishedJobMetricsStore finishedJobMetricsStore;
 
     private final ObjectMapper objectMapper;
 
@@ -119,20 +119,20 @@ public class JobHistoryService implements AutoCloseable {
     private final Map<String, AtomicLong> finishedJobCleanupTotals = new ConcurrentHashMap<>();
 
     /**
-     * Registration id of the expiration listener added on {@link #finishedJobStateImap} in the
-     * constructor. The finished-job IMaps are cluster-wide structures, so listener registrations
+     * Registration id of the expiration listener added on {@link #finishedJobStateStore} in the
+     * constructor. The finished-job stores are cluster-wide structures, so listener registrations
      * survive this service instance and must be removed explicitly by {@link #close()}.
      */
     private final UUID finishedJobStateListenerId;
 
     /**
-     * Registration id of the expiration listener added on {@link #finishedJobMetricsImap} in the
+     * Registration id of the expiration listener added on {@link #finishedJobMetricsStore} in the
      * constructor, kept so that {@link #close()} can deregister it.
      */
     private final UUID finishedJobMetricsListenerId;
 
     /**
-     * Registration id of the expiration listener added on {@link #finishedJobDAGInfoImap} in the
+     * Registration id of the expiration listener added on {@link #finishedJobDAGInfoStore} in the
      * constructor, kept so that {@link #close()} can deregister it.
      */
     private final UUID finishedJobDAGInfoListenerId;
@@ -143,18 +143,18 @@ public class JobHistoryService implements AutoCloseable {
             Logger logger,
             Map<Long, PendingJobInfo> pendingJobMasterMap,
             Map<Long, JobMaster> runningJobMasterMap,
-            IMap<Long, JobState> finishedJobStateImap,
-            IMap<Long, JobMetrics> finishedJobMetricsImap,
-            IMap<Long, JobDAGInfo> finishedJobVertexInfoImap,
+            FinishedJobStateStore finishedJobStateStore,
+            FinishedJobMetricsStore finishedJobMetricsStore,
+            FinishedJobDAGInfoStore finishedJobDAGInfoStore,
             int finishedJobExpireTime) {
         this.nodeEngine = nodeEngine;
         this.runningJobStateStore = runningJobStateStore;
         this.logger = logger;
         this.pendingJobInfoMap = pendingJobMasterMap;
         this.runningJobMasterMap = runningJobMasterMap;
-        this.finishedJobStateImap = finishedJobStateImap;
-        this.finishedJobMetricsImap = finishedJobMetricsImap;
-        this.finishedJobDAGInfoImap = finishedJobVertexInfoImap;
+        this.finishedJobStateStore = finishedJobStateStore;
+        this.finishedJobMetricsStore = finishedJobMetricsStore;
+        this.finishedJobDAGInfoStore = finishedJobDAGInfoStore;
         this.objectMapper = new ObjectMapper();
         this.objectMapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
         this.finishedJobExpireTime = finishedJobExpireTime;
@@ -163,24 +163,24 @@ public class JobHistoryService implements AutoCloseable {
         UUID dagInfoListenerId;
         try {
             stateListenerId =
-                    this.finishedJobStateImap.addEntryListener(
-                            new FinishedJobExpiredListener<>(Constant.IMAP_FINISHED_JOB_STATE),
-                            true);
+                    this.finishedJobStateStore.addExpiryListener(
+                            (jobId, jobState) ->
+                                    incrementFinishedJobCleanupTotal(
+                                            Constant.IMAP_FINISHED_JOB_STATE));
             metricsListenerId =
-                    this.finishedJobMetricsImap.addEntryListener(
-                            new FinishedJobExpiredListener<>(Constant.IMAP_FINISHED_JOB_METRICS),
-                            true);
+                    this.finishedJobMetricsStore.addExpiryListener(
+                            (jobId, jobMetrics) ->
+                                    incrementFinishedJobCleanupTotal(
+                                            Constant.IMAP_FINISHED_JOB_METRICS));
             dagInfoListenerId =
-                    this.finishedJobDAGInfoImap.addEntryListener(
-                            new JobInfoExpiredListener(Constant.IMAP_FINISHED_JOB_VERTEX_INFO),
-                            true);
+                    this.finishedJobDAGInfoStore.addExpiryListener(this::onDagInfoExpired);
         } catch (RuntimeException e) {
             // A failed constructor is never published to the coordinator, so it must release
             // registrations already acquired before propagating the original failure.
-            removeEntryListenerQuietly(
-                    this.finishedJobStateImap, stateListenerId, Constant.IMAP_FINISHED_JOB_STATE);
-            removeEntryListenerQuietly(
-                    this.finishedJobMetricsImap,
+            removeExpiryListenerQuietly(
+                    this.finishedJobStateStore, stateListenerId, Constant.IMAP_FINISHED_JOB_STATE);
+            removeExpiryListenerQuietly(
+                    this.finishedJobMetricsStore,
                     metricsListenerId,
                     Constant.IMAP_FINISHED_JOB_METRICS);
             throw e;
@@ -198,7 +198,7 @@ public class JobHistoryService implements AutoCloseable {
      * IMaps and their listener registrations are cluster-wide and outlive the coordinator
      * lifecycle. This method must be called when the coordinator runtime is cleared, otherwise
      * every master role switch leaks the previous listeners, keeps the old service instance
-     * reachable from the IMap listener registry and duplicates expiration side effects such as
+     * reachable from the store listener registry and duplicates expiration side effects such as
      * {@link CleanLogOperation} fan-out and cleanup counters.
      *
      * <p>Only listener registrations are removed here. Read methods of this instance keep working
@@ -208,14 +208,16 @@ public class JobHistoryService implements AutoCloseable {
      */
     @Override
     public void close() {
-        removeEntryListenerQuietly(
-                finishedJobStateImap, finishedJobStateListenerId, Constant.IMAP_FINISHED_JOB_STATE);
-        removeEntryListenerQuietly(
-                finishedJobMetricsImap,
+        removeExpiryListenerQuietly(
+                finishedJobStateStore,
+                finishedJobStateListenerId,
+                Constant.IMAP_FINISHED_JOB_STATE);
+        removeExpiryListenerQuietly(
+                finishedJobMetricsStore,
                 finishedJobMetricsListenerId,
                 Constant.IMAP_FINISHED_JOB_METRICS);
-        removeEntryListenerQuietly(
-                finishedJobDAGInfoImap,
+        removeExpiryListenerQuietly(
+                finishedJobDAGInfoStore,
                 finishedJobDAGInfoListenerId,
                 Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
     }
@@ -256,7 +258,7 @@ public class JobHistoryService implements AutoCloseable {
 
         Stream.concat(
                         Stream.concat(runningJobStateList.stream(), pendingJobStateList.stream()),
-                        finishedJobStateImap.values().stream()
+                        finishedJobStateStore.values().stream()
                                 .filter(
                                         jobState ->
                                                 !runningJonIds.contains(jobState.getJobId())
@@ -285,8 +287,7 @@ public class JobHistoryService implements AutoCloseable {
                 Stream.concat(runningJobStates.stream(), pendingJobStates.stream())
                         .map(JobState::getJobId)
                         .collect(Collectors.toSet());
-        Map<JobStatus, Long> counts =
-                finishedJobStateImap.aggregate(new JobStatusCountAggregator(activeJobIds));
+        Map<JobStatus, Long> counts = finishedJobStateStore.countByStatus(activeJobIds);
         Stream.concat(runningJobStates.stream(), pendingJobStates.stream())
                 .forEach(state -> counts.merge(state.getJobStatus(), 1L, Long::sum));
         return counts;
@@ -336,15 +337,15 @@ public class JobHistoryService implements AutoCloseable {
         }
         return runningJobMasterMap.containsKey(jobId)
                 ? toJobStateMapper(runningJobMasterMap.get(jobId), false)
-                : finishedJobStateImap.getOrDefault(jobId, null);
+                : finishedJobStateStore.getOrDefault(jobId, null);
     }
 
     public JobMetrics getJobMetrics(Long jobId) {
-        return finishedJobMetricsImap.getOrDefault(jobId, JobMetrics.empty());
+        return finishedJobMetricsStore.getOrDefault(jobId, JobMetrics.empty());
     }
 
     public JobDAGInfo getJobDAGInfo(Long jobId) {
-        return finishedJobDAGInfoImap.getOrDefault(jobId, null);
+        return finishedJobDAGInfoStore.getOrDefault(jobId, null);
     }
 
     // Get detailed status of a single job as json
@@ -368,17 +369,19 @@ public class JobHistoryService implements AutoCloseable {
     public void storeFinishedJobState(JobMaster jobMaster) {
         JobState jobState = toJobStateMapper(jobMaster, false);
         jobState.setErrorMessage(jobMaster.getErrorMessage());
-        finishedJobStateImap.put(jobState.jobId, jobState, finishedJobExpireTime, TimeUnit.MINUTES);
+        finishedJobStateStore.putWithExpiry(jobState.jobId, jobState, finishedJobExpireTime);
     }
 
     public void storeFinishedJobState(JobState jobState) {
-        finishedJobStateImap.put(jobState.jobId, jobState, finishedJobExpireTime, TimeUnit.MINUTES);
+        finishedJobStateStore.putWithExpiry(jobState.jobId, jobState, finishedJobExpireTime);
     }
 
     public void storeFinishedPipelineMetrics(long jobId, JobMetrics metrics) {
-        finishedJobMetricsImap.computeIfAbsent(jobId, key -> JobMetrics.of(new HashMap<>()));
-        JobMetrics newMetrics = finishedJobMetricsImap.get(jobId).merge(metrics);
-        finishedJobMetricsImap.put(jobId, newMetrics, finishedJobExpireTime, TimeUnit.MINUTES);
+        JobMetrics newMetrics =
+                finishedJobMetricsStore
+                        .computeIfAbsent(jobId, key -> JobMetrics.of(new HashMap<>()))
+                        .merge(metrics);
+        finishedJobMetricsStore.putWithExpiry(jobId, newMetrics, finishedJobExpireTime);
     }
 
     private JobState toJobStateMapper(JobMaster jobMaster, boolean simple) {
@@ -452,14 +455,14 @@ public class JobHistoryService implements AutoCloseable {
     }
 
     public void storeJobInfo(long jobId, JobDAGInfo jobInfo) {
-        finishedJobDAGInfoImap.put(jobId, jobInfo, finishedJobExpireTime, TimeUnit.MINUTES);
+        finishedJobDAGInfoStore.putWithExpiry(jobId, jobInfo, finishedJobExpireTime);
     }
 
     public Map<String, Long> getFinishedJobRecordCounts() {
         Map<String, Long> counts = new HashMap<>();
-        counts.put(Constant.IMAP_FINISHED_JOB_STATE, (long) finishedJobStateImap.size());
-        counts.put(Constant.IMAP_FINISHED_JOB_METRICS, (long) finishedJobMetricsImap.size());
-        counts.put(Constant.IMAP_FINISHED_JOB_VERTEX_INFO, (long) finishedJobDAGInfoImap.size());
+        counts.put(Constant.IMAP_FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
+        counts.put(Constant.IMAP_FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
+        counts.put(Constant.IMAP_FINISHED_JOB_VERTEX_INFO, (long) finishedJobDAGInfoStore.size());
         return counts;
     }
 
@@ -489,17 +492,17 @@ public class JobHistoryService implements AutoCloseable {
     }
 
     /**
-     * Removes one entry listener registration from the given IMap without propagating failures.
-     * Listener cleanup is best effort and must not break the master switch or shutdown flow, for
-     * example when the Hazelcast instance is already shutting down together with the coordinator.
+     * Removes one expiry listener registration without propagating failures.
+     *
+     * <p>Listener cleanup is best effort and must not break the master switch or shutdown flow.
      */
-    private void removeEntryListenerQuietly(
-            IMap<?, ?> imap, UUID registrationId, String storeName) {
+    private void removeExpiryListenerQuietly(
+            FinishedJobStore<?> store, UUID registrationId, String storeName) {
         if (registrationId == null) {
             return;
         }
         try {
-            imap.removeEntryListener(registrationId);
+            store.removeExpiryListener(registrationId);
         } catch (HazelcastInstanceNotActiveException e) {
             // The node is already stopping; its event service owns the remaining cleanup.
             logger.debug(
@@ -536,63 +539,42 @@ public class JobHistoryService implements AutoCloseable {
         private Map<TaskGroupLocation, ExecutionState> executionStateMap;
     }
 
-    private class FinishedJobExpiredListener<T> implements EntryExpiredListener<Long, T> {
-        private final String storeName;
-
-        private FinishedJobExpiredListener(String storeName) {
-            this.storeName = storeName;
+    /**
+     * Releases the job logs on every member that ran the job when its DAG information expires.
+     *
+     * @param jobId finished job id
+     * @param jobDagInfo expired DAG information
+     */
+    private void onDagInfoExpired(Long jobId, JobDAGInfo jobDagInfo) {
+        incrementFinishedJobCleanupTotal(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        if (jobDagInfo == null) {
+            return;
         }
-
-        @Override
-        public void entryExpired(EntryEvent<Long, T> event) {
-            incrementFinishedJobCleanupTotal(storeName);
-        }
-    }
-
-    private class JobInfoExpiredListener implements EntryExpiredListener<Long, JobDAGInfo> {
-        private final String storeName;
-
-        private JobInfoExpiredListener(String storeName) {
-            this.storeName = storeName;
-        }
-
-        @Override
-        public void entryExpired(EntryEvent<Long, JobDAGInfo> event) {
-            incrementFinishedJobCleanupTotal(storeName);
-            Long jobId = event.getKey();
-            JobDAGInfo jobDagInfo = event.getOldValue();
-            if (jobDagInfo == null) {
-                return;
-            }
-            try {
-                Set<ExecutionAddress> historyExecutionPlan =
-                        Optional.ofNullable(jobDagInfo.getHistoryExecutionPlan())
-                                .orElseGet(Collections::emptySet);
-                Stream.concat(
-                                historyExecutionPlan.stream(),
-                                Stream.of(jobDagInfo.getMaster()).filter(Objects::nonNull))
-                        .forEach(
-                                address -> {
-                                    logger.info(
-                                            "clean job log, jobId: "
-                                                    + jobId
-                                                    + ", address: "
-                                                    + address);
-                                    try {
-                                        NodeEngineUtil.sendOperationToMemberNode(
-                                                        nodeEngine,
-                                                        new CleanLogOperation(jobId),
-                                                        new Address(
-                                                                address.getHostname(),
-                                                                address.getPort()))
-                                                .join();
-                                    } catch (UnknownHostException e) {
-                                        throw new RuntimeException(e);
-                                    }
-                                });
-            } catch (Exception e) {
-                logger.warn("clean job log err", e);
-            }
+        try {
+            Set<ExecutionAddress> historyExecutionPlan =
+                    Optional.ofNullable(jobDagInfo.getHistoryExecutionPlan())
+                            .orElseGet(Collections::emptySet);
+            Stream.concat(
+                            historyExecutionPlan.stream(),
+                            Stream.of(jobDagInfo.getMaster()).filter(Objects::nonNull))
+                    .forEach(
+                            address -> {
+                                logger.info(
+                                        "clean job log, jobId: " + jobId + ", address: " + address);
+                                try {
+                                    NodeEngineUtil.sendOperationToMemberNode(
+                                                    nodeEngine,
+                                                    new CleanLogOperation(jobId),
+                                                    new Address(
+                                                            address.getHostname(),
+                                                            address.getPort()))
+                                            .join();
+                                } catch (UnknownHostException e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
+        } catch (Exception e) {
+            logger.warn("clean job log err", e);
         }
     }
 }

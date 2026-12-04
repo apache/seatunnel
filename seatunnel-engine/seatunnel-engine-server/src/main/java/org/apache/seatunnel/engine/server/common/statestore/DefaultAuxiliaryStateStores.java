@@ -18,6 +18,9 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 
@@ -28,11 +31,17 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     private final MetricsSnapshotStateStore metricsSnapshotStore;
     private final CheckpointOverviewStateStore checkpointOverviewStateStore;
     private final StateTimestampStateStore stateTimestampStateStore;
+    private final FinishedJobStateStore finishedJobStateStore;
+    private final FinishedJobMetricsStore finishedJobMetricsStore;
+    private final FinishedJobDAGInfoStore finishedJobDAGInfoStore;
 
     public DefaultAuxiliaryStateStores(
             MetricsSnapshotStateStore metricsSnapshotStore,
             CheckpointOverviewStateStore checkpointOverviewStateStore,
-            StateTimestampStateStore stateTimestampStateStore) {
+            StateTimestampStateStore stateTimestampStateStore,
+            FinishedJobStateStore finishedJobStateStore,
+            FinishedJobMetricsStore finishedJobMetricsStore,
+            FinishedJobDAGInfoStore finishedJobDAGInfoStore) {
         this.metricsSnapshotStore =
                 Objects.requireNonNull(metricsSnapshotStore, "metricsSnapshotStore");
         this.checkpointOverviewStateStore =
@@ -40,6 +49,12 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
                         checkpointOverviewStateStore, "checkpointOverviewStateStore");
         this.stateTimestampStateStore =
                 Objects.requireNonNull(stateTimestampStateStore, "stateTimestampStateStore");
+        this.finishedJobStateStore =
+                Objects.requireNonNull(finishedJobStateStore, "finishedJobStateStore");
+        this.finishedJobMetricsStore =
+                Objects.requireNonNull(finishedJobMetricsStore, "finishedJobMetricsStore");
+        this.finishedJobDAGInfoStore =
+                Objects.requireNonNull(finishedJobDAGInfoStore, "finishedJobDAGInfoStore");
     }
 
     @Override
@@ -55,6 +70,21 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     @Override
     public StateTimestampStateStore stateTimestampStateStore() {
         return stateTimestampStateStore;
+    }
+
+    @Override
+    public FinishedJobStateStore finishedJobStateStore() {
+        return finishedJobStateStore;
+    }
+
+    @Override
+    public FinishedJobMetricsStore finishedJobMetricsStore() {
+        return finishedJobMetricsStore;
+    }
+
+    @Override
+    public FinishedJobDAGInfoStore finishedJobDAGInfoStore() {
+        return finishedJobDAGInfoStore;
     }
 
     @Override

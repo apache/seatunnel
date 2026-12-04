@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 
 import org.junit.jupiter.api.Test;
@@ -187,9 +190,9 @@ class JobHistoryServiceRegistrationTest {
                 logger,
                 Collections.emptyMap(),
                 Collections.emptyMap(),
-                finishedState,
-                finishedMetrics,
-                finishedDag,
+                new HazelcastFinishedJobStateStore(finishedState),
+                new HazelcastFinishedJobMetricsStore(finishedMetrics),
+                new HazelcastFinishedJobDAGInfoStore(finishedDag),
                 1);
     }
 }

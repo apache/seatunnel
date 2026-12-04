@@ -20,6 +20,9 @@ package org.apache.seatunnel.engine.server.common.statestore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
@@ -145,6 +148,33 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default SlotProfileStateStore slotProfileStateStore() {
         return authoritative().slotProfileStateStore();
+    }
+
+    /**
+     * Returns the store for retained finished job states.
+     *
+     * @return finished job state store
+     */
+    default FinishedJobStateStore finishedJobStateStore() {
+        return auxiliary().finishedJobStateStore();
+    }
+
+    /**
+     * Returns the store for retained finished job metrics.
+     *
+     * @return finished job metrics store
+     */
+    default FinishedJobMetricsStore finishedJobMetricsStore() {
+        return auxiliary().finishedJobMetricsStore();
+    }
+
+    /**
+     * Returns the store for retained finished job DAG information.
+     *
+     * @return finished job DAG info store
+     */
+    default FinishedJobDAGInfoStore finishedJobDAGInfoStore() {
+        return auxiliary().finishedJobDAGInfoStore();
     }
 
     /**

@@ -27,6 +27,9 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 
 import org.junit.jupiter.api.Assertions;
@@ -162,9 +165,12 @@ public class JobHistoryServiceListenerCleanupTest
                 LoggerFactory.getLogger(JobHistoryServiceListenerCleanupTest.class),
                 new ConcurrentHashMap<>(),
                 new ConcurrentHashMap<>(),
-                instance.getMap(Constant.IMAP_FINISHED_JOB_STATE),
-                instance.getMap(Constant.IMAP_FINISHED_JOB_METRICS),
-                instance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO),
+                new HazelcastFinishedJobStateStore(
+                        instance.getMap(Constant.IMAP_FINISHED_JOB_STATE)),
+                new HazelcastFinishedJobMetricsStore(
+                        instance.getMap(Constant.IMAP_FINISHED_JOB_METRICS)),
+                new HazelcastFinishedJobDAGInfoStore(
+                        instance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO)),
                 1);
     }
 

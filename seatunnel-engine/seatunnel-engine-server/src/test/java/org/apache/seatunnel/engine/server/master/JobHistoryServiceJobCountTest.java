@@ -22,6 +22,9 @@ import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -279,9 +282,9 @@ class JobHistoryServiceJobCountTest {
                 LoggerFactory.getLogger(JobHistoryServiceJobCountTest.class),
                 pendingJobs,
                 runningMasters,
-                finished,
-                newMap(),
-                newMap(),
+                new HazelcastFinishedJobStateStore(finished),
+                new HazelcastFinishedJobMetricsStore(newMap()),
+                new HazelcastFinishedJobDAGInfoStore(newMap()),
                 1440);
     }
 

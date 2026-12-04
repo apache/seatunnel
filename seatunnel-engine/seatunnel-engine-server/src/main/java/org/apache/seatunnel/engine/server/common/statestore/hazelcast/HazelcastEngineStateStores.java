@@ -28,6 +28,12 @@ import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupState
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.hazelcast.HazelcastCleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
@@ -49,6 +55,9 @@ import java.util.Objects;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_ID;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.FINISHED_JOB_METRICS;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.FINISHED_JOB_STATE;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.OWNED_SLOT_PROFILES;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_JOB_CLEANUP;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_PIPELINE_CLEANUP;
@@ -116,6 +125,15 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             SlotProfileStateStore slotProfileStateStore =
                     new HazelcastSlotProfileStateStore(
                             nodeEngine.getHazelcastInstance().getMap(OWNED_SLOT_PROFILES));
+            FinishedJobStateStore finishedJobStateStore =
+                    new HazelcastFinishedJobStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(FINISHED_JOB_STATE));
+            FinishedJobMetricsStore finishedJobMetricsStore =
+                    new HazelcastFinishedJobMetricsStore(
+                            nodeEngine.getHazelcastInstance().getMap(FINISHED_JOB_METRICS));
+            FinishedJobDAGInfoStore finishedJobDAGInfoStore =
+                    new HazelcastFinishedJobDAGInfoStore(
+                            nodeEngine.getHazelcastInstance().getMap(FINISHED_JOB_VERTEX_INFO));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
                             checkpointCounterStore,
@@ -129,7 +147,10 @@ public class HazelcastEngineStateStores implements EngineStateStores {
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore,
                             checkpointOverviewStateStore,
-                            stateTimestampStateStore);
+                            stateTimestampStateStore,
+                            finishedJobStateStore,
+                            finishedJobMetricsStore,
+                            finishedJobDAGInfoStore);
         }
     }
 
