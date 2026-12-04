@@ -365,7 +365,7 @@ Tip: 如果目标数据库有 SCHEMA 的概念，则表参数必须写成 `xxx.x
 
 ### DELETE 语句初始化
 
-带键的 JDBC 写入只会在刷新批次归并后仍保留的删除操作时初始化 DELETE 语句。仅含 INSERT/UPDATE 的任务不会因为初始化未使用的 DELETE 语句而额外要求删除权限。实际删除仍需要数据库 DELETE 权限，初始化失败会正常报告。
+带键的 JDBC 写入只会在刷新批次归并后仍保留的删除操作时初始化 DELETE 语句。仅含 INSERT/UPDATE 的任务不会因为初始化未使用的 DELETE 语句而额外要求删除权限。如果归并后的批次仍包含 DELETE，writer 会在执行该批次的任何写入前准备 DELETE 语句。如果数据库拒绝准备该语句，同一批次中排在前面的 upsert 也不会执行。
 
 ### connection_check_timeout_sec [int]
 

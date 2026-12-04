@@ -409,9 +409,9 @@ public class BufferReducedBatchStatementExecutorTest extends BufferExecutorTest 
         executor.executeBatch();
         InOrder order = inOrder(upsert, delete);
         order.verify(upsert).prepareStatements(connection);
+        order.verify(delete).prepareStatements(connection);
         order.verify(upsert).addToBatch(any());
         order.verify(upsert).executeBatch();
-        order.verify(delete).prepareStatements(connection);
         order.verify(delete).addToBatch(any());
         order.verify(delete).executeBatch();
         order.verify(upsert).addToBatch(any());

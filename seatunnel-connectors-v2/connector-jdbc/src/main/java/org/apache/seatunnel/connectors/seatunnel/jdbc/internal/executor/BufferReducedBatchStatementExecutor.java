@@ -128,6 +128,11 @@ public class BufferReducedBatchStatementExecutor
     public void executeBatch() throws SQLException {
         flushFailed = false;
         try {
+            // A denied DELETE must surface before an auto-commit upsert can persist a prefix.
+            if (!deletePrepared && buffer.values().stream().anyMatch(row -> !row.getLeft())) {
+                deleteExecutor.prepareStatements(connection);
+                deletePrepared = true;
+            }
             Boolean preChangeFlag = null;
             Collection<Map.Entry<Object, Triple<Boolean, SeaTunnelRow, SeaTunnelRow>>> entries =
                     buffer.entrySet();
@@ -156,10 +161,6 @@ public class BufferReducedBatchStatementExecutor
                 } else {
                     if (preChangeFlag != null && preChangeFlag) {
                         upsertExecutor.executeBatch();
-                    }
-                    if (!deletePrepared) {
-                        deleteExecutor.prepareStatements(connection);
-                        deletePrepared = true;
                     }
                     deleteExecutor.addToBatch(bufferedRow.getMiddle());
                 }

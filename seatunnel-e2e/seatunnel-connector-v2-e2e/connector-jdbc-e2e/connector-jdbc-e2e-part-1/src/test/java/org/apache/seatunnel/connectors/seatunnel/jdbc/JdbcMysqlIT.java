@@ -1137,8 +1137,9 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
                     }
                     Assertions.assertFalse(rows.next());
                 }
-                JdbcSinkWriter deleting = lazyDeleteWriter(url, user, password, tableName, 1);
+                JdbcSinkWriter deleting = lazyDeleteWriter(url, user, password, tableName, 2);
                 try {
+                    deleting.write(new SeaTunnelRow(new Object[] {4, "must not persist"}));
                     SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, null});
                     row.setRowKind(RowKind.DELETE);
                     Assertions.assertThrows(
@@ -1146,9 +1147,18 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
                 } finally {
                     Assertions.assertThrows(JdbcConnectorException.class, deleting::close);
                 }
-                try (ResultSet rows = admin.executeQuery("SELECT COUNT(*) FROM " + table)) {
+                // A fresh connection observes any prefix committed by the failed writer.
+                try (Connection observer = DriverManager.getConnection(url, user, password);
+                        Statement query = observer.createStatement();
+                        ResultSet rows =
+                                query.executeQuery("SELECT ID FROM " + table + " ORDER BY ID")) {
+                    Assertions.assertTrue(rows.next());
+                    Assertions.assertEquals(1, rows.getInt(1));
+                    Assertions.assertTrue(rows.next());
+                    Assertions.assertEquals(2, rows.getInt(1));
                     Assertions.assertTrue(rows.next());
                     Assertions.assertEquals(3, rows.getInt(1));
+                    Assertions.assertFalse(rows.next());
                 }
             } finally {
                 admin.execute("DROP USER '" + user + "'@'%'");

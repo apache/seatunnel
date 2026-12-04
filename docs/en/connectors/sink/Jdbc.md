@@ -364,7 +364,7 @@ With `multi_table_sink_replica` above 1 and `is_exactly_once = false`, the sink 
 
 ### DELETE statement preparation
 
-Keyed JDBC writes prepare DELETE statements only when flushing a deletion retained after batch reduction. INSERT/UPDATE-only workloads do not require DELETE privileges solely to prepare an unused statement. Effective deletions still require the database DELETE permission; a preparation failure is reported normally.
+Keyed JDBC writes prepare DELETE statements only when flushing a deletion retained after batch reduction. INSERT/UPDATE-only workloads do not require DELETE privileges solely to prepare an unused statement. When a reduced batch contains a DELETE, the writer prepares the DELETE statement before executing any part of that batch. If the database rejects preparation, earlier upserts in the same batch have not been executed.
 
 ### connection_check_timeout_sec [int]
 
