@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -63,7 +64,6 @@ import org.apache.seatunnel.engine.server.task.TransformSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateBlockingQueue;
 import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDisruptor;
 
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
@@ -103,7 +103,7 @@ public class PhysicalPlanGenerator {
 
     private final NodeEngine nodeEngine;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final EngineIdGenerator flakeIdGenerator;
 
     /** Save the enumerator task ID corresponding to source */
     private final Map<SourceAction<?, ?, ?>, TaskLocation> enumeratorTaskIDMap = new HashMap<>();
@@ -138,7 +138,7 @@ public class PhysicalPlanGenerator {
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,
-            @NonNull FlakeIdGenerator flakeIdGenerator,
+            @NonNull EngineIdGenerator flakeIdGenerator,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull QueueType queueType) {

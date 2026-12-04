@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -396,7 +397,9 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
+                                new HazelcastEngineIdGenerator(
+                                        instance.getFlakeIdGenerator(
+                                                Constant.SEATUNNEL_ID_GENERATOR_NAME)),
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                                 BLOCKINGQUEUE,

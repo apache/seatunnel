@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -36,7 +38,6 @@ import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.map.IMap;
 
 import java.util.Arrays;
@@ -181,10 +182,11 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
         when(jobImmutableInformation.getJobId()).thenReturn(1L);
         when(jobImmutableInformation.getJobConfig()).thenReturn(jobConfig);
 
-        FlakeIdGenerator flakeIdGenerator =
-                nodeEngine
-                        .getHazelcastInstance()
-                        .getFlakeIdGenerator("physical-vertex-test-" + UUID.randomUUID());
+        EngineIdGenerator flakeIdGenerator =
+                new HazelcastEngineIdGenerator(
+                        nodeEngine
+                                .getHazelcastInstance()
+                                .getFlakeIdGenerator("physical-vertex-test-" + UUID.randomUUID()));
 
         return new PhysicalVertex(
                 0,

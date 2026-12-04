@@ -38,6 +38,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -96,7 +98,6 @@ import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.spi.impl.NodeEngine;
@@ -139,7 +140,7 @@ public class JobMaster {
 
     private final ExecutorService executorService;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final EngineIdGenerator flakeIdGenerator;
 
     private final ResourceManager resourceManager;
 
@@ -214,10 +215,7 @@ public class JobMaster {
         this.jobImmutableInformationData = jobImmutableInformationData;
         this.nodeEngine = nodeEngine;
         this.executorService = executorService;
-        flakeIdGenerator =
-                this.nodeEngine
-                        .getHazelcastInstance()
-                        .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME);
+        flakeIdGenerator = new HazelcastEngineIdGenerator(this.nodeEngine.getHazelcastInstance());
         this.ownedSlotProfilesStore = ownedSlotProfilesStore;
         this.resourceManager = resourceManager;
         this.jobHistoryService = jobHistoryService;

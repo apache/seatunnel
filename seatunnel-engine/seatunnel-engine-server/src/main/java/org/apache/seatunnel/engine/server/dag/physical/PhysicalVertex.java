@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTestin
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.TaskGroupDeployException;
@@ -53,7 +54,6 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -83,7 +83,7 @@ public class PhysicalVertex {
 
     private final TaskGroupDefaultImpl taskGroup;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final EngineIdGenerator flakeIdGenerator;
 
     private final List<Set<URL>> pluginJarsUrls;
 
@@ -132,7 +132,7 @@ public class PhysicalVertex {
             int subTaskGroupIndex,
             int parallelism,
             @NonNull TaskGroupDefaultImpl taskGroup,
-            @NonNull FlakeIdGenerator flakeIdGenerator,
+            @NonNull EngineIdGenerator flakeIdGenerator,
             int pipelineId,
             int totalPipelineNum,
             List<Set<URL>> pluginJarsUrls,

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -27,7 +28,6 @@ import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateSto
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
 
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
@@ -44,7 +44,7 @@ public class PlanUtils {
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,
-            @NonNull FlakeIdGenerator flakeIdGenerator,
+            @NonNull EngineIdGenerator flakeIdGenerator,
             @NonNull JobStateStore runningJobStateIMap,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull QueueType queueType,
