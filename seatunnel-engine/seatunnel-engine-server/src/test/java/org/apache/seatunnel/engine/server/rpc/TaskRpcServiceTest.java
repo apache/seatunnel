@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rpc;
 
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
@@ -82,6 +84,9 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_NO_MORE_ELEMENT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_READER_EVENT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_ENUMERATOR_EVENT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.ASSIGN_SPLIT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.REQUEST_SPLIT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.RESTORED_SPLIT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
@@ -330,6 +335,116 @@ class TaskRpcServiceTest {
                                 SerializationUtils.serialize(new TestSourceEvent()))));
 
         Mockito.verify(readerTask).receivedSourceEvent(Mockito.any(SourceEvent.class));
+    }
+
+    @Test
+    void splitRequestsRoundTripTheirFields() {
+        TaskLocation reader = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+
+        TaskRpc.SplitAssignmentRequest assignment =
+                TaskRpc.decodeSplitAssignmentRequest(
+                        TaskRpc.encodeSplitAssignmentRequest(
+                                reader, Arrays.asList(new byte[] {1}, new byte[] {2, 3})));
+        TaskRpc.RequestSplitRequest request =
+                TaskRpc.decodeRequestSplitRequest(
+                        TaskRpc.encodeRequestSplitRequest(reader, enumerator));
+        TaskRpc.RestoredSplitRequest restored =
+                TaskRpc.decodeRestoredSplitRequest(
+                        TaskRpc.encodeRestoredSplitRequest(
+                                enumerator, Arrays.asList(new byte[] {4}), 2));
+
+        Assertions.assertEquals(reader, assignment.getTaskLocation());
+        Assertions.assertArrayEquals(new byte[] {1}, assignment.getSplits().get(0));
+        Assertions.assertArrayEquals(new byte[] {2, 3}, assignment.getSplits().get(1));
+        Assertions.assertEquals(reader, request.getTaskLocation());
+        Assertions.assertEquals(enumerator, request.getEnumeratorTask());
+        Assertions.assertEquals(enumerator, restored.getTaskLocation());
+        Assertions.assertArrayEquals(new byte[] {4}, restored.getSplits().get(0));
+        Assertions.assertEquals(2, restored.getSubtaskIndex());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void assignSplitHandlerDeserializesAndDeliversTheSplits() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation reader = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        SourceSeaTunnelTask readerTask = Mockito.mock(SourceSeaTunnelTask.class);
+        Serializer<SourceSplit> splitSerializer = Mockito.mock(Serializer.class);
+        SourceSplit split = Mockito.mock(SourceSplit.class);
+        Mockito.when(taskExecutionService.getTask(reader)).thenReturn((Task) readerTask);
+        Mockito.when(readerTask.getTaskID()).thenReturn(reader.getTaskID());
+        Mockito.when(taskExecutionService.getExecutionContext(reader.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(reader.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        Mockito.when(readerTask.getSplitSerializer()).thenReturn(splitSerializer);
+        Mockito.when(splitSerializer.deserialize(Mockito.any())).thenReturn(split);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.ASSIGN_SPLIT,
+                        TaskRpc.encodeSplitAssignmentRequest(
+                                reader, Collections.singletonList(new byte[] {1}))));
+
+        Mockito.verify(readerTask)
+                .receivedSourceSplit(Mockito.eq(Collections.singletonList(split)));
+    }
+
+    @Test
+    void requestSplitHandlerAsksTheEnumerator() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation reader = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 1);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        SourceSplitEnumeratorTask<?> enumeratorTask = Mockito.mock(SourceSplitEnumeratorTask.class);
+        Mockito.when(taskExecutionService.getTask(enumerator)).thenReturn((Task) enumeratorTask);
+        Mockito.when(taskExecutionService.getExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(reader.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.REQUEST_SPLIT,
+                        TaskRpc.encodeRequestSplitRequest(reader, enumerator)));
+
+        Mockito.verify(enumeratorTask).requestSplit(reader.getTaskIndex());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void restoredSplitHandlerAddsTheSplitsBack() throws Exception {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskGroupContext groupContext = Mockito.mock(TaskGroupContext.class);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 6L, 0);
+        SourceSplitEnumeratorTask enumeratorTask = Mockito.mock(SourceSplitEnumeratorTask.class);
+        Serializer<SourceSplit> splitSerializer = Mockito.mock(Serializer.class);
+        SourceSplit split = Mockito.mock(SourceSplit.class);
+        Mockito.when(taskExecutionService.getTask(enumerator)).thenReturn((Task) enumeratorTask);
+        Mockito.when(enumeratorTask.getTaskID()).thenReturn(enumerator.getTaskID());
+        Mockito.when(taskExecutionService.getExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(groupContext);
+        Mockito.when(groupContext.getClassLoader(enumerator.getTaskID()))
+                .thenReturn(getClass().getClassLoader());
+        Mockito.when(enumeratorTask.getSplitSerializer()).thenReturn(splitSerializer);
+        Mockito.when(splitSerializer.deserialize(Mockito.any())).thenReturn(split);
+        TaskRpcService.register(dispatcher, server);
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.RESTORED_SPLIT,
+                        TaskRpc.encodeRestoredSplitRequest(
+                                enumerator, Collections.singletonList(new byte[] {1}), 2)));
+
+        Mockito.verify(enumeratorTask)
+                .addSplitsBack(Mockito.eq(Collections.singletonList(split)), Mockito.eq(2));
     }
 
     private static final class TestSourceEvent implements SourceEvent {

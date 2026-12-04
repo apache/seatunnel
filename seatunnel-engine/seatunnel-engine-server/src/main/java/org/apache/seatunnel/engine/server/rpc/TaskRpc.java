@@ -40,6 +40,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -92,6 +93,15 @@ public final class TaskRpc {
     /** Delivers a source event from the enumerator to a reader. */
     public static final RpcMethod SOURCE_ENUMERATOR_EVENT =
             new RpcMethod("Task", "sourceEnumeratorEvent");
+
+    /** Assigns serialized source splits to a reader. */
+    public static final RpcMethod ASSIGN_SPLIT = new RpcMethod("Task", "assignSplit");
+
+    /** Asks a source enumerator to assign splits to a reader. */
+    public static final RpcMethod REQUEST_SPLIT = new RpcMethod("Task", "requestSplit");
+
+    /** Adds restored splits back to a source enumerator. */
+    public static final RpcMethod RESTORED_SPLIT = new RpcMethod("Task", "restoredSplit");
 
     /** Asks a worker to clean the task logs of a finished job. */
     public static final RpcMethod CLEAN_LOG = new RpcMethod("Task", "cleanLog");
@@ -515,6 +525,111 @@ public final class TaskRpc {
     }
 
     /**
+     * Encodes a split assignment for one reader.
+     *
+     * @param taskLocation reader that receives the splits
+     * @param splits serialized source splits
+     * @return frame bytes
+     */
+    public static byte[] encodeSplitAssignmentRequest(
+            TaskLocation taskLocation, List<byte[]> splits) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    writeByteList(out, splits);
+                });
+    }
+
+    /**
+     * Decodes a split assignment.
+     *
+     * @param payload frame bytes produced by {@link #encodeSplitAssignmentRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static SplitAssignmentRequest decodeSplitAssignmentRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    return new SplitAssignmentRequest(location, readByteList(in));
+                });
+    }
+
+    /**
+     * Encodes a split request of a reader to its enumerator.
+     *
+     * @param taskLocation reader that requests splits
+     * @param enumeratorTask enumerator to ask
+     * @return frame bytes
+     */
+    public static byte[] encodeRequestSplitRequest(
+            TaskLocation taskLocation, TaskLocation enumeratorTask) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    writeTaskLocation(out, enumeratorTask);
+                });
+    }
+
+    /**
+     * Decodes a split request of a reader.
+     *
+     * @param payload frame bytes produced by {@link #encodeRequestSplitRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static RequestSplitRequest decodeRequestSplitRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation taskLocation = readTaskLocation(in);
+                    return new RequestSplitRequest(taskLocation, readTaskLocation(in));
+                });
+    }
+
+    /**
+     * Encodes restored splits for one subtask of an enumerator.
+     *
+     * @param enumeratorTask enumerator that receives the splits
+     * @param splits serialized source splits
+     * @param subtaskIndex subtask the splits belong to
+     * @return frame bytes
+     */
+    public static byte[] encodeRestoredSplitRequest(
+            TaskLocation enumeratorTask, List<byte[]> splits, int subtaskIndex) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, enumeratorTask);
+                    writeByteList(out, splits);
+                    out.writeInt(subtaskIndex);
+                });
+    }
+
+    /**
+     * Decodes restored splits of one subtask.
+     *
+     * @param payload frame bytes produced by {@link #encodeRestoredSplitRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static RestoredSplitRequest decodeRestoredSplitRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    List<byte[]> splits = readByteList(in);
+                    return new RestoredSplitRequest(location, splits, in.readInt());
+                });
+    }
+
+    /**
      * Encodes the member address of a task group. A {@code null} address is encoded as absent.
      *
      * @param address member that runs the task group, or {@code null} when nobody does
@@ -673,6 +788,108 @@ public final class TaskRpc {
          */
         public byte[] getSourceEvent() {
             return sourceEvent;
+        }
+    }
+
+    /** Decoded split assignment of one reader. */
+    public static final class SplitAssignmentRequest {
+
+        private final TaskLocation taskLocation;
+        private final List<byte[]> splits;
+
+        private SplitAssignmentRequest(TaskLocation taskLocation, List<byte[]> splits) {
+            this.taskLocation = taskLocation;
+            this.splits = splits;
+        }
+
+        /**
+         * Returns the reader that receives the splits.
+         *
+         * @return reader task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the serialized source splits.
+         *
+         * @return serialized splits
+         */
+        public List<byte[]> getSplits() {
+            return splits;
+        }
+    }
+
+    /** Decoded split request of one reader. */
+    public static final class RequestSplitRequest {
+
+        private final TaskLocation taskLocation;
+        private final TaskLocation enumeratorTask;
+
+        private RequestSplitRequest(TaskLocation taskLocation, TaskLocation enumeratorTask) {
+            this.taskLocation = taskLocation;
+            this.enumeratorTask = enumeratorTask;
+        }
+
+        /**
+         * Returns the reader that requests splits.
+         *
+         * @return reader task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the enumerator to ask.
+         *
+         * @return enumerator task location
+         */
+        public TaskLocation getEnumeratorTask() {
+            return enumeratorTask;
+        }
+    }
+
+    /** Decoded restored splits of one subtask. */
+    public static final class RestoredSplitRequest {
+
+        private final TaskLocation taskLocation;
+        private final List<byte[]> splits;
+        private final int subtaskIndex;
+
+        private RestoredSplitRequest(
+                TaskLocation taskLocation, List<byte[]> splits, int subtaskIndex) {
+            this.taskLocation = taskLocation;
+            this.splits = splits;
+            this.subtaskIndex = subtaskIndex;
+        }
+
+        /**
+         * Returns the enumerator that receives the splits.
+         *
+         * @return enumerator task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the serialized source splits.
+         *
+         * @return serialized splits
+         */
+        public List<byte[]> getSplits() {
+            return splits;
+        }
+
+        /**
+         * Returns the subtask the splits belong to.
+         *
+         * @return subtask index
+         */
+        public int getSubtaskIndex() {
+            return subtaskIndex;
         }
     }
 
@@ -855,6 +1072,30 @@ public final class TaskRpc {
             throw new ClusterException("Unknown connector jar type ordinal " + typeOrdinal);
         }
         return ConnectorJarIdentifier.of(jarId, types[typeOrdinal], readString(in), readString(in));
+    }
+
+    private static void writeByteList(DataOutputStream out, List<byte[]> values)
+            throws IOException {
+        if (values == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(values.size());
+        for (byte[] value : values) {
+            writeBytes(out, value);
+        }
+    }
+
+    private static List<byte[]> readByteList(DataInputStream in) throws IOException {
+        int count = in.readInt();
+        if (count < 0) {
+            return Collections.emptyList();
+        }
+        List<byte[]> values = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            values.add(readBytes(in));
+        }
+        return values;
     }
 
     private static void writeBytes(DataOutputStream out, byte[] value) throws IOException {

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
@@ -25,6 +26,7 @@ import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -39,6 +41,8 @@ import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 import com.hazelcast.cluster.Address;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -212,6 +216,37 @@ public final class TaskRpcService {
                     return TaskRpc.encodeEmptyResponse();
                 });
         registry.register(
+                TaskRpc.ASSIGN_SPLIT,
+                request -> {
+                    TaskRpc.SplitAssignmentRequest decoded =
+                            TaskRpc.decodeSplitAssignmentRequest(request);
+                    retryOnTaskContext(
+                            server, decoded.getTaskLocation(), () -> assignSplits(server, decoded));
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                TaskRpc.REQUEST_SPLIT,
+                request -> {
+                    TaskRpc.RequestSplitRequest decoded =
+                            TaskRpc.decodeRequestSplitRequest(request);
+                    retryOnTaskContext(
+                            server,
+                            decoded.getEnumeratorTask(),
+                            () -> requestSplit(server, decoded));
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
+                TaskRpc.RESTORED_SPLIT,
+                request -> {
+                    TaskRpc.RestoredSplitRequest decoded =
+                            TaskRpc.decodeRestoredSplitRequest(request);
+                    retryOnTaskContext(
+                            server,
+                            decoded.getTaskLocation(),
+                            () -> restoredSplits(server, decoded));
+                    return TaskRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 TaskRpc.CLEAN_LOG,
                 request -> {
                     long jobId = TaskRpc.decodeJobIdRequest(request);
@@ -335,10 +370,72 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.SOURCE_NO_MORE_ELEMENT);
         registry.unregister(TaskRpc.SOURCE_READER_EVENT);
         registry.unregister(TaskRpc.SOURCE_ENUMERATOR_EVENT);
+        registry.unregister(TaskRpc.ASSIGN_SPLIT);
+        registry.unregister(TaskRpc.REQUEST_SPLIT);
+        registry.unregister(TaskRpc.RESTORED_SPLIT);
         registry.unregister(TaskRpc.CLEAN_LOG);
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
         registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);
         registry.unregister(TaskRpc.NOTIFY_TASK_RESTORE);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void assignSplits(SeaTunnelServer server, TaskRpc.SplitAssignmentRequest request)
+            throws Exception {
+        TaskLocation location = request.getTaskLocation();
+        SourceSeaTunnelTask task = server.getTaskExecutionService().getTask(location);
+        ClassLoader taskClassLoader =
+                server.getTaskExecutionService()
+                        .getExecutionContext(location.getTaskGroupLocation())
+                        .getClassLoader(task.getTaskID());
+        ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
+        List<SourceSplit> deserializeSplits = new ArrayList<>();
+        try {
+            Thread.currentThread().setContextClassLoader(taskClassLoader);
+            for (byte[] split : request.getSplits()) {
+                deserializeSplits.add((SourceSplit) task.getSplitSerializer().deserialize(split));
+            }
+        } finally {
+            Thread.currentThread().setContextClassLoader(mainClassLoader);
+        }
+        task.receivedSourceSplit(deserializeSplits);
+    }
+
+    private static void requestSplit(SeaTunnelServer server, TaskRpc.RequestSplitRequest request)
+            throws Exception {
+        TaskLocation enumerator = request.getEnumeratorTask();
+        ClassLoader classLoader =
+                server.getTaskExecutionService()
+                        .getExecutionContext(enumerator.getTaskGroupLocation())
+                        .getClassLoader(request.getTaskLocation().getTaskID());
+        ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(classLoader);
+        SourceSplitEnumeratorTask<?> task = server.getTaskExecutionService().getTask(enumerator);
+        task.requestSplit(request.getTaskLocation().getTaskIndex());
+        Thread.currentThread().setContextClassLoader(oldClassLoader);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void restoredSplits(SeaTunnelServer server, TaskRpc.RestoredSplitRequest request)
+            throws Exception {
+        TaskLocation location = request.getTaskLocation();
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        SourceSplitEnumeratorTask task = taskExecutionService.getTask(location);
+        ClassLoader taskClassLoader =
+                taskExecutionService
+                        .getExecutionContext(location.getTaskGroupLocation())
+                        .getClassLoader(task.getTaskID());
+        ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
+        List<SourceSplit> deserializeSplits = new ArrayList<>();
+        try {
+            Thread.currentThread().setContextClassLoader(taskClassLoader);
+            for (byte[] split : request.getSplits()) {
+                deserializeSplits.add((SourceSplit) task.getSplitSerializer().deserialize(split));
+            }
+            task.addSplitsBack(deserializeSplits, request.getSubtaskIndex());
+        } finally {
+            Thread.currentThread().setContextClassLoader(mainClassLoader);
+        }
     }
 
     private static void retryOnTaskContext(
