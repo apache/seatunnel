@@ -28,6 +28,8 @@ import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.relational.TableId;
 
@@ -36,6 +38,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -321,8 +324,9 @@ class IncrementalSplitAssignerTest {
                 split.getTableStartupOffsets());
     }
 
-    @Test
-    void shouldNotRecreateIncrementalSplitsWhenRestoredReadersHoldThem() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldNotRecreateIncrementalSplitsWhenRestoredReadersHoldThem(boolean legacyState) {
         SourceConfig sourceConfig = mock(SourceConfig.class);
         OffsetFactory offsetFactory = mock(OffsetFactory.class);
         when(sourceConfig.getStartupConfig())
@@ -338,6 +342,11 @@ class IncrementalSplitAssignerTest {
         assigner.getNext();
 
         IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+        if (legacyState) {
+            checkpoint =
+                    new IncrementalPhaseState(
+                            checkpoint.getStartupOffset(), checkpoint.getStopOffset(), true);
+        }
         IncrementalSplitAssigner<SourceConfig> restoredAssigner =
                 new IncrementalSplitAssigner<>(
                         createContext(sourceConfig, Collections.singleton(tableId)),
@@ -387,6 +396,60 @@ class IncrementalSplitAssignerTest {
 
         assertEquals(capturedTables, restoredTables);
         assertFalse(restoredAssigner.getNext().isPresent());
+    }
+
+    @Test
+    void shouldPruneRemovedTablesFromCheckpointedQueue() {
+        TableId retainedTable = TableId.parse("database.schema.retained");
+        TableId removedTable = TableId.parse("database.schema.removed");
+        Offset startupOffset = new TestOffset(100);
+        Offset stopOffset = new TestOffset(300);
+        Map<TableId, Offset> tableOffsets = new HashMap<>();
+        tableOffsets.put(retainedTable, new TestOffset(150));
+        tableOffsets.put(removedTable, new TestOffset(200));
+        IncrementalSplit mixedSplit =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(retainedTable, removedTable),
+                        startupOffset,
+                        stopOffset,
+                        Collections.emptyList(),
+                        null,
+                        Collections.singletonMap(removedTable, new byte[] {1}),
+                        tableOffsets);
+        IncrementalSplit removedSplit =
+                new IncrementalSplit(
+                        "incremental-split-1",
+                        Collections.singletonList(removedTable),
+                        startupOffset,
+                        stopOffset,
+                        Collections.emptyList());
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(
+                                mock(SourceConfig.class), Collections.singleton(retainedTable)),
+                        2,
+                        mock(OffsetFactory.class),
+                        new IncrementalPhaseState(
+                                startupOffset,
+                                stopOffset,
+                                true,
+                                Arrays.asList(mixedSplit, removedSplit),
+                                new HashSet<>(Arrays.asList(retainedTable, removedTable))));
+
+        IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
+        assertEquals(Collections.singleton(retainedTable), checkpoint.getAssignedTables());
+        assertEquals(1, checkpoint.getRemainingSplits().size());
+        IncrementalSplit restored = assigner.getNext().get().asIncrementalSplit();
+        assertEquals(mixedSplit.splitId(), restored.splitId());
+        assertEquals(Collections.singletonList(retainedTable), restored.getTableIds());
+        assertSame(startupOffset, restored.getStartupOffset());
+        assertSame(stopOffset, restored.getStopOffset());
+        assertEquals(
+                Collections.singletonMap(retainedTable, new TestOffset(150)),
+                restored.getTableStartupOffsets());
+        assertTrue(restored.getHistoryTableChanges().isEmpty());
+        assertFalse(assigner.getNext().isPresent());
     }
 
     @Test

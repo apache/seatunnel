@@ -58,6 +58,12 @@ public class IncrementalSourceEnumerator
 
     private volatile boolean running;
 
+    /** Whether a split is being delivered outside the context lock, guarded by that lock */
+    private boolean assigningSplit;
+
+    /** Failed delivery whose reader ownership is unknown, guarded by the context lock */
+    private Throwable splitAssignmentFailure;
+
     public IncrementalSourceEnumerator(
             SourceSplitEnumerator.Context<SourceSplitBase> context, SplitAssigner splitAssigner) {
         this.context = context;
@@ -161,8 +167,19 @@ public class IncrementalSourceEnumerator
     }
 
     @Override
-    public PendingSplitsState snapshotState(long checkpointId) {
-        return splitAssigner.snapshotState(checkpointId);
+    public PendingSplitsState snapshotState(long checkpointId) throws InterruptedException {
+        synchronized (context) {
+            // Zeta sends reader barriers under this same lock. Finish delivery before allowing
+            // that barrier through, but release the lock while waiting for reader callbacks.
+            while (assigningSplit) {
+                context.wait();
+            }
+            if (splitAssignmentFailure != null) {
+                throw new IllegalStateException(
+                        "Cannot checkpoint after split assignment failed", splitAssignmentFailure);
+            }
+            return splitAssigner.snapshotState(checkpointId);
+        }
     }
 
     @Override
@@ -195,10 +212,23 @@ public class IncrementalSourceEnumerator
             Optional<SourceSplitBase> split;
             synchronized (context) {
                 split = splitAssigner.getNext();
+                assigningSplit = split.isPresent();
             }
             if (split.isPresent()) {
                 final SourceSplitBase sourceSplit = split.get();
-                context.assignSplit(nextAwaiting, sourceSplit);
+                try {
+                    context.assignSplit(nextAwaiting, sourceSplit);
+                } catch (Throwable e) {
+                    synchronized (context) {
+                        splitAssignmentFailure = e;
+                    }
+                    throw e;
+                } finally {
+                    synchronized (context) {
+                        assigningSplit = false;
+                        context.notifyAll();
+                    }
+                }
                 awaitingReader.remove();
                 LOG.debug("Assign split {} to subtask {}", sourceSplit, nextAwaiting);
             } else {
