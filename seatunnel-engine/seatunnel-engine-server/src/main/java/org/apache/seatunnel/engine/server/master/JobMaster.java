@@ -518,21 +518,11 @@ public class JobMaster {
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
-        // Fixed-slot mode is declarative: no active slot request happens here. Pipelines are
-        // covered by failover-reusable slots where possible, registered into the ResourceMatcher
-        // otherwise, and the matcher grants slots on every worker-truth update.
-        if (isFixedSlotMode()) {
-            return preApplyResourcesFixedSlot(subPlan);
-        }
-
-        // When starting to apply for task resources, reset the worker's slot allocation information
-        // Mainly used in two scenarios:
-        // 1. When based on the SYSTEM_LOAD strategy, the system load cannot change dynamically, and
-        // the resources used by each slot need to be calculated and inferred
-        // 2. When based on the SLOT_RATIO strategy, registerWorker is not updated in real time, and
-        // is used to record the slot application status
-        //        ((AbstractResourceManager) resourceManager)
-        //                .setWorkerAssignedSlots(new ConcurrentHashMap<>());
+        // Reset the strategy's assigned-slot bookkeeping on EVERY pre-apply, in both slot modes.
+        // The strategy classes never initialize this map themselves; the fixed-slot declarative
+        // path below reaches the same strategies through
+        // ResourceRequestHandler#preCheckWorkerResource -> selectWorker, so skipping the reset
+        // leaves the map null and the first allocation attempt throws an NPE instead of allocating.
         SlotAllocationStrategy slotAllocationStrategy =
                 ((AbstractResourceManager) resourceManager).getSlotAllocationStrategy();
         if (slotAllocationStrategy instanceof SlotRatioStrategy) {
@@ -541,6 +531,13 @@ public class JobMaster {
         } else if (slotAllocationStrategy instanceof SystemLoadStrategy) {
             ((SystemLoadStrategy) slotAllocationStrategy)
                     .setWorkerAssignedSlots(new ConcurrentHashMap<>());
+        }
+
+        // Fixed-slot mode is declarative: no active slot request happens here. Pipelines are
+        // covered by failover-reusable slots where possible, registered into the ResourceMatcher
+        // otherwise, and the matcher grants slots on every worker-truth update.
+        if (isFixedSlotMode()) {
+            return preApplyResourcesFixedSlot(subPlan);
         }
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
@@ -767,11 +764,10 @@ public class JobMaster {
 
     /**
      * Matcher/pre-apply grant attempt for one pipeline: requests the task groups that are not yet
-     * covered in one all-or-nothing allocation when the current free-slot view can satisfy them,
-     * and merges the granted futures into the plan's pre-applied map. Deploying the covered
-     * pipeline is up to the caller: the whole-job pre-apply leaves it to the pipeline state
-     * process, the matcher round restarts the state process. On failure partial allocations are
-     * released by the request handler and the pipeline stays registered for the next match round.
+     * covered in one all-or-nothing allocation. Deploying the covered pipeline is up to the caller:
+     * the whole-job pre-apply leaves it to the pipeline state process, the matcher round restarts
+     * the state process. On failure partial allocations are released by the request handler and the
+     * pipeline stays registered for the next match round.
      *
      * @return {@code true} when every task group of the pipeline is now covered
      */
@@ -792,9 +788,13 @@ public class JobMaster {
         if (needApplyLocations.isEmpty()) {
             return true;
         }
-        if (freeSlotCount(subPlan.getTags()) < needApplyLocations.size()) {
-            return false;
-        }
+        // No master-view gate here: the heartbeat view of free slots can be transiently stale or
+        // reordered (release acknowledgments race each other into heartbeat), while the real grant
+        // decision happens on the worker's live slot state inside the request below. Gating on the
+        // view would reject an admission that the worker would happily grant — fatal under the
+        // REJECT schedule strategy, where a pre-apply false fails the whole job on the spot.
+        // ResourceRequestHandler#preCheckWorkerResource already provides the cheap view-level
+        // check, and it sends no RPC at all when no worker looks available.
         CompletableFuture<List<SlotProfile>> aggregateFuture =
                 ResourceUtils.applyResourceForSubPlan(
                         resourceManager,
@@ -814,6 +814,9 @@ public class JobMaster {
                         new ExecutionAddress(
                                 slot.getWorker().getHost(), slot.getWorker().getPort()));
             }
+            // A fresh allocation after failover is the first successful allocation, so retained
+            // slots must not be consulted by any later restore of this job.
+            masterFailoverRestore = false;
             LOGGER.info(
                     String.format(
                             "Resource matcher granted %d slots to pipeline %s",
@@ -836,14 +839,6 @@ public class JobMaster {
 
     private ResourceMatcher getResourceMatcher() {
         return getCoordinatorService().getResourceMatcher();
-    }
-
-    private int freeSlotCount(Map<String, String> tags) {
-        return resourceManager.getUnassignedSlots(tags).size();
-    }
-
-    private int taskGroupCount(SubPlan pipeline) {
-        return pipeline.getCoordinatorVertexList().size() + pipeline.getPhysicalVertexList().size();
     }
 
     /**
@@ -1167,6 +1162,11 @@ public class JobMaster {
                                         pipelineLocation.getPipelineId(),
                                         k -> new CopyOnWriteArrayList<>())
                                 .add(taskGroupSlotProfile);
+                        // The slot is back in the pool, so the pre-applied future that pointed at
+                        // it is dead weight: keeping it would let the declarative matcher treat
+                        // this task group as covered by a released slot and deploy onto a profile
+                        // the worker no longer owns.
+                        physicalPlan.getPreApplyResourceFutures().remove(taskGroupLocation);
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
@@ -1210,6 +1210,18 @@ public class JobMaster {
                                 .join();
                         ownedSlotProfilesIMap.remove(subPlan.getPipelineLocation());
                         releasedSlotWhenTaskGroupFinished.remove(subPlan.getPipelineId());
+                        // Invalidate the pre-applied futures of this pipeline: every slot they
+                        // pointed at just returned to the pool. A following in-place restore
+                        // (the FAILED/CANCELED branch of the pipeline state process) must see no
+                        // coverage here, otherwise it would redeploy onto the released profiles
+                        // and fail with WrongTargetSlotException on every restore attempt.
+                        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                                physicalPlan.getPreApplyResourceFutures();
+                        Stream.concat(
+                                        subPlan.getCoordinatorVertexList().stream(),
+                                        subPlan.getPhysicalVertexList().stream())
+                                .map(PhysicalVertex::getTaskGroupLocation)
+                                .forEach(futures::remove);
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
