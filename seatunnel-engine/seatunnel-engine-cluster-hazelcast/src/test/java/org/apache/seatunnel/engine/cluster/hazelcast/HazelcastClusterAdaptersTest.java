@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.cluster.event.EventBuffer;
 import org.apache.seatunnel.engine.cluster.event.EventBufferBatch;
 import org.apache.seatunnel.engine.cluster.identity.CoordinatorIdentity;
 import org.apache.seatunnel.engine.cluster.membership.WorkerMember;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,9 @@ import com.hazelcast.cluster.Member;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.instance.impl.HazelcastInstanceProxy;
+import com.hazelcast.internal.serialization.SerializationService;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -38,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -119,6 +124,28 @@ class HazelcastClusterAdaptersTest {
             assertEquals(2, batch.size());
             assertEquals(2, batch.readCount());
             assertEquals(Arrays.asList("first", "second"), events);
+        } finally {
+            instance.shutdown();
+        }
+    }
+
+    @Test
+    void taskPayloadSerializerKeepsTheHazelcastPayloadBytes() {
+        HazelcastInstance instance = newInstance();
+        try {
+            await(() -> instance.getCluster().getMembers().size() == 1);
+            HazelcastInstanceImpl member =
+                    instance instanceof HazelcastInstanceProxy
+                            ? ((HazelcastInstanceProxy) instance).getOriginal()
+                            : (HazelcastInstanceImpl) instance;
+            SerializationService serializationService = member.getSerializationService();
+            TaskPayloadSerializer serializer =
+                    new HazelcastTaskPayloadSerializer(serializationService);
+
+            byte[] payload = serializer.serialize("task-payload");
+
+            assertArrayEquals(serializationService.toData("task-payload").toByteArray(), payload);
+            assertEquals("task-payload", serializer.deserialize(payload));
         } finally {
             instance.shutdown();
         }

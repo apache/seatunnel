@@ -352,8 +352,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         location,
                         "testClassloaderSplit",
                         Arrays.asList(
-                                nodeEngine.getSerializationService().toData(testTask1),
-                                nodeEngine.getSerializationService().toData(testTask2)),
+                                server.getTaskPayloadSerializer().serialize(testTask1),
+                                server.getTaskPayloadSerializer().serialize(testTask2)),
                         Arrays.asList(
                                 Collections.singleton(new URL(fakeFile)),
                                 Collections.singleton(new URL(consoleFile))),
@@ -415,8 +415,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         new TaskGroupLocation(testJobId, 1, 1),
                         "testDeployTaskReleasesClassLoadersWhenDeserializationFails",
                         Arrays.asList(
-                                nodeEngine.getSerializationService().toData(validTask),
-                                nodeEngine.getSerializationService().toData("not a task")),
+                                server.getTaskPayloadSerializer().serialize(validTask),
+                                server.getTaskPayloadSerializer().serialize("not a task")),
                         Arrays.asList(testJars, testJars),
                         Arrays.asList(emptySet(), emptySet()));
 
@@ -464,7 +464,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         location,
                         "testDeployTaskHandlesFailureBeforeContextPublication",
                         Collections.singletonList(
-                                nodeEngine.getSerializationService().toData(task)),
+                                server.getTaskPayloadSerializer().serialize(task)),
                         Collections.singletonList(testJars),
                         Collections.singletonList(emptySet()));
 
@@ -722,8 +722,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         location,
                         "idempotency-test",
                         Arrays.asList(
-                                nodeEngine.getSerializationService().toData(testTask1),
-                                nodeEngine.getSerializationService().toData(testTask2)),
+                                server.getTaskPayloadSerializer().serialize(testTask1),
+                                server.getTaskPayloadSerializer().serialize(testTask2)),
                         Arrays.asList(emptySet(), emptySet()),
                         Arrays.asList(emptySet(), emptySet()));
 

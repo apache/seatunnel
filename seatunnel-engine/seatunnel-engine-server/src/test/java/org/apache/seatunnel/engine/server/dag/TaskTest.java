@@ -198,7 +198,8 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
-                                new EngineConfig())
+                                new EngineConfig(),
+                                server.getTaskPayloadSerializer())
                         .f0();
 
         Assertions.assertEquals(physicalPlan.getPipelineList().size(), 1);
@@ -270,7 +271,8 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
-                                new EngineConfig())
+                                new EngineConfig(),
+                                server.getTaskPayloadSerializer())
                         .f0();
         Assertions.assertEquals(2, physicalPlan.getPipelineList().size());
         for (int i = 0; i < physicalPlan.getPipelineList().size(); i++) {

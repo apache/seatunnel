@@ -22,8 +22,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
-import com.hazelcast.internal.nio.IOUtil;
-import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -48,7 +46,9 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
 
     private String taskGroupName;
 
-    private List<Data> tasksData;
+    // Opaque task payload bytes produced by the control plane's TaskPayloadSerializer. Keeping
+    // bytes rather than Hazelcast Data lets the quorum plane deploy the same message.
+    private List<byte[]> tasksData;
 
     private List<Set<URL>> jars;
 
@@ -84,8 +84,10 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
         out.writeObject(jars);
         out.writeObject(connectorJarIdentifiers);
         out.writeInt(tasksData.size());
-        for (Data data : tasksData) {
-            IOUtil.writeData(out, data);
+        for (byte[] data : tasksData) {
+            // Identical to IOUtil.writeData(Data): the Hazelcast wire format stores the payload
+            // array with a length prefix.
+            out.writeByteArray(data);
         }
         out.writeObject(taskGroupLocation);
         out.writeString(taskGroupName);
@@ -101,7 +103,7 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
         int size = in.readInt();
         tasksData = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            tasksData.add(IOUtil.readData(in));
+            tasksData.add(in.readByteArray());
         }
         taskGroupLocation = in.readObject();
         taskGroupName = in.readString();

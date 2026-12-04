@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTestin
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.TaskGroupDeployException;
@@ -54,7 +55,6 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
-import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
@@ -101,6 +101,9 @@ public class PhysicalVertex {
     // including the storage path of the Jar package on the server.
     private final List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
 
+    /** Encodes task objects for the deployment message of the active control plane. */
+    private final TaskPayloadSerializer taskPayloadSerializer;
+
     private final JobStateStore runningJobStateStore;
 
     /**
@@ -141,12 +144,14 @@ public class PhysicalVertex {
             long initializationTimestamp,
             @NonNull NodeEngine nodeEngine,
             @NonNull JobStateStore runningJobStateStore,
-            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap) {
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
+            @NonNull TaskPayloadSerializer taskPayloadSerializer) {
         this.taskGroupLocation = taskGroup.getTaskGroupLocation();
         this.taskGroup = taskGroup;
         this.flakeIdGenerator = flakeIdGenerator;
         this.pluginJarsUrls = pluginJarsUrls;
         this.connectorJarIdentifiers = connectorJarIdentifiers;
+        this.taskPayloadSerializer = taskPayloadSerializer;
 
         Long[] stateTimestamps = new Long[ExecutionState.values().length];
         if (runningJobStateTimestampsIMap.get(taskGroup.getTaskGroupLocation()) == null) {
@@ -338,9 +343,9 @@ public class PhysicalVertex {
 
     @VisibleForTesting
     public TaskGroupImmutableInformation getTaskGroupImmutableInformation() {
-        List<Data> tasksData =
+        List<byte[]> tasksData =
                 this.taskGroup.getTasks().stream()
-                        .map(task -> (Data) nodeEngine.getSerializationService().toData(task))
+                        .map(taskPayloadSerializer::serialize)
                         .collect(Collectors.toList());
         return new TaskGroupImmutableInformation(
                 this.taskGroup.getTaskGroupLocation().getJobId(),

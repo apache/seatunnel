@@ -301,7 +301,8 @@ public class JobMaster {
                             runningJobStateStore,
                             runningJobStateTimestampsIMap,
                             engineConfig.getQueueType(),
-                            engineConfig);
+                            engineConfig,
+                            seaTunnelServer.getTaskPayloadSerializer());
             this.physicalPlan = planTuple.f0();
             this.physicalPlan.setJobMaster(this);
             this.checkpointPlanMap = planTuple.f1();

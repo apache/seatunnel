@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -129,6 +130,9 @@ public class PhysicalPlanGenerator {
 
     private final QueueType queueType;
 
+    /** Encodes task objects for the deployment message of the active control plane. */
+    private final TaskPayloadSerializer taskPayloadSerializer;
+
     private final ObservabilityConfig observabilityConfig;
 
     public PhysicalPlanGenerator(
@@ -141,7 +145,8 @@ public class PhysicalPlanGenerator {
             @NonNull EngineIdGenerator flakeIdGenerator,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
-            @NonNull QueueType queueType) {
+            @NonNull QueueType queueType,
+            @NonNull TaskPayloadSerializer taskPayloadSerializer) {
         this.pipelines = executionPlan.getPipelines();
         this.nodeEngine = nodeEngine;
         this.jobImmutableInformation = jobImmutableInformation;
@@ -156,6 +161,7 @@ public class PhysicalPlanGenerator {
         this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
         this.queueType = queueType;
+        this.taskPayloadSerializer = taskPayloadSerializer;
         this.observabilityConfig =
                 ObservabilityConfig.fromEnvOptions(
                         jobImmutableInformation.getJobConfig().getEnvOptions());
@@ -327,7 +333,8 @@ public class PhysicalPlanGenerator {
                                         initializationTimestamp,
                                         nodeEngine,
                                         runningJobStateStore,
-                                        runningJobStateTimestampsIMap);
+                                        runningJobStateTimestampsIMap,
+                                        taskPayloadSerializer);
                             } else {
                                 return null;
                             }
@@ -380,7 +387,8 @@ public class PhysicalPlanGenerator {
                                     initializationTimestamp,
                                     nodeEngine,
                                     runningJobStateStore,
-                                    runningJobStateTimestampsIMap);
+                                    runningJobStateTimestampsIMap,
+                                    taskPayloadSerializer);
                         })
                 .collect(Collectors.toList());
     }
@@ -511,7 +519,8 @@ public class PhysicalPlanGenerator {
                                                     initializationTimestamp,
                                                     nodeEngine,
                                                     runningJobStateStore,
-                                                    runningJobStateTimestampsIMap));
+                                                    runningJobStateTimestampsIMap,
+                                                    taskPayloadSerializer));
                                 } else {
                                     t.add(
                                             new PhysicalVertex(
@@ -533,7 +542,8 @@ public class PhysicalPlanGenerator {
                                                     initializationTimestamp,
                                                     nodeEngine,
                                                     runningJobStateStore,
-                                                    runningJobStateTimestampsIMap));
+                                                    runningJobStateTimestampsIMap,
+                                                    taskPayloadSerializer));
                                 }
                             }
                             return t.stream();

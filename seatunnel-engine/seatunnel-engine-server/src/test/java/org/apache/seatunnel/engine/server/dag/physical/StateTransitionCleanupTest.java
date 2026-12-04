@@ -403,7 +403,8 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                                 new HazelcastJobStateStore(runningJobState),
                                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                                 BLOCKINGQUEUE,
-                                new EngineConfig())
+                                new EngineConfig(),
+                                server.getTaskPayloadSerializer())
                         .f0();
 
         return new PlanWithStateMaps(physicalPlan, runningJobState, runningJobStateTimestamps);

@@ -201,6 +201,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 System.currentTimeMillis(),
                 nodeEngine,
                 new HazelcastJobStateStore(runningJobStateIMap),
-                new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap));
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
+                server.getTaskPayloadSerializer());
     }
 }

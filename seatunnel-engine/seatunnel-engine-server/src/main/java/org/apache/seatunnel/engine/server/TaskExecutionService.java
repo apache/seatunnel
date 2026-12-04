@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
@@ -162,6 +163,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Service for managing class loaders for connector jars. */
     private final ClassLoaderService classLoaderService;
 
+    /** Decodes the opaque task payloads of a deployment message. */
+    private final TaskPayloadSerializer taskPayloadSerializer;
+
     /** Logger for this service. */
     private final Logger logger;
 
@@ -261,7 +265,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             ClassLoaderService classLoaderService,
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
-            EventService eventService) {
+            EventService eventService,
+            TaskPayloadSerializer taskPayloadSerializer) {
         seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         this.hzInstanceName = nodeEngine.getHazelcastInstance().getName();
         this.nodeEngine = nodeEngine;
@@ -286,6 +291,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 new ServerConnectorPackageClient(nodeEngine, seaTunnelConfig);
 
         this.eventService = eventService;
+        this.taskPayloadSerializer = taskPayloadSerializer;
 
         int timerPoolSize = seaTunnelConfig.getEngineConfig().getTimerFlushPoolSize();
         timerFlushWorker =
@@ -484,7 +490,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         try {
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiersList =
                     taskImmutableInfo.getConnectorJarIdentifiers();
-            List<Data> taskData = taskImmutableInfo.getTasksData();
+            List<byte[]> taskData = taskImmutableInfo.getTasksData();
             ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
             List<Task> tasks = new ArrayList<>();
             ConcurrentHashMap<Long, Collection<URL>> taskJars = new ConcurrentHashMap<>();
@@ -510,7 +516,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 acquiredClassLoaderJars.add(classLoaderJars);
                 Task task;
                 if (jars.isEmpty()) {
-                    task = nodeEngine.getSerializationService().toObject(taskData.get(i));
+                    task = (Task) taskPayloadSerializer.deserialize(taskData.get(i));
                 } else {
                     task = (Task) deserializeWithClassLoader(classLoader, taskData.get(i));
                 }
@@ -1812,12 +1818,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * <p>Task code refers to connector classes by name, so the deserialization that reconstructs it
      * must see the jars resolved for the job.
      */
-    private Object deserializeWithClassLoader(ClassLoader classLoader, Data taskData) {
+    private Object deserializeWithClassLoader(ClassLoader classLoader, byte[] taskData) {
         Thread currentThread = Thread.currentThread();
         ClassLoader previousClassLoader = currentThread.getContextClassLoader();
         currentThread.setContextClassLoader(classLoader);
         try {
-            return nodeEngine.getSerializationService().toObject(taskData);
+            return taskPayloadSerializer.deserialize(taskData);
         } finally {
             currentThread.setContextClassLoader(previousClassLoader);
         }

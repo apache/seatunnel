@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.utils.Tuple2;
@@ -48,7 +49,8 @@ public class PlanUtils {
             @NonNull JobStateStore runningJobStateIMap,
             @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull QueueType queueType,
-            @NonNull EngineConfig engineConfig) {
+            @NonNull EngineConfig engineConfig,
+            @NonNull TaskPayloadSerializer taskPayloadSerializer) {
         return new PhysicalPlanGenerator(
                         new ExecutionPlanGenerator(
                                         logicalDag, jobImmutableInformation, engineConfig)
@@ -61,7 +63,8 @@ public class PlanUtils {
                         flakeIdGenerator,
                         runningJobStateIMap,
                         runningJobStateTimestampsIMap,
-                        queueType)
+                        queueType,
+                        taskPayloadSerializer)
                 .generate();
     }
 }

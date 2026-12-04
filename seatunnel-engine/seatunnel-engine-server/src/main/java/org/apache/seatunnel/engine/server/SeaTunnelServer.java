@@ -20,7 +20,9 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.engine.cluster.event.EventBufferFactory;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBufferFactory;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastTaskPayloadSerializer;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationValidator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -134,6 +136,7 @@ public class SeaTunnelServer
 
     @Getter private EventService eventService;
     @Getter private EventBufferFactory eventBufferFactory;
+    @Getter private TaskPayloadSerializer taskPayloadSerializer;
 
     /**
      * Constructs an uninitialized server.
@@ -184,6 +187,8 @@ public class SeaTunnelServer
         this.leadershipSource = new HazelcastLeadershipSource(nodeEngine, () -> isRunning);
         this.eventBufferFactory =
                 new HazelcastEventBufferFactory(nodeEngine.getHazelcastInstance());
+        this.taskPayloadSerializer =
+                new HazelcastTaskPayloadSerializer(nodeEngine.getSerializationService());
         BaseService.retainRunningJobDagJsonCache();
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type
@@ -290,7 +295,11 @@ public class SeaTunnelServer
     private void startWorker() {
         taskExecutionService =
                 new TaskExecutionService(
-                        classLoaderService, nodeEngine, engineContext, eventService);
+                        classLoaderService,
+                        nodeEngine,
+                        engineContext,
+                        eventService,
+                        taskPayloadSerializer);
         nodeEngine.getMetricsRegistry().registerDynamicMetricsProvider(taskExecutionService);
         taskExecutionService.start();
         getSlotService();

@@ -260,7 +260,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                             Collections.singletonList(
                                     nodeEngine
                                             .getSerializationService()
-                                            .toData(new GatedTask(controlTaskId, controlJobId))),
+                                            .toData(new GatedTask(controlTaskId, controlJobId))
+                                            .toByteArray()),
                             Collections.singletonList(controlTaskJars),
                             Collections.singletonList(emptySet()));
 
@@ -375,7 +376,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                             Arrays.asList(
                                     nodeEngine
                                             .getSerializationService()
-                                            .toData(new PassiveTask(1L)),
+                                            .toData(new PassiveTask(1L))
+                                            .toByteArray(),
                                     // Deserializes fine, then throws from setTaskExecutionContext
                                     // inside deployLocalTask, after both classloaders were acquired
                                     // and the TaskGroup was constructed.
@@ -383,7 +385,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                                             .getSerializationService()
                                             .toData(
                                                     new ContextInjectionFailureTask(
-                                                            2L, failureMessage))),
+                                                            2L, failureMessage))
+                                            .toByteArray()),
                             Arrays.asList(validTaskJars, failingTaskJars),
                             Arrays.asList(emptySet(), emptySet()));
 
