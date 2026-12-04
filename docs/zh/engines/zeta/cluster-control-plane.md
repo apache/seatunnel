@@ -82,3 +82,17 @@ seatunnel:
 - `worker.heartbeat-interval` 或 `controller.election-timeout` 不短于 `worker.lease-timeout`。
 
 当 `backend: hazelcast` 时不校验该节，因此已有配置中无关的 `cluster` 键不受影响。
+
+## 查看元数据快照
+
+控制器会把元数据快照写入 `cluster.controller.metadata-dir`。快照可以拷走：从控制器或备份中
+复制一个快照后，无需启动集群即可用 `bin` 目录中的快照工具渲染：
+
+```bash
+./bin/seatunnel-snapshot.sh snapshot inspect --file /data/seatunnel/metadata/snapshot
+```
+
+工具按行输出事实：特性级别、控制器、作业、已结束作业、槽位、Worker 及其隔离原因、清理与错误
+处理器计数、连接器 jar 引用。输出经过排序且不含自身时间戳，因此两份输出的 diff 只反映元数据
+变化。使用 `--output <file>` 可写入文件而不是标准输出。文件无法读取或不是元数据快照时，工具以
+非零状态退出，可安全用于运维脚本。

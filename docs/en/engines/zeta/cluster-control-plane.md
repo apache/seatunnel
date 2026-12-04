@@ -94,3 +94,20 @@ With `backend: raft`, startup fails with an actionable message when:
 
 With `backend: hazelcast` this section is not validated, so an existing configuration that already
 has unrelated keys under `cluster` keeps working.
+
+## Inspecting metadata snapshots
+
+A controller writes metadata snapshots under `cluster.controller.metadata-dir`. Snapshots are
+portable: copy one from a controller or a backup and render it without starting a cluster, using
+the snapshot tool shipped in `bin`:
+
+```bash
+./bin/seatunnel-snapshot.sh snapshot inspect --file /data/seatunnel/metadata/snapshot
+```
+
+The tool prints one fact per line — feature level, controllers, jobs, finished jobs, slots,
+workers and their fences, cleanup and error-handler counters, connector jar references. Output is
+sorted and contains no timestamps of its own, so a diff between two dumps shows only metadata
+changes. Pass `--output <file>` to write the dump to a file instead of standard output. The tool
+exits non-zero when the file cannot be read or is not a metadata snapshot, so it is safe to use in
+operational scripts.
