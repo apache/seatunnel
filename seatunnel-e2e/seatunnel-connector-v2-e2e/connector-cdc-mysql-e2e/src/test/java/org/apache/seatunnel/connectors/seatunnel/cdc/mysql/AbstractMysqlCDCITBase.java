@@ -294,7 +294,11 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                                 + "engine logs after the f_bigint=20000 update");
                                 Assertions.assertTrue(
                                         failureLogs.contains(
-                                                "for table " + MYSQL_DATABASE + "." + SINK_TABLE),
+                                                "JDBC batch flush failed for table "
+                                                        + MYSQL_DATABASE
+                                                        + "."
+                                                        + SINK_TABLE
+                                                        + "."),
                                         "sink failure should identify the target table, but was: "
                                                 + failureLogs);
                             });
