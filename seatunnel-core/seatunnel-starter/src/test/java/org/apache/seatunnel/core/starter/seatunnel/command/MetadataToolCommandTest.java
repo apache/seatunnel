@@ -19,6 +19,7 @@ package org.apache.seatunnel.core.starter.seatunnel.command;
 
 import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.args.MetadataToolCommandArgs;
+import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataCodec;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
@@ -198,6 +199,45 @@ class MetadataToolCommandTest {
         missingClusterName.setParameters(Collections.singletonList("format"));
         missingClusterName.setMetadataDirectory("/data/metadata");
         assertThrows(ParameterException.class, missingClusterName::validateCommandOptions);
+    }
+
+    @Test
+    void parsesTheOperationFromActualCommandLineArguments() {
+        MetadataToolCommandArgs quorum =
+                CommandLineUtils.parse(
+                        new String[] {
+                            "quorum",
+                            "status",
+                            "--voters",
+                            "1@host1:5803",
+                            "--metadata-dir",
+                            "/data/metadata"
+                        },
+                        new MetadataToolCommandArgs(),
+                        "seatunnel-metadata.sh",
+                        false,
+                        MetadataToolCommandArgs::validateCommandOptions);
+        assertEquals("quorum-status", quorum.getOperation());
+
+        MetadataToolCommandArgs format =
+                CommandLineUtils.parse(
+                        new String[] {
+                            "format", "--metadata-dir", "/data/metadata", "--cluster-name", "prod"
+                        },
+                        new MetadataToolCommandArgs(),
+                        "seatunnel-metadata.sh",
+                        false,
+                        MetadataToolCommandArgs::validateCommandOptions);
+        assertEquals("format", format.getOperation());
+
+        MetadataToolCommandArgs inspect =
+                CommandLineUtils.parse(
+                        new String[] {"inspect", "--file", "/tmp/snapshot"},
+                        new MetadataToolCommandArgs(),
+                        "seatunnel-metadata.sh",
+                        false,
+                        MetadataToolCommandArgs::validateCommandOptions);
+        assertEquals("inspect", inspect.getOperation());
     }
 
     private static void await(BooleanSupplier condition, long timeoutMillis, String what) {

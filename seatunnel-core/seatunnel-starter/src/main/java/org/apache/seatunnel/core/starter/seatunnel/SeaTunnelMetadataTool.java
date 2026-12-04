@@ -32,7 +32,12 @@ import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
  * <ul>
  *   <li>{@code seatunnel-metadata.sh inspect --file <snapshot> [--output <text>]}
  *   <li>{@code seatunnel-metadata.sh format --metadata-dir <dir> --cluster-name <name>}
+ *   <li>{@code seatunnel-metadata.sh quorum status --voters <id@host:port,...>}
  * </ul>
+ *
+ * <p>Unknown options are rejected: this tool has no engine arguments to pass through, and
+ * JCommander hands unknown words to the unknown-option list instead of the positional operation
+ * when unknown options are accepted.
  */
 public class SeaTunnelMetadataTool {
     private static final String SHELL_NAME = "seatunnel-metadata.sh";
@@ -44,7 +49,7 @@ public class SeaTunnelMetadataTool {
                         args,
                         new MetadataToolCommandArgs(),
                         SHELL_NAME,
-                        true,
+                        false,
                         MetadataToolCommandArgs::validateCommandOptions,
                         HELP_EXIT_CODE);
         try {
