@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 
 import java.util.Objects;
 
@@ -26,15 +27,19 @@ import java.util.Objects;
 public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     private final MetricsSnapshotStateStore metricsSnapshotStore;
     private final CheckpointOverviewStateStore checkpointOverviewStateStore;
+    private final StateTimestampStateStore stateTimestampStateStore;
 
     public DefaultAuxiliaryStateStores(
             MetricsSnapshotStateStore metricsSnapshotStore,
-            CheckpointOverviewStateStore checkpointOverviewStateStore) {
+            CheckpointOverviewStateStore checkpointOverviewStateStore,
+            StateTimestampStateStore stateTimestampStateStore) {
         this.metricsSnapshotStore =
                 Objects.requireNonNull(metricsSnapshotStore, "metricsSnapshotStore");
         this.checkpointOverviewStateStore =
                 Objects.requireNonNull(
                         checkpointOverviewStateStore, "checkpointOverviewStateStore");
+        this.stateTimestampStateStore =
+                Objects.requireNonNull(stateTimestampStateStore, "stateTimestampStateStore");
     }
 
     @Override
@@ -48,7 +53,13 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     }
 
     @Override
+    public StateTimestampStateStore stateTimestampStateStore() {
+        return stateTimestampStateStore;
+    }
+
+    @Override
     public void close() {
+        closeIfPossible(stateTimestampStateStore);
         closeIfPossible(checkpointOverviewStateStore);
         closeIfPossible(metricsSnapshotStore);
     }

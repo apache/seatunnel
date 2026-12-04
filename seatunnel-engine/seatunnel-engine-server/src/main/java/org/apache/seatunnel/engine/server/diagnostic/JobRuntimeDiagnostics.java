@@ -21,15 +21,14 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
-import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
@@ -69,13 +68,10 @@ public final class JobRuntimeDiagnostics {
         root.put(JOB_ID, String.valueOf(jobId));
         root.put(GENERATED_AT, System.currentTimeMillis());
 
-        IMap<Object, Long[]> stateTimestampsMap =
-                server.getNodeEngine()
-                        .getHazelcastInstance()
-                        .getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        StateTimestampStateStore stateTimestamps =
+                server.getEngineContext().getStateStores().stateTimestampStateStore();
         root.set(
-                STATE_TIMESTAMPS,
-                toTimestampsJson(stateTimestampsMap.get(jobId), JobStatus.values()));
+                STATE_TIMESTAMPS, toTimestampsJson(stateTimestamps.get(jobId), JobStatus.values()));
 
         ArrayNode pipelines = JsonUtils.createArrayNode();
         root.set(PIPELINES, pipelines);
@@ -98,7 +94,7 @@ public final class JobRuntimeDiagnostics {
             pipeline.set(
                     STATE_TIMESTAMPS,
                     toTimestampsJson(
-                            stateTimestampsMap.get(subPlan.getPipelineLocation()),
+                            stateTimestamps.get(subPlan.getPipelineLocation()),
                             PipelineStatus.values()));
             pipelines.add(pipeline);
         }

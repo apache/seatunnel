@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 
 /**
  * Top-level bundle of state stores used directly by the engine.
@@ -83,6 +84,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default CheckpointOverviewStateStore checkpointOverviewStateStore() {
         return auxiliary().checkpointOverviewStateStore();
+    }
+
+    /**
+     * Returns the store for the timestamps at which a job and its pipelines entered a state.
+     *
+     * @return state timestamp store
+     */
+    default StateTimestampStateStore stateTimestampStateStore() {
+        return auxiliary().stateTimestampStateStore();
     }
 
     /**

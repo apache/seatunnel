@@ -20,11 +20,13 @@ package org.apache.seatunnel.engine.server.diagnostic;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -34,7 +36,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
@@ -42,7 +43,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -61,13 +61,16 @@ public class JobRuntimeDiagnosticsTest {
         server = mock(SeaTunnelServer.class);
         coordinatorService = mock(CoordinatorService.class);
         NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
-        HazelcastInstance hazelcastInstance = mock(HazelcastInstance.class);
         stateTimestampsMap = mock(IMap.class);
 
+        SeaTunnelEngineContext context = mock(SeaTunnelEngineContext.class);
+        EngineStateStores stateStores = mock(EngineStateStores.class);
         when(server.getNodeEngine()).thenReturn(nodeEngine);
         when(server.getCoordinatorService()).thenReturn(coordinatorService);
-        when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
-        doReturn(stateTimestampsMap).when(hazelcastInstance).getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        when(server.getEngineContext()).thenReturn(context);
+        when(context.getStateStores()).thenReturn(stateStores);
+        when(stateStores.stateTimestampStateStore())
+                .thenReturn(new HazelcastStateTimestampStateStore(stateTimestampsMap));
     }
 
     private Long[] jobTimestamps() {

@@ -28,6 +28,8 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.HazelcastMetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 
 import com.hazelcast.spi.impl.NodeEngine;
 
@@ -37,6 +39,7 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_METRICS;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.STATE_TIMESTAMPS;
 
 /**
  * {@link EngineStateStores} implementation backed by Hazelcast.
@@ -79,12 +82,17 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CheckpointOverviewStateStore checkpointOverviewStateStore =
                     new HazelcastCheckpointOverviewStateStore(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_MONITOR));
+            StateTimestampStateStore stateTimestampStateStore =
+                    new HazelcastStateTimestampStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(STATE_TIMESTAMPS));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
                             checkpointCounterStore, errorHandlerCounterStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
-                            metricsSnapshotStore, checkpointOverviewStateStore);
+                            metricsSnapshotStore,
+                            checkpointOverviewStateStore,
+                            stateTimestampStateStore);
         }
     }
 
