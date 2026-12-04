@@ -37,10 +37,17 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -53,6 +60,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
@@ -67,8 +76,6 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junitpioneer.jupiter.SetEnvironmentVariable;
 import org.mockito.Mockito;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -769,15 +776,36 @@ public class CoordinatorServiceTest {
     private CoordinatorService newMockCoordinatorService(
             SeaTunnelServer server, EngineConfig engineConfig) {
         NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
-        Logger logger = Mockito.mock(Logger.class);
         HazelcastInstanceImpl hazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
         IMap<Object, Object> map = Mockito.mock(IMap.class);
         Mockito.when(map.entrySet()).thenReturn(Collections.emptySet());
-        Mockito.when(LoggerFactory.getLogger(Mockito.any(Class.class))).thenReturn(logger);
         Mockito.when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
         Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
         SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
         Mockito.when(server.getEngineContext()).thenReturn(engineContext);
+        EngineStateStores stateStores = Mockito.mock(EngineStateStores.class);
+        Mockito.when(engineContext.getStateStores()).thenReturn(stateStores);
+        Mockito.when(stateStores.jobInfoStateStore())
+                .thenReturn(Mockito.mock(JobInfoStateStore.class));
+        Mockito.when(stateStores.jobStateStore()).thenReturn(Mockito.mock(JobStateStore.class));
+        Mockito.when(stateStores.stateTimestampStateStore())
+                .thenReturn(Mockito.mock(StateTimestampStateStore.class));
+        Mockito.when(stateStores.slotProfileStateStore())
+                .thenReturn(Mockito.mock(SlotProfileStateStore.class));
+        CleanupStateStore<Long, JobCleanupRecord> jobCleanupStore =
+                Mockito.mock(CleanupStateStore.class);
+        Mockito.when(jobCleanupStore.isEmpty()).thenReturn(true);
+        Mockito.when(stateStores.jobCleanupStateStore()).thenReturn(jobCleanupStore);
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStore =
+                Mockito.mock(CleanupStateStore.class);
+        Mockito.when(pipelineCleanupStore.isEmpty()).thenReturn(true);
+        Mockito.when(stateStores.pipelineCleanupStateStore()).thenReturn(pipelineCleanupStore);
+        Mockito.when(stateStores.finishedJobStateStore())
+                .thenReturn(Mockito.mock(FinishedJobStateStore.class));
+        Mockito.when(stateStores.finishedJobMetricsStore())
+                .thenReturn(Mockito.mock(FinishedJobMetricsStore.class));
+        Mockito.when(stateStores.finishedJobDAGInfoStore())
+                .thenReturn(Mockito.mock(FinishedJobDAGInfoStore.class));
 
         CoordinatorService coordinatorService =
                 new CoordinatorService(nodeEngine, server, server.getEngineContext(), engineConfig);
