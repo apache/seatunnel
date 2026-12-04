@@ -123,15 +123,23 @@ public class JdbcOutputFormatBuilder {
                 jdbcSinkConfig.getJdbcConnectionConfig(),
                 statementExecutorFactory,
                 commitOnFlush,
-                buildTableIdentifier(database, table));
+                buildTableIdentifier(database, table, jdbcSinkConfig.getSimpleSql()));
     }
 
     /**
      * Builds the {@code database.table} label used to identify the target table in sink failure
-     * messages. Returns {@code null} when neither option is configured, so calls without a target
-     * table (for example a custom SQL sink) keep the previous messages unchanged.
+     * messages.
+     *
+     * <p>A custom query decides its own target, so the label is omitted for it. {@code
+     * JdbcSinkFactory} fills {@code database} and {@code table} from the upstream metadata when
+     * they are not configured; using those values would report the source table as the destination
+     * of a failed insert. Returns {@code null} when neither option is configured as well, keeping
+     * the previous messages unchanged.
      */
-    private static String buildTableIdentifier(String database, String table) {
+    private static String buildTableIdentifier(String database, String table, String simpleSql) {
+        if (StringUtils.isNotBlank(simpleSql)) {
+            return null;
+        }
         if (StringUtils.isBlank(table)) {
             return StringUtils.isBlank(database) ? null : database;
         }
