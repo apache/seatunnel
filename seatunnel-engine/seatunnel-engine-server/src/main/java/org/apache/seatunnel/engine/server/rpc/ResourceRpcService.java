@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.diagnostic.PendingDiagnosticsCollector;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -51,7 +51,7 @@ public final class ResourceRpcService {
      * @param server server that owns the coordinator and slot service
      * @throws IllegalStateException when one of the methods is already registered
      */
-    public static void register(RpcRegistry registry, SeaTunnelServer server) {
+    public static void register(RpcRegistry registry, EngineRpcTarget server) {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(server, "server");
         registry.register(

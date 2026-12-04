@@ -26,7 +26,7 @@ import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -69,7 +69,7 @@ public final class TaskRpcService {
      * @param server server that owns the task execution service
      * @throws IllegalStateException when one of the methods is already registered
      */
-    public static void register(RpcRegistry registry, SeaTunnelServer server) {
+    public static void register(RpcRegistry registry, EngineRpcTarget server) {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(server, "server");
         registry.register(
@@ -512,7 +512,7 @@ public final class TaskRpcService {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static void assignSplits(SeaTunnelServer server, TaskRpc.SplitAssignmentRequest request)
+    private static void assignSplits(EngineRpcTarget server, TaskRpc.SplitAssignmentRequest request)
             throws Exception {
         TaskLocation location = request.getTaskLocation();
         SourceSeaTunnelTask task = server.getTaskExecutionService().getTask(location);
@@ -533,7 +533,7 @@ public final class TaskRpcService {
         task.receivedSourceSplit(deserializeSplits);
     }
 
-    private static void requestSplit(SeaTunnelServer server, TaskRpc.RequestSplitRequest request)
+    private static void requestSplit(EngineRpcTarget server, TaskRpc.RequestSplitRequest request)
             throws Exception {
         TaskLocation enumerator = request.getEnumeratorTask();
         ClassLoader classLoader =
@@ -548,7 +548,7 @@ public final class TaskRpcService {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static void restoredSplits(SeaTunnelServer server, TaskRpc.RestoredSplitRequest request)
+    private static void restoredSplits(EngineRpcTarget server, TaskRpc.RestoredSplitRequest request)
             throws Exception {
         TaskLocation location = request.getTaskLocation();
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
@@ -571,7 +571,7 @@ public final class TaskRpcService {
     }
 
     private static void retryOnTaskContext(
-            SeaTunnelServer server, TaskLocation location, TaskAction action) throws Exception {
+            EngineRpcTarget server, TaskLocation location, TaskAction action) throws Exception {
         RetryUtils.retryWithException(
                 () -> {
                     action.run();
@@ -591,7 +591,7 @@ public final class TaskRpcService {
         void run() throws Exception;
     }
 
-    private static boolean isExecuting(SeaTunnelServer server, TaskGroupLocation location) {
+    private static boolean isExecuting(EngineRpcTarget server, TaskGroupLocation location) {
         try {
             return server.getTaskExecutionService().getActiveExecutionContext(location) != null;
         } catch (TaskGroupContextNotFoundException e) {

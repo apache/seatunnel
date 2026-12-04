@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.trace;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
@@ -38,7 +38,7 @@ public final class TaskMappingBuilder {
     private TaskMappingBuilder() {}
 
     /** Collects task metadata from the current physical plan and slot ownership maps. */
-    public static Map<String, Object> build(SeaTunnelServer server, long jobId) {
+    public static Map<String, Object> build(EngineRpcTarget server, long jobId) {
         Map<String, Object> root = new HashMap<>();
         root.put("jobId", String.valueOf(jobId));
         root.put("generatedAt", System.currentTimeMillis());

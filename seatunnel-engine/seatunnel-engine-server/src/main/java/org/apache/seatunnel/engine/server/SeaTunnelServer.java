@@ -84,7 +84,7 @@ import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class SeaTunnelServer
-        implements ManagedService, MembershipAwareService, LiveOperationsTracker {
+        implements ManagedService, MembershipAwareService, LiveOperationsTracker, EngineRpcTarget {
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's

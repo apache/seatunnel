@@ -1,0 +1,94 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server;
+
+import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
+
+import java.util.Map;
+
+/**
+ * Node surface the engine RPC handlers need.
+ *
+ * <p>The handlers were written against the Hazelcast-backed {@link SeaTunnelServer}, but they only
+ * ask it for the services of the node they run on. Naming that set here lets a node assembled
+ * without Hazelcast serve the same handlers. {@link SeaTunnelServer} is the Hazelcast
+ * implementation; the quorum worker assembles its own.
+ *
+ * <p>A worker-only node has no coordinator, so {@link #getCoordinatorService()} may return {@code
+ * null} there. Handlers that serve coordinator-only methods are not registered on such a node.
+ */
+@Experimental
+public interface EngineRpcTarget {
+
+    /** @return shared engine context of this node */
+    SeaTunnelEngineContext getEngineContext();
+
+    /** @return task execution service of this node */
+    TaskExecutionService getTaskExecutionService();
+
+    /** @return coordinator service, or {@code null} when this node is not a master */
+    CoordinatorService getCoordinatorService();
+
+    /** @return slot service, or {@code null} when this node is master only */
+    SlotService getSlotService();
+
+    /** @return source of the metrics this node can report */
+    TaskMetricsSource getTaskMetricsSource();
+
+    /** @return task log manager, or {@code null} when task logging is disabled */
+    TaskLogManagerService getTaskLogManagerService();
+
+    /** @return health monitor of this node, or {@code null} before it is created */
+    SeaTunnelHealthMonitor getSeaTunnelHealthMonitor();
+
+    /**
+     * Answers whether every task group of a pipeline has reached a terminal state.
+     *
+     * @param taskGroupLocation task group to inspect
+     * @return {@code true} when no task of the group is still executing
+     */
+    boolean taskIsEnded(TaskGroupLocation taskGroupLocation);
+
+    /**
+     * Stores the metrics snapshots a worker reported.
+     *
+     * @param localMap metrics keyed by task location
+     */
+    void updateMetrics(Map<TaskLocation, SeaTunnelMetricsContext> localMap);
+
+    /**
+     * Formats a message with the node's identity, for logs and error responses.
+     *
+     * @param message message to format
+     * @return formatted message
+     */
+    String printMessage(String message);
+
+    /** @return whether this node still serves requests */
+    boolean isRunning();
+
+    /** @return HTTP port of this node, or {@code -1} when the REST service is disabled */
+    int getHttpPort();
+}

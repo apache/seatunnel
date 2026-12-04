@@ -23,7 +23,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -63,7 +63,7 @@ public final class JobRuntimeDiagnostics {
     private JobRuntimeDiagnostics() {}
 
     /** Collects the diagnostics of one job from the state timestamps map and the physical plan. */
-    public static ObjectNode build(SeaTunnelServer server, long jobId) {
+    public static ObjectNode build(EngineRpcTarget server, long jobId) {
         ObjectNode root = JsonUtils.createObjectNode();
         root.put(JOB_ID, String.valueOf(jobId));
         root.put(GENERATED_AT, System.currentTimeMillis());
@@ -106,7 +106,7 @@ public final class JobRuntimeDiagnostics {
      * Returns the pipelines of a running job, or an empty list when the job is no longer
      * coordinated by this member (finished job, master switch in progress).
      */
-    private static List<SubPlan> pipelineList(SeaTunnelServer server, long jobId) {
+    private static List<SubPlan> pipelineList(EngineRpcTarget server, long jobId) {
         try {
             JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
             if (jobMaster == null) {

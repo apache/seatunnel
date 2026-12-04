@@ -23,7 +23,7 @@ import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
@@ -54,7 +54,7 @@ public final class CoordinatorRpcService {
      * @param server server that owns the coordinator
      * @throws IllegalStateException when one of the methods is already registered
      */
-    public static void register(RpcRegistry registry, SeaTunnelServer server) {
+    public static void register(RpcRegistry registry, EngineRpcTarget server) {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(server, "server");
         registry.register(

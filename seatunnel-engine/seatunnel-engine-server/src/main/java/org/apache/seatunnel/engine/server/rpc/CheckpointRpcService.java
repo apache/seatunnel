@@ -23,7 +23,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
@@ -56,7 +56,7 @@ public final class CheckpointRpcService {
      * @param server server that owns the coordinator
      * @throws IllegalStateException when one of the methods is already registered
      */
-    public static void register(RpcRegistry registry, SeaTunnelServer server) {
+    public static void register(RpcRegistry registry, EngineRpcTarget server) {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(server, "server");
         registry.register(
@@ -201,7 +201,7 @@ public final class CheckpointRpcService {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void prepareSinkCommit(
-            SeaTunnelServer server, CheckpointRpc.SinkPrepareCommitRequest request)
+            EngineRpcTarget server, CheckpointRpc.SinkPrepareCommitRequest request)
             throws Exception {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
         SinkAggregatedCommitterTask committerTask =
@@ -229,7 +229,7 @@ public final class CheckpointRpcService {
     }
 
     private static void triggerBarrier(
-            SeaTunnelServer server, CheckpointRpc.TaskBarrierRequest request) throws Exception {
+            EngineRpcTarget server, CheckpointRpc.TaskBarrierRequest request) throws Exception {
         TaskLocation location = request.getTaskLocation();
         RetryUtils.retryWithException(
                 () -> {
@@ -264,11 +264,11 @@ public final class CheckpointRpcService {
                         Constant.OPERATION_RETRY_SLEEP));
     }
 
-    private static CheckpointManager checkpointManager(SeaTunnelServer server, long jobId) {
+    private static CheckpointManager checkpointManager(EngineRpcTarget server, long jobId) {
         return server.getCoordinatorService().getJobMaster(jobId).getCheckpointManager();
     }
 
-    private static void runOnTask(SeaTunnelServer server, TaskLocation location, TaskAction action)
+    private static void runOnTask(EngineRpcTarget server, TaskLocation location, TaskAction action)
             throws Exception {
         RetryUtils.retryWithException(
                 () -> {
