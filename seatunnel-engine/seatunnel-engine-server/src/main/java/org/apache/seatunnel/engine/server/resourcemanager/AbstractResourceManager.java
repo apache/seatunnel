@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Ra
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerWaitQueue;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
@@ -68,6 +69,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private volatile boolean isRunning = true;
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
+
+    private volatile DedicatedWorkerWaitQueue dedicatedWorkerWaitQueue;
+    private volatile long dedicatedWorkerWaitTimeoutMillis;
 
     // Track master-side slot request cost without changing allocation behavior.
     private final AtomicLong requestSlotOperationSuccessCount = new AtomicLong();
@@ -183,10 +187,109 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.remove(event.getMember().getAddress());
     }
 
+    /**
+     * Enables the dedicated-worker suspension rule on this manager.
+     *
+     * <p>Once enabled, a request that cannot be satisfied does not fail immediately: it waits for
+     * one of this job's replacement workers (see {@link DedicatedWorkerWaitQueue}) and retries once
+     * the replacement is live. Without a registered queue the manager keeps the shared-mode
+     * behaviour, where an unsatisfiable request fails right away.
+     *
+     * @param queue queue woken by the job's replacement loop; must outlive this manager
+     * @param timeoutMillis longest time a request waits for a replacement
+     */
+    public void enableDedicatedWorkerWait(DedicatedWorkerWaitQueue queue, long timeoutMillis) {
+        Objects.requireNonNull(queue, "queue");
+        if (timeoutMillis <= 0) {
+            throw new IllegalArgumentException("timeoutMillis must be positive");
+        }
+        this.dedicatedWorkerWaitQueue = queue;
+        this.dedicatedWorkerWaitTimeoutMillis = timeoutMillis;
+    }
+
     @Override
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        DedicatedWorkerWaitQueue queue = dedicatedWorkerWaitQueue;
+        if (queue == null) {
+            return applyResourcesNow(jobId, resourceProfile, tagFilter);
+        }
+        CompletableFuture<List<SlotProfile>> result = new CompletableFuture<>();
+        requestWithDedicatedWait(queue, jobId, resourceProfile, tagFilter, result);
+        return result;
+    }
+
+    /**
+     * Requests slots once and, when the request fails for lack of resources, waits for a
+     * replacement worker and retries exactly once.
+     *
+     * <p>Only {@link NoEnoughResourceException} triggers the wait. Any other failure, and a retry
+     * that still cannot be satisfied, completes the caller's future exceptionally, so the wait
+     * cannot turn a genuine capacity problem into an endless suspension.
+     */
+    private void requestWithDedicatedWait(
+            DedicatedWorkerWaitQueue queue,
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            CompletableFuture<List<SlotProfile>> result) {
+        CompletableFuture<List<SlotProfile>> attempt;
+        try {
+            attempt = applyResourcesNow(jobId, resourceProfile, tagFilter);
+        } catch (RuntimeException e) {
+            if (!isNoEnoughResource(e)) {
+                result.completeExceptionally(e);
+                return;
+            }
+            awaitReplacementThenRetry(queue, jobId, resourceProfile, tagFilter, result);
+            return;
+        }
+        attempt.whenComplete(
+                (slots, error) -> {
+                    if (error == null) {
+                        result.complete(slots);
+                    } else if (isNoEnoughResource(error)) {
+                        awaitReplacementThenRetry(queue, jobId, resourceProfile, tagFilter, result);
+                    } else {
+                        result.completeExceptionally(error);
+                    }
+                });
+    }
+
+    private void awaitReplacementThenRetry(
+            DedicatedWorkerWaitQueue queue,
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            CompletableFuture<List<SlotProfile>> result) {
+        CompletableFuture<Void> wait = queue.awaitWorker(jobId, dedicatedWorkerWaitTimeoutMillis);
+        wait.whenComplete(
+                (ignored, waitError) -> {
+                    if (waitError != null) {
+                        result.completeExceptionally(waitError);
+                        return;
+                    }
+                    CompletableFuture<List<SlotProfile>> retry;
+                    try {
+                        retry = applyResourcesNow(jobId, resourceProfile, tagFilter);
+                    } catch (RuntimeException e) {
+                        result.completeExceptionally(e);
+                        return;
+                    }
+                    retry.whenComplete(
+                            (slots, error) -> {
+                                if (error != null) {
+                                    result.completeExceptionally(error);
+                                } else {
+                                    result.complete(slots);
+                                }
+                            });
+                });
+    }
+
+    private CompletableFuture<List<SlotProfile>> applyResourcesNow(
+            long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter) {
         waitingWorkerRegister();
         ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
@@ -196,6 +299,21 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return new ResourceRequestHandler(
                         jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
                 .request(tagFilter);
+    }
+
+    private static boolean isNoEnoughResource(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof NoEnoughResourceException) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                return false;
+            }
+            current = cause;
+        }
+        return false;
     }
 
     protected boolean supportDynamicWorker() {
