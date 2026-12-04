@@ -207,7 +207,10 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
      * prints its rows through the {@code Console} sink and the emitted {@code f1} values are
      * compared with the exact expected list. A duplicate id in place of a missing one keeps the row
      * count and the minimum and maximum inside the expected range, so only an exact multiset
-     * comparison proves that the time travel and incremental bounds return the intended rows.
+     * comparison proves that the time travel and incremental bounds return the intended rows. The
+     * rows are attributed to the job that printed them: the container log is read before the submit
+     * and only the lines appended afterwards are asserted, because the wrappers return the whole
+     * container log and both jobs run in the same container.
      */
     @TestTemplate
     public void testIcebergSourceSnapshotOptions(TestContainer container)
@@ -219,24 +222,28 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         long thirdId = APPEND_SNAPSHOT_IDS.get(2);
 
         // use_snapshot_id: reading as of the first snapshot returns exactly f1 0..9.
+        String logsBeforeSnapshotJob = container.getServerLogs();
         Container.ExecResult useSnapshotIdResult =
                 container.executeJob(
                         "/iceberg/iceberg_snapshot_use_snapshot_id.conf",
                         Collections.singletonList("snapshot_id=" + firstId));
         assertEmittedRowIds(
                 container,
+                logsBeforeSnapshotJob,
                 useSnapshotIdResult,
                 range(0, ROWS_PER_SNAPSHOT),
                 "use_snapshot_id must return every f1 id 0..9 exactly once");
 
         // start_snapshot_id (exclusive) + end_snapshot_id (inclusive): the appends of the second
         // and third snapshots, i.e. f1 10..29.
+        String logsBeforeIncrementalJob = container.getServerLogs();
         Container.ExecResult incrementalRangeResult =
                 container.executeJob(
                         "/iceberg/iceberg_snapshot_incremental_range.conf",
                         Arrays.asList("start_id=" + firstId, "end_id=" + thirdId));
         assertEmittedRowIds(
                 container,
+                logsBeforeIncrementalJob,
                 incrementalRangeResult,
                 range(ROWS_PER_SNAPSHOT, 3 * ROWS_PER_SNAPSHOT),
                 "the incremental range must return every f1 id 10..29 exactly once");
@@ -255,25 +262,46 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
      * Asserts that the job emitted exactly the expected {@code f1} ids, each exactly once.
      *
      * <p>The rows are printed by the {@code Console} sink. Depending on the engine the lines land
-     * in the job output or in the container logs, so both places are checked independently;
-     * comparing lists instead of sets keeps a duplicated id from replacing a missing one.
+     * in the job output or in the container log, so both are checked. Only the container-log lines
+     * appended while this job ran are considered, because the wrappers return container-wide logs
+     * (the Flink wrapper concatenates the JobManager and TaskManager logs) and both jobs share the
+     * container; {@code logsBefore} was read before the submit. Comparing lists instead of sets
+     * keeps a duplicated id from replacing a missing one.
      */
     private static void assertEmittedRowIds(
             TestContainer container,
+            String logsBefore,
             Container.ExecResult result,
             List<Long> expected,
             String message) {
         Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
         List<Long> fromJobOutput = parseRowIds(result.getStdout() + result.getStderr());
-        List<Long> fromContainerLogs = parseRowIds(container.getServerLogs());
+        List<Long> fromJobLogs =
+                parseRowIds(logsAppendedSince(logsBefore, container.getServerLogs()));
         Assertions.assertTrue(
-                expected.equals(fromJobOutput) || expected.equals(fromContainerLogs),
+                expected.equals(fromJobOutput) || expected.equals(fromJobLogs),
                 () ->
                         message
                                 + ", but the job output returned "
                                 + fromJobOutput
-                                + " and the container logs returned "
-                                + fromContainerLogs);
+                                + " and this job's container-log lines returned "
+                                + fromJobLogs);
+    }
+
+    /**
+     * Returns the container-log tail appended after {@code logsBefore}, or an empty string when the
+     * earlier snapshot is not a prefix of the current log.
+     *
+     * <p>The container log only grows while the container runs, so the snapshot taken before the
+     * submit is normally a prefix of the log read afterwards. A rotated or truncated log breaks
+     * that assumption; the empty result then leaves the assertion on the job output instead of
+     * matching rows that this job did not print.
+     */
+    private static String logsAppendedSince(String logsBefore, String currentLogs) {
+        if (!currentLogs.startsWith(logsBefore)) {
+            return "";
+        }
+        return currentLogs.substring(logsBefore.length());
     }
 
     /**
