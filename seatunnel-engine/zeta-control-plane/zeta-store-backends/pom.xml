@@ -28,6 +28,8 @@
 
     <modules>
         <module>zeta-store-api</module>
+        <module>imap-storage-api</module>
+        <module>imap-storage-plugins</module>
         <module>zeta-store-hazelcast</module>
         <module>zeta-store-rocksdb</module>
     </modules>

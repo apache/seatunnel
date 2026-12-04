@@ -28,7 +28,7 @@
     </parent>
 
     <artifactId>imap-storage-file</artifactId>
-    <name>SeaTunnel : Engine : Storage : IMap Storage Plugins : File</name>
+    <name>SeaTunnel : Zeta : Store : IMap Storage Plugins : File</name>
 
     <properties>
         <!-- Imap storage dependency package  -->
