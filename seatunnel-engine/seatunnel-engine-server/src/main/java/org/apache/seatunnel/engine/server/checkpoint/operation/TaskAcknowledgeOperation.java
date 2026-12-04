@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -75,13 +76,15 @@ public class TaskAcknowledgeOperation extends TracingOperation
     }
 
     @Override
-    public void runInternal() {
+    public void runInternal() throws Exception {
         log.debug("TaskAcknowledgeOperation {}", taskLocation);
-        ((SeaTunnelServer) getService())
-                .getCoordinatorService()
-                .getJobMaster(taskLocation.getJobId())
-                .getCheckpointManager()
-                .acknowledgeTask(this);
+        SeaTunnelServer server = getService();
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.TASK_ACKNOWLEDGE,
+                                CheckpointRpc.encodeTaskAcknowledgeRequest(
+                                        taskLocation, barrier, states)));
         log.debug("task ack finished {}", taskLocation);
     }
 }

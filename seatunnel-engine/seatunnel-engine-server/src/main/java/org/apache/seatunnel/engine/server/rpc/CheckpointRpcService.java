@@ -126,6 +126,18 @@ public final class CheckpointRpcService {
                     return CheckpointRpc.encodeEmptyResponse();
                 });
         registry.register(
+                CheckpointRpc.TASK_ACKNOWLEDGE,
+                request -> {
+                    CheckpointRpc.TaskAcknowledgeRequest decoded =
+                            CheckpointRpc.decodeTaskAcknowledgeRequest(request);
+                    checkpointManager(server, decoded.getTaskLocation().getJobId())
+                            .acknowledgeTask(
+                                    decoded.getTaskLocation(),
+                                    decoded.getBarrier(),
+                                    decoded.getStates());
+                    return CheckpointRpc.encodeEmptyResponse();
+                });
+        registry.register(
                 CheckpointRpc.TASK_REPORT_STATUS,
                 request -> {
                     CheckpointRpc.TaskStatusRequest decoded =
@@ -160,6 +172,7 @@ public final class CheckpointRpcService {
         registry.unregister(CheckpointRpc.CHECKPOINT_FINISHED);
         registry.unregister(CheckpointRpc.CHECKPOINT_ERROR_REPORT);
         registry.unregister(CheckpointRpc.TASK_REPORT_STATUS);
+        registry.unregister(CheckpointRpc.TASK_ACKNOWLEDGE);
     }
 
     private static CheckpointManager checkpointManager(SeaTunnelServer server, long jobId) {

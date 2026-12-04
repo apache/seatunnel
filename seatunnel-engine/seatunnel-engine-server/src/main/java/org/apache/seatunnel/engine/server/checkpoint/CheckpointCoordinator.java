@@ -1356,23 +1356,30 @@ public class CheckpointCoordinator {
      *     location, and state snapshot
      */
     protected void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
-        final long checkpointId = ackOperation.getBarrier().getId();
+        acknowledgeTask(
+                ackOperation.getTaskLocation(),
+                ackOperation.getBarrier(),
+                ackOperation.getStates());
+    }
+
+    protected void acknowledgeTask(
+            TaskLocation location, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
+        final long checkpointId = barrier.getId();
         final PendingCheckpoint pendingCheckpoint = pendingCheckpoints.get(checkpointId);
         if (pendingCheckpoint == null) {
             LOG.info("skip already ack checkpoint id: {}", checkpointId);
             return;
         }
-        TaskLocation location = ackOperation.getTaskLocation();
         LOG.debug(
                 "task ack, task id: {}, pipeline id: {}, job id: {}, barrier: {}",
                 location.getTaskID(),
                 location.getPipelineId(),
                 location.getJobId(),
-                ackOperation.getBarrier().toString());
+                barrier.toString());
 
         pendingCheckpoint.acknowledgeTask(
                 location,
-                ackOperation.getStates(),
+                states,
                 pendingCheckpoint.getCheckpointType().isSavepoint()
                         ? SubtaskStatus.SAVEPOINT_PREPARE_CLOSE
                         : SubtaskStatus.RUNNING);
@@ -1386,8 +1393,7 @@ public class CheckpointCoordinator {
                     pendingCheckpoint.getTotalSubtasks());
         }
 
-        if (ackOperation.getBarrier().getCheckpointType().notFinalCheckpoint()
-                && ackOperation.getBarrier().prepareClose(location)) {
+        if (barrier.getCheckpointType().notFinalCheckpoint() && barrier.prepareClose(location)) {
             completedCloseIdleTask(location);
         }
     }

@@ -377,16 +377,29 @@ public class CheckpointManager {
      * the {@link Task}.
      */
     public void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
-        log.debug("checkpoint manager received ack {}", ackOperation.getTaskLocation());
-        CheckpointCoordinator coordinator =
-                getCheckpointCoordinator(ackOperation.getTaskLocation());
+        acknowledgeTask(
+                ackOperation.getTaskLocation(),
+                ackOperation.getBarrier(),
+                ackOperation.getStates());
+    }
+
+    /**
+     * Records the checkpoint acknowledgement of one task, including the state snapshot of every
+     * action within it.
+     *
+     * @param taskLocation task that acknowledged the checkpoint
+     * @param barrier barrier that reached the task
+     * @param states state snapshot of every action of the task
+     */
+    public void acknowledgeTask(
+            TaskLocation taskLocation, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
+        log.debug("checkpoint manager received ack {}", taskLocation);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(taskLocation);
         if (coordinator.isCompleted()) {
-            log.info(
-                    "The checkpoint coordinator({}) is completed",
-                    ackOperation.getTaskLocation().getPipelineId());
+            log.info("The checkpoint coordinator({}) is completed", taskLocation.getPipelineId());
             return;
         }
-        coordinator.acknowledgeTask(ackOperation);
+        coordinator.acknowledgeTask(taskLocation, barrier, states);
     }
 
     public void triggerSchemaChangeBeforeCheckpoint(

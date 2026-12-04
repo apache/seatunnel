@@ -18,9 +18,13 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
@@ -34,6 +38,12 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 class CheckpointRpcServiceTest {
 
@@ -66,6 +76,60 @@ class CheckpointRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(CheckpointRpc.CHECKPOINT_FINISHED).isPresent());
         Assertions.assertTrue(
                 dispatcher.handler(CheckpointRpc.CHECKPOINT_ERROR_REPORT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(CheckpointRpc.TASK_ACKNOWLEDGE).isPresent());
+    }
+
+    @Test
+    void taskAcknowledgeRoundTripsBarrierAndStates() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        Set<TaskLocation> prepareClose = new HashSet<>();
+        prepareClose.add(new TaskLocation(new TaskGroupLocation(7L, 3, 43L), 6L, 1));
+        Set<TaskLocation> closed = new HashSet<>();
+        closed.add(new TaskLocation(new TaskGroupLocation(7L, 3, 44L), 7L, 0));
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(
+                        11L, 1234L, CheckpointType.SAVEPOINT_TYPE, prepareClose, closed);
+        List<ActionSubtaskState> states =
+                Collections.singletonList(
+                        new ActionSubtaskState(
+                                new ActionStateKey("state-key"),
+                                3,
+                                Arrays.asList(new byte[] {1, 2}, new byte[0])));
+
+        CheckpointRpc.TaskAcknowledgeRequest decoded =
+                CheckpointRpc.decodeTaskAcknowledgeRequest(
+                        CheckpointRpc.encodeTaskAcknowledgeRequest(location, barrier, states));
+
+        Assertions.assertEquals(location, decoded.getTaskLocation());
+        Assertions.assertEquals(11L, decoded.getBarrier().getId());
+        Assertions.assertEquals(1234L, decoded.getBarrier().getTimestamp());
+        Assertions.assertEquals(
+                CheckpointType.SAVEPOINT_TYPE, decoded.getBarrier().getCheckpointType());
+        Assertions.assertEquals(prepareClose, decoded.getBarrier().getPrepareCloseTasks());
+        Assertions.assertEquals(closed, decoded.getBarrier().getClosedTasks());
+        Assertions.assertEquals(1, decoded.getStates().size());
+        ActionSubtaskState state = decoded.getStates().get(0);
+        Assertions.assertEquals("state-key", state.getStateKey().getName());
+        Assertions.assertEquals(3, state.getIndex());
+        Assertions.assertArrayEquals(new byte[] {1, 2}, state.getState().get(0));
+        Assertions.assertArrayEquals(new byte[0], state.getState().get(1));
+    }
+
+    @Test
+    void taskAcknowledgeReachesTheCheckpointManager() {
+        CheckpointRpcService.register(dispatcher, server);
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(11L, 1234L, CheckpointType.CHECKPOINT_TYPE);
+        List<ActionSubtaskState> states = Collections.emptyList();
+
+        CheckpointRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CheckpointRpc.TASK_ACKNOWLEDGE,
+                        CheckpointRpc.encodeTaskAcknowledgeRequest(location, barrier, states)));
+
+        Mockito.verify(checkpointManager)
+                .acknowledgeTask(Mockito.eq(location), Mockito.eq(barrier), Mockito.eq(states));
     }
 
     @Test

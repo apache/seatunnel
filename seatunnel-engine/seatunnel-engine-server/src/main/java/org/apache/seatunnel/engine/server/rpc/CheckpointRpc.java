@@ -20,6 +20,10 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
@@ -30,6 +34,11 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Wire format of the checkpoint control surface served by the coordinator.
@@ -71,6 +80,9 @@ public final class CheckpointRpc {
     /** Reports the task state machine status of a task to the coordinator. */
     public static final RpcMethod TASK_REPORT_STATUS =
             new RpcMethod("Checkpoint", "taskReportStatus");
+
+    /** Reports a checkpoint acknowledgement with the state snapshot of one task. */
+    public static final RpcMethod TASK_ACKNOWLEDGE = new RpcMethod("Checkpoint", "taskAcknowledge");
 
     private static final int MAGIC = 0x53544350;
     private static final int FORMAT_VERSION = 1;
@@ -249,6 +261,44 @@ public final class CheckpointRpc {
                 });
     }
 
+    /**
+     * Encodes a checkpoint acknowledgement of one task.
+     *
+     * @param taskLocation task that acknowledged the checkpoint
+     * @param barrier barrier that reached the task
+     * @param states state snapshot of every action of the task
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskAcknowledgeRequest(
+            TaskLocation taskLocation, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, taskLocation);
+                    writeBarrier(out, barrier);
+                    writeActionStates(out, states);
+                });
+    }
+
+    /**
+     * Decodes a checkpoint acknowledgement of one task.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskAcknowledgeRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed, of another version or reports an
+     *     unknown checkpoint type
+     */
+    public static TaskAcknowledgeRequest decodeTaskAcknowledgeRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskLocation location = readTaskLocation(in);
+                    return new TaskAcknowledgeRequest(
+                            location, readBarrier(in), readActionStates(in));
+                });
+    }
+
     /** @return frame bytes of a response that carries no field */
     public static byte[] encodeEmptyResponse() {
         return toBytes(CheckpointRpc::writeHeader);
@@ -371,6 +421,50 @@ public final class CheckpointRpc {
         }
     }
 
+    /** Decoded checkpoint acknowledgement of one task. */
+    public static final class TaskAcknowledgeRequest {
+
+        private final TaskLocation taskLocation;
+        private final CheckpointBarrier barrier;
+        private final List<ActionSubtaskState> states;
+
+        private TaskAcknowledgeRequest(
+                TaskLocation taskLocation,
+                CheckpointBarrier barrier,
+                List<ActionSubtaskState> states) {
+            this.taskLocation = taskLocation;
+            this.barrier = barrier;
+            this.states = states;
+        }
+
+        /**
+         * Returns the task that acknowledged the checkpoint.
+         *
+         * @return task location
+         */
+        public TaskLocation getTaskLocation() {
+            return taskLocation;
+        }
+
+        /**
+         * Returns the barrier that reached the task.
+         *
+         * @return checkpoint barrier
+         */
+        public CheckpointBarrier getBarrier() {
+            return barrier;
+        }
+
+        /**
+         * Returns the state snapshot of every action of the task.
+         *
+         * @return action subtask states, empty when the task had no state
+         */
+        public List<ActionSubtaskState> getStates() {
+            return states;
+        }
+    }
+
     /** Decoded checkpoint failure report. */
     public static final class CheckpointErrorRequest {
 
@@ -444,6 +538,130 @@ public final class CheckpointRpc {
         location.setTaskID(taskId);
         location.setTaskIndex(index);
         return location;
+    }
+
+    private static void writeBarrier(DataOutputStream out, CheckpointBarrier barrier)
+            throws IOException {
+        out.writeLong(barrier.getId());
+        out.writeLong(barrier.getTimestamp());
+        out.writeInt(barrier.getCheckpointType().ordinal());
+        writeTaskLocations(out, barrier.getPrepareCloseTasks());
+        writeTaskLocations(out, barrier.getClosedTasks());
+    }
+
+    private static CheckpointBarrier readBarrier(DataInputStream in) throws IOException {
+        long id = in.readLong();
+        long timestamp = in.readLong();
+        CheckpointType[] types = CheckpointType.values();
+        int ordinal = in.readInt();
+        if (ordinal < 0 || ordinal >= types.length) {
+            throw new ClusterException("Unknown checkpoint type ordinal " + ordinal);
+        }
+        return new CheckpointBarrier(
+                id, timestamp, types[ordinal], readTaskLocations(in), readTaskLocations(in));
+    }
+
+    private static void writeTaskLocations(DataOutputStream out, Set<TaskLocation> locations)
+            throws IOException {
+        if (locations == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(locations.size());
+        for (TaskLocation location : locations) {
+            writeTaskLocation(out, location);
+        }
+    }
+
+    private static Set<TaskLocation> readTaskLocations(DataInputStream in) throws IOException {
+        int count = in.readInt();
+        if (count < 0) {
+            return Collections.emptySet();
+        }
+        Set<TaskLocation> locations = new HashSet<>();
+        for (int i = 0; i < count; i++) {
+            locations.add(readTaskLocation(in));
+        }
+        return locations;
+    }
+
+    private static void writeActionStates(DataOutputStream out, List<ActionSubtaskState> states)
+            throws IOException {
+        if (states == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(states.size());
+        for (ActionSubtaskState state : states) {
+            if (state == null) {
+                out.writeBoolean(false);
+                continue;
+            }
+            out.writeBoolean(true);
+            ActionStateKey key = state.getStateKey();
+            writeString(out, key == null ? null : key.getName());
+            out.writeInt(state.getIndex());
+            writeByteArrays(out, state.getState());
+        }
+    }
+
+    private static List<ActionSubtaskState> readActionStates(DataInputStream in)
+            throws IOException {
+        int count = in.readInt();
+        if (count < 0) {
+            return Collections.emptyList();
+        }
+        List<ActionSubtaskState> states = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            if (!in.readBoolean()) {
+                states.add(null);
+                continue;
+            }
+            String name = readString(in);
+            int index = in.readInt();
+            states.add(
+                    new ActionSubtaskState(
+                            name == null ? null : new ActionStateKey(name),
+                            index,
+                            readByteArrays(in)));
+        }
+        return states;
+    }
+
+    private static void writeByteArrays(DataOutputStream out, List<byte[]> values)
+            throws IOException {
+        if (values == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(values.size());
+        for (byte[] value : values) {
+            if (value == null) {
+                out.writeInt(-1);
+                continue;
+            }
+            out.writeInt(value.length);
+            out.write(value);
+        }
+    }
+
+    private static List<byte[]> readByteArrays(DataInputStream in) throws IOException {
+        int count = in.readInt();
+        if (count < 0) {
+            return null;
+        }
+        List<byte[]> values = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int length = in.readInt();
+            if (length < 0) {
+                values.add(null);
+                continue;
+            }
+            byte[] value = new byte[length];
+            in.readFully(value);
+            values.add(value);
+        }
+        return values;
     }
 
     private static void writeString(DataOutputStream out, String value) throws IOException {
