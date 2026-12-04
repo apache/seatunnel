@@ -24,6 +24,9 @@ import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+
+import com.hazelcast.cluster.Address;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -65,6 +68,9 @@ public final class TaskRpc {
     /** Asks a worker to drop the context it keeps for a finished task group. */
     public static final RpcMethod CLEAN_TASK_GROUP_CONTEXT =
             new RpcMethod("Task", "cleanTaskGroupContext");
+
+    /** Asks the coordinator which member currently runs one task group. */
+    public static final RpcMethod TASK_GROUP_ADDRESS = new RpcMethod("Task", "taskGroupAddress");
 
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
@@ -243,6 +249,66 @@ public final class TaskRpc {
                 });
     }
 
+    /**
+     * Encodes a request that names one task.
+     *
+     * @param location task to address
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskLocationRequest(TaskLocation location) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskLocation(out, location);
+                });
+    }
+
+    /**
+     * Decodes a request that names one task.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskLocationRequest}
+     * @return task to address
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static TaskLocation decodeTaskLocationRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return readTaskLocation(in);
+                });
+    }
+
+    /**
+     * Encodes the member address of a task group. A {@code null} address is encoded as absent.
+     *
+     * @param address member that runs the task group, or {@code null} when nobody does
+     * @return frame bytes
+     */
+    public static byte[] encodeAddressResponse(Address address) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeAddress(out, address);
+                });
+    }
+
+    /**
+     * Decodes the member address of a task group.
+     *
+     * @param payload frame bytes produced by {@link #encodeAddressResponse}
+     * @return member that runs the task group, or {@code null} when nobody does
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static Address decodeAddressResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return readAddress(in);
+                });
+    }
+
     /** Decoded request for one task group. */
     public static final class TaskGroupRequest {
 
@@ -355,6 +421,39 @@ public final class TaskRpc {
                             + "; this node speaks version "
                             + FORMAT_VERSION);
         }
+    }
+
+    private static void writeTaskLocation(DataOutputStream out, TaskLocation location)
+            throws IOException {
+        writeTaskGroupLocation(out, location.getTaskGroupLocation());
+        out.writeLong(location.getTaskID());
+        out.writeInt(location.getTaskIndex());
+    }
+
+    private static TaskLocation readTaskLocation(DataInputStream in) throws IOException {
+        TaskGroupLocation group = new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong());
+        long taskId = in.readLong();
+        int index = in.readInt();
+        TaskLocation location = new TaskLocation();
+        location.setTaskGroupLocation(group);
+        location.setTaskID(taskId);
+        location.setTaskIndex(index);
+        return location;
+    }
+
+    private static void writeAddress(DataOutputStream out, Address address) throws IOException {
+        out.writeBoolean(address != null);
+        if (address != null) {
+            writeString(out, address.getHost());
+            out.writeInt(address.getPort());
+        }
+    }
+
+    private static Address readAddress(DataInputStream in) throws IOException {
+        if (!in.readBoolean()) {
+            return null;
+        }
+        return new Address(readString(in), in.readInt());
     }
 
     private static void writeTaskGroupLocation(DataOutputStream out, TaskGroupLocation location)

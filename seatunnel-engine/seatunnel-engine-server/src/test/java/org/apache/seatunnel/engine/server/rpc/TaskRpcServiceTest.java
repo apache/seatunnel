@@ -27,11 +27,15 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+
+import com.hazelcast.cluster.Address;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -57,6 +61,46 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_STATUS_UPDATE).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CANCEL_TASK_GROUP).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_TASK_GROUP_CONTEXT).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_GROUP_ADDRESS).isPresent());
+    }
+
+    @Test
+    void taskLocationAndAddressRoundTrip() {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 3, 42L), 5L, 2);
+
+        TaskLocation decoded =
+                TaskRpc.decodeTaskLocationRequest(TaskRpc.encodeTaskLocationRequest(location));
+        Address address =
+                TaskRpc.decodeAddressResponse(
+                        TaskRpc.encodeAddressResponse(
+                                Address.createUnresolvedAddress("127.0.0.1", 5801)));
+
+        Assertions.assertEquals(location.getTaskID(), decoded.getTaskID());
+        Assertions.assertEquals(2, decoded.getTaskIndex());
+        Assertions.assertEquals(42L, decoded.getTaskGroupLocation().getTaskGroupId());
+        Assertions.assertEquals("127.0.0.1", address.getHost());
+        Assertions.assertEquals(5801, address.getPort());
+        Assertions.assertNull(TaskRpc.decodeAddressResponse(TaskRpc.encodeAddressResponse(null)));
+    }
+
+    @Test
+    void taskGroupAddressHandlerAsksTheJobMaster() {
+        JobMaster jobMaster = Mockito.mock(JobMaster.class);
+        Mockito.when(coordinatorService.getJobMaster(7L)).thenReturn(jobMaster);
+        TaskGroupLocation group = new TaskGroupLocation(7L, 3, 42L);
+        TaskLocation location = new TaskLocation(group, 5L, 2);
+        Mockito.when(jobMaster.queryTaskGroupAddress(group))
+                .thenReturn(Address.createUnresolvedAddress("127.0.0.1", 5801));
+        TaskRpcService.register(dispatcher, server);
+
+        Address address =
+                TaskRpc.decodeAddressResponse(
+                        dispatcher.invoke(
+                                TaskRpc.TASK_GROUP_ADDRESS,
+                                TaskRpc.encodeTaskLocationRequest(location)));
+
+        Assertions.assertEquals(5801, address.getPort());
+        Mockito.verify(jobMaster).queryTaskGroupAddress(group);
     }
 
     @Test

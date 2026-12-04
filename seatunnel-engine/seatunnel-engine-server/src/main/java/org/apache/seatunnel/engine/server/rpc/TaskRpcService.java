@@ -19,10 +19,15 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.tracing.MDCContext;
+import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+
+import com.hazelcast.cluster.Address;
 
 import java.util.Objects;
 
@@ -91,6 +96,24 @@ public final class TaskRpcService {
                         return TaskRpc.encodeEmptyResponse();
                     }
                 });
+        registry.register(
+                TaskRpc.TASK_GROUP_ADDRESS,
+                request -> {
+                    TaskLocation location = TaskRpc.decodeTaskLocationRequest(request);
+                    Address address =
+                            RetryUtils.retryWithException(
+                                    () ->
+                                            server.getCoordinatorService()
+                                                    .getJobMaster(location.getJobId())
+                                                    .queryTaskGroupAddress(
+                                                            location.getTaskGroupLocation()),
+                                    new RetryUtils.RetryMaterial(
+                                            Constant.OPERATION_RETRY_TIME,
+                                            true,
+                                            Objects::nonNull,
+                                            Constant.OPERATION_RETRY_SLEEP));
+                    return TaskRpc.encodeAddressResponse(address);
+                });
     }
 
     /**
@@ -103,6 +126,7 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.TASK_STATUS_UPDATE);
         registry.unregister(TaskRpc.CANCEL_TASK_GROUP);
         registry.unregister(TaskRpc.CLEAN_TASK_GROUP_CONTEXT);
+        registry.unregister(TaskRpc.TASK_GROUP_ADDRESS);
     }
 
     private static boolean isExecuting(SeaTunnelServer server, TaskGroupLocation location) {
