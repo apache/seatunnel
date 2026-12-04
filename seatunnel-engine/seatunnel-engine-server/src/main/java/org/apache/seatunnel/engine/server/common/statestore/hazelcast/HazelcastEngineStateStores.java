@@ -28,6 +28,8 @@ import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupState
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.hazelcast.HazelcastCleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
@@ -47,6 +49,7 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_JOB_CLEANUP;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.PENDING_PIPELINE_CLEANUP;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_INFO;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_METRICS;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_STATE;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.STATE_TIMESTAMPS;
@@ -104,13 +107,17 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             JobStateStore jobStateStore =
                     new HazelcastJobStateStore(
                             nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_STATE));
+            JobInfoStateStore jobInfoStateStore =
+                    new HazelcastJobInfoStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(RUNNING_JOB_INFO));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
                             checkpointCounterStore,
                             errorHandlerCounterStore,
                             jobCleanupStateStore,
                             pipelineCleanupStateStore,
-                            jobStateStore);
+                            jobStateStore,
+                            jobInfoStateStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore,

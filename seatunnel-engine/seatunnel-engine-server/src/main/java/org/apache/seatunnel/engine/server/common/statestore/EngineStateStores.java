@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
@@ -125,6 +126,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default JobStateStore jobStateStore() {
         return authoritative().jobStateStore();
+    }
+
+    /**
+     * Returns the store for accepted job information.
+     *
+     * @return job info store
+     */
+    default JobInfoStateStore jobInfoStateStore() {
+        return authoritative().jobInfoStateStore();
     }
 
     /**

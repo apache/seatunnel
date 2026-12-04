@@ -557,7 +557,6 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
                 ownedSlotProfilesIMap,
-                runningJobInfoIMap,
                 ConfigProvider.locateAndGetSeaTunnelConfig().getEngineConfig(),
                 server);
     }

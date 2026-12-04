@@ -189,7 +189,6 @@ public class JobMasterMasterFailoverResourceTest
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
                 ownedSlotProfilesIMap,
-                nodeEngine.getHazelcastInstance().getMap("runningJobInfo"),
                 loadSeaTunnelConfig().getEngineConfig(),
                 server);
     }

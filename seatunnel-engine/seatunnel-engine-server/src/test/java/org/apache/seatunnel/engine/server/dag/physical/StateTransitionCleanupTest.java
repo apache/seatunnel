@@ -342,7 +342,6 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                 new HazelcastJobStateStore(runningJobState),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                 ownedSlotProfilesIMap,
-                runningJobInfo,
                 new EngineConfig(),
                 seaTunnelServer);
     }

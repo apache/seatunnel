@@ -37,6 +37,8 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.hazelcast.HazelcastJobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
@@ -1870,17 +1872,20 @@ public class CoordinatorServiceTest {
             runningJobInfoIMap.put(jobId, jobInfo);
             runningJobStateIMap.put(jobId, JobStatus.RUNNING);
 
-            IMap<Long, JobInfo> spiedRunningJobInfoIMap = Mockito.spy(runningJobInfoIMap);
+            JobInfoStateStore spiedRunningJobInfoStore =
+                    Mockito.spy(new HazelcastJobInfoStateStore(runningJobInfoIMap));
             doThrow(new RetryableHazelcastException("loading"))
-                    .when(spiedRunningJobInfoIMap)
+                    .when(spiedRunningJobInfoStore)
                     .get(jobId);
             ReflectionUtils.setField(
-                    coordinatorService, "runningJobInfoIMap", spiedRunningJobInfoIMap);
+                    coordinatorService, "runningJobInfoStore", spiedRunningJobInfoStore);
             try {
                 invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
             } finally {
                 ReflectionUtils.setField(
-                        coordinatorService, "runningJobInfoIMap", runningJobInfoIMap);
+                        coordinatorService,
+                        "runningJobInfoStore",
+                        new HazelcastJobInfoStateStore(runningJobInfoIMap));
             }
 
             await().atMost(60, TimeUnit.SECONDS)

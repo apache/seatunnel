@@ -55,6 +55,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
@@ -155,10 +156,10 @@ public class CoordinatorService {
      * IMap key is jobId and value is {@link JobInfo}. Tuple2 key is JobMaster init timestamp and
      * value is the jobImmutableInformation which is sent by client when submit job
      *
-     * <p>This IMap is used to recovery runningJobInfoIMap in JobMaster when a new master node
+     * <p>This IMap is used to recovery runningJobInfoStore in JobMaster when a new master node
      * active
      */
-    private IMap<Long, JobInfo> runningJobInfoIMap;
+    private JobInfoStateStore runningJobInfoStore;
 
     /**
      * The key is one of jobId {@link
@@ -420,7 +421,7 @@ public class CoordinatorService {
      * transferred), the job's {@link JobMaster} is interrupted, its entry is removed from the
      * pending queue, and the method returns without invoking {@code run()}. A new scheduler thread
      * started for the current epoch will pick up (or rebuild) the job from {@code
-     * runningJobInfoIMap} instead of re-running the poisoned instance.
+     * runningJobInfoStore} instead of re-running the poisoned instance.
      *
      * @throws InterruptedException if queue waiting or retry sleep is interrupted
      * @throws Throwable any unchecked failure from {@code preApplyResources}; the reservation is
@@ -460,7 +461,7 @@ public class CoordinatorService {
                 // Drop the poisoned PendingJobInfo from the queue: its JobMaster has been
                 // interrupted (which permanently completes jobMasterCompleteFuture exceptionally),
                 // so the next-epoch scheduler must not re-dispatch it. Restore on the next
-                // activation will rebuild a fresh PendingJobInfo from runningJobInfoIMap.
+                // activation will rebuild a fresh PendingJobInfo from runningJobInfoStore.
                 pendingJobQueue.remove(pendingJobInfo);
                 return;
             }
@@ -630,8 +631,7 @@ public class CoordinatorService {
 
     private void initCoordinatorService() {
         coordinatorServiceCleared.set(false);
-        runningJobInfoIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        runningJobInfoStore = engineContext.getStateStores().jobInfoStateStore();
         runningJobStateStore = engineContext.getStateStores().jobStateStore();
         runningJobStateTimestampsIMap = engineContext.getStateStores().stateTimestampStateStore();
         ownedSlotProfilesIMap =
@@ -905,7 +905,7 @@ public class CoordinatorService {
             return;
         }
 
-        JobInfo currentJobInfo = runningJobInfoIMap.get(jobId);
+        JobInfo currentJobInfo = runningJobInfoStore.get(jobId);
         if (currentJobInfo == null) {
             cleanupPendingJobStateMaps(record);
             removePendingJobCleanupRecord(jobId, record);
@@ -916,8 +916,8 @@ public class CoordinatorService {
             return;
         }
 
-        if (!runningJobInfoIMap.remove(jobId, currentJobInfo)) {
-            JobInfo latestJobInfo = runningJobInfoIMap.get(jobId);
+        if (!runningJobInfoStore.remove(jobId, currentJobInfo)) {
+            JobInfo latestJobInfo = runningJobInfoStore.get(jobId);
             if (latestJobInfo == null) {
                 cleanupPendingJobStateMaps(record);
                 removePendingJobCleanupRecord(jobId, record);
@@ -956,7 +956,7 @@ public class CoordinatorService {
     }
 
     private boolean isCleanupOwnedByCurrentJob(long jobId, JobCleanupRecord record) {
-        return isCleanupOwnedByCurrentJob(runningJobInfoIMap.get(jobId), jobId, record);
+        return isCleanupOwnedByCurrentJob(runningJobInfoStore.get(jobId), jobId, record);
     }
 
     private boolean isCleanupOwnedByCurrentJob(
@@ -1020,7 +1020,7 @@ public class CoordinatorService {
             needRestoreFromMasterNodeSwitchJobs =
                     RetryUtils.retryWithException(
                             () ->
-                                    runningJobInfoIMap.entrySet().stream()
+                                    runningJobInfoStore.entrySet().stream()
                                             .filter(
                                                     entry ->
                                                             !runningJobMasterMap.containsKey(
@@ -1149,7 +1149,7 @@ public class CoordinatorService {
                     String.format("Job id %s restore failed, can not get job state", jobId), e);
         }
         if (jobState == null) {
-            runningJobInfoIMap.remove(jobId);
+            runningJobInfoStore.remove(jobId);
             return;
         }
         if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
@@ -1174,7 +1174,6 @@ public class CoordinatorService {
                         runningJobStateStore,
                         runningJobStateTimestampsIMap,
                         ownedSlotProfilesIMap,
-                        runningJobInfoIMap,
                         engineConfig,
                         seaTunnelServer);
 
@@ -1203,14 +1202,14 @@ public class CoordinatorService {
         cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
         cleanupPendingJobStateMaps(createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
-        runningJobInfoIMap.remove(jobId);
+        runningJobInfoStore.remove(jobId);
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
         removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
         removePendingJobCleanupRecord(jobId, record);
-        runningJobInfoIMap.remove(jobId);
+        runningJobInfoStore.remove(jobId);
     }
 
     /**
@@ -1334,9 +1333,9 @@ public class CoordinatorService {
         runningJobMasterMap.values().forEach(JobMaster::interrupt);
         // Interrupt and discard every JobMaster currently sitting in pendingJobQueue. This is
         // intentionally unconditional (not gated on isWaitStrategy): every entry in
-        // pendingJobQueue corresponds to a JobInfo already persisted in runningJobInfoIMap, so
+        // pendingJobQueue corresponds to a JobInfo already persisted in runningJobInfoStore, so
         // clearCoordinatorService can safely drop the local queue copy. Restore on the next
-        // activation will rebuild PendingJobInfo entries from runningJobInfoIMap via
+        // activation will rebuild PendingJobInfo entries from runningJobInfoStore via
         // restoreAllRunningJobFromMasterNodeSwitch, producing a single fresh JobMaster per job
         // id. Leaving the stale PendingJobInfo in the queue (the pre-fix behavior for
         // REJECT strategy) caused an interrupted JobMaster's permanently-poisoned
@@ -1483,7 +1482,6 @@ public class CoordinatorService {
                                         runningJobStateStore,
                                         runningJobStateTimestampsIMap,
                                         ownedSlotProfilesIMap,
-                                        runningJobInfoIMap,
                                         engineConfig,
                                         seaTunnelServer);
                         if (!isStartWithSavePoint
@@ -1497,7 +1495,7 @@ public class CoordinatorService {
                         long initializationTimestamp = System.currentTimeMillis();
                         submittedJobInfo =
                                 new JobInfo(initializationTimestamp, jobImmutableInformation);
-                        runningJobInfoIMap.put(jobId, submittedJobInfo);
+                        runningJobInfoStore.put(jobId, submittedJobInfo);
                         jobMaster.init(initializationTimestamp, false);
                         // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
                         // calling the getJobMaster method does not return NULL when the
@@ -1521,7 +1519,7 @@ public class CoordinatorService {
                                         jobMaster.getJobImmutableInformation().getJobName()));
                     } else {
                         if (submittedJobInfo != null) {
-                            runningJobInfoIMap.remove(jobId, submittedJobInfo);
+                            runningJobInfoStore.remove(jobId, submittedJobInfo);
                         }
                         runningJobMasterMap.remove(jobId);
                         pendingJobQueue.removeById(jobId);
@@ -1954,7 +1952,7 @@ public class CoordinatorService {
             return pendingJobInfo.getJobMaster().getJobDAGInfo();
         }
 
-        JobInfo runningJobInfo = runningJobInfoIMap.get(jobId);
+        JobInfo runningJobInfo = runningJobInfoStore.get(jobId);
         if (runningJobInfo != null) {
             return restoreJobDAGInfo(runningJobInfo);
         }
