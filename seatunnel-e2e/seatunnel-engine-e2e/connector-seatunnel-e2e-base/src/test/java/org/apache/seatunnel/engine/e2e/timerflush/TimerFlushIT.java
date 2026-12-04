@@ -19,13 +19,16 @@ package org.apache.seatunnel.engine.e2e.timerflush;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.TestUtils;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -33,12 +36,27 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -50,6 +68,18 @@ public class TimerFlushIT {
 
     private static final String CLUSTER_NAME = "TimerFlushIT";
 
+    private static final String MOCK_PROVIDER_PATH = "/v1/chat/completions";
+    private static final String SYNTHETIC_ROW = "synthetic-private-llm-row";
+    private static final String SYNTHETIC_RESPONSE = "synthetic-private-llm-response";
+    private static final String NON_NUMERIC_INFERENCE = "not-an-integer";
+
+    private enum LlmTestMode {
+        BATCH_SUCCESS,
+        PROVIDER_FAILURE,
+        DOWNSTREAM_FAILURE
+    }
+
+    @TempDir private Path tempDir;
     private HazelcastInstanceImpl hazelcastInstance;
     private SeaTunnelConfig seaTunnelConfig;
 
@@ -127,6 +157,201 @@ public class TimerFlushIT {
                     "Flushed rows must remain empty when timer flush is disabled");
 
             jobProxy.cancelJob();
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void llmBatchesFullAndFinalPartialRequestsInEmbeddedEngine() throws Exception {
+        List<Integer> requestSizes = Collections.synchronizedList(new ArrayList<>());
+        HttpServer provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        provider.createContext(
+                MOCK_PROVIDER_PATH,
+                request -> {
+                    String input =
+                            JsonUtils.parseObject(
+                                            new String(
+                                                    request.getRequestBody().readAllBytes(),
+                                                    StandardCharsets.UTF_8))
+                                    .get("messages")
+                                    .get(1)
+                                    .get("content")
+                                    .asText();
+                    int rows = JsonUtils.parseArray(input).size();
+                    requestSizes.add(rows);
+                    reply(request, 200, llmResponse(Collections.nCopies(rows, "accepted")));
+                });
+        provider.start();
+        try (SeaTunnelClient client = newLlmTestClient()) {
+            ClientJobProxy job = submitLlmTestJob(client, provider, LlmTestMode.BATCH_SUCCESS);
+            Assertions.assertEquals(
+                    JobStatus.FINISHED,
+                    job.doWaitForJobComplete().get(30, TimeUnit.SECONDS).getStatus());
+            Assertions.assertEquals(Arrays.asList(2, 2, 1), requestSizes);
+        } finally {
+            provider.stop(0);
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void llmTimerFailureFailsJobAndRejectsPendingSavepoint() throws Exception {
+        assertTimerFailureRejectsPendingSavepoint(LlmTestMode.PROVIDER_FAILURE);
+    }
+
+    @Test
+    @Timeout(60)
+    void downstreamFailureAfterSuccessfulLlmTimerFlushRejectsPendingSavepoint() throws Exception {
+        assertTimerFailureRejectsPendingSavepoint(LlmTestMode.DOWNSTREAM_FAILURE);
+    }
+
+    private void assertTimerFailureRejectsPendingSavepoint(LlmTestMode mode) throws Exception {
+        CountDownLatch timerRequest = new CountDownLatch(1);
+        CountDownLatch releaseReply = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        provider.createContext(
+                MOCK_PROVIDER_PATH,
+                request -> {
+                    request.getRequestBody().readAllBytes();
+                    if (requests.incrementAndGet() == 1) {
+                        timerRequest.countDown();
+                        try {
+                            if (!releaseReply.await(15, TimeUnit.SECONDS)) {
+                                request.close();
+                                return;
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            request.close();
+                            return;
+                        }
+                    }
+                    if (mode == LlmTestMode.PROVIDER_FAILURE) {
+                        reply(request, 500, SYNTHETIC_RESPONSE);
+                    } else {
+                        reply(
+                                request,
+                                200,
+                                llmResponse(Collections.singletonList(NON_NUMERIC_INFERENCE)));
+                    }
+                });
+        provider.start();
+
+        try (SeaTunnelClient client = newLlmTestClient()) {
+            ClientJobProxy job = submitLlmTestJob(client, provider, mode);
+            try {
+                Assertions.assertTrue(timerRequest.await(15, TimeUnit.SECONDS));
+                SeaTunnelServer server =
+                        hazelcastInstance
+                                .node
+                                .getNodeEngine()
+                                .getService(SeaTunnelServer.SERVICE_NAME);
+                var checkpoint =
+                        server.getCoordinatorService()
+                                .getJobMaster(job.getJobId())
+                                .getCheckpointManager()
+                                .getCheckpointCoordinator(1);
+                var savepoint = checkpoint.startSavepoint();
+                Assertions.assertNotNull(checkpoint.getSavepointPendingCheckpoint());
+                Assertions.assertFalse(savepoint.isDone());
+                releaseReply.countDown();
+
+                var result = job.doWaitForJobComplete().get(15, TimeUnit.SECONDS);
+                Assertions.assertEquals(JobStatus.FAILED, result.getStatus(), result.getError());
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> savepoint.get(10, TimeUnit.SECONDS));
+                String error = result.getError();
+                if (mode == LlmTestMode.PROVIDER_FAILURE) {
+                    Assertions.assertTrue(error.contains("LLM inference failed"), error);
+                    Assertions.assertTrue(error.contains("500"), error);
+                    Assertions.assertFalse(error.contains(SYNTHETIC_ROW), error);
+                    Assertions.assertFalse(error.contains(SYNTHETIC_RESPONSE), error);
+                    Assertions.assertEquals(
+                            2, requests.get(), "Batch failure and its row fallback");
+                } else {
+                    Assertions.assertTrue(error.contains("NumberFormatException"), error);
+                    Assertions.assertTrue(error.contains(NON_NUMERIC_INFERENCE), error);
+                    Assertions.assertEquals(
+                            1, requests.get(), "One successful inference with no fallback");
+                }
+                Assertions.assertTrue(TimerFlushTestSinkWriter.FLUSHED_ROWS.isEmpty());
+            } finally {
+                releaseReply.countDown();
+            }
+        } finally {
+            releaseReply.countDown();
+            provider.stop(0);
+        }
+    }
+
+    private SeaTunnelClient newLlmTestClient() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        ClientConfig config = ConfigProvider.locateAndGetClientConfig();
+        config.setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
+        return new SeaTunnelClient(config);
+    }
+
+    private ClientJobProxy submitLlmTestJob(
+            SeaTunnelClient client, HttpServer provider, LlmTestMode mode) throws Exception {
+        boolean streaming = mode != LlmTestMode.BATCH_SUCCESS;
+        boolean hasDownstreamTransform = mode == LlmTestMode.DOWNSTREAM_FAILURE;
+        String downstreamTransform =
+                hasDownstreamTransform
+                        ? ", Sql { plugin_input = llm_inferred, plugin_output = llm_parsed,"
+                                + " query = \"SELECT CAST(llm_output AS INT) AS parsed FROM llm_inferred\" }"
+                        : "";
+        String sink =
+                streaming
+                        ? "TimerFlushTest { plugin_input = "
+                                + (hasDownstreamTransform ? "llm_parsed" : "llm_inferred")
+                                + " }"
+                        : "Assert { plugin_input = llm_inferred, rules { row_rules = [{rule_type = MIN_ROW, rule_value = 5},"
+                                + " {rule_type = MAX_ROW, rule_value = 5}] } }";
+        JobConfig config = new JobConfig();
+        config.setName(streaming ? "llm-timer-failure" : "llm-batch-success");
+        Path path = tempDir.resolve("llm-engine.conf");
+        Files.writeString(
+                path,
+                String.format(
+                        "env { job.mode = %s, parallelism = 1, job.retry.times = 0, checkpoint.interval = 300000%s }%n"
+                                + "source { FakeSource { row.num = %d, split.num = 1, plugin_output = input_rows,"
+                                + " schema { fields { text = string } }%s } }%n"
+                                + "transform { LLM { model_provider = OPENAI, model = mock-model, plugin_input = input_rows,"
+                                + " api_key = mock-key, process_batch_size = 2, plugin_output = llm_inferred,"
+                                + " openai.api_path = \"http://127.0.0.1:%d%s\" }%s }%n"
+                                + "sink { %s }%n",
+                        streaming ? "STREAMING" : "BATCH",
+                        streaming ? ", sink.flush.interval = 200" : "",
+                        streaming ? 1 : 5,
+                        streaming
+                                ? ", rows = [{fields = [\"" + SYNTHETIC_ROW + "\"], kind = INSERT}]"
+                                : "",
+                        provider.getAddress().getPort(),
+                        MOCK_PROVIDER_PATH,
+                        downstreamTransform,
+                        sink));
+        return client.createExecutionContext(path.toString(), config, seaTunnelConfig).execute();
+    }
+
+    private static String llmResponse(List<String> outputs) {
+        return JsonUtils.toJsonString(
+                Map.of(
+                        "choices",
+                        Collections.singletonList(
+                                Map.of(
+                                        "message",
+                                        Map.of("content", JsonUtils.toJsonString(outputs))))));
+    }
+
+    private static void reply(HttpExchange request, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        try {
+            request.getResponseHeaders().set("Content-Type", "application/json");
+            request.sendResponseHeaders(status, bytes.length);
+            request.getResponseBody().write(bytes);
+        } finally {
+            request.close();
         }
     }
 

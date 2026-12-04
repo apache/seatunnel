@@ -21,6 +21,7 @@ more.
 | model                      | string | yes                                   |               |
 | api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
 | api_path                   | string | no                                    |               |
+| process_batch_size         | int    | no                                    | 1             |
 | custom_config              | map    | no                                    |               |
 | custom_response_parse      | string | no                                    |               |
 | custom_request_headers     | map    | no                                    |               |
@@ -126,6 +127,35 @@ This option is not used when `model_provider` is `CUSTOM`; in that case the requ
 The API path to use for the model provider. In most cases, you do not need to change this configuration. If you
 are using an API agent's service, you may need to configure it to the agent's API address.
 
+### process_batch_size
+
+The number of rows sent to the model in one request. The default `1` sends one request per row.
+
+With a larger value the transform holds rows back until the batch is full and sends them together;
+the model answers with one value per row, in order, and each row gets its value. A partial batch is
+sent at the end of the input and, before that, at the engine's flush points: on Zeta at every
+checkpoint (`checkpoint.interval`, 5 minutes by default) and at every flush signal when
+`sink.flush.interval` is set; on Flink at every checkpoint in streaming mode; on Spark at the end of
+each partition or micro-batch. In a streaming job a row can therefore wait up to that interval, so
+set `sink.flush.interval` (Zeta) or a shorter checkpoint interval when latency matters. Fewer
+requests mean fewer rate-limit rejections; rows per request are bounded by the model's context size.
+
+When the model does not answer with exactly one value per row, or the batch request fails, the
+rows of that batch are sent one by one instead, with a warning in the log. Row order and row
+metadata (table, row kind) are unchanged by batching. `inference_batch_size` is accepted as an
+alias of this option. If both keys are configured, `process_batch_size` takes precedence.
+Java extensions should use `LLMTransformConfig.PROCESS_BATCH_SIZE`. The old
+`INFERENCE_BATCH_SIZE` field remains available for code compiled against earlier releases.
+
+If a Zeta timer-triggered flush fails, the source task fails before a later
+checkpoint can acknowledge the buffered input.
+
+```hocon
+process_batch_size = 20
+```
+
+A batch size above 1 enables buffering for that rule, including rules in `table_transform`. Jobs with the default size of 1 keep the per-row map contract. Provider failures report the error category and HTTP status when available. Input rows and provider response bodies are excluded from the failure details.
+
 ### custom_config
 
 The `custom_config` option allows you to provide additional custom configurations for the model. This is a map where you
@@ -189,7 +219,8 @@ The `custom_request_body` option supports placeholders:
 Transform plugin common parameters, please refer to [Transform Plugin](common-options/common-options.md) for details
 
 ## tips
-The API interface usually has a rate limit, which can be configured with Seatunnel's speed limit to ensure smooth operation of the task.
+The API interface usually has a rate limit. Sending several rows per request with `process_batch_size`
+reduces the number of requests, and SeaTunnel's speed limit bounds the row rate to ensure smooth operation of the task.
 For details about Seatunnel speed limit Settings, please refer to [speed-limit](../introduction/configuration/speed-limit.md) for details.
 
 ## Example OPENAI
