@@ -19,34 +19,38 @@ package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.core.starter.SeaTunnel;
 import org.apache.seatunnel.core.starter.exception.CommandException;
-import org.apache.seatunnel.core.starter.seatunnel.args.SnapshotInspectCommandArgs;
+import org.apache.seatunnel.core.starter.seatunnel.args.MetadataToolCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
 /**
- * Entry point for the metadata snapshot tool.
+ * Entry point for the controller metadata tool.
  *
- * <p>Reads a metadata snapshot from a controller's metadata directory (or a backup of one) and
- * prints it as stable text, without contacting a cluster.
+ * <p>Reads or initializes a controller metadata directory without contacting a cluster.
  *
- * <p>Usage: {@code seatunnel-snapshot.sh snapshot inspect --file <snapshot> [--output <text>]}
+ * <p>Usage:
+ *
+ * <ul>
+ *   <li>{@code seatunnel-metadata.sh inspect --file <snapshot> [--output <text>]}
+ *   <li>{@code seatunnel-metadata.sh format --metadata-dir <dir> --cluster-name <name>}
+ * </ul>
  */
-public class SeaTunnelSnapshotTool {
-    private static final String SHELL_NAME = "seatunnel-snapshot.sh";
+public class SeaTunnelMetadataTool {
+    private static final String SHELL_NAME = "seatunnel-metadata.sh";
     private static final int HELP_EXIT_CODE = 0;
 
     public static void main(String[] args) {
-        SnapshotInspectCommandArgs commandArgs =
+        MetadataToolCommandArgs commandArgs =
                 CommandLineUtils.parse(
                         args,
-                        new SnapshotInspectCommandArgs(),
+                        new MetadataToolCommandArgs(),
                         SHELL_NAME,
                         true,
-                        SnapshotInspectCommandArgs::validateCommandOptions,
+                        MetadataToolCommandArgs::validateCommandOptions,
                         HELP_EXIT_CODE);
         try {
             SeaTunnel.run(commandArgs.buildCommand());
         } catch (CommandException e) {
-            System.err.println("Snapshot command failed: " + e.getMessage());
+            System.err.println("Metadata command failed: " + e.getMessage());
             System.exit(1);
         }
     }

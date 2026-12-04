@@ -19,7 +19,8 @@ package org.apache.seatunnel.core.starter.seatunnel.command;
 
 import org.apache.seatunnel.core.starter.command.Command;
 import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
-import org.apache.seatunnel.core.starter.seatunnel.args.SnapshotInspectCommandArgs;
+import org.apache.seatunnel.core.starter.seatunnel.args.MetadataToolCommandArgs;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshotDump;
 
 import java.io.IOException;
@@ -29,23 +30,52 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /**
- * Renders a metadata snapshot file as stable text.
+ * Operator entry point for controller metadata.
  *
- * <p>This is the {@code snapshot inspect} operation: it decodes the same payload a controller
- * persists, so an operator can inspect a backup or a controller's on-disk snapshot without starting
- * a cluster. Files are read as-is; a file that is not a snapshot is reported as such rather than
- * silently dumped as bytes.
+ * <p>{@code inspect} renders a metadata snapshot as stable text without starting a cluster. {@code
+ * format} initializes a controller metadata directory and records the cluster identity, which a
+ * later start verifies, so a directory left over from another cluster is refused instead of reused.
  */
-public class SnapshotInspectCommand implements Command<SnapshotInspectCommandArgs> {
+public class MetadataToolCommand implements Command<MetadataToolCommandArgs> {
 
-    private final SnapshotInspectCommandArgs args;
+    private final MetadataToolCommandArgs args;
 
-    public SnapshotInspectCommand(SnapshotInspectCommandArgs args) {
+    public MetadataToolCommand(MetadataToolCommandArgs args) {
         this.args = args;
     }
 
     @Override
     public void execute() throws CommandExecuteException {
+        if ("format".equalsIgnoreCase(args.getOperation())) {
+            format();
+        } else {
+            inspect();
+        }
+    }
+
+    /** Records the cluster identity in a controller metadata directory. */
+    private void format() throws CommandExecuteException {
+        Path directory = Paths.get(args.getMetadataDirectory());
+        String clusterId;
+        try {
+            clusterId = MetadataDirectoryFormat.initialize(directory, args.getClusterName());
+        } catch (RuntimeException e) {
+            throw new CommandExecuteException(
+                    "Failed to initialize metadata directory " + directory.toAbsolutePath(), e);
+        }
+        String message =
+                "Metadata directory "
+                        + directory.toAbsolutePath()
+                        + " belongs to cluster '"
+                        + args.getClusterName()
+                        + "' with cluster id "
+                        + clusterId
+                        + '\n';
+        writeOrPrint(message);
+    }
+
+    /** Renders a snapshot file as stable text. */
+    private void inspect() throws CommandExecuteException {
         Path snapshotFile = Paths.get(args.getSnapshotFile());
         byte[] payload;
         try {
@@ -62,17 +92,19 @@ public class SnapshotInspectCommand implements Command<SnapshotInspectCommandArg
             throw new CommandExecuteException(
                     "File " + snapshotFile.toAbsolutePath() + " is not a metadata snapshot", e);
         }
+        writeOrPrint(dump);
+    }
 
+    private void writeOrPrint(String content) throws CommandExecuteException {
         if (args.getOutputPath() == null) {
-            System.out.print(dump);
+            System.out.print(content);
             return;
         }
         Path output = Paths.get(args.getOutputPath());
         try {
-            Files.write(output, dump.getBytes(StandardCharsets.UTF_8));
+            Files.write(output, content.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
-            throw new CommandExecuteException(
-                    "Failed to write snapshot dump " + output.toAbsolutePath(), e);
+            throw new CommandExecuteException("Failed to write " + output.toAbsolutePath(), e);
         }
     }
 }

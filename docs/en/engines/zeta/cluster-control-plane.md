@@ -119,19 +119,23 @@ Only a `tcp-ip` member list can be translated. Multicast, cloud discovery and Ku
 name members at runtime, so the converter reports which mechanism it found and stops instead of
 inventing a voter list; list the controllers in `tcp-ip` or write the voters by hand.
 
-## Inspecting metadata snapshots
+## Inspecting and initializing metadata directories
 
-A controller writes metadata snapshots under `cluster.controller.metadata-dir`. Snapshots are
-portable: copy one from a controller or a backup and render it without starting a cluster, using
-the snapshot tool shipped in `bin`:
+A controller writes metadata under `cluster.controller.metadata-dir`: a `cluster.id` marker, the
+Raft log and snapshots in `raft/`, and blob payloads. Two operations need no running cluster:
 
 ```bash
-./bin/seatunnel-snapshot.sh snapshot inspect --file /data/seatunnel/metadata/snapshot
+./bin/seatunnel-metadata.sh inspect --file /data/seatunnel/metadata/raft/snapshot
+./bin/seatunnel-metadata.sh format --metadata-dir /data/seatunnel/metadata --cluster-name seatunnel
 ```
 
-The tool prints one fact per line — feature level, controllers, jobs, finished jobs, slots,
-workers and their fences, cleanup and error-handler counters, connector jar references. Output is
-sorted and contains no timestamps of its own, so a diff between two dumps shows only metadata
-changes. Pass `--output <file>` to write the dump to a file instead of standard output. The tool
-exits non-zero when the file cannot be read or is not a metadata snapshot, so it is safe to use in
-operational scripts.
+`inspect` renders a snapshot portably: copy one from a controller or a backup and decode it. It
+prints one fact per line — feature level, controllers, jobs, finished jobs, slots, workers and
+their fences, cleanup and error-handler counters, connector jar references. Output is sorted and
+contains no timestamps of its own, so a diff between two dumps shows only metadata changes. Pass
+`--output <file>` to write the dump to a file instead of standard output.
+
+`format` initializes a metadata directory and records a generated cluster id with the configured
+cluster name. A directory that belongs to another cluster is refused at format time and again at
+controller start, so a re-imaged host or a reused data disk cannot mix two metadata logs. Both
+operations exit non-zero on failure, so they are safe in operational scripts.

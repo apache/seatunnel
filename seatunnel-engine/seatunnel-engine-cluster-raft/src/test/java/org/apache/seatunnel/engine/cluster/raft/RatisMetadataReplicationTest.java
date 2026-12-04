@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.cluster.raft;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.metadata.JobLifecycleState;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataCodec;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataRecords;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataStateMachine;
@@ -194,6 +195,63 @@ class RatisMetadataReplicationTest {
             assertTrue(directory.isCoordinator());
             assertEquals(Optional.of(address), directory.coordinatorAddress());
             assertEquals(server.getCurrentTerm(), directory.generation());
+        }
+    }
+
+    @Test
+    void refusesADirectoryFormattedForAnotherCluster() throws Exception {
+        Path metadataDirectory = tempDir.resolve("prod-metadata");
+        MetadataDirectoryFormat.initialize(metadataDirectory, "prod");
+        String address = "127.0.0.1:" + freePort();
+
+        ClusterException error =
+                assertThrows(
+                        ClusterException.class,
+                        () ->
+                                RatisMetadataServer.newBuilder()
+                                        .setServerId("n1")
+                                        .setGroupId(UUID.randomUUID())
+                                        .setStorageDirectory(metadataDirectory.toFile())
+                                        .setClusterName("staging")
+                                        .addPeer("n1", address)
+                                        .start());
+
+        assertTrue(error.getMessage().contains("belongs to cluster 'prod'"));
+        assertEquals(
+                "prod", MetadataDirectoryFormat.readClusterName(metadataDirectory).orElse(null));
+    }
+
+    @Test
+    void recordsTheClusterNameAndRestartsOnTheSameDirectory() throws Exception {
+        Path metadataDirectory = tempDir.resolve("metadata");
+        UUID groupId = UUID.randomUUID();
+        String address = "127.0.0.1:" + freePort();
+
+        try (RatisMetadataServer server =
+                RatisMetadataServer.newBuilder()
+                        .setServerId("n1")
+                        .setGroupId(groupId)
+                        .setStorageDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .start()) {
+            await(server::isLeaderReady, 30_000, "first start");
+            assertEquals(
+                    "prod",
+                    MetadataDirectoryFormat.readClusterName(metadataDirectory).orElse(null));
+            assertTrue(MetadataDirectoryFormat.readClusterId(metadataDirectory).isPresent());
+        }
+
+        try (RatisMetadataServer restarted =
+                RatisMetadataServer.newBuilder()
+                        .setServerId("n1")
+                        .setGroupId(groupId)
+                        .setStorageDirectory(metadataDirectory.toFile())
+                        .setClusterName("prod")
+                        .addPeer("n1", address)
+                        .start()) {
+            await(restarted::isLeaderReady, 30_000, "restart on the same storage");
+            assertTrue(restarted.snapshot().getJobs().isEmpty());
         }
     }
 

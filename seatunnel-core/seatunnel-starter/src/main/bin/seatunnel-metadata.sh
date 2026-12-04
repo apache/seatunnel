@@ -16,11 +16,12 @@
 # limitations under the License.
 #
 
-# Inspect a metadata snapshot without starting a cluster.
+# Read or initialize controller metadata without starting a cluster.
 #
 # Usage:
-#   seatunnel-snapshot.sh snapshot inspect --file /path/to/snapshot
-#   seatunnel-snapshot.sh inspect --file /path/to/snapshot --output snapshot.txt
+#   seatunnel-metadata.sh inspect --file /path/to/snapshot
+#   seatunnel-metadata.sh inspect --file /path/to/snapshot --output snapshot.txt
+#   seatunnel-metadata.sh format --metadata-dir /data/seatunnel/metadata --cluster-name seatunnel
 
 set -eu
 # resolve links - $0 may be a softlink
@@ -42,7 +43,7 @@ done
 PRG_DIR=$(dirname "$PRG")
 APP_DIR=$(cd "$PRG_DIR/.." >/dev/null; pwd)
 APP_JAR=${APP_DIR}/starter/seatunnel-starter.jar
-LOAD_CLASS="org.apache.seatunnel.core.starter.seatunnel.SeaTunnelSnapshotTool"
+LOAD_CLASS="org.apache.seatunnel.core.starter.seatunnel.SeaTunnelMetadataTool"
 
 if [ $# == 0 ]
 then

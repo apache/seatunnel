@@ -104,16 +104,21 @@ seatunnel:
 只有 `tcp-ip` 成员列表可被转换。multicast、云发现与 Kubernetes 发现在运行时才确定成员，转换工具会
 报告发现到的加入方式并停止，而不是编造投票列表；请在 `tcp-ip` 中列出控制器，或手工编写投票列表。
 
-## 查看元数据快照
+## 查看与初始化元数据目录
 
-控制器会把元数据快照写入 `cluster.controller.metadata-dir`。快照可以拷走：从控制器或备份中
-复制一个快照后，无需启动集群即可用 `bin` 目录中的快照工具渲染：
+控制器把元数据写入 `cluster.controller.metadata-dir`：`cluster.id` 标记、`raft/` 下的 Raft 日志
+与快照，以及 blob 数据。以下两个操作都不需要启动集群：
 
 ```bash
-./bin/seatunnel-snapshot.sh snapshot inspect --file /data/seatunnel/metadata/snapshot
+./bin/seatunnel-metadata.sh inspect --file /data/seatunnel/metadata/raft/snapshot
+./bin/seatunnel-metadata.sh format --metadata-dir /data/seatunnel/metadata --cluster-name seatunnel
 ```
 
-工具按行输出事实：特性级别、控制器、作业、已结束作业、槽位、Worker 及其隔离原因、清理与错误
-处理器计数、连接器 jar 引用。输出经过排序且不含自身时间戳，因此两份输出的 diff 只反映元数据
-变化。使用 `--output <file>` 可写入文件而不是标准输出。文件无法读取或不是元数据快照时，工具以
-非零状态退出，可安全用于运维脚本。
+`inspect` 可移植地渲染快照：从控制器或备份复制一个即可解码。工具按行输出事实：特性级别、控制器、
+作业、已结束作业、槽位、Worker 及其隔离原因、清理与错误处理器计数、连接器 jar 引用。输出经过排序
+且不含自身时间戳，因此两份输出的 diff 只反映元数据变化。使用 `--output <file>` 可写入文件而不是
+标准输出。
+
+`format` 初始化元数据目录，并记录生成的集群 ID 与配置的集群名。属于其他集群的目录在格式化时被拒绝，
+控制器启动时还会再次校验，因此重装系统的主机或复用的数据盘不会混入两份元数据日志。两个操作失败时
+都以非零状态退出，可安全用于运维脚本。

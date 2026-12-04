@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.cluster.raft;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataStateMachine;
 
@@ -40,6 +41,7 @@ import org.slf4j.LoggerFactory;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -169,6 +171,7 @@ public final class RatisMetadataServer implements Closeable {
         private final Map<String, String> peers = new LinkedHashMap<>();
         private RaftProperties properties = new RaftProperties();
         private boolean formatIfEmpty = true;
+        private String clusterName;
 
         public Builder setServerId(String serverId) {
             this.serverId = serverId;
@@ -205,6 +208,20 @@ public final class RatisMetadataServer implements Closeable {
         }
 
         /**
+         * Records the cluster name in the metadata directory and verifies it on every start.
+         *
+         * <p>When set, a directory that belongs to another cluster is refused instead of being
+         * reused. When unset, the directory is used as-is, which is what tests that do not care
+         * about the marker rely on.
+         *
+         * @param clusterName configured cluster name
+         */
+        public Builder setClusterName(String clusterName) {
+            this.clusterName = clusterName;
+            return this;
+        }
+
+        /**
          * Starts the server and blocks until Ratis has created the storage and transport.
          *
          * @return the running controller
@@ -222,10 +239,29 @@ public final class RatisMetadataServer implements Closeable {
                         "Peer list does not contain the local server id " + serverId);
             }
 
+            Path metadataDirectory = storageDirectory.toPath();
+            if (clusterName != null) {
+                // Refuse a directory left over from another cluster before Ratis opens it.
+                MetadataDirectoryFormat.initialize(metadataDirectory, clusterName);
+            }
+            // The marker lives at the metadata root and Ratis owns only the raft subdirectory, so
+            // formatting Ratis storage never sees the marker.
+            File raftStorage =
+                    MetadataDirectoryFormat.raftStorageDirectory(metadataDirectory).toFile();
+            boolean emptyDirectory =
+                    !raftStorage.exists()
+                            || raftStorage.listFiles() == null
+                            || raftStorage.listFiles().length == 0;
+            if (emptyDirectory) {
+                if (!raftStorage.mkdirs() && !raftStorage.isDirectory()) {
+                    throw new IOException("Cannot create metadata directory " + raftStorage);
+                }
+            }
+
             RaftProperties raftProperties = new RaftProperties(properties);
             RaftConfigKeys.Rpc.setType(raftProperties, SupportedRpcType.GRPC);
             RaftServerConfigKeys.setStorageDir(
-                    raftProperties, java.util.Collections.singletonList(storageDirectory));
+                    raftProperties, java.util.Collections.singletonList(raftStorage));
             applyGrpcAddress(raftProperties, peers.get(serverId));
 
             List<RaftPeer> raftPeers = new ArrayList<>(peers.size());
@@ -238,16 +274,6 @@ public final class RatisMetadataServer implements Closeable {
             }
             RaftGroup raftGroup = RaftGroup.valueOf(RaftGroupId.valueOf(groupId), raftPeers);
 
-            boolean emptyDirectory =
-                    !storageDirectory.exists()
-                            || storageDirectory.listFiles() == null
-                            || storageDirectory.listFiles().length == 0;
-            if (emptyDirectory) {
-                if (!storageDirectory.mkdirs() && !storageDirectory.isDirectory()) {
-                    throw new IOException("Cannot create metadata directory " + storageDirectory);
-                }
-            }
-
             MetadataStateMachine metadata = new MetadataStateMachine();
             RatisMetadataStateMachine stateMachine = new RatisMetadataStateMachine(metadata);
             RaftServer.Builder builder =
@@ -256,9 +282,12 @@ public final class RatisMetadataServer implements Closeable {
                             .setGroup(raftGroup)
                             .setStateMachine(stateMachine)
                             .setProperties(raftProperties);
-            if (emptyDirectory && formatIfEmpty) {
-                builder.setOption(RaftStorage.StartupOption.FORMAT);
-            }
+            // Always state the option: leaving it unset makes Ratis attempt a format on restart,
+            // which refuses a storage directory that already holds a log.
+            builder.setOption(
+                    emptyDirectory && formatIfEmpty
+                            ? RaftStorage.StartupOption.FORMAT
+                            : RaftStorage.StartupOption.RECOVER);
 
             RaftServer server = builder.build();
             server.start();

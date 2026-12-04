@@ -18,8 +18,9 @@
 package org.apache.seatunnel.core.starter.seatunnel.command;
 
 import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
-import org.apache.seatunnel.core.starter.seatunnel.args.SnapshotInspectCommandArgs;
+import org.apache.seatunnel.core.starter.seatunnel.args.MetadataToolCommandArgs;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataCodec;
+import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataSnapshot;
 
 import org.junit.jupiter.api.Test;
@@ -37,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class SnapshotInspectCommandTest {
+class MetadataToolCommandTest {
 
     @TempDir Path tempDir;
 
@@ -47,11 +48,11 @@ class SnapshotInspectCommandTest {
         Files.write(snapshot, MetadataCodec.encodeSnapshot(MetadataSnapshot.empty()));
         Path output = tempDir.resolve("snapshot.txt");
 
-        SnapshotInspectCommandArgs args = new SnapshotInspectCommandArgs();
+        MetadataToolCommandArgs args = new MetadataToolCommandArgs();
         args.setParameters(Collections.singletonList("inspect"));
         args.setSnapshotFile(snapshot.toString());
         args.setOutputPath(output.toString());
-        new SnapshotInspectCommand(args).execute();
+        new MetadataToolCommand(args).execute();
 
         String dump = new String(Files.readAllBytes(output), StandardCharsets.UTF_8);
         assertTrue(dump.contains("feature level"));
@@ -64,57 +65,85 @@ class SnapshotInspectCommandTest {
         Path notASnapshot = tempDir.resolve("random.bin");
         Files.write(notASnapshot, new byte[] {1, 2, 3});
 
-        SnapshotInspectCommandArgs args = new SnapshotInspectCommandArgs();
+        MetadataToolCommandArgs args = new MetadataToolCommandArgs();
         args.setSnapshotFile(notASnapshot.toString());
 
         CommandExecuteException error =
                 assertThrows(
                         CommandExecuteException.class,
-                        () -> new SnapshotInspectCommand(args).execute());
+                        () -> new MetadataToolCommand(args).execute());
         assertTrue(error.getMessage().contains("is not a metadata snapshot"));
     }
 
     @Test
     void reportsAMissingSnapshotFile() {
-        SnapshotInspectCommandArgs args = new SnapshotInspectCommandArgs();
+        MetadataToolCommandArgs args = new MetadataToolCommandArgs();
         args.setSnapshotFile(tempDir.resolve("absent").toString());
 
         CommandExecuteException error =
                 assertThrows(
                         CommandExecuteException.class,
-                        () -> new SnapshotInspectCommand(args).execute());
+                        () -> new MetadataToolCommand(args).execute());
         assertTrue(error.getMessage().contains("Failed to read metadata snapshot"));
     }
 
     @Test
-    void acceptsTheSnapshotInspectOperation() {
-        SnapshotInspectCommandArgs bothWords = new SnapshotInspectCommandArgs();
-        bothWords.setParameters(Arrays.asList("snapshot", "inspect"));
+    void formatsAMetadataDirectoryForTheConfiguredCluster() {
+        Path directory = tempDir.resolve("metadata");
+        MetadataToolCommandArgs args = new MetadataToolCommandArgs();
+        args.setParameters(Collections.singletonList("format"));
+        args.setMetadataDirectory(directory.toString());
+        args.setClusterName("prod");
+        new MetadataToolCommand(args).execute();
+
+        assertEquals("prod", MetadataDirectoryFormat.readClusterName(directory).orElse(null));
+        assertTrue(MetadataDirectoryFormat.readClusterId(directory).isPresent());
+    }
+
+    @Test
+    void refusesToFormatADirectoryFromAnotherCluster() {
+        Path directory = tempDir.resolve("metadata");
+        MetadataDirectoryFormat.initialize(directory, "prod");
+
+        MetadataToolCommandArgs args = new MetadataToolCommandArgs();
+        args.setParameters(Collections.singletonList("format"));
+        args.setMetadataDirectory(directory.toString());
+        args.setClusterName("staging");
+
+        CommandExecuteException error =
+                assertThrows(
+                        CommandExecuteException.class,
+                        () -> new MetadataToolCommand(args).execute());
+        assertTrue(error.getCause().getMessage().contains("belongs to cluster 'prod'"));
+    }
+
+    @Test
+    void acceptsBothOperationsAndRejectsUnknownOnes() {
+        MetadataToolCommandArgs bothWords = new MetadataToolCommandArgs();
+        bothWords.setParameters(Arrays.asList("metadata", "inspect"));
         bothWords.setSnapshotFile("/tmp/snapshot");
         bothWords.validateCommandOptions();
         assertEquals("inspect", bothWords.getOperation());
 
-        SnapshotInspectCommandArgs oneWord = new SnapshotInspectCommandArgs();
-        oneWord.setParameters(Collections.singletonList("inspect"));
-        oneWord.setSnapshotFile("/tmp/snapshot");
-        oneWord.validateCommandOptions();
-        assertEquals("inspect", oneWord.getOperation());
+        MetadataToolCommandArgs format = new MetadataToolCommandArgs();
+        format.setParameters(Collections.singletonList("format"));
+        format.setMetadataDirectory("/data/metadata");
+        format.setClusterName("prod");
+        format.validateCommandOptions();
+        assertEquals("format", format.getOperation());
 
-        SnapshotInspectCommandArgs noWords = new SnapshotInspectCommandArgs();
-        noWords.setSnapshotFile("/tmp/snapshot");
-        noWords.validateCommandOptions();
-        assertEquals("inspect", noWords.getOperation());
-    }
-
-    @Test
-    void rejectsOtherOperationsAndAMissingFile() {
-        SnapshotInspectCommandArgs otherOperation = new SnapshotInspectCommandArgs();
-        otherOperation.setParameters(Collections.singletonList("format"));
+        MetadataToolCommandArgs otherOperation = new MetadataToolCommandArgs();
+        otherOperation.setParameters(Collections.singletonList("dump"));
         otherOperation.setSnapshotFile("/tmp/snapshot");
         assertThrows(ParameterException.class, otherOperation::validateCommandOptions);
 
-        SnapshotInspectCommandArgs missingFile = new SnapshotInspectCommandArgs();
+        MetadataToolCommandArgs missingFile = new MetadataToolCommandArgs();
         missingFile.setParameters(Collections.singletonList("inspect"));
         assertThrows(ParameterException.class, missingFile::validateCommandOptions);
+
+        MetadataToolCommandArgs missingClusterName = new MetadataToolCommandArgs();
+        missingClusterName.setParameters(Collections.singletonList("format"));
+        missingClusterName.setMetadataDirectory("/data/metadata");
+        assertThrows(ParameterException.class, missingClusterName::validateCommandOptions);
     }
 }
