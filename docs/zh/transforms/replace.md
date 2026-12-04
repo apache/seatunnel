@@ -147,7 +147,7 @@ source {
           ]
         }
         rows = [
-          { kind = INSERT, fields = [2, "A1234"] }
+          { kind = INSERT, fields = [2, "A12B34"] }
         ]
       },
       {
@@ -197,7 +197,7 @@ sink {
 | 表路径 | 输入值 | 输出值 |
 |--------|--------|--------|
 | `test.abc` | `Joy Ding` | `Joy_Ding` |
-| `test.xyz` | `A1234` | `A#` |
+| `test.xyz` | `A12B34` | `A#B34` |
 | `test.www` | `Plain` | `Plain`（原样通过） |
 
 示例使用 FakeSource 的 `rows` 选项提供固定输入。配置已与 Replace 选项定义、工厂校验逻辑及现有 E2E 配置进行核对，但本次文档修改没有实际运行这些配置。

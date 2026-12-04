@@ -147,7 +147,7 @@ source {
           ]
         }
         rows = [
-          { kind = INSERT, fields = [2, "A1234"] }
+          { kind = INSERT, fields = [2, "A12B34"] }
         ]
       },
       {
@@ -197,7 +197,7 @@ The expected `name` values are:
 | Table path | Input | Output |
 |------------|-------|--------|
 | `test.abc` | `Joy Ding` | `Joy_Ding` |
-| `test.xyz` | `A1234` | `A#` |
+| `test.xyz` | `A12B34` | `A#B34` |
 | `test.www` | `Plain` | `Plain` (passed through) |
 
 The examples use FakeSource's explicit `rows` option to provide fixed input values. The configurations were checked against the Replace option definitions, factory validation, and existing E2E fixtures, but were not run as part of this documentation-only change.
