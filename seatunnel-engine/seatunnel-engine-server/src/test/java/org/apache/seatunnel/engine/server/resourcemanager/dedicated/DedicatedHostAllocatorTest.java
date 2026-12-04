@@ -17,13 +17,18 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.dedicated;
 
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.process.ProcessResourceManagerDriver;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -179,6 +184,38 @@ class DedicatedHostAllocatorTest {
         allocator.confirm(launching, "worker-launching");
         assertEquals(1, allocator.reconcile("host-1", Collections.emptySet()));
         assertEquals(0, allocator.workerCount(1));
+    }
+
+    @Test
+    void runtimeSharesOneLedgerAndCreatesAProcessDriverPerJob() {
+        DedicatedWorkerRuntime runtime =
+                new DedicatedWorkerRuntime(host -> Optional.empty(), config(), 1000);
+        runtime.registerHost("host-1", 8192);
+        assertEquals(Collections.singleton("host-1"), runtime.getAllocator().hosts());
+
+        ResourceManagerDriver<ResourceID> first = runtime.driverFactory().create(1);
+        ResourceManagerDriver<ResourceID> second = runtime.driverFactory().create(2);
+
+        assertTrue(first instanceof ProcessResourceManagerDriver);
+        assertTrue(second instanceof ProcessResourceManagerDriver);
+        assertTrue(first != second, "every job must get its own driver");
+
+        assertEquals(0, runtime.unregisterHost("host-1"));
+        assertTrue(runtime.getAllocator().hosts().isEmpty());
+    }
+
+    private static DedicatedWorkerConfig config() {
+        return DedicatedWorkerConfig.builder()
+                .defaultMemoryMb(2048)
+                .defaultCpuCores(1)
+                .defaultSlots(2)
+                .startupTimeoutMillis(5000)
+                .maxConcurrentLaunchesPerHost(2)
+                .portRange("0")
+                .restartBackoffMillis(10L)
+                .restartBackoffMaxMillis(20L)
+                .maxConsecutiveStartupFailures(3)
+                .build();
     }
 
     private static DedicatedHostAllocator allocator(int hostCount, int memoryMb) {
