@@ -42,6 +42,7 @@ public class IMapJobRecoveryBenchmarkWorkload {
 
     private StorageLifecycleFixtureJob fixtureJob;
     private IMap<Long, JobInfo> runningJobInfoMap;
+    private IMapStoreLoader runningJobInfoLoader;
 
     /** Persists realistic JobInfo values and removes their in-memory copies before recovery. */
     @Setup(Level.Trial)
@@ -58,6 +59,10 @@ public class IMapJobRecoveryBenchmarkWorkload {
                             .getNodeEngine()
                             .getHazelcastInstance()
                             .getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            runningJobInfoLoader =
+                    new IMapStoreLoader(
+                            environment.getServer().getNodeEngine(),
+                            Constant.IMAP_RUNNING_JOB_INFO);
             runningJobInfoMap.delete(fixtureJob.getJobId());
 
             // Keep fixture generation single-threaded. IMap.putAll fans entries out across
@@ -88,7 +93,7 @@ public class IMapJobRecoveryBenchmarkWorkload {
 
     /** Reloads every persisted JobInfo and scans the same entry set used by master failover. */
     public int recoverRunningJobs() {
-        runningJobInfoMap.loadAll(true);
+        runningJobInfoLoader.loadAll();
         return runningJobInfoMap.entrySet().size();
     }
 

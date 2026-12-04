@@ -29,6 +29,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -36,8 +37,12 @@ import org.openjdk.jmh.infra.IterationParams;
 import org.openjdk.jmh.runner.IterationType;
 import org.openjdk.jmh.runner.options.TimeValue;
 
+import com.hazelcast.map.IMap;
+
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -113,6 +118,46 @@ class IMapDagStoragePersistenceTest {
                     workload.cleanInvocation();
                 }
             }
+        } finally {
+            environment.tearDown();
+        }
+    }
+
+    @Test
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    void loaderReloadsEvictedEntriesFromTheMapStore() throws Exception {
+        SeaTunnelStorageEnvironmentContext environment = new SeaTunnelStorageEnvironmentContext();
+        try {
+            environment.setUp();
+            IMap<Long, JobDAGInfo> map =
+                    environment
+                            .getServer()
+                            .getNodeEngine()
+                            .getHazelcastInstance()
+                            .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+            IMapStoreLoader loader =
+                    new IMapStoreLoader(
+                            environment.getServer().getNodeEngine(),
+                            Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+            JobDAGInfo expected = JobDagFixtureFactory.create(1);
+            List<Long> reloadedKeys = new ArrayList<>();
+            for (long key = 0; key < 40; key++) {
+                map.put(key, expected);
+                if (key % 2 == 0) {
+                    reloadedKeys.add(key);
+                }
+            }
+            map.evictAll();
+            // IMap.size() counts only entries held in memory, so it shows what a load brought back.
+            assertEquals(0, map.size());
+
+            loader.loadKeys(reloadedKeys);
+            assertEquals(reloadedKeys.size(), map.size());
+
+            map.evictAll();
+            loader.loadAll();
+            assertEquals(40, map.size());
+            assertEquals(expected, map.get(39L));
         } finally {
             environment.tearDown();
         }
