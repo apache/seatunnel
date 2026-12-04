@@ -509,7 +509,7 @@ class DeepsetIT extends TestSuiteBase {
                         workspace(),
                         upload(s, row, "FAIL").put("status", 409),
                         files(s, row, false, existing(s, row))));
-        success(engine.restoreJob(s.config, id, s.variables()));
+        success(engine.restoreJob(s, id));
         consumed(replay, 3);
     }
 
@@ -520,7 +520,7 @@ class DeepsetIT extends TestSuiteBase {
         String id = saveAfterFirstWrite(s, List.of(workspace(), upload(s, row, "FAIL")));
         String replay = "recreated-workspace";
         program(replay, List.of(workspace(OTHER_ID)));
-        failed(engine.restoreJob(s.config, id, s.variables()), "workspace identity changed");
+        failed(engine.restoreJob(s, id), "workspace identity changed");
         consumed(replay, 1);
     }
 
@@ -531,8 +531,7 @@ class DeepsetIT extends TestSuiteBase {
         s.config = "/deepset-terminal.conf";
         String id = saveAfterFirstWrite(s, List.of(workspace(), upload(s, row, "FAIL")));
         program("terminal-restore", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.config, id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> engine.restoreJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -582,8 +581,7 @@ class DeepsetIT extends TestSuiteBase {
     private String saveAfterFirstWrite(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.config, id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> engine.executeJob(s, id));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -776,7 +774,7 @@ class DeepsetIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.config, jobId(), settings.variables());
+        return engine.executeJob(settings, jobId());
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -887,7 +885,7 @@ class DeepsetIT extends TestSuiteBase {
             }
         }
 
-        String[] variables() {
+        ObjectNode sourceConfig() {
             ObjectNode src =
                     JSON.createObjectNode()
                             .put("plugin_name", "FakeSource")
@@ -899,6 +897,10 @@ class DeepsetIT extends TestSuiteBase {
             if (!input.isEmpty()) {
                 src.set("rows", input);
             }
+            return src;
+        }
+
+        ObjectNode sinkConfig() {
             ObjectNode sink =
                     JSON.createObjectNode()
                             .put("plugin_name", "Deepset")
@@ -917,7 +919,7 @@ class DeepsetIT extends TestSuiteBase {
                             .put("max_response_bytes", responseBytes)
                             .put("parallelism", parallelism);
             sink.putArray("plugin_input").add("input");
-            return new String[] {"api.source=" + src, "api.sink=" + sink};
+            return sink;
         }
     }
 
@@ -1018,9 +1020,40 @@ class DeepsetIT extends TestSuiteBase {
                     PEER);
         }
 
+        private Container.ExecResult executeJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, false);
+        }
+
+        private Container.ExecResult restoreJob(Settings settings, String jobId)
+                throws IOException, InterruptedException {
+            return runJob(settings, jobId, true);
+        }
+
+        private Container.ExecResult runJob(Settings settings, String jobId, boolean restore)
+                throws IOException, InterruptedException {
+            Path template = ContainerUtil.getResourcesFile(settings.config).toPath();
+            // Jar discovery reads the resource on the host before starting the SeaTunnel CLI.
+            String configText =
+                    Files.readString(template)
+                            .replace("FakeSource {}", "FakeSource " + settings.sourceConfig())
+                            .replace("Deepset {}", "Deepset " + settings.sinkConfig());
+            Path config = Files.createTempFile(template.getParent(), "deepset-", ".conf");
+            try {
+                Files.writeString(config, configText);
+                String resource = "/" + config.getFileName();
+                return restore
+                        ? super.restoreJob(resource, jobId)
+                        : super.executeJob(resource, jobId);
+            } finally {
+                Files.deleteIfExists(config);
+            }
+        }
+
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/deepset.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
@@ -1031,7 +1064,11 @@ class DeepsetIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     DeepsetRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
