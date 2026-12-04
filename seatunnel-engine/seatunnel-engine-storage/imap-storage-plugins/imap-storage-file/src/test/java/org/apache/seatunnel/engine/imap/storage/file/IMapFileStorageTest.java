@@ -110,6 +110,37 @@ public class IMapFileStorageTest {
         STORAGE.deleteAll(keys);
     }
 
+    /**
+     * Consecutive writes of one key are usually stamped with the same millisecond, so their
+     * timestamps cannot tell which of them is the latest. Verifies that the one made last is
+     * loaded.
+     */
+    @Test
+    void testLoadsLastWriteOfOneKeyWithinTheSameMillisecond() {
+        int keyCount = 100;
+        List<Object> keys = new ArrayList<>();
+        for (int i = 0; i < keyCount; i++) {
+            // "value-a" sorts before "value-b" and a delete before a value, which is how a
+            // timestamp collision is resolved when the write order is not known.
+            Assertions.assertTrue(STORAGE.store("overwritten" + i, "value-a"));
+            Assertions.assertTrue(STORAGE.store("overwritten" + i, "value-b"));
+            Assertions.assertTrue(STORAGE.delete("recreated" + i));
+            Assertions.assertTrue(STORAGE.store("recreated" + i, "value"));
+            Assertions.assertTrue(STORAGE.store("removed" + i, "value"));
+            Assertions.assertTrue(STORAGE.delete("removed" + i));
+            keys.addAll(Arrays.asList("overwritten" + i, "recreated" + i, "removed" + i));
+        }
+
+        Map<Object, Object> loaded = STORAGE.loadAll();
+        for (int i = 0; i < keyCount; i++) {
+            Assertions.assertEquals("value-b", loaded.get("overwritten" + i));
+            Assertions.assertEquals("value", loaded.get("recreated" + i));
+            Assertions.assertFalse(loaded.containsKey("removed" + i));
+        }
+
+        STORAGE.deleteAll(keys);
+    }
+
     @Test
     void testStoreWithExpirationTime() {
         long expirationTime = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(10);

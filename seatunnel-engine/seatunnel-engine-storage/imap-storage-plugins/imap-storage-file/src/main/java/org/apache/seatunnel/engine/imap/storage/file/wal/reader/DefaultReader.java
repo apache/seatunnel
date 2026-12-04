@@ -77,6 +77,7 @@ public class DefaultReader implements IFileReader<IMapFileData> {
 
     private void readData(LocatedFileStatus file, RecordConsumer<IMapFileData> consumer)
             throws IOException {
+        consumer.startFile(file.getPath());
         long remainingBytes = file.getLen();
         byte[] metadata = new byte[WAL_DATA_METADATA_LENGTH];
         try (DataInputStream input =

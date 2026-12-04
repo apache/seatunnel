@@ -165,7 +165,8 @@ public class WALReader {
     private LatestMutationAccumulator readLatestMutations(
             Path parentPath, Set<SerializedKey> serializedSearchKeys) throws IOException {
         LatestMutationAccumulator accumulator = new LatestMutationAccumulator(serializedSearchKeys);
-        fileReader.forEachData(parentPath, accumulator::accept);
+        // Passed as a whole, not as accumulator::accept, so that it also learns where files start.
+        fileReader.forEachData(parentPath, accumulator);
         return accumulator;
     }
 
