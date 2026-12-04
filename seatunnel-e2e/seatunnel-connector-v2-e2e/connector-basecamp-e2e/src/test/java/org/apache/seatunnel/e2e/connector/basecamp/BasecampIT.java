@@ -1284,7 +1284,12 @@ class BasecampIT extends TestSuiteBase {
             return server.execInContainer(
                     "java",
                     "-cp",
-                    ROOT + "/classes:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                    ROOT
+                            + "/classes:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     BasecampRecoveryProbe.class.getName(),
                     ROOT + "/trusted.pem",
                     BasecampPeer.TOKEN,
