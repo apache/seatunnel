@@ -21,6 +21,12 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.api.metadata.MetadataOptions;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterDurations;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
@@ -50,9 +56,11 @@ import com.hazelcast.internal.config.AbstractDomConfigProcessor;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -207,6 +215,126 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             }
         }
         return builder.build();
+    }
+
+    /**
+     * Parses the cluster section that selects the control plane and describes the quorum peers.
+     *
+     * <p>Omitted keys keep the defaults of {@link ClusterConfig}, so a deployment that never edits
+     * this section continues to run the Hazelcast control plane.
+     */
+    private ClusterConfig parseClusterConfig(Node clusterNode) {
+        ClusterConfig clusterConfig = new ClusterConfig();
+        for (Node node : childElements(clusterNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "backend":
+                    clusterConfig.setBackend(ClusterBackend.fromString(value));
+                    break;
+                case "name":
+                    clusterConfig.setName(value);
+                    break;
+                case "node-id":
+                    clusterConfig.setNodeId(value);
+                    break;
+                case "controller":
+                    clusterConfig.setController(parseControllerConfig(node));
+                    break;
+                case "worker":
+                    clusterConfig.setWorker(parseClusterWorkerConfig(node));
+                    break;
+                default:
+                    LOGGER.warning("Unrecognized element: cluster." + name);
+            }
+        }
+        return clusterConfig;
+    }
+
+    private ControllerConfig parseControllerConfig(Node controllerNode) {
+        ControllerConfig controllerConfig = new ControllerConfig();
+        for (Node node : childElements(controllerNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "voters":
+                    controllerConfig.setVoters(parseVoters(node));
+                    break;
+                case "metadata-dir":
+                    controllerConfig.setMetadataDirectory(value);
+                    break;
+                case "coordinator-eligible":
+                    controllerConfig.setCoordinatorEligible(getBooleanValue(value));
+                    break;
+                case "election-timeout":
+                    controllerConfig.setElectionTimeoutMillis(
+                            ClusterDurations.parseMillis(
+                                    value, "cluster.controller.election-timeout"));
+                    break;
+                default:
+                    LOGGER.warning("Unrecognized element: cluster.controller." + name);
+            }
+        }
+        return controllerConfig;
+    }
+
+    /**
+     * Reads voters from a YAML sequence or from a comma-separated scalar.
+     *
+     * <p>Sequence elements have no node name in the YAML DOM adapter, so their text content is read
+     * directly instead of going through {@code childElements}.
+     */
+    private List<ControllerVoter> parseVoters(Node votersNode) {
+        List<String> values = new ArrayList<>();
+        org.w3c.dom.NodeList children = votersNode.getChildNodes();
+        if (children.getLength() == 0) {
+            values.add(getTextContent(votersNode));
+        } else {
+            for (int i = 0; i < children.getLength(); i++) {
+                values.add(getTextContent(children.item(i)));
+            }
+        }
+        List<ControllerVoter> voters = new ArrayList<>();
+        for (String value : values) {
+            // A YAML sequence yields one entry per element; a scalar is accepted as a
+            // comma-separated list for environments that render configuration as a string.
+            for (String entry : value.split(",")) {
+                if (entry != null && !entry.trim().isEmpty()) {
+                    voters.add(ControllerVoter.parse(entry));
+                }
+            }
+        }
+        if (voters.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "cluster.controller.voters must list at least one voter");
+        }
+        return voters;
+    }
+
+    private ClusterWorkerConfig parseClusterWorkerConfig(Node workerNode) {
+        ClusterWorkerConfig workerConfig = new ClusterWorkerConfig();
+        for (Node node : childElements(workerNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "heartbeat-interval":
+                    workerConfig.setHeartbeatIntervalMillis(
+                            ClusterDurations.parseMillis(
+                                    value, "cluster.worker.heartbeat-interval"));
+                    break;
+                case "lease-timeout":
+                    workerConfig.setLeaseTimeoutMillis(
+                            ClusterDurations.parseMillis(value, "cluster.worker.lease-timeout"));
+                    break;
+                case "rpc-failure-threshold":
+                    workerConfig.setRpcFailureThreshold(
+                            getIntegerValue("cluster.worker.rpc-failure-threshold", value));
+                    break;
+                default:
+                    LOGGER.warning("Unrecognized element: cluster.worker." + name);
+            }
+        }
+        return workerConfig;
     }
 
     /**
@@ -415,6 +543,8 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 engineConfig.setWorkerMode(WorkerMode.fromString(getTextContent(node)));
             } else if ("dedicated-worker".equals(name)) {
                 engineConfig.setDedicatedWorkerConfig(parseDedicatedWorkerConfig(node));
+            } else if ("cluster".equals(name)) {
+                engineConfig.setClusterConfig(parseClusterConfig(node));
             } else {
                 LOGGER.warning("Unrecognized element: " + name);
             }

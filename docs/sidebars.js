@@ -287,6 +287,7 @@ const sidebars = {
                             "items": [
                                 "engines/zeta/download-seatunnel",
                                 "engines/zeta/deployment",
+                                "engines/zeta/cluster-control-plane",
                                 "engines/zeta/local-mode-deployment",
                                 "engines/zeta/hybrid-cluster-deployment",
                                 "engines/zeta/separated-cluster-deployment"

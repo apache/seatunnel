@@ -17,11 +17,18 @@
 
 package org.apache.seatunnel.engine.common.config;
 
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 import org.apache.seatunnel.engine.common.runtime.ControlPlaneCapabilities;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,5 +75,136 @@ class ClusterConfigurationValidatorTest {
         config.setWorkerMode(WorkerMode.DEDICATED);
 
         assertDoesNotThrow(() -> ClusterConfigurationValidator.validate(config));
+    }
+
+    @Test
+    void singleControllerMergedModeIsAccepted() {
+        EngineConfig config = raftConfig("1", "1@host1:5803");
+
+        assertDoesNotThrow(() -> ClusterConfigurationValidator.validate(config));
+    }
+
+    @Test
+    void multiControllerWorkerIsAccepted() {
+        EngineConfig config = raftConfig("w1", "1@host1:5803", "2@host2:5803", "3@host3:5803");
+        config.setClusterRole(EngineConfig.ClusterRole.WORKER);
+
+        assertDoesNotThrow(() -> ClusterConfigurationValidator.validate(config));
+    }
+
+    @Test
+    void multiControllerMergedModeIsRejected() {
+        EngineConfig config = raftConfig("1", "1@host1:5803", "2@host2:5803", "3@host3:5803");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("master_and_worker"));
+    }
+
+    @Test
+    void raftWithoutVotersIsRejected() {
+        EngineConfig config = raftConfig("1");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("cluster.controller.voters"));
+    }
+
+    @Test
+    void duplicateVoterIdsAreRejected() {
+        EngineConfig config = raftConfig("1", "1@host1:5803", "1@host2:5803");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("Duplicate controller voter id"));
+    }
+
+    @Test
+    void controllerWithoutNodeIdIsRejected() {
+        EngineConfig config = raftConfig(null, "1@host1:5803");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("cluster.node-id"));
+    }
+
+    @Test
+    void controllerNodeIdMustBeAVoter() {
+        EngineConfig config = raftConfig("2", "1@host1:5803");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("is not listed"));
+    }
+
+    @Test
+    void controllerWithoutMetadataDirectoryIsRejected() {
+        EngineConfig config = raftConfig("1", "1@host1:5803");
+        config.getClusterConfig().getController().setMetadataDirectory(null);
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("metadata-dir"));
+    }
+
+    @Test
+    void heartbeatMustBeShorterThanTheLease() {
+        EngineConfig config = raftConfig("1", "1@host1:5803");
+        config.getClusterConfig().getWorker().setHeartbeatIntervalMillis(60_000L);
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("heartbeat-interval"));
+    }
+
+    @Test
+    void electionTimeoutMustBeShorterThanTheLease() {
+        EngineConfig config = raftConfig("1", "1@host1:5803");
+        config.getClusterConfig().getController().setElectionTimeoutMillis(60_000L);
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> ClusterConfigurationValidator.validate(config));
+
+        assertTrue(failure.getMessage().contains("election-timeout"));
+    }
+
+    private static EngineConfig raftConfig(String nodeId, String... voters) {
+        EngineConfig config = new EngineConfig();
+        ClusterConfig cluster = new ClusterConfig();
+        cluster.setBackend(ClusterBackend.RAFT);
+        cluster.setNodeId(nodeId);
+        ControllerConfig controller = new ControllerConfig();
+        List<ControllerVoter> parsed = new ArrayList<>();
+        for (String voter : voters) {
+            parsed.add(ControllerVoter.parse(voter));
+        }
+        controller.setVoters(parsed);
+        controller.setMetadataDirectory("/tmp/seatunnel-metadata");
+        cluster.setController(controller);
+        config.setClusterConfig(cluster);
+        return config;
     }
 }

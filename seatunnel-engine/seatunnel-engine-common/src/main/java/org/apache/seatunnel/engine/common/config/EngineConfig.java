@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
@@ -150,10 +151,23 @@ public class EngineConfig {
     /**
      * Capabilities of the active control plane.
      *
-     * <p>The server selects this when it constructs the control plane; the default describes the
-     * Hazelcast-backed implementation that every existing deployment uses.
+     * <p>It always mirrors {@link #clusterConfig}, so selecting a backend in {@code seatunnel.yaml}
+     * is the only place a deployment changes the control plane; engine code reads the capabilities.
      */
     private ControlPlaneCapabilities controlPlaneCapabilities = ControlPlaneCapabilities.HAZELCAST;
+
+    /** Control-plane selection and quorum settings from the {@code cluster} section. */
+    private ClusterConfig clusterConfig = new ClusterConfig();
+
+    /**
+     * Replaces the cluster section and updates the capabilities it implies.
+     *
+     * @param clusterConfig parsed cluster configuration
+     */
+    public void setClusterConfig(ClusterConfig clusterConfig) {
+        this.clusterConfig = clusterConfig;
+        this.controlPlaneCapabilities = clusterConfig.capabilities();
+    }
 
     public void setBackupCount(int newBackupCount) {
         checkBackupCount(newBackupCount, 0);

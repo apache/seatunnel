@@ -17,9 +17,17 @@
 
 package org.apache.seatunnel.engine.common.config;
 
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 import org.apache.seatunnel.engine.common.runtime.ControlPlaneCapabilities;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Rejects cluster configurations the selected control plane cannot honour.
@@ -27,7 +35,8 @@ import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
  * <p>The check uses control-plane capabilities rather than its concrete type, so adding another
  * backend does not change this class. Startup fails loudly instead of silently falling back:
  * running a cluster in shared mode after an operator asked for dedicated workers would hide that
- * jobs are not isolated.
+ * jobs are not isolated, and running a controller without its voter list or metadata directory
+ * would fail later with a less actionable error.
  */
 public final class ClusterConfigurationValidator {
     private ClusterConfigurationValidator() {}
@@ -39,12 +48,13 @@ public final class ClusterConfigurationValidator {
      * worker provisioning, so it is never rejected here.
      *
      * @param engineConfig parsed engine configuration
-     * @throws IllegalStateException when dedicated workers are requested but unsupported
+     * @throws IllegalStateException when the configuration cannot be served by the backend
      */
     public static void validate(EngineConfig engineConfig) {
         if (engineConfig.getMode() == ExecutionMode.LOCAL) {
             return;
         }
+        validateQuorumConfig(engineConfig);
         if (engineConfig.getWorkerMode() != WorkerMode.DEDICATED) {
             return;
         }
@@ -57,6 +67,113 @@ public final class ClusterConfigurationValidator {
                             + " control plane provides only shared workers. "
                             + "Set seatunnel.engine.worker-mode to shared, or select the Raft "
                             + "control plane once it is available.");
+        }
+    }
+
+    /**
+     * Rejects a backend this build cannot start yet.
+     *
+     * <p>The quorum control plane is implemented in its own modules and its configuration is
+     * validated here, but the engine still boots the Hazelcast control plane. Refusing {@code raft}
+     * at startup keeps an operator from believing metadata is replicated when it is not.
+     *
+     * @param engineConfig parsed engine configuration
+     * @throws IllegalStateException when the quorum control plane is selected
+     */
+    public static void requireRuntimeSupport(EngineConfig engineConfig) {
+        if (engineConfig.getMode() == ExecutionMode.LOCAL) {
+            return;
+        }
+        if (engineConfig.getClusterConfig().getBackend() == ClusterBackend.RAFT) {
+            throw new IllegalStateException(
+                    "cluster.backend=raft passes configuration validation, but this build still "
+                            + "starts the Hazelcast control plane. Set cluster.backend=hazelcast "
+                            + "until the quorum control plane is enabled in the engine.");
+        }
+    }
+
+    /**
+     * Checks the quorum section when the Raft control plane is selected.
+     *
+     * <p>The Hazelcast backend ignores this section, so an existing deployment that already has
+     * unrelated keys under {@code cluster} is not affected.
+     *
+     * @param engineConfig parsed engine configuration
+     */
+    private static void validateQuorumConfig(EngineConfig engineConfig) {
+        ClusterConfig clusterConfig = engineConfig.getClusterConfig();
+        if (clusterConfig.getBackend() != ClusterBackend.RAFT) {
+            return;
+        }
+        ControllerConfig controller = clusterConfig.getController();
+        if (controller.getVoters().isEmpty()) {
+            throw new IllegalStateException(
+                    "cluster.backend=raft requires cluster.controller.voters; list every voting "
+                            + "controller as id@host:port");
+        }
+        Set<String> ids = new HashSet<>();
+        Set<String> addresses = new HashSet<>();
+        for (ControllerVoter voter : controller.getVoters()) {
+            if (!ids.add(voter.getId())) {
+                throw new IllegalStateException(
+                        "Duplicate controller voter id '"
+                                + voter.getId()
+                                + "' in cluster.controller.voters");
+            }
+            if (!addresses.add(voter.address())) {
+                throw new IllegalStateException(
+                        "Duplicate controller voter address '"
+                                + voter.address()
+                                + "' in cluster.controller.voters");
+            }
+        }
+
+        EngineConfig.ClusterRole role = engineConfig.getClusterRole();
+        if (role != EngineConfig.ClusterRole.WORKER) {
+            String nodeId = clusterConfig.getNodeId();
+            if (nodeId == null || nodeId.trim().isEmpty()) {
+                throw new IllegalStateException(
+                        "A controller node under cluster.backend=raft requires cluster.node-id");
+            }
+            if (controller.voter(nodeId) == null) {
+                throw new IllegalStateException(
+                        "cluster.node-id '"
+                                + nodeId
+                                + "' is not listed in cluster.controller.voters");
+            }
+            if (controller.getMetadataDirectory() == null
+                    || controller.getMetadataDirectory().trim().isEmpty()) {
+                throw new IllegalStateException(
+                        "A controller node under cluster.backend=raft requires "
+                                + "cluster.controller.metadata-dir");
+            }
+            if (role == EngineConfig.ClusterRole.MASTER_AND_WORKER
+                    && controller.getVoters().size() > 1) {
+                throw new IllegalStateException(
+                        "cluster.backend=raft with more than one controller does not support "
+                                + "role=master_and_worker: a data-plane stall on a combined node "
+                                + "causes repeated leader elections. Run controllers and workers "
+                                + "as separate processes, or keep cluster.backend=hazelcast for a "
+                                + "hybrid cluster.");
+            }
+        }
+
+        ClusterWorkerConfig worker = clusterConfig.getWorker();
+        if (worker.getHeartbeatIntervalMillis() >= worker.getLeaseTimeoutMillis()) {
+            throw new IllegalStateException(
+                    "cluster.worker.heartbeat-interval ("
+                            + worker.getHeartbeatIntervalMillis()
+                            + "ms) must be shorter than cluster.worker.lease-timeout ("
+                            + worker.getLeaseTimeoutMillis()
+                            + "ms)");
+        }
+        if (controller.getElectionTimeoutMillis() >= worker.getLeaseTimeoutMillis()) {
+            throw new IllegalStateException(
+                    "cluster.controller.election-timeout ("
+                            + controller.getElectionTimeoutMillis()
+                            + "ms) must be shorter than cluster.worker.lease-timeout ("
+                            + worker.getLeaseTimeoutMillis()
+                            + "ms)");
         }
     }
 }

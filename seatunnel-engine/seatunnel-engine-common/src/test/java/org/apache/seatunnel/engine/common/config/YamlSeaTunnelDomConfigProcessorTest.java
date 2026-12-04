@@ -18,8 +18,11 @@
 package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
 import org.apache.seatunnel.engine.common.config.server.WorkerMode;
+import org.apache.seatunnel.engine.common.runtime.ControlPlaneCapabilities;
 
 import org.junit.jupiter.api.Test;
 
@@ -27,6 +30,7 @@ import java.io.FileInputStream;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Unit tests for {@link YamlSeaTunnelDomConfigProcessor} focusing on Metadata config parsing. */
@@ -82,5 +86,60 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals(60000, dedicated.getRestartBackoffMaxMillis());
         assertEquals(5, dedicated.getMaxConsecutiveStartupFailures());
         assertEquals("5804-5810", dedicated.getPortRange());
+    }
+
+    @Test
+    public void testParseClusterRaftConfig() throws Exception {
+        String configPath =
+                Paths.get(
+                                YamlSeaTunnelDomConfigProcessorTest.class
+                                        .getResource("/conf/cluster-raft-config.yaml")
+                                        .toURI())
+                        .toString();
+
+        SeaTunnelConfig config =
+                new YamlSeaTunnelConfigBuilder(new FileInputStream(configPath)).build();
+        ClusterConfig cluster = config.getEngineConfig().getClusterConfig();
+
+        assertEquals(ClusterBackend.RAFT, cluster.getBackend());
+        assertEquals("test-cluster", cluster.getName());
+        assertEquals("1", cluster.getNodeId());
+        assertEquals(3, cluster.getController().getVoters().size());
+        assertEquals("2@host2:5803", cluster.getController().getVoters().get(1).toString());
+        assertEquals("host3:5803", cluster.getController().getVoters().get(2).address());
+        assertEquals("/tmp/seatunnel-metadata", cluster.getController().getMetadataDirectory());
+        assertFalse(cluster.getController().isCoordinatorEligible());
+        assertEquals(5000L, cluster.getController().getElectionTimeoutMillis());
+        assertEquals(5000L, cluster.getWorker().getHeartbeatIntervalMillis());
+        assertEquals(60000L, cluster.getWorker().getLeaseTimeoutMillis());
+        assertEquals(3, cluster.getWorker().getRpcFailureThreshold());
+        assertEquals(
+                ControlPlaneCapabilities.RAFT,
+                config.getEngineConfig().getControlPlaneCapabilities());
+    }
+
+    @Test
+    public void testParseCommaSeparatedVotersAndDurationUnits() throws Exception {
+        String yaml =
+                "seatunnel:\n"
+                        + "  engine:\n"
+                        + "    cluster:\n"
+                        + "      backend: raft\n"
+                        + "      controller:\n"
+                        + "        voters: \"1@host1:5803,2@host2:5803\"\n"
+                        + "        election-timeout: '1500ms'\n"
+                        + "      worker:\n"
+                        + "        heartbeat-interval: '1m'\n";
+
+        SeaTunnelConfig config =
+                new YamlSeaTunnelConfigBuilder(
+                                new java.io.ByteArrayInputStream(
+                                        yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                        .build();
+        ClusterConfig cluster = config.getEngineConfig().getClusterConfig();
+
+        assertEquals(2, cluster.getController().getVoters().size());
+        assertEquals(1500L, cluster.getController().getElectionTimeoutMillis());
+        assertEquals(60000L, cluster.getWorker().getHeartbeatIntervalMillis());
     }
 }

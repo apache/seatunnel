@@ -18,9 +18,15 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 
 import org.junit.jupiter.api.Test;
+
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -43,5 +49,25 @@ class ClusterConfigurationValidationTest {
 
         assertTrue(failure.getMessage().contains("worker-mode=dedicated"));
         assertTrue(failure.getMessage().contains("shared"));
+    }
+
+    @Test
+    void raftBackendIsRejectedUntilTheEngineWiresTheQuorumPlane() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        ClusterConfig cluster = new ClusterConfig();
+        cluster.setBackend(ClusterBackend.RAFT);
+        cluster.setNodeId("1");
+        ControllerConfig controller = new ControllerConfig();
+        controller.setVoters(
+                Collections.singletonList(new ControllerVoter("1", "127.0.0.1", 5803)));
+        controller.setMetadataDirectory("/tmp/seatunnel-metadata");
+        cluster.setController(controller);
+        config.getEngineConfig().setClusterConfig(cluster);
+
+        IllegalStateException failure =
+                assertThrows(IllegalStateException.class, () -> new SeaTunnelServer(config));
+
+        assertTrue(failure.getMessage().contains("cluster.backend=raft"));
+        assertTrue(failure.getMessage().contains("cluster.backend=hazelcast"));
     }
 }

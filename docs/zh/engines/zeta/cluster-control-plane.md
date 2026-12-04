@@ -1,0 +1,84 @@
+<!--
+    Licensed to the Apache Software Foundation (ASF) under one or more
+    contributor license agreements.  See the NOTICE file distributed with
+    this work for additional information regarding copyright ownership.
+    The ASF licenses this file to You under the Apache License, Version 2.0
+    (the "License"); you may not use this file except in compliance with
+    the License.  You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+-->
+
+# 集群控制面
+
+SeaTunnel Engine 在控制面中保存集群元数据。目前提供两种后端：
+
+- `hazelcast`：现有的 Hazelcast 控制面。读取 `hazelcast*.yaml`，维护成员视图，不持久化权威元数据。
+- `raft`：内嵌仲裁控制面。控制器通过 Apache Ratis 复制强类型元数据日志，Worker 通过心跳与租约注册，过期进程会被围栏隔离，节点之间使用引擎自有的 gRPC 协议通信。
+
+在 `seatunnel.yaml` 中选择后端：
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: hazelcast
+```
+
+## 当前可用性
+
+`backend: raft` 会被解析并校验，但当前版本仍然启动 Hazelcast 控制面。因此选择 `raft` 会在启动时明确报错，而不是在运维人员以为元数据已复制的情况下静默运行 Hazelcast。在后续变更把仲裁控制面接入引擎之前，生产环境请保持 `hazelcast`。
+
+## 仲裁配置
+
+该节的其余配置只用于仲裁控制面，`hazelcast` 会忽略它们：
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: raft
+      name: seatunnel
+      node-id: "1"
+      controller:
+        voters: ["1@host1:5803", "2@host2:5803", "3@host3:5803"]
+        metadata-dir: /data/seatunnel/metadata
+        coordinator-eligible: true
+        election-timeout: 5s
+      worker:
+        heartbeat-interval: 5s
+        lease-timeout: 60s
+        rpc-failure-threshold: 2
+```
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `cluster.backend` | `hazelcast` | 控制面后端，可选 `hazelcast` 或 `raft`。 |
+| `cluster.name` | `seatunnel` | 集群名称，名称不同的节点不会加入同一集群。 |
+| `cluster.node-id` | 无 | 本节点在 `controller.voters` 中的 id，控制器角色必填。 |
+| `cluster.controller.voters` | 无 | 有投票权的控制器，格式 `id@host:port`，端口为 Ratis 传输端口。 |
+| `cluster.controller.metadata-dir` | 无 | 元数据日志、快照与 blob 的目录，控制器角色必填。 |
+| `cluster.controller.coordinator-eligible` | `true` | 该控制器是否可以被选举为 Leader。 |
+| `cluster.controller.election-timeout` | `5s` | 选举超时，支持 `ms`、`s`、`m`、`h` 单位。 |
+| `cluster.worker.heartbeat-interval` | `5s` | Worker 心跳周期。 |
+| `cluster.worker.lease-timeout` | `60s` | Worker 租约。Worker 在 0.8 倍该值后自我隔离，早于协调者在租约加安全余量后的围栏。 |
+| `cluster.worker.rpc-failure-threshold` | `2` | 连续明确传输失败次数达到该值即快速判定失联，不必等待租约到期。 |
+
+`controller.voters` 既接受 YAML 列表，也接受逗号分隔的字符串，便于以标量形式生成配置的环境使用。
+
+## 启动校验
+
+当 `backend: raft` 时，以下情况会在启动时报错并给出可操作的提示：
+
+- `controller.voters` 为空，或两个 voter 使用了相同的 id 或地址；
+- 控制器节点缺少 `cluster.node-id`、其 id 不在 `voters` 中，或缺少 `controller.metadata-dir`；
+- 多于一个 voter 的节点使用 `master_and_worker`：合并节点上的数据面停顿会引发反复选举，应把控制器与 Worker 分进程部署；
+- `worker.heartbeat-interval` 或 `controller.election-timeout` 不短于 `worker.lease-timeout`。
+
+当 `backend: hazelcast` 时不校验该节，因此已有配置中无关的 `cluster` 键不受影响。

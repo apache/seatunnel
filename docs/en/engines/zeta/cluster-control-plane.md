@@ -1,0 +1,96 @@
+<!--
+    Licensed to the Apache Software Foundation (ASF) under one or more
+    contributor license agreements.  See the NOTICE file distributed with
+    this work for additional information regarding copyright ownership.
+    The ASF licenses this file to You under the Apache License, Version 2.0
+    (the "License"); you may not use this file except in compliance with
+    the License.  You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+-->
+
+# Cluster Control Plane
+
+SeaTunnel Engine keeps cluster metadata on a control plane. Two backends exist:
+
+- `hazelcast` — the existing Hazelcast-backed control plane. It reads `hazelcast*.yaml`, keeps the
+  member view, and does not persist authoritative metadata.
+- `raft` — the embedded quorum control plane. Controllers replicate a typed metadata log with
+  Apache Ratis, workers register with heartbeats and leases that can fence a stale process, and
+  nodes talk over the engine gRPC protocol.
+
+Select the backend in `seatunnel.yaml`:
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: hazelcast
+```
+
+## Current availability
+
+`backend: raft` is parsed and validated, but this build still starts the Hazelcast control plane.
+Selecting `raft` therefore fails at startup with an explicit message instead of silently running
+Hazelcast while the operator believes metadata is replicated. Keep `hazelcast` in production until
+the quorum control plane is enabled in a later change.
+
+## Quorum settings
+
+The rest of the section describes the quorum plane and is ignored by `hazelcast`:
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: raft
+      name: seatunnel
+      node-id: "1"
+      controller:
+        voters: ["1@host1:5803", "2@host2:5803", "3@host3:5803"]
+        metadata-dir: /data/seatunnel/metadata
+        coordinator-eligible: true
+        election-timeout: 5s
+      worker:
+        heartbeat-interval: 5s
+        lease-timeout: 60s
+        rpc-failure-threshold: 2
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `cluster.backend` | `hazelcast` | Control plane backend, `hazelcast` or `raft`. |
+| `cluster.name` | `seatunnel` | Cluster name. Nodes with different names never join. |
+| `cluster.node-id` | none | This node's id in `controller.voters`. Required for a controller role. |
+| `cluster.controller.voters` | none | Voting controllers as `id@host:port`; the port is the Raft transport port. |
+| `cluster.controller.metadata-dir` | none | Directory for the metadata log, snapshots and blobs. Required for a controller role. |
+| `cluster.controller.coordinator-eligible` | `true` | Whether this controller may be elected leader. |
+| `cluster.controller.election-timeout` | `5s` | Election timeout. Durations accept `ms`, `s`, `m`, `h`. |
+| `cluster.worker.heartbeat-interval` | `5s` | Worker heartbeat period. |
+| `cluster.worker.lease-timeout` | `60s` | Worker lease. A worker isolates itself at 0.8× this value, before the coordinator fences it after the lease plus a safety margin. |
+| `cluster.worker.rpc-failure-threshold` | `2` | Consecutive explicit transport rejections after which a worker is fenced without waiting for the lease. |
+
+`controller.voters` accepts a YAML list or a comma-separated string, so the same value can be
+supplied by an environment that renders configuration as a single scalar.
+
+## Startup validation
+
+With `backend: raft`, startup fails with an actionable message when:
+
+- `controller.voters` is empty, or two voters share an id or an address;
+- a controller node has no `cluster.node-id`, its id is not in `voters`, or it has no
+  `controller.metadata-dir`;
+- a node with more than one voter runs `master_and_worker`, because a data-plane stall on a
+  combined node causes repeated leader elections; run controllers and workers as separate
+  processes;
+- `worker.heartbeat-interval` or `controller.election-timeout` is not shorter than
+  `worker.lease-timeout`.
+
+With `backend: hazelcast` this section is not validated, so an existing configuration that already
+has unrelated keys under `cluster` keeps working.

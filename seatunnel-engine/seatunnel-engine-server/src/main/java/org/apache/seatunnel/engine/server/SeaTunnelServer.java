@@ -131,6 +131,7 @@ public class SeaTunnelServer
             @NonNull SeaTunnelConfig seaTunnelConfig,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         ClusterConfigurationValidator.validate(seaTunnelConfig.getEngineConfig());
+        ClusterConfigurationValidator.requireRuntimeSupport(seaTunnelConfig.getEngineConfig());
         this.liveOperationRegistry = new LiveOperationRegistry();
         this.seaTunnelConfig = seaTunnelConfig;
         this.resourceManagerFactory = resourceManagerFactory;
