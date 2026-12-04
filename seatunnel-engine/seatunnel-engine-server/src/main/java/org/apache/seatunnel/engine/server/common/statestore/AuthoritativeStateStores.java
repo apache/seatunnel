@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jar.ConnectorJarRefCountStateStore;
 
 /**
  * Bundle of authoritative control state that a new leader must trust during leader handoff.
@@ -46,6 +47,16 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      * @return error handler counter store
      */
     CounterStateStore<String> errorHandlerCounterStore();
+
+    /**
+     * Returns the store for the reference counts of shared connector jars.
+     *
+     * <p>A shared connector jar file is deleted once its count drops to zero, so a new leader must
+     * see the same counts as the previous one.
+     *
+     * @return connector jar reference count store
+     */
+    ConnectorJarRefCountStateStore connectorJarRefCountStore();
 
     /**
      * Releases resources owned by authoritative stores.

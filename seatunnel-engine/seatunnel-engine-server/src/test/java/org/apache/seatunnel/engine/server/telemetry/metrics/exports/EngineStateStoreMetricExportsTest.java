@@ -116,7 +116,7 @@ class EngineStateStoreMetricExportsTest {
                                 Constant.IMAP_FINISHED_JOB_METRICS,
                                 Constant.IMAP_FINISHED_JOB_VERTEX_INFO,
                                 EngineStateStoreNames.CHECKPOINT_MONITOR,
-                                Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS,
+                                EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS,
                                 EngineStateStoreNames.CHECKPOINT_ID,
                                 EngineStateStoreNames.ERROR_HANDLER_COUNTER,
                                 Constant.IMAP_PENDING_PIPELINE_CLEANUP)),

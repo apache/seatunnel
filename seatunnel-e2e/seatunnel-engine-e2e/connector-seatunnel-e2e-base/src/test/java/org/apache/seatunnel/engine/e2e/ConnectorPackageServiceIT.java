@@ -29,4 +29,17 @@ public class ConnectorPackageServiceIT extends ConnectorPackageServiceContainer 
         Container.ExecResult execResult = executeSeaTunnelJob("/fakesource_to_console.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
     }
+
+    @Test
+    public void testResubmitJobWithStoredConnectorJars() throws IOException, InterruptedException {
+        // After this submission the server holds the connector jars of the job.
+        Container.ExecResult firstResult = executeSeaTunnelJob("/fakesource_to_console.conf");
+        Assertions.assertEquals(0, firstResult.getExitCode());
+
+        // The jars stay tracked after the job finishes, so this submission takes the path for jars
+        // that the server already holds. Only the job result is checked here; the reference counts
+        // on that path are checked by ConnectorPackageServiceTest.
+        Container.ExecResult secondResult = executeSeaTunnelJob("/fakesource_to_console.conf");
+        Assertions.assertEquals(0, secondResult.getExitCode());
+    }
 }
