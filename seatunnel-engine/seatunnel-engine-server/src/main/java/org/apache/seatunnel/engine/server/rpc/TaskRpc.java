@@ -1,0 +1,234 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rpc;
+
+import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.tracing.MDCContext;
+import org.apache.seatunnel.engine.cluster.exception.ClusterException;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Wire format of the task-group control surface served by a worker.
+ *
+ * <p>These methods used to live inside Hazelcast {@code Operation} classes, which tied the
+ * reconciliation between a new coordinator and the tasks a worker is already running to the
+ * Hazelcast control plane. The bodies now live in {@link TaskRpcService} and speak {@link
+ * RpcMethod} plus a versioned frame, so the Hazelcast envelope and the quorum transport call the
+ * same handler.
+ *
+ * <p>Each frame carries the tracing context of the caller, so a task check keeps its log
+ * correlation whichever transport delivered it.
+ */
+@Experimental
+public final class TaskRpc {
+
+    /**
+     * Reports whether a worker still runs a task group.
+     *
+     * <p>A new coordinator uses it to re-attach to tasks that survived a coordinator switch instead
+     * of restarting them.
+     */
+    public static final RpcMethod TASK_GROUP_EXECUTING =
+            new RpcMethod("Task", "checkTaskGroupIsExecuting");
+
+    private static final int MAGIC = 0x53545431;
+    private static final int FORMAT_VERSION = 1;
+
+    private TaskRpc() {}
+
+    /**
+     * Encodes a task-group check for the given location, carrying the caller's tracing context.
+     *
+     * @param location task group to check
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskGroupExecutingRequest(TaskGroupLocation location) {
+        MDCContext context = MDCContext.current();
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeLong(location.getJobId());
+                    out.writeInt(location.getPipelineId());
+                    out.writeLong(location.getTaskGroupId());
+                    writeString(out, context.toString());
+                });
+    }
+
+    /**
+     * Decodes a task-group check.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskGroupExecutingRequest}
+     * @return the task group to check and the caller's tracing context
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static TaskGroupExecutingRequest decodeTaskGroupExecutingRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskGroupLocation location =
+                            new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong());
+                    String context = readString(in);
+                    return new TaskGroupExecutingRequest(
+                            location, context == null ? null : MDCContext.valueOf(context));
+                });
+    }
+
+    /**
+     * Encodes a boolean answer.
+     *
+     * @param value answer
+     * @return frame bytes
+     */
+    public static byte[] encodeBooleanResponse(boolean value) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeBoolean(value);
+                });
+    }
+
+    /**
+     * Decodes a boolean answer.
+     *
+     * @param payload frame bytes produced by {@link #encodeBooleanResponse}
+     * @return answer
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static boolean decodeBooleanResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return in.readBoolean();
+                });
+    }
+
+    /** Decoded task-group check. */
+    public static final class TaskGroupExecutingRequest {
+
+        private final TaskGroupLocation location;
+        private final MDCContext context;
+
+        private TaskGroupExecutingRequest(TaskGroupLocation location, MDCContext context) {
+            this.location = location;
+            this.context = context;
+        }
+
+        /**
+         * Returns the task group to check.
+         *
+         * @return task group location
+         */
+        public TaskGroupLocation getLocation() {
+            return location;
+        }
+
+        /**
+         * Returns the tracing context of the caller, or {@code null} when none was sent.
+         *
+         * @return tracing context
+         */
+        public MDCContext getContext() {
+            return context;
+        }
+    }
+
+    private static void writeHeader(DataOutputStream out) throws IOException {
+        out.writeInt(MAGIC);
+        out.writeByte(FORMAT_VERSION);
+    }
+
+    private static void readHeader(DataInputStream in) throws IOException {
+        int magic = in.readInt();
+        if (magic != MAGIC) {
+            throw new ClusterException(
+                    "Not a SeaTunnel task frame: expected magic 0x"
+                            + Integer.toHexString(MAGIC)
+                            + " but found 0x"
+                            + Integer.toHexString(magic));
+        }
+        int version = in.readByte() & 0xFF;
+        if (version != FORMAT_VERSION) {
+            throw new ClusterException(
+                    "Unsupported task frame version "
+                            + version
+                            + "; this node speaks version "
+                            + FORMAT_VERSION);
+        }
+    }
+
+    private static void writeString(DataOutputStream out, String value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static String readString(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            return null;
+        }
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] toBytes(Writer writer) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(32);
+        try (DataOutputStream out = new DataOutputStream(buffer)) {
+            writer.write(out);
+        } catch (IOException e) {
+            throw new ClusterException("Failed to encode a task frame", e);
+        }
+        return buffer.toByteArray();
+    }
+
+    private static <T> T fromBytes(byte[] payload, Reader<T> reader) {
+        if (payload == null) {
+            throw new ClusterException("Task frame must not be null");
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            return reader.read(in);
+        } catch (IOException e) {
+            throw new ClusterException("Malformed task frame", e);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Writer {
+        void write(DataOutputStream out) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface Reader<T> {
+        T read(DataInputStream in) throws IOException;
+    }
+}

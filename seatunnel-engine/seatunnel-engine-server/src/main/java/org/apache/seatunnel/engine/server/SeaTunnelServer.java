@@ -44,6 +44,7 @@ import org.apache.seatunnel.engine.server.operation.LiveOperationRegistry;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpcService;
+import org.apache.seatunnel.engine.server.rpc.TaskRpcService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
@@ -207,6 +208,8 @@ public class SeaTunnelServer
         // a managed service may be initialized again after a restart of the member
         CoordinatorRpcService.unregister(rpcDispatcher);
         CoordinatorRpcService.register(rpcDispatcher, this);
+        TaskRpcService.unregister(rpcDispatcher);
+        TaskRpcService.register(rpcDispatcher, this);
 
         seaTunnelHealthMonitor = new SeaTunnelHealthMonitor(((NodeEngineImpl) engine).getNode());
 
@@ -287,6 +290,7 @@ public class SeaTunnelServer
     public void shutdown(boolean terminate) {
         isRunning = false;
         CoordinatorRpcService.unregister(rpcDispatcher);
+        TaskRpcService.unregister(rpcDispatcher);
 
         if (jettyService != null) {
             jettyService.shutdownJettyServer();

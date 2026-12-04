@@ -40,6 +40,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -666,6 +667,42 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
      * {@link TaskDeployState#success()} without interrupting the running task, allowing the master
      * to reconnect normally.
      */
+    /**
+     * The reconciliation call a new coordinator uses after a master switch goes through the engine
+     * RPC registry, so it reports a task group the worker still runs and no group it does not know.
+     */
+    @Test
+    public void testTaskGroupExecutingRpcFollowsDeployedContext() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupLocation running =
+                new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId());
+        TaskGroupDefaultImpl taskGroup =
+                new TaskGroupDefaultImpl(
+                        running, "ts", Lists.newArrayList(new BlockTask(), new BlockTask()));
+
+        CompletableFuture<TaskExecutionState> result =
+                deployLocalTask(taskExecutionService, taskGroup);
+        try {
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertTrue(taskGroupIsExecuting(running)));
+            Assertions.assertFalse(
+                    taskGroupIsExecuting(
+                            new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId())));
+        } finally {
+            taskExecutionService.cancelTaskGroup(running);
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertEquals(CANCELED, result.get().getExecutionState()));
+        }
+    }
+
+    private boolean taskGroupIsExecuting(TaskGroupLocation location) {
+        return TaskRpc.decodeBooleanResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.TASK_GROUP_EXECUTING,
+                                TaskRpc.encodeTaskGroupExecutingRequest(location)));
+    }
+
     @Test
     public void testDeployTaskIdempotentWhenAlreadyRunning() {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();

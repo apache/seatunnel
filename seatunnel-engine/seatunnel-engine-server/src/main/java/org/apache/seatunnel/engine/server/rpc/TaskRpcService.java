@@ -1,0 +1,80 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rpc;
+
+import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.tracing.MDCContext;
+import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+
+import java.util.Objects;
+
+/**
+ * Registers the task-group control surface in the engine RPC registry.
+ *
+ * <p>The handlers answer from the worker's {@link
+ * org.apache.seatunnel.engine.server.TaskExecutionService} and are registered by every node, so a
+ * coordinator can ask a worker whether it still runs a task group through either transport.
+ */
+@Experimental
+public final class TaskRpcService {
+
+    private TaskRpcService() {}
+
+    /**
+     * Registers the task-group methods for one node.
+     *
+     * @param registry transport-neutral registry of the node
+     * @param server server that owns the task execution service
+     * @throws IllegalStateException when one of the methods is already registered
+     */
+    public static void register(RpcRegistry registry, SeaTunnelServer server) {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(server, "server");
+        registry.register(
+                TaskRpc.TASK_GROUP_EXECUTING,
+                request -> {
+                    TaskRpc.TaskGroupExecutingRequest decoded =
+                            TaskRpc.decodeTaskGroupExecutingRequest(request);
+                    MDCContext context = decoded.getContext();
+                    try (MDCContext ignored = context == null ? null : context.activate()) {
+                        return TaskRpc.encodeBooleanResponse(
+                                isExecuting(server, decoded.getLocation()));
+                    }
+                });
+    }
+
+    /**
+     * Removes the task-group methods from one node.
+     *
+     * @param registry transport-neutral registry of the node
+     */
+    public static void unregister(RpcRegistry registry) {
+        registry.unregister(TaskRpc.TASK_GROUP_EXECUTING);
+    }
+
+    private static boolean isExecuting(SeaTunnelServer server, TaskGroupLocation location) {
+        try {
+            return server.getTaskExecutionService().getActiveExecutionContext(location) != null;
+        } catch (TaskGroupContextNotFoundException e) {
+            return false;
+        }
+    }
+}
