@@ -578,7 +578,13 @@ public class PhysicalVertex {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }
-        sendCancelToWorker();
+        if (sendCancelToWorker()) {
+            // A live member accepted the cancel request, so the terminal callback of the retained
+            // execution is what ends this vertex. Publishing CANCELED here would let the pipeline
+            // restore while the previous execution still runs, and its late terminal callback
+            // would then cancel the freshly restored task group.
+            return;
+        }
         if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
             log.warn(
                     "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
@@ -607,8 +613,13 @@ public class PhysicalVertex {
      * state through its callback, or the worker leaves the cluster; the ownership of the slot is
      * kept until one of those happens. A caller that already published a terminal state locally can
      * use this to re-send the cancel of a still running execution.
+     *
+     * @return {@code true} when a live cluster member accepted the cancel request, so the terminal
+     *     callback of that execution is still expected; {@code false} when the request could not be
+     *     delivered any more because the execution is already done, has no execution address or its
+     *     worker left the cluster
      */
-    private void sendCancelToWorker() {
+    private boolean sendCancelToWorker() {
         int i = 0;
         // In order not to generate uncontrolled tasks, We will try again until the taskFuture is
         // completed
@@ -630,7 +641,7 @@ public class PhysicalVertex {
                                 executionAddress)
                         .invoke()
                         .get();
-                return;
+                return true;
             } catch (Exception e) {
                 log.warn(
                         String.format(
@@ -644,6 +655,7 @@ public class PhysicalVertex {
             }
             executionAddress = getCurrentExecutionAddress();
         }
+        return false;
     }
 
     /**
