@@ -40,13 +40,14 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils.MySqlSchema;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils.TableDiscoveryUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 
+import io.debezium.config.Configuration;
+import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.relational.TableId;
 import io.debezium.relational.history.TableChanges;
 import lombok.extern.slf4j.Slf4j;
 
 import java.sql.SQLException;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -100,7 +101,8 @@ public class MySqlDialect implements JdbcDataSourceDialect {
      * The catalog tables of a job are resolved once, when the job is planned. A table that matches
      * the table filter but was created later has no catalog table, so its rows cannot be converted.
      * It is not captured until the job is submitted again, and is then read from its snapshot like
-     * any other new table.
+     * any other new table. The change stream leaves it out as well, see {@link
+     * #createCapturedTablesConnectorConfig(JdbcSourceConfig)}.
      */
     @Override
     public List<TableId> discoverDataCollections(JdbcSourceConfig sourceConfig) {
@@ -133,14 +135,34 @@ public class MySqlDialect implements JdbcDataSourceDialect {
     }
 
     /**
-     * Tables that match the table filter but are not captured, see {@link
-     * #discoverDataCollections(JdbcSourceConfig)}. The binlog still carries their changes.
+     * The connector config the change stream is read with. Its table filter names the catalog
+     * tables of the job instead of the configured pattern, so the changes of a table that matches
+     * the pattern without being a catalog table are dropped where the binlog is read: its schema is
+     * never needed and its rows never reach the row converter.
      */
-    public List<TableId> discoverTablesWithoutCatalogTable(JdbcSourceConfig sourceConfig) {
+    public MySqlConnectorConfig createCapturedTablesConnectorConfig(JdbcSourceConfig sourceConfig) {
+        Configuration dbzConfiguration = sourceConfig.getDbzConfiguration();
         if (tableMap.isEmpty()) {
-            return Collections.emptyList();
+            return new MySqlConnectorConfig(dbzConfiguration);
         }
-        return retainTables(listTables(sourceConfig), false);
+        String capturedTables =
+                tableMap.keySet().stream()
+                        .map(
+                                tableId ->
+                                        literal(tableId.catalog())
+                                                + "\\."
+                                                + literal(tableId.table()))
+                        .collect(Collectors.joining(","));
+        return new MySqlConnectorConfig(
+                dbzConfiguration
+                        .edit()
+                        .with(MySqlConnectorConfig.TABLE_INCLUDE_LIST, capturedTables)
+                        .build());
+    }
+
+    /** The table filter is a comma separated list of regular expressions. */
+    private static String literal(String identifier) {
+        return identifier.replaceAll("[^a-zA-Z0-9_]", "\\\\$0");
     }
 
     private List<TableId> retainTables(List<TableId> tables, boolean withCatalogTable) {

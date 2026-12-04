@@ -26,7 +26,6 @@ import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.relational.JdbcSourceEventDispatcher;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.reader.external.JdbcSourceFetchTaskContext;
-import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.MySqlDialect;
@@ -65,7 +64,6 @@ import io.debezium.pipeline.metrics.SnapshotChangeEventSourceMetrics;
 import io.debezium.pipeline.source.spi.EventMetadataProvider;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Offsets;
-import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.relational.Tables;
@@ -78,7 +76,6 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -111,21 +108,18 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     private MySqlPartition mySqlPartition;
     private ChangeEventQueue<DataChangeEvent> queue;
     private MySqlErrorHandler errorHandler;
-    private RelationalDatabaseConnectorConfig dbzConnectorConfig;
+    private final MySqlConnectorConfig capturedTablesConnectorConfig;
 
     public MySqlSourceFetchTaskContext(
             JdbcSourceConfig sourceConfig, JdbcDataSourceDialect dataSourceDialect) {
         super(sourceConfig, dataSourceDialect);
-        this.dbzConnectorConfig = sourceConfig.getDbzConnectorConfig();
+        // The change stream is read with this config, so it only sees the tables of the job.
+        this.capturedTablesConnectorConfig =
+                ((MySqlDialect) dataSourceDialect)
+                        .createCapturedTablesConnectorConfig(sourceConfig);
         this.connection = createMySqlConnection(sourceConfig.getDbzConfiguration());
         this.binaryLogClient = createBinaryClient(sourceConfig.getDbzConfiguration());
         this.metadataProvider = new MySqlEventMetadataProvider();
-    }
-
-    @Override
-    protected Collection<TableId> discoverUncapturedTables(IncrementalSplit incrementalSplit) {
-        return ((MySqlDialect) getDataSourceDialect())
-                .discoverTablesWithoutCatalogTable(getSourceConfig());
     }
 
     @Override
@@ -232,7 +226,7 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
 
     @Override
     public MySqlConnectorConfig getDbzConnectorConfig() {
-        return (MySqlConnectorConfig) super.getDbzConnectorConfig();
+        return capturedTablesConnectorConfig;
     }
 
     @Override
@@ -265,7 +259,7 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
 
     @Override
     public SeaTunnelRowType getSplitType(Table table) {
-        return MySqlUtils.getSplitType(table, dbzConnectorConfig);
+        return MySqlUtils.getSplitType(table, capturedTablesConnectorConfig);
     }
 
     @Override

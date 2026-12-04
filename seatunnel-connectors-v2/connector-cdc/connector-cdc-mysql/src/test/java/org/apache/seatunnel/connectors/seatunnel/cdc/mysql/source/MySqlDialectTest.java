@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.relational.TableId;
+import io.debezium.relational.Tables;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -74,18 +75,81 @@ public class MySqlDialectTest {
         Assertions.assertTrue(exception.getMessage().contains("db1.shard_1"));
     }
 
+    /** The change stream must not see a table the job has no catalog table for. */
+    @Test
+    public void testChangeStreamIsRestrictedToCatalogTables() {
+        MySqlSourceConfigFactory factory = createConfigFactory();
+        MySqlDialect dialect = new MySqlDialect(factory, Collections.singletonList(catalogTable()));
+
+        Tables.TableFilter configured =
+                factory.create(0).getDbzConnectorConfig().getTableFilters().dataCollectionFilter();
+        Assertions.assertTrue(configured.isIncluded(CATALOG_TABLE));
+        Assertions.assertTrue(configured.isIncluded(NEW_TABLE));
+
+        Tables.TableFilter captured =
+                dialect.createCapturedTablesConnectorConfig(factory.create(0))
+                        .getTableFilters()
+                        .dataCollectionFilter();
+        Assertions.assertTrue(captured.isIncluded(CATALOG_TABLE));
+        Assertions.assertFalse(captured.isIncluded(NEW_TABLE));
+        // the table name is taken literally: `shard_1` is no pattern for `shard_10`
+        Assertions.assertFalse(captured.isIncluded(TableId.parse("db1.shard_10")));
+        Assertions.assertFalse(captured.isIncluded(TableId.parse("db1xshard_1")));
+    }
+
+    @Test
+    public void testChangeStreamKeepsTableNamesWithSpecialCharacters() {
+        MySqlSourceConfigFactory factory = createConfigFactory();
+        TableId special = new TableId("db1", null, "shard,1.a$b");
+        MySqlDialect dialect =
+                new MySqlDialect(
+                        factory, Arrays.asList(catalogTable(CATALOG_TABLE), catalogTable(special)));
+
+        Tables.TableFilter captured =
+                dialect.createCapturedTablesConnectorConfig(factory.create(0))
+                        .getTableFilters()
+                        .dataCollectionFilter();
+        Assertions.assertTrue(captured.isIncluded(CATALOG_TABLE));
+        Assertions.assertTrue(captured.isIncluded(special));
+        Assertions.assertFalse(captured.isIncluded(new TableId("db1", null, "shard")));
+        Assertions.assertFalse(captured.isIncluded(new TableId("db1", null, "shard,1xa$b")));
+    }
+
+    /** Without catalog tables there is nothing to restrict the configured filter to. */
+    @Test
+    public void testChangeStreamKeepsConfiguredFilterWithoutCatalogTables() {
+        MySqlSourceConfigFactory factory = createConfigFactory();
+        MySqlDialect dialect = new MySqlDialect(factory, Collections.emptyList());
+
+        Tables.TableFilter filter =
+                dialect.createCapturedTablesConnectorConfig(factory.create(0))
+                        .getTableFilters()
+                        .dataCollectionFilter();
+        Assertions.assertTrue(filter.isIncluded(CATALOG_TABLE));
+        Assertions.assertTrue(filter.isIncluded(NEW_TABLE));
+    }
+
     private static MySqlDialect createDialect(List<CatalogTable> catalogTables) {
+        return new MySqlDialect(createConfigFactory(), catalogTables);
+    }
+
+    private static MySqlSourceConfigFactory createConfigFactory() {
         MySqlSourceConfigFactory factory = new MySqlSourceConfigFactory();
         factory.hostname("localhost");
         factory.username("test");
         factory.password("test");
-        return new MySqlDialect(factory, catalogTables);
+        factory.databaseList("db1");
+        factory.tableList("db1\\.shard_[0-9]+");
+        return factory;
     }
 
     private static CatalogTable catalogTable() {
+        return catalogTable(CATALOG_TABLE);
+    }
+
+    private static CatalogTable catalogTable(TableId tableId) {
         return CatalogTable.of(
-                TableIdentifier.of(
-                        "test", TablePath.of(CATALOG_TABLE.catalog(), CATALOG_TABLE.table())),
+                TableIdentifier.of("test", TablePath.of(tableId.catalog(), tableId.table())),
                 TableSchema.builder()
                         .column(
                                 PhysicalColumn.builder()

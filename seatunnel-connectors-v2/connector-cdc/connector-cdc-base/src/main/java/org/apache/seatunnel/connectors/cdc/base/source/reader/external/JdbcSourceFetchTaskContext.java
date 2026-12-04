@@ -45,7 +45,6 @@ import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.relational.history.TableChanges;
 import io.debezium.util.SchemaNameAdjuster;
-import lombok.extern.slf4j.Slf4j;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -57,7 +56,6 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /** The context for fetch task that fetching data of snapshot split from JDBC data source. */
-@Slf4j
 public abstract class JdbcSourceFetchTaskContext implements FetchTask.Context {
 
     protected final JdbcSourceConfig sourceConfig;
@@ -212,7 +210,6 @@ public abstract class JdbcSourceFetchTaskContext implements FetchTask.Context {
                 }
                 engineHistory.add(dataSourceDialect.queryTableSchema(connection, tableId));
             }
-            engineHistory.addAll(queryUncapturedTableSchemas(incrementalSplit, connection));
         }
 
         EmbeddedDatabaseHistory.registerHistory(
@@ -220,45 +217,6 @@ public abstract class JdbcSourceFetchTaskContext implements FetchTask.Context {
                         .getDbzConfiguration()
                         .getString(EmbeddedDatabaseHistory.DATABASE_HISTORY_INSTANCE_NAME),
                 engineHistory);
-    }
-
-    /**
-     * Tables that are not part of the split while the change stream still carries their changes.
-     * The stream reader has to know their schema as well, otherwise it stops at the first change of
-     * such a table.
-     */
-    protected Collection<TableId> discoverUncapturedTables(IncrementalSplit incrementalSplit) {
-        return Collections.emptyList();
-    }
-
-    /**
-     * The uncaptured tables are not read by the job, so a schema that cannot be loaded is not a
-     * reason to stop it. The stream reader still fails at the first change of that table.
-     */
-    private List<TableChanges.TableChange> queryUncapturedTableSchemas(
-            IncrementalSplit incrementalSplit, JdbcConnection connection) {
-        List<TableChanges.TableChange> tableChanges = new ArrayList<>();
-        Collection<TableId> uncapturedTables;
-        try {
-            uncapturedTables = discoverUncapturedTables(incrementalSplit);
-        } catch (Exception e) {
-            log.warn("Failed to discover the tables that are not captured: {}", e.toString());
-            return tableChanges;
-        }
-        for (TableId tableId : uncapturedTables) {
-            if (incrementalSplit.getTableIds().contains(tableId)) {
-                continue;
-            }
-            try {
-                tableChanges.add(dataSourceDialect.queryTableSchema(connection, tableId));
-            } catch (Exception e) {
-                log.warn(
-                        "Failed to load the schema of table {}, which is not captured: {}",
-                        tableId,
-                        e.toString());
-            }
-        }
-        return tableChanges;
     }
 
     public SourceConfig getSourceConfig() {

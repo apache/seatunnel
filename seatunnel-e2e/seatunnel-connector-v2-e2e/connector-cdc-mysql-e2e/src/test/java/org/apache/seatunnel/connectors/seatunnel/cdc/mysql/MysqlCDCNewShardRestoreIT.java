@@ -68,6 +68,10 @@ public class MysqlCDCNewShardRestoreIT extends TestSuiteBase implements TestReso
     private static final String DATABASE = "shard_db";
     private static final String SINK_DATABASE = "shard_sink_db";
     private static final String CONF_FILE = "/mysqlcdc_table_pattern_new_shard_restore.conf";
+    private static final String SINGLE_SHARD_CONF_FILE =
+            "/mysqlcdc_table_pattern_single_shard_restore.conf";
+    private static final String NOT_CAPTURED_LOG =
+            "match the table filter but are not catalog tables of the job";
 
     private static final MySqlContainer MYSQL_CONTAINER =
             new MySqlContainer(MySqlVersion.V8_0)
@@ -110,6 +114,16 @@ public class MysqlCDCNewShardRestoreIT extends TestSuiteBase implements TestReso
         insert("shard_item_2", 1, 2);
 
         long jobId = JobIdGenerator.newJobId();
+        try {
+            runShardCreatedWhileStreaming(container, jobId);
+        } finally {
+            stopJobQuietly(container, jobId);
+        }
+    }
+
+    private void runShardCreatedWhileStreaming(TestContainer container, long jobId)
+            throws Exception {
+        int notCapturedLogs = countInServerLogs(container, NOT_CAPTURED_LOG);
         CompletableFuture<Container.ExecResult> jobFuture =
                 CompletableFuture.supplyAsync(
                         () -> {
@@ -153,14 +167,7 @@ public class MysqlCDCNewShardRestoreIT extends TestSuiteBase implements TestReso
                         + SINK_DATABASE
                         + ".shard_item_2");
         // The restored pipeline found the new shard and left it out.
-        Awaitility.await()
-                .atMost(2, TimeUnit.MINUTES)
-                .until(
-                        () ->
-                                container
-                                        .getServerLogs()
-                                        .contains(
-                                                "match the table filter but are not catalog tables of the job"));
+        awaitServerLogCount(container, NOT_CAPTURED_LOG, notCapturedLogs + 1);
         insert("shard_item_3", 3);
         awaitSinkIds("shard_item_2", 1L, 2L, 3L);
         insert("shard_item_1", 4);
@@ -177,7 +184,7 @@ public class MysqlCDCNewShardRestoreIT extends TestSuiteBase implements TestReso
                         + ".shard_item_1");
         Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
         awaitJobStatus(container, jobId, "SAVEPOINT_DONE");
-        Assertions.assertEquals(0, jobFuture.get().getExitCode());
+        Assertions.assertEquals(0, jobFuture.get(2, TimeUnit.MINUTES).getExitCode());
         CompletableFuture<Container.ExecResult> restoreFuture =
                 CompletableFuture.supplyAsync(
                         () -> {
@@ -196,7 +203,118 @@ public class MysqlCDCNewShardRestoreIT extends TestSuiteBase implements TestReso
 
         container.stopJob(String.valueOf(jobId));
         awaitJobStatus(container, jobId, "CANCELED");
-        Assertions.assertEquals(0, restoreFuture.get().getExitCode());
+        Assertions.assertEquals(0, restoreFuture.get(2, TimeUnit.MINUTES).getExitCode());
+    }
+
+    /**
+     * With one planned table the rows are converted without looking at their table, so a shard
+     * created later must not reach the converter at all, neither while the job runs nor after its
+     * pipeline was restored.
+     */
+    @TestTemplate
+    public void testShardCreatedAfterASinglePlannedTableIsNotCaptured(TestContainer container)
+            throws Exception {
+        for (String exactlyOnce : Arrays.asList("false", "true")) {
+            long jobId = JobIdGenerator.newJobId();
+            try {
+                runShardCreatedAfterASinglePlannedTable(container, jobId, exactlyOnce);
+            } finally {
+                stopJobQuietly(container, jobId);
+            }
+        }
+    }
+
+    private void runShardCreatedAfterASinglePlannedTable(
+            TestContainer container, long jobId, String exactlyOnce) throws Exception {
+        for (String table : Arrays.asList("single_item_1", "single_item_2")) {
+            executeSql("DROP TABLE IF EXISTS " + DATABASE + "." + table);
+        }
+        executeSql("DROP TABLE IF EXISTS " + SINK_DATABASE + ".single_item_1");
+        executeSql("DROP TABLE IF EXISTS " + SINK_DATABASE + ".hidden_single_item_1");
+        createShard("single_item_1");
+        insert("single_item_1", 1, 2);
+
+        int notCapturedLogs = countInServerLogs(container, NOT_CAPTURED_LOG);
+        CompletableFuture<Container.ExecResult> jobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        SINGLE_SHARD_CONF_FILE,
+                                        String.valueOf(jobId),
+                                        "exactly_once=" + exactlyOnce);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        awaitSinkIds("single_item_1", 1L, 2L);
+        awaitCompletedCheckpoints(container, jobId, 1);
+
+        // The rows of the new shard come before the next row of the planned shard, so they would
+        // be in the sink by the time that row is.
+        createShard("single_item_2");
+        insert("single_item_2", 101, 102);
+        insert("single_item_1", 3);
+        awaitSinkIds("single_item_1", 1L, 2L, 3L);
+        awaitCompletedCheckpoints(
+                container, jobId, container.getCompletedCheckpointCount(String.valueOf(jobId)) + 2);
+
+        // A sink failure makes the engine restore the pipeline of the same job.
+        executeSql(
+                "RENAME TABLE "
+                        + SINK_DATABASE
+                        + ".single_item_1 TO "
+                        + SINK_DATABASE
+                        + ".hidden_single_item_1");
+        int sinkFailures = countInServerLogs(container, "single_item_1' doesn't exist");
+        insert("single_item_1", 4);
+        awaitServerLogCount(container, "single_item_1' doesn't exist", sinkFailures + 1);
+        executeSql(
+                "RENAME TABLE "
+                        + SINK_DATABASE
+                        + ".hidden_single_item_1 TO "
+                        + SINK_DATABASE
+                        + ".single_item_1");
+        awaitServerLogCount(container, NOT_CAPTURED_LOG, notCapturedLogs + 1);
+
+        insert("single_item_2", 103);
+        insert("single_item_1", 5);
+        awaitSinkIds("single_item_1", 1L, 2L, 3L, 4L, 5L);
+        Assertions.assertEquals("RUNNING", container.getJobStatus(String.valueOf(jobId)));
+
+        container.stopJob(String.valueOf(jobId));
+        awaitJobStatus(container, jobId, "CANCELED");
+        Assertions.assertEquals(0, jobFuture.get(2, TimeUnit.MINUTES).getExitCode());
+        Assertions.assertEquals(Arrays.asList(1L, 2L, 3L, 4L, 5L), queryIds("single_item_1"));
+    }
+
+    /** Leaves no streaming job behind when an assertion fails halfway. */
+    private void stopJobQuietly(TestContainer container, long jobId) {
+        try {
+            String status = container.getJobStatus(String.valueOf(jobId));
+            // a job that is restoring its pipeline has to be stopped as well
+            if (!Arrays.asList("CANCELED", "FINISHED", "FAILED", "SAVEPOINT_DONE")
+                    .contains(status)) {
+                container.stopJob(String.valueOf(jobId));
+            }
+        } catch (Exception e) {
+            log.warn("Failed to stop job {}", jobId, e);
+        }
+    }
+
+    private int countInServerLogs(TestContainer container, String text) {
+        String logs = container.getServerLogs();
+        int count = 0;
+        for (int i = logs.indexOf(text); i >= 0; i = logs.indexOf(text, i + text.length())) {
+            count++;
+        }
+        return count;
+    }
+
+    private void awaitServerLogCount(TestContainer container, String text, int expected) {
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .until(() -> countInServerLogs(container, text) >= expected);
     }
 
     private void createShard(String table) {

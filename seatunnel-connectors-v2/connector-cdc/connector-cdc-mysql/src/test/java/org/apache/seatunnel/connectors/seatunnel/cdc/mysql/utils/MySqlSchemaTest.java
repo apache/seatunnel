@@ -151,31 +151,6 @@ public class MySqlSchemaTest {
         Assertions.assertEquals("DATETIME", table.columnWithName("ts").typeName());
     }
 
-    /**
-     * A table that matches the table filter but was created after the job was planned has no
-     * catalog table. The binlog reader still needs its schema.
-     */
-    @Test
-    public void testReadSchemaOfTableWithoutCatalogTable() {
-        TableId tableId = TableId.parse("db1.shard_2");
-        MySqlSchema schema = createSchema(TableId.parse("db1.shard_1"));
-        MockJdbcConnection jdbcConnection =
-                new MockJdbcConnection(
-                        "CREATE TABLE `shard_2` (\n"
-                                + "    `id` bigint NOT NULL,\n"
-                                + "    `name` varchar(20) DEFAULT NULL,\n"
-                                + "    PRIMARY KEY (`id`)\n"
-                                + ")",
-                        Collections.<DescTableField>emptyIterator());
-
-        TableChanges.TableChange tableChange = schema.getTableSchema(jdbcConnection, tableId);
-
-        Assertions.assertEquals(tableId, tableChange.getId());
-        Table table = tableChange.getTable();
-        Assertions.assertEquals(Arrays.asList("id"), table.primaryKeyColumnNames());
-        Assertions.assertEquals("VARCHAR", table.columnWithName("name").typeName());
-    }
-
     /** The failure of `SHOW CREATE TABLE` must stay visible when the fallback finds no schema. */
     @Test
     public void testSchemaLoadFailureKeepsShowCreateTableCause() {

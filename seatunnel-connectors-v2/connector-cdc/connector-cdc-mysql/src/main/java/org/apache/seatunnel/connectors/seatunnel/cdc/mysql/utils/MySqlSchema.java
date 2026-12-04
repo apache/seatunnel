@@ -173,13 +173,9 @@ public class MySqlSchema implements AutoCloseable {
                         partition, ddl, tableId.catalog(), offsetContext, Instant.now());
         for (SchemaChangeEvent schemaChangeEvent : schemaChangeEvents) {
             for (TableChange tableChange : schemaChangeEvent.getTableChanges()) {
-                // A table without a catalog table has no configured overrides to merge.
-                CatalogTable catalogTable = tableMap.get(tableId);
                 Table table =
-                        catalogTable == null
-                                ? tableChange.getTable()
-                                : CatalogTableUtils.mergeCatalogTableConfig(
-                                        tableChange.getTable(), catalogTable);
+                        CatalogTableUtils.mergeCatalogTableConfig(
+                                tableChange.getTable(), tableMap.get(tableId));
                 TableChange newTableChange =
                         new TableChange(TableChanges.TableChangeType.CREATE, table);
                 tableChangeMap.put(tableId, newTableChange);

@@ -388,6 +388,8 @@ NOT NULL 列排除 `drop.column` 会在 sink 端失败。
 
 > `table-pattern` 和 `table-names` 只能选择一个
 
+`table-pattern` 匹配的表只在作业提交时解析一次。之后新建且匹配该正则的表不会被运行中的作业捕获，作业因故障自动恢复后同样不会捕获：这些表的变更会被跳过，并打印包含表名的告警日志。如需捕获新表，请先带 savepoint 停止作业再重新提交，新表会从快照开始读取，之后请确认 sink 中该表的数据完整。
+
 ```hocon
 env {
   # You can set engine configuration here
