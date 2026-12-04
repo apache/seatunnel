@@ -1,0 +1,94 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rpc;
+
+import org.apache.seatunnel.engine.cluster.exception.ClusterException;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+
+class CoordinatorRpcTest {
+
+    @Test
+    void jobStatusPayloadRoundTrips() {
+        byte[] request = CoordinatorRpc.encodeJobStatusRequest(Long.MAX_VALUE);
+        Assertions.assertEquals(Long.MAX_VALUE, CoordinatorRpc.decodeJobStatusRequest(request));
+
+        byte[] response = CoordinatorRpc.encodeJobStatusResponse(7);
+        Assertions.assertEquals(7, CoordinatorRpc.decodeJobStatusResponse(response));
+    }
+
+    @Test
+    void nodeHttpPortPayloadRoundTrips() {
+        CoordinatorRpc.decodeNodeHttpPortRequest(CoordinatorRpc.encodeNodeHttpPortRequest());
+
+        byte[] response = CoordinatorRpc.encodeNodeHttpPortResponse(18085);
+        Assertions.assertEquals(18085, CoordinatorRpc.decodeNodeHttpPortResponse(response));
+    }
+
+    @Test
+    void frameWithAnotherMagicIsRejected() throws IOException {
+        byte[] payload = frame(0x12345678, 1);
+
+        ClusterException failure =
+                Assertions.assertThrows(
+                        ClusterException.class,
+                        () -> CoordinatorRpc.decodeJobStatusRequest(payload));
+
+        Assertions.assertTrue(failure.getMessage().contains("magic"));
+    }
+
+    @Test
+    void frameWithAnotherVersionIsRejected() throws IOException {
+        byte[] payload = frame(0x53544331, 2);
+
+        ClusterException failure =
+                Assertions.assertThrows(
+                        ClusterException.class,
+                        () -> CoordinatorRpc.decodeJobStatusRequest(payload));
+
+        Assertions.assertTrue(failure.getMessage().contains("version"));
+    }
+
+    @Test
+    void truncatedFrameIsRejected() {
+        Assertions.assertThrows(
+                ClusterException.class,
+                () -> CoordinatorRpc.decodeJobStatusRequest(new byte[] {0x53, 0x54}));
+    }
+
+    @Test
+    void nullFrameIsRejected() {
+        Assertions.assertThrows(
+                ClusterException.class, () -> CoordinatorRpc.decodeNodeHttpPortRequest(null));
+    }
+
+    private static byte[] frame(int magic, int version) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(buffer)) {
+            out.writeInt(magic);
+            out.writeByte(version);
+            out.writeLong(1L);
+        }
+        return buffer.toByteArray();
+    }
+}

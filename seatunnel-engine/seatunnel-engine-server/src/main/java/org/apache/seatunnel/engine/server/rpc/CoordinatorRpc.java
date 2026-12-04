@@ -1,0 +1,218 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rpc;
+
+import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.engine.cluster.exception.ClusterException;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+
+/**
+ * Wire format of the coordinator control surface.
+ *
+ * <p>These methods used to be implemented inside Hazelcast {@code Operation} classes, which meant
+ * the business code could only run on the Hazelcast control plane. The bodies now live in {@link
+ * CoordinatorRpcService} and speak {@link RpcMethod} plus a versioned frame, so the same handler is
+ * reachable from the Hazelcast envelope today and from the gRPC transport later. The frames carry a
+ * magic number and a format version, so a peer speaking another version fails with an explicit
+ * message instead of misreading a status request as a port request.
+ */
+@Experimental
+public final class CoordinatorRpc {
+
+    /** Reads the status of one job from the coordinator. */
+    public static final RpcMethod JOB_STATUS = new RpcMethod("Coordinator", "jobStatus");
+
+    /** Reads the REST HTTP port bound by this member. */
+    public static final RpcMethod NODE_HTTP_PORT = new RpcMethod("Node", "httpPort");
+
+    private static final int MAGIC = 0x53544331;
+    private static final int FORMAT_VERSION = 1;
+
+    private CoordinatorRpc() {}
+
+    /**
+     * Encodes a job status request.
+     *
+     * @param jobId job identity
+     * @return frame bytes
+     */
+    public static byte[] encodeJobStatusRequest(long jobId) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeLong(jobId);
+                });
+    }
+
+    /**
+     * Decodes a job status request.
+     *
+     * @param payload frame bytes produced by {@link #encodeJobStatusRequest}
+     * @return job identity
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static long decodeJobStatusRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return in.readLong();
+                });
+    }
+
+    /**
+     * Encodes a job status response.
+     *
+     * @param statusOrdinal ordinal of the {@code JobStatus} enum
+     * @return frame bytes
+     */
+    public static byte[] encodeJobStatusResponse(int statusOrdinal) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeInt(statusOrdinal);
+                });
+    }
+
+    /**
+     * Decodes a job status response.
+     *
+     * @param payload frame bytes produced by {@link #encodeJobStatusResponse}
+     * @return ordinal of the {@code JobStatus} enum
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static int decodeJobStatusResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return in.readInt();
+                });
+    }
+
+    /** @return frame bytes of a node HTTP port request */
+    public static byte[] encodeNodeHttpPortRequest() {
+        return toBytes(CoordinatorRpc::writeHeader);
+    }
+
+    /**
+     * Validates a node HTTP port request.
+     *
+     * @param payload frame bytes produced by {@link #encodeNodeHttpPortRequest}
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static void decodeNodeHttpPortRequest(byte[] payload) {
+        fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return Boolean.TRUE;
+                });
+    }
+
+    /**
+     * Encodes a node HTTP port response.
+     *
+     * @param port bound or configured HTTP port
+     * @return frame bytes
+     */
+    public static byte[] encodeNodeHttpPortResponse(int port) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    out.writeInt(port);
+                });
+    }
+
+    /**
+     * Decodes a node HTTP port response.
+     *
+     * @param payload frame bytes produced by {@link #encodeNodeHttpPortResponse}
+     * @return bound or configured HTTP port
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static int decodeNodeHttpPortResponse(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return in.readInt();
+                });
+    }
+
+    private static void writeHeader(DataOutputStream out) throws IOException {
+        out.writeInt(MAGIC);
+        out.writeByte(FORMAT_VERSION);
+    }
+
+    private static void readHeader(DataInputStream in) throws IOException {
+        int magic = in.readInt();
+        if (magic != MAGIC) {
+            throw new ClusterException(
+                    "Not a SeaTunnel coordinator frame: expected magic 0x"
+                            + Integer.toHexString(MAGIC)
+                            + " but found 0x"
+                            + Integer.toHexString(magic));
+        }
+        int version = in.readByte() & 0xFF;
+        if (version != FORMAT_VERSION) {
+            throw new ClusterException(
+                    "Unsupported coordinator frame version "
+                            + version
+                            + "; this node speaks version "
+                            + FORMAT_VERSION);
+        }
+    }
+
+    private static byte[] toBytes(Writer writer) {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(32);
+        try (DataOutputStream out = new DataOutputStream(buffer)) {
+            writer.write(out);
+        } catch (IOException e) {
+            throw new ClusterException("Failed to encode a coordinator frame", e);
+        }
+        return buffer.toByteArray();
+    }
+
+    private static <T> T fromBytes(byte[] payload, Reader<T> reader) {
+        if (payload == null) {
+            throw new ClusterException("Coordinator frame must not be null");
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            return reader.read(in);
+        } catch (IOException e) {
+            throw new ClusterException("Malformed coordinator frame", e);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Writer {
+        void write(DataOutputStream out) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface Reader<T> {
+        T read(DataInputStream in) throws IOException;
+    }
+}

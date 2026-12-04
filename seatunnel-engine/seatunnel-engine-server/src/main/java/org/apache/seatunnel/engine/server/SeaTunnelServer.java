@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
+import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationValidator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -42,6 +43,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpcService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
@@ -99,6 +101,14 @@ public class SeaTunnelServer
     @Getter private SeaTunnelEngineContext engineContext;
     @Getter private NodeEngineImpl nodeEngine;
     @Getter private final LiveOperationRegistry liveOperationRegistry;
+
+    /**
+     * Transport-neutral registry of the engine RPC methods served by this node.
+     *
+     * <p>Hazelcast operations forward their encoded request to this registry instead of holding the
+     * business logic themselves, which is what lets the quorum transport expose the same methods.
+     */
+    @Getter private final InMemoryRpcDispatcher rpcDispatcher = new InMemoryRpcDispatcher();
 
     private volatile SlotService slotService;
     @Getter private TaskExecutionService taskExecutionService;
@@ -196,6 +206,10 @@ public class SeaTunnelServer
             startMaster();
         }
 
+        // a managed service may be initialized again after a restart of the member
+        CoordinatorRpcService.unregister(rpcDispatcher);
+        CoordinatorRpcService.register(rpcDispatcher, this);
+
         seaTunnelHealthMonitor = new SeaTunnelHealthMonitor(((NodeEngineImpl) engine).getNode());
 
         // task log manager service
@@ -274,6 +288,7 @@ public class SeaTunnelServer
     @Override
     public void shutdown(boolean terminate) {
         isRunning = false;
+        CoordinatorRpcService.unregister(rpcDispatcher);
 
         if (jettyService != null) {
             jettyService.shutdownJettyServer();
