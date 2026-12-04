@@ -20,8 +20,8 @@ package org.apache.seatunnel.engine.server.task.operation;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -57,13 +57,13 @@ public class SendConnectorJarToMemberNodeOperation extends Operation
     @Override
     public void run() throws Exception {
         SeaTunnelServer seaTunnelServer = getService();
-        if (seaTunnelServer.getTaskExecutionService() == null) {
-            return;
-        }
-        ServerConnectorPackageClient serverConnectorPackageClient =
-                seaTunnelServer.getTaskExecutionService().getServerConnectorPackageClient();
-        serverConnectorPackageClient.storageConnectorJarFile(
-                connectorJar.getData(), connectorJarIdentifier);
+        TaskRpc.decodeEmptyResponse(
+                seaTunnelServer
+                        .getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.SEND_CONNECTOR_JAR,
+                                TaskRpc.encodeConnectorJarRequest(
+                                        connectorJar, connectorJarIdentifier)));
     }
 
     @Override

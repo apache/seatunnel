@@ -193,6 +193,20 @@ public final class TaskRpcService {
                                     Constant.OPERATION_RETRY_SLEEP));
                     return TaskRpc.encodeEmptyResponse();
                 });
+        registry.register(
+                TaskRpc.SEND_CONNECTOR_JAR,
+                request -> {
+                    TaskRpc.ConnectorJarRequest decoded =
+                            TaskRpc.decodeConnectorJarRequest(request);
+                    if (server.getTaskExecutionService() != null) {
+                        server.getTaskExecutionService()
+                                .getServerConnectorPackageClient()
+                                .storageConnectorJarFile(
+                                        decoded.getConnectorJar().getData(),
+                                        decoded.getIdentifier());
+                    }
+                    return TaskRpc.encodeEmptyResponse();
+                });
     }
 
     /**
@@ -210,6 +224,7 @@ public final class TaskRpcService {
         registry.unregister(TaskRpc.SOURCE_NO_MORE_ELEMENT);
         registry.unregister(TaskRpc.CLEAN_LOG);
         registry.unregister(TaskRpc.NOTIFY_TASK_START);
+        registry.unregister(TaskRpc.SEND_CONNECTOR_JAR);
     }
 
     private static void retryOnTaskContext(

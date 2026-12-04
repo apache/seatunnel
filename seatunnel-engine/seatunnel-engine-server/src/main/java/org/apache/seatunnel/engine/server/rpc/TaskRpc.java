@@ -21,6 +21,9 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -84,6 +87,9 @@ public final class TaskRpc {
 
     /** Asks a worker to start the call of a task. */
     public static final RpcMethod NOTIFY_TASK_START = new RpcMethod("Task", "notifyTaskStart");
+
+    /** Sends a connector jar to a worker that runs a task needing it. */
+    public static final RpcMethod SEND_CONNECTOR_JAR = new RpcMethod("Task", "sendConnectorJar");
 
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
@@ -293,6 +299,58 @@ public final class TaskRpc {
     }
 
     /**
+     * Encodes a connector jar together with the identity it is stored under.
+     *
+     * @param connectorJar jar contents
+     * @param identifier storage identity of the jar
+     * @return frame bytes
+     */
+    public static byte[] encodeConnectorJarRequest(
+            ConnectorJar connectorJar, ConnectorJarIdentifier identifier) {
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeBytes(out, connectorJar.getConnectorJarID());
+                    out.writeInt(connectorJar.getType().ordinal());
+                    writeBytes(out, connectorJar.getData());
+                    writeString(out, connectorJar.getFileName());
+                    writeConnectorJarIdentifier(out, identifier);
+                });
+    }
+
+    /**
+     * Decodes a connector jar together with the identity it is stored under.
+     *
+     * @param payload frame bytes produced by {@link #encodeConnectorJarRequest}
+     * @return decoded request
+     * @throws ClusterException when the frame is malformed, of another version or names an unknown
+     *     jar type
+     */
+    public static ConnectorJarRequest decodeConnectorJarRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    byte[] jarId = readBytes(in);
+                    ConnectorJarType[] types = ConnectorJarType.values();
+                    int typeOrdinal = in.readInt();
+                    if (typeOrdinal < 0 || typeOrdinal >= types.length) {
+                        throw new ClusterException(
+                                "Unknown connector jar type ordinal " + typeOrdinal);
+                    }
+                    byte[] data = readBytes(in);
+                    String fileName = readString(in);
+                    ConnectorJar jar =
+                            jarId == null
+                                    ? ConnectorJar.createConnectorJar(
+                                            types[typeOrdinal], data, fileName)
+                                    : ConnectorJar.createConnectorJar(
+                                            jarId, types[typeOrdinal], data, fileName);
+                    return new ConnectorJarRequest(jar, readConnectorJarIdentifier(in));
+                });
+    }
+
+    /**
      * Encodes a request that carries a job identity.
      *
      * @param jobId job identity
@@ -384,6 +442,36 @@ public final class TaskRpc {
                     readHeader(in);
                     return readAddress(in);
                 });
+    }
+
+    /** Decoded request that carries a connector jar and its storage identity. */
+    public static final class ConnectorJarRequest {
+
+        private final ConnectorJar connectorJar;
+        private final ConnectorJarIdentifier identifier;
+
+        private ConnectorJarRequest(ConnectorJar connectorJar, ConnectorJarIdentifier identifier) {
+            this.connectorJar = connectorJar;
+            this.identifier = identifier;
+        }
+
+        /**
+         * Returns the jar contents.
+         *
+         * @return connector jar
+         */
+        public ConnectorJar getConnectorJar() {
+            return connectorJar;
+        }
+
+        /**
+         * Returns the storage identity of the jar.
+         *
+         * @return connector jar identifier
+         */
+        public ConnectorJarIdentifier getIdentifier() {
+            return identifier;
+        }
     }
 
     /** Decoded request that carries a reader and its enumerator. */
@@ -546,6 +634,44 @@ public final class TaskRpc {
         location.setTaskID(taskId);
         location.setTaskIndex(index);
         return location;
+    }
+
+    private static void writeConnectorJarIdentifier(
+            DataOutputStream out, ConnectorJarIdentifier identifier) throws IOException {
+        writeBytes(out, identifier.getConnectorJarID());
+        out.writeInt(identifier.getType().ordinal());
+        writeString(out, identifier.getFileName());
+        writeString(out, identifier.getStoragePath());
+    }
+
+    private static ConnectorJarIdentifier readConnectorJarIdentifier(DataInputStream in)
+            throws IOException {
+        byte[] jarId = readBytes(in);
+        ConnectorJarType[] types = ConnectorJarType.values();
+        int typeOrdinal = in.readInt();
+        if (typeOrdinal < 0 || typeOrdinal >= types.length) {
+            throw new ClusterException("Unknown connector jar type ordinal " + typeOrdinal);
+        }
+        return ConnectorJarIdentifier.of(jarId, types[typeOrdinal], readString(in), readString(in));
+    }
+
+    private static void writeBytes(DataOutputStream out, byte[] value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(value.length);
+        out.write(value);
+    }
+
+    private static byte[] readBytes(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            return null;
+        }
+        byte[] value = new byte[length];
+        in.readFully(value);
+        return value;
     }
 
     private static void writeAddress(DataOutputStream out, Address address) throws IOException {

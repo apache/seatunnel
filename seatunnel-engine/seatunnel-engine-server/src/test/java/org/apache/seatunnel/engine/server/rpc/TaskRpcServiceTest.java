@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
+import org.apache.seatunnel.engine.core.job.ConnectorJar;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
@@ -30,6 +33,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
@@ -70,6 +74,7 @@ class TaskRpcServiceTest {
         Assertions.assertTrue(dispatcher.handler(TaskRpc.SOURCE_NO_MORE_ELEMENT).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_LOG).isPresent());
         Assertions.assertTrue(dispatcher.handler(TaskRpc.NOTIFY_TASK_START).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.SEND_CONNECTOR_JAR).isPresent());
     }
 
     @Test
@@ -89,6 +94,56 @@ class TaskRpcServiceTest {
         Assertions.assertEquals("127.0.0.1", address.getHost());
         Assertions.assertEquals(5801, address.getPort());
         Assertions.assertNull(TaskRpc.decodeAddressResponse(TaskRpc.encodeAddressResponse(null)));
+    }
+
+    @Test
+    void connectorJarRequestRoundTripsJarAndIdentity() {
+        ConnectorJar jar =
+                ConnectorJar.createConnectorJar(
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                        new byte[] {1, 2, 3},
+                        "connector.jar");
+        ConnectorJarIdentifier identifier =
+                ConnectorJarIdentifier.of(
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR, "connector.jar", "/tmp/storage");
+
+        TaskRpc.ConnectorJarRequest decoded =
+                TaskRpc.decodeConnectorJarRequest(
+                        TaskRpc.encodeConnectorJarRequest(jar, identifier));
+
+        Assertions.assertArrayEquals(new byte[] {1, 2, 3}, decoded.getConnectorJar().getData());
+        Assertions.assertEquals(
+                ConnectorJarType.CONNECTOR_PLUGIN_JAR, decoded.getConnectorJar().getType());
+        Assertions.assertEquals("connector.jar", decoded.getConnectorJar().getFileName());
+        Assertions.assertEquals("connector.jar", decoded.getIdentifier().getFileName());
+        Assertions.assertEquals("/tmp/storage", decoded.getIdentifier().getStoragePath());
+    }
+
+    @Test
+    void connectorJarHandlerStoresTheJarOnTheWorker() {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        ServerConnectorPackageClient packageClient =
+                Mockito.mock(ServerConnectorPackageClient.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        Mockito.when(taskExecutionService.getServerConnectorPackageClient())
+                .thenReturn(packageClient);
+        TaskRpcService.register(dispatcher, server);
+        ConnectorJar jar =
+                ConnectorJar.createConnectorJar(
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                        new byte[] {1, 2, 3},
+                        "connector.jar");
+        ConnectorJarIdentifier identifier =
+                ConnectorJarIdentifier.of(
+                        ConnectorJarType.CONNECTOR_PLUGIN_JAR, "connector.jar", "/tmp/storage");
+
+        TaskRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        TaskRpc.SEND_CONNECTOR_JAR,
+                        TaskRpc.encodeConnectorJarRequest(jar, identifier)));
+
+        Mockito.verify(packageClient)
+                .storageConnectorJarFile(Mockito.eq(jar.getData()), Mockito.any());
     }
 
     @Test
