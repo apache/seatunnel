@@ -20,6 +20,8 @@ export default {
   finishedJobs: '已结束',
   operations: {
     title: '提交任务',
+    submissionNotice:
+      '此操作仅提交任务运行，不会保存可复用的任务定义。请保留原始配置，以便日后重新提交。',
     textSubmit: '配置文本',
     fileSubmit: '配置文件',
     jobName: '任务名称',

@@ -20,6 +20,8 @@ export default {
   finishedJobs: 'Finished Jobs',
   operations: {
     title: 'Submit Job',
+    submissionNotice:
+      'This submits a job run without saving a reusable job definition. Keep the original configuration for future submissions.',
     textSubmit: 'Config Text',
     fileSubmit: 'Config File',
     jobName: 'Job Name',

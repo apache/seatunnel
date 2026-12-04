@@ -201,6 +201,9 @@ export default defineComponent({
             {feedback.value.message}
           </NAlert>
         )}
+        <NAlert class="mb-4" type="info">
+          {t('jobs.operations.submissionNotice')}
+        </NAlert>
         <NTabs type="line" animated>
           <NTabPane name="text" tab={t('jobs.operations.textSubmit')}>
             <NForm labelPlacement="top">

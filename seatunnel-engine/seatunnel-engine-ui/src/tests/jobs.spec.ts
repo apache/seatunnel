@@ -202,6 +202,9 @@ describe('jobs', () => {
     expect(drawer.props('show')).toBe(false)
     await openButton.trigger('click')
     expect(drawer.props('show')).toBe(true)
+    expect(drawer.text()).toContain(
+      'This submits a job run without saving a reusable job definition. Keep the original configuration for future submissions.'
+    )
     await wrapper.get('textarea').setValue('env { job.mode = "BATCH" }')
     await wrapper.get('[aria-label="close"]').trigger('click')
     expect(drawer.props('show')).toBe(false)
