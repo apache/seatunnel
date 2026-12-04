@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
-import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationValidator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -29,6 +28,8 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableExce
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.cluster.HazelcastLeadershipSource;
+import org.apache.seatunnel.engine.server.cluster.LeadershipSource;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
@@ -115,6 +116,7 @@ public class SeaTunnelServer
     @Getter private final ResourceManagerFactory resourceManagerFactory;
 
     private volatile boolean isRunning = true;
+    private volatile LeadershipSource leadershipSource;
 
     @Getter private EventService eventService;
 
@@ -164,6 +166,7 @@ public class SeaTunnelServer
     @Override
     public void init(NodeEngine engine, Properties hzProperties) {
         this.nodeEngine = (NodeEngineImpl) engine;
+        this.leadershipSource = new HazelcastLeadershipSource(nodeEngine, () -> isRunning);
         BaseService.retainRunningJobDagJsonCache();
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type
@@ -419,23 +422,12 @@ public class SeaTunnelServer
     }
 
     public boolean isMasterNode() {
-        // must retry until the cluster have master node
-        try {
-            return Boolean.TRUE.equals(
-                    RetryUtils.retryWithException(
-                            () -> nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress()),
-                            new RetryUtils.RetryMaterial(
-                                    Constant.OPERATION_RETRY_TIME,
-                                    true,
-                                    exception ->
-                                            isRunning && exception instanceof NullPointerException,
-                                    Constant.OPERATION_RETRY_SLEEP)));
-        } catch (InterruptedException e) {
-            LOGGER.info("master node check interrupted");
-            return false;
-        } catch (Exception e) {
-            throw new SeaTunnelEngineException("cluster have no master node", e);
+        LeadershipSource source = leadershipSource;
+        if (source == null) {
+            throw new SeaTunnelEngineException(
+                    "cluster leadership is not initialized; call isMasterNode after init");
         }
+        return source.isLeader();
     }
 
     private void printExecutionInfo() {
