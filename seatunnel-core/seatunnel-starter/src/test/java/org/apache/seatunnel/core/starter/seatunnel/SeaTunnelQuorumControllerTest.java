@@ -43,6 +43,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -135,6 +136,24 @@ class SeaTunnelQuorumControllerTest {
                 assertTrue(registered.isAccepted());
                 assertTrue(registered.getEpoch() > 0);
                 assertEquals("worker-1", registered.getWorkerId());
+            }
+        }
+    }
+
+    @Test
+    void registersAWorkerProcessOverTheEngineRpcTransport() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("worker");
+        SeaTunnelConfig config =
+                config(metadataDirectory, "1", ControllerVoter.parse("1@" + raftAddress));
+        config.getEngineConfig().getClusterConfig().getController().setRpcPort(freePort());
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
+                GrpcRpcServer rpcServer = SeaTunnelQuorumController.startRpc(config, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            try (QuorumWorkerMembership worker = QuorumWorkerMembership.start(config)) {
+                assertTrue(worker.getEpoch() > 0);
+                assertFalse(worker.isIsolated());
             }
         }
     }

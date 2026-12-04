@@ -204,6 +204,14 @@ class GrpcRpcTransportTest {
     }
 
     @Test
+    void discoversTheClusterIdWithAnEmptyHandshake() {
+        GrpcRpcServer server = startServer(dispatcher());
+        try (GrpcRpcClient client = client(server.getAddress())) {
+            assertEquals(CLUSTER, client.discoverClusterId(server.getAddress()));
+        }
+    }
+
+    @Test
     void rejectsAPeerWithADifferentWorkerMode() {
         GrpcRpcServer server =
                 track(

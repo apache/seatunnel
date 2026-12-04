@@ -242,7 +242,25 @@ public final class GrpcRpcServer implements AutoCloseable {
         } catch (RuntimeException e) {
             return HandshakeResponse.rejected(RpcStatus.INVALID_REQUEST, e.getMessage()).encode();
         }
-        if (!clusterId.equals(handshake.getClusterId())) {
+        String requestedClusterId = handshake.getClusterId();
+        if (requestedClusterId == null || requestedClusterId.trim().isEmpty()) {
+            // Discovery: a process that has not been given the generated cluster id yet asks for
+            // it. The pairing is deliberately not accepted, so the caller must retry with the id
+            // it just read; a wrong or missing id never establishes a session.
+            return new HandshakeResponse(
+                            RpcStatus.INVALID_REQUEST,
+                            "Cluster id is required; this node serves '" + clusterId + "'",
+                            clusterId,
+                            RpcProtocol.PROTOCOL_VERSION,
+                            RpcProtocol.FEATURE_LEVEL,
+                            role,
+                            generation.getAsLong(),
+                            coordinatorDirectory == null
+                                    ? null
+                                    : coordinatorDirectory.coordinatorAddress().orElse(null))
+                    .encode();
+        }
+        if (!clusterId.equals(requestedClusterId)) {
             return HandshakeResponse.rejected(
                             RpcStatus.INVALID_REQUEST,
                             "Cluster id mismatch: this node serves '"

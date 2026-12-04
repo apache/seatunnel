@@ -167,6 +167,50 @@ public final class GrpcRpcClient implements AutoCloseable {
         return handshake;
     }
 
+    /**
+     * Learns the cluster id of the node at the given address.
+     *
+     * <p>A worker is deployed with the cluster's configuration, not with the generated id that the
+     * controllers wrote to their metadata directories. It sends one handshake with an empty id and
+     * reads the id the node reports; the pairing itself is not accepted, so the caller then creates
+     * a client with that id.
+     *
+     * @param address {@code host:port} of a controller's engine RPC listener
+     * @return cluster id reported by that controller
+     * @throws ClusterException when the node does not report one
+     * @throws ClusterUnavailableException when the peer cannot be reached or does not speak this
+     *     protocol
+     */
+    public String discoverClusterId(String address) {
+        HandshakeRequest request =
+                new HandshakeRequest(
+                        "", protocolVersion, featureLevel, NodeRole.CLIENT, workerMode);
+        ManagedChannel channel = channel(address);
+        byte[] response;
+        try {
+            response =
+                    ClientCalls.blockingUnaryCall(
+                            channel,
+                            GrpcRpcServer.HANDSHAKE_METHOD,
+                            callOptions(),
+                            request.encode());
+        } catch (StatusRuntimeException e) {
+            throw transportFailure(address, e, true);
+        }
+        HandshakeResponse handshake = HandshakeResponse.decode(response);
+        if (handshake.getClusterId() == null || handshake.getClusterId().isEmpty()) {
+            throw new ClusterException(
+                    "Engine RPC handshake with "
+                            + address
+                            + " did not report a cluster id: "
+                            + handshake.getStatus()
+                            + " ("
+                            + handshake.getMessage()
+                            + ")");
+        }
+        return handshake.getClusterId();
+    }
+
     private RpcReply invoke(String address, RpcEnvelope envelope) {
         ManagedChannel channel = channel(address);
         byte[] response;
