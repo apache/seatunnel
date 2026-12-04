@@ -67,6 +67,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -165,7 +166,7 @@ public class JobMaster {
 
     private final IMap<Object, Object> runningJobStateIMap;
 
-    private final IMap<Object, Object> runningJobStateTimestampsIMap;
+    private final StateTimestampStateStore runningJobStateTimestampsIMap;
 
     // TODO add config to change value
     private boolean isPhysicalDAGInfo = true;
@@ -206,7 +207,7 @@ public class JobMaster {
             @NonNull ResourceManager resourceManager,
             @NonNull JobHistoryService jobHistoryService,
             @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull IMap ownedSlotProfilesIMap,
             @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
             EngineConfig engineConfig,

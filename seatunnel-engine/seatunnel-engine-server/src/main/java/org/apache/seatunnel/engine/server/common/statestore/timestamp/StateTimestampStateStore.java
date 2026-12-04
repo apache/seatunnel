@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.common.statestore.timestamp;
 
 import org.apache.seatunnel.engine.server.common.statestore.StateStore;
 
+import java.util.Set;
+
 /**
  * Store for the timestamp of every state a job and its pipelines have entered.
  *
@@ -43,4 +45,14 @@ public interface StateTimestampStateStore extends StateStore<Object, Long[]> {
     default void set(Object key, Long[] value) {
         put(key, value);
     }
+
+    /**
+     * Returns every key currently stored.
+     *
+     * <p>Cleanup uses this to find the entries that belong to one job, because the key is either
+     * the job id or a pipeline or task-group location.
+     *
+     * @return stored keys
+     */
+    Set<Object> keys();
 }

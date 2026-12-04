@@ -55,6 +55,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -183,7 +184,7 @@ public class CoordinatorService {
      * <p>This IMap is used to recovery runningJobStateTimestampsIMap in JobMaster when a new master
      * node active
      */
-    private IMap<Object, Long[]> runningJobStateTimestampsIMap;
+    private StateTimestampStateStore runningJobStateTimestampsIMap;
 
     /**
      * key: job id; <br>
@@ -631,8 +632,7 @@ public class CoordinatorService {
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
         runningJobStateIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-        runningJobStateTimestampsIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        runningJobStateTimestampsIMap = engineContext.getStateStores().stateTimestampStateStore();
         ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         pendingPipelineCleanupIMap =
@@ -984,6 +984,13 @@ public class CoordinatorService {
             return;
         }
         keys.forEach(map::remove);
+    }
+
+    private void removeKeys(StateTimestampStateStore store, Set<Object> keys) {
+        if (store == null || keys == null || keys.isEmpty()) {
+            return;
+        }
+        keys.forEach(store::remove);
     }
 
     private boolean cleanupPipelineMetrics(PipelineLocation pipelineLocation) {
@@ -2079,6 +2086,15 @@ public class CoordinatorService {
             return Collections.emptySet();
         }
         return sourceMap.keySet().stream()
+                .filter(key -> belongsToJob(key, jobId))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private Set<Object> collectTerminalZombieKeys(StateTimestampStateStore store, long jobId) {
+        if (store == null) {
+            return Collections.emptySet();
+        }
+        return store.keys().stream()
                 .filter(key -> belongsToJob(key, jobId))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }

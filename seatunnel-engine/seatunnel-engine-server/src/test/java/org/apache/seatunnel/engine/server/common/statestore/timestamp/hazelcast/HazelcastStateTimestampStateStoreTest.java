@@ -26,6 +26,9 @@ import org.mockito.Mockito;
 
 import com.hazelcast.map.IMap;
 
+import java.util.Collections;
+import java.util.Set;
+
 class HazelcastStateTimestampStateStoreTest {
 
     private IMap<Object, Long[]> map;
@@ -128,6 +131,11 @@ class HazelcastStateTimestampStateStoreTest {
         @Override
         public int size() {
             return 0;
+        }
+
+        @Override
+        public Set<Object> keys() {
+            return Collections.emptySet();
         }
     }
 }

@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimes
 import com.hazelcast.map.IMap;
 
 import java.util.Objects;
+import java.util.Set;
 
 /** Implementation backed by the engine's Hazelcast timestamp {@link IMap}. */
 public class HazelcastStateTimestampStateStore implements StateTimestampStateStore {
@@ -70,5 +71,10 @@ public class HazelcastStateTimestampStateStore implements StateTimestampStateSto
     @Override
     public int size() {
         return stateTimestamps.size();
+    }
+
+    @Override
+    public Set<Object> keys() {
+        return stateTimestamps.keySet();
     }
 }

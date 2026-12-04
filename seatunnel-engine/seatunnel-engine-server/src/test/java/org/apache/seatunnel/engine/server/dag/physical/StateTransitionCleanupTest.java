@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -221,7 +222,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                             jobImmutableInformation,
                             executorService,
                             runningJobState,
-                            runningJobStateTimestamps,
+                            new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                             Collections.emptyMap());
             JobMaster jobMaster = mock(JobMaster.class);
             CheckpointManager checkpointManager = mock(CheckpointManager.class);
@@ -326,7 +327,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
             SeaTunnelServer seaTunnelServer) {
         IMap<Object, Object> runningJobState =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterState-" + jobId);
-        IMap<Object, Object> runningJobStateTimestamps =
+        IMap<Object, Long[]> runningJobStateTimestamps =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterStateTs-" + jobId);
         IMap<Long, JobInfo> runningJobInfo =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterInfo-" + jobId);
@@ -338,7 +339,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                 mock(ResourceManager.class),
                 mock(JobHistoryService.class),
                 runningJobState,
-                runningJobStateTimestamps,
+                new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                 ownedSlotProfilesIMap,
                 runningJobInfo,
                 new EngineConfig(),
@@ -396,7 +397,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                                 server.getClassLoaderService(),
                                 instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
                                 runningJobState,
-                                runningJobStateTimestamps,
+                                new HazelcastStateTimestampStateStore(runningJobStateTimestamps),
                                 BLOCKINGQUEUE,
                                 new EngineConfig())
                         .f0();

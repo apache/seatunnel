@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -553,7 +554,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 server.getCoordinatorService().getResourceManager(),
                 server.getCoordinatorService().getJobHistoryService(),
                 runningJobStateIMap,
-                runningJobStateTimestampsIMap,
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
                 ownedSlotProfilesIMap,
                 runningJobInfoIMap,
                 ConfigProvider.locateAndGetSeaTunnelConfig().getEngineConfig(),
