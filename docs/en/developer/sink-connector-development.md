@@ -98,6 +98,9 @@ Spark calls it when each partition writer ends,
 including each micro-batch; Spark does not carry writer state between epochs.
 `close()` releases resources on every termination path and must not infer successful
 input completion. Wrappers must forward `finish()` after draining their input queues.
+This includes dirty-record wrappers, with or without schema evolution: enabling
+`dirty.collector` must preserve completion validation and propagate its failures,
+without treating a buffered-input failure as a dirty record.
 
 Flink writer-state support is independent of whether the sink provides a local or
 aggregated committer. The Flink 1.15 adapter preserves the writer state serializer

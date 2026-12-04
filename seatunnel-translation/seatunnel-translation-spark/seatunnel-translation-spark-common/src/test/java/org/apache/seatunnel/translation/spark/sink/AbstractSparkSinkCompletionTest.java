@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.translation.spark.sink;
 
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -42,11 +44,12 @@ import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -65,6 +68,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Exercises completion through Spark's task runner, including its abort and close callbacks. */
 @Execution(ExecutionMode.SAME_THREAD)
@@ -75,6 +79,9 @@ public abstract class AbstractSparkSinkCompletionTest {
                     new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
     // local[1] executes the deserialized sink in this JVM, so events observe actual task callbacks.
     private static final Queue<String> EVENTS = new ConcurrentLinkedQueue<>();
+    private static final AtomicInteger COLLECTOR_VALIDATIONS = new AtomicInteger();
+    private static final AtomicInteger COLLECTOR_CLOSES = new AtomicInteger();
+    private static CountDownLatch collectorClosed;
     private static CountDownLatch writeEntered;
     private static CountDownLatch releaseWrite;
     private static CountDownLatch writerClosed;
@@ -83,6 +90,9 @@ public abstract class AbstractSparkSinkCompletionTest {
     @BeforeEach
     void openSession() {
         EVENTS.clear();
+        COLLECTOR_VALIDATIONS.set(0);
+        COLLECTOR_CLOSES.set(0);
+        collectorClosed = new CountDownLatch(1);
         writeEntered = new CountDownLatch(1);
         releaseWrite = new CountDownLatch(1);
         writerClosed = new CountDownLatch(1);
@@ -102,26 +112,31 @@ public abstract class AbstractSparkSinkCompletionTest {
         }
     }
 
-    @Test
-    void successfulTaskFinishesBeforeExternalCommit() {
-        save(Behavior.SUCCESS);
-        assertEvents("write", "finish", "prepare", "commit", "close");
+    @ParameterizedTest(name = "{displayName} activeDirtyCollector={0}")
+    @ValueSource(booleans = {false, true})
+    void successfulTaskFinishesBeforeExternalCommit(boolean activeDirtyCollector) {
+        save(Behavior.SUCCESS, activeDirtyCollector);
+        assertEvents(activeDirtyCollector, "write", "finish", "prepare", "commit", "close");
     }
 
-    @Test
-    void finishFailureAbortsWithoutExternalCommit() {
-        assertTaskFailure(Behavior.FAIL_FINISH, "injected completion failure");
-        assertEvents("write", "finish", "abortPrepare", "abort", "close");
+    @ParameterizedTest(name = "{displayName} activeDirtyCollector={0}")
+    @ValueSource(booleans = {false, true})
+    void finishFailureAbortsWithoutExternalCommit(boolean activeDirtyCollector) {
+        assertTaskFailure(
+                Behavior.FAIL_FINISH, "injected completion failure", activeDirtyCollector);
+        assertEvents(activeDirtyCollector, "write", "finish", "abortPrepare", "abort", "close");
     }
 
-    @Test
-    void writeFailureAbortsWithoutFinishing() {
-        assertTaskFailure(Behavior.FAIL_WRITE, "injected write failure");
-        assertEvents("write", "abortPrepare", "abort", "close");
+    @ParameterizedTest(name = "{displayName} activeDirtyCollector={0}")
+    @ValueSource(booleans = {false, true})
+    void writeFailureAbortsWithoutFinishing(boolean activeDirtyCollector) {
+        assertTaskFailure(Behavior.FAIL_WRITE, "injected write failure", activeDirtyCollector);
+        assertEvents(activeDirtyCollector, "write", "abortPrepare", "abort", "close");
     }
 
-    @Test
-    void cancelledTaskAbortsWithoutFinishing() throws Exception {
+    @ParameterizedTest(name = "{displayName} activeDirtyCollector={0}")
+    @ValueSource(booleans = {false, true})
+    void cancelledTaskAbortsWithoutFinishing(boolean activeDirtyCollector) throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<?> job =
@@ -130,7 +145,7 @@ public abstract class AbstractSparkSinkCompletionTest {
                                 spark.sparkContext()
                                         .setJobGroup("cancel-input", "cancel blocked writer", true);
                                 try {
-                                    save(Behavior.BLOCK_WRITE);
+                                    save(Behavior.BLOCK_WRITE, activeDirtyCollector);
                                 } finally {
                                     spark.sparkContext().clearJobGroup();
                                 }
@@ -140,7 +155,12 @@ public abstract class AbstractSparkSinkCompletionTest {
             Assertions.assertThrows(ExecutionException.class, () -> job.get(20, TimeUnit.SECONDS));
             Assertions.assertTrue(
                     writerClosed.await(20, TimeUnit.SECONDS), "writer was not closed");
-            assertEvents("write", "interrupted", "abortPrepare", "abort", "close");
+            if (activeDirtyCollector) {
+                Assertions.assertTrue(
+                        collectorClosed.await(20, TimeUnit.SECONDS), "collector was not closed");
+            }
+            assertEvents(
+                    activeDirtyCollector, "write", "interrupted", "abortPrepare", "abort", "close");
         } finally {
             releaseWrite.countDown();
             executor.shutdownNow();
@@ -148,8 +168,10 @@ public abstract class AbstractSparkSinkCompletionTest {
         }
     }
 
-    @Test
-    void eachMicroBatchCompletesItsOwnWriter(@TempDir Path directory) throws Exception {
+    @ParameterizedTest(name = "{displayName} activeDirtyCollector={0}")
+    @ValueSource(booleans = {false, true})
+    void eachMicroBatchCompletesItsOwnWriter(boolean activeDirtyCollector, @TempDir Path directory)
+            throws Exception {
         Path inputDirectory = Files.createDirectory(directory.resolve("input"));
         String row =
                 "{\"seatunnel_row_kind\":0,\"seatunnel_table_id\":\"test.test.test\",\"id\":1}\n";
@@ -161,14 +183,15 @@ public abstract class AbstractSparkSinkCompletionTest {
         StreamingQuery query =
                 inject(
                                 input.writeStream(),
-                                new RecordingSink(Behavior.SUCCESS),
+                                new RecordingSink(Behavior.SUCCESS, activeDirtyCollector),
                                 catalogTables(),
-                                spark.sparkContext().applicationId())
+                                spark.sparkContext().applicationId(),
+                                collector(activeDirtyCollector))
                         .option("checkpointLocation", directory.resolve("checkpoint").toString())
                         .start();
         try {
             query.processAllAvailable();
-            assertEvents("write", "finish", "prepare", "commit", "close");
+            assertEvents(activeDirtyCollector, "write", "finish", "prepare", "commit", "close");
             Files.write(
                     inputDirectory.resolve("second.json"), row.getBytes(StandardCharsets.UTF_8));
             query.processAllAvailable();
@@ -176,11 +199,20 @@ public abstract class AbstractSparkSinkCompletionTest {
             query.stop();
         }
         assertEvents(
-                "write", "finish", "prepare", "commit", "close", "write", "finish", "prepare",
-                "commit", "close");
+                activeDirtyCollector,
+                "write",
+                "finish",
+                "prepare",
+                "commit",
+                "close",
+                "write",
+                "finish",
+                "prepare",
+                "commit",
+                "close");
     }
 
-    private void save(Behavior behavior) {
+    private void save(Behavior behavior, boolean activeDirtyCollector) {
         Dataset<Row> input =
                 spark.createDataFrame(
                         Collections.singletonList(
@@ -188,9 +220,10 @@ public abstract class AbstractSparkSinkCompletionTest {
                         (StructType) TypeConverterUtils.parcel(ROW_TYPE));
         inject(
                         input.write(),
-                        new RecordingSink(behavior),
+                        new RecordingSink(behavior, activeDirtyCollector),
                         catalogTables(),
-                        spark.sparkContext().applicationId())
+                        spark.sparkContext().applicationId(),
+                        collector(activeDirtyCollector))
                 .mode(SaveMode.Append)
                 .save();
     }
@@ -199,13 +232,15 @@ public abstract class AbstractSparkSinkCompletionTest {
             DataFrameWriter<Row> writer,
             SeaTunnelSink<?, ?, ?, ?> sink,
             CatalogTable[] tables,
-            String applicationId);
+            String applicationId,
+            DirtyRecordCollector collector);
 
     protected abstract DataStreamWriter<Row> inject(
             DataStreamWriter<Row> writer,
             SeaTunnelSink<?, ?, ?, ?> sink,
             CatalogTable[] tables,
-            String applicationId);
+            String applicationId,
+            DirtyRecordCollector collector);
 
     private static CatalogTable[] catalogTables() {
         return new CatalogTable[] {
@@ -213,12 +248,27 @@ public abstract class AbstractSparkSinkCompletionTest {
         };
     }
 
-    private static void assertEvents(String... expected) {
-        Assertions.assertEquals(Arrays.asList(expected), new ArrayList<>(EVENTS));
+    private static DirtyRecordCollector collector(boolean activeDirtyCollector) {
+        // Null preserves the injector's default NoOp path; active policies travel through Spark's
+        // serialized options and the real writer factory rather than wrapping the test writer here.
+        return activeDirtyCollector ? new RecordingDirtyCollector() : null;
     }
 
-    private void assertTaskFailure(Behavior behavior, String message) {
-        Throwable failure = Assertions.assertThrows(SparkException.class, () -> save(behavior));
+    private static void assertEvents(boolean activeDirtyCollector, String... expected) {
+        Assertions.assertEquals(Arrays.asList(expected), new ArrayList<>(EVENTS));
+        Assertions.assertEquals(
+                activeDirtyCollector ? Collections.frequency(Arrays.asList(expected), "write") : 0,
+                COLLECTOR_VALIDATIONS.get());
+        Assertions.assertEquals(
+                activeDirtyCollector ? Collections.frequency(Arrays.asList(expected), "close") : 0,
+                COLLECTOR_CLOSES.get());
+    }
+
+    private void assertTaskFailure(
+            Behavior behavior, String message, boolean activeDirtyCollector) {
+        Throwable failure =
+                Assertions.assertThrows(
+                        SparkException.class, () -> save(behavior, activeDirtyCollector));
         while (failure.getCause() != null) {
             failure = failure.getCause();
         }
@@ -233,11 +283,38 @@ public abstract class AbstractSparkSinkCompletionTest {
         BLOCK_WRITE
     }
 
+    private static class RecordingDirtyCollector implements DirtyRecordCollector {
+        @Override
+        public boolean validateAndCollectIfDirty(
+                int subTaskIndex, SeaTunnelRow record, CatalogTable catalogTable) {
+            COLLECTOR_VALIDATIONS.incrementAndGet();
+            return false;
+        }
+
+        @Override
+        public void collect(
+                int subTaskIndex,
+                Object dirtyRecord,
+                Throwable exception,
+                String errorMessage,
+                CatalogTable catalogTable) {
+            Assertions.fail("Writer lifecycle failures must not be collected as dirty records");
+        }
+
+        @Override
+        public void close() {
+            COLLECTOR_CLOSES.incrementAndGet();
+            collectorClosed.countDown();
+        }
+    }
+
     private static class RecordingSink implements SeaTunnelSink<SeaTunnelRow, Void, String, Void> {
         private final Behavior behavior;
+        private final boolean activeDirtyCollector;
 
-        private RecordingSink(Behavior behavior) {
+        private RecordingSink(Behavior behavior, boolean activeDirtyCollector) {
             this.behavior = behavior;
+            this.activeDirtyCollector = activeDirtyCollector;
         }
 
         @Override
@@ -247,6 +324,11 @@ public abstract class AbstractSparkSinkCompletionTest {
 
         @Override
         public SinkWriter<SeaTunnelRow, String, Void> createWriter(SinkWriter.Context context) {
+            Assertions.assertEquals(
+                    activeDirtyCollector
+                            ? RecordingDirtyCollector.class
+                            : NoOpDirtyRecordCollector.class,
+                    context.getDirtyRecordCollector().getClass());
             return new SinkWriter<SeaTunnelRow, String, Void>() {
                 @Override
                 public void write(SeaTunnelRow row) throws IOException {

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.translation.spark.sink;
 
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 
@@ -30,8 +31,9 @@ class SparkSinkCompletionIT extends AbstractSparkSinkCompletionTest {
             DataFrameWriter<Row> writer,
             SeaTunnelSink<?, ?, ?, ?> sink,
             CatalogTable[] tables,
-            String applicationId) {
-        return SparkSinkInjector.inject(writer, sink, tables, applicationId, 1);
+            String applicationId,
+            DirtyRecordCollector collector) {
+        return SparkSinkInjector.inject(writer, sink, tables, applicationId, 1, collector);
     }
 
     @Override
@@ -39,7 +41,8 @@ class SparkSinkCompletionIT extends AbstractSparkSinkCompletionTest {
             DataStreamWriter<Row> writer,
             SeaTunnelSink<?, ?, ?, ?> sink,
             CatalogTable[] tables,
-            String applicationId) {
-        return SparkSinkInjector.inject(writer, sink, tables, applicationId, 1);
+            String applicationId,
+            DirtyRecordCollector collector) {
+        return SparkSinkInjector.inject(writer, sink, tables, applicationId, 1, collector);
     }
 }

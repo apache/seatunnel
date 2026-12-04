@@ -93,6 +93,8 @@ Zeta 已结束的 idle task 在关闭它的 checkpoint 前完成 writer；Flink 
 Spark 在每个分区 writer 结束时调用，包括每个微批；Spark 不在 epoch 间携带 writer 状态。
 `close()` 在所有终止路径上释放资源，不能据此判断输入正常结束。
 包装 writer 应先排空输入队列，再转发 `finish()`。
+脏数据包装器也必须如此，无论是否支持 schema evolution：启用 `dirty.collector`
+不能跳过输入结束校验，校验失败必须向上传播，不能把缓冲输入的失败当作脏记录处理。
 
 Flink 的 writer 状态能力不依赖 sink 是否提供本地提交器或聚合提交器。
 Flink 1.15 适配层也为仅提供聚合提交器的 sink 保留 writer 状态序列化器，

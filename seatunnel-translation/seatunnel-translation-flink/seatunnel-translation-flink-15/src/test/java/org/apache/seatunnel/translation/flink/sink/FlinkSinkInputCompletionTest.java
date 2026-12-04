@@ -18,6 +18,8 @@
 package org.apache.seatunnel.translation.flink.sink;
 
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
@@ -31,9 +33,9 @@ import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -43,12 +45,13 @@ import java.util.Optional;
 
 @Timeout(60)
 class FlinkSinkInputCompletionTest {
-    @Test
-    void checkpointAndCleanupDoNotCompleteInput() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void checkpointAndCleanupDoNotCompleteInput(boolean dirtyEnabled) throws Exception {
         SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                harness = open(writer)) {
+                harness = open(writer, dirtyEnabled)) {
             harness.prepareSnapshotPreBarrier(1L);
             harness.snapshot(1L, 0L);
             Mockito.verify(writer, Mockito.never()).finish();
@@ -57,12 +60,13 @@ class FlinkSinkInputCompletionTest {
         Mockito.verify(writer).close();
     }
 
-    @Test
-    void realEndOfInputFinishesBeforePrepare() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void realEndOfInputFinishesBeforePrepare(boolean dirtyEnabled) throws Exception {
         SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                harness = open(writer)) {
+                harness = open(writer, dirtyEnabled)) {
             harness.endInput();
             org.mockito.InOrder order = Mockito.inOrder(writer);
             order.verify(writer).finish();
@@ -70,14 +74,15 @@ class FlinkSinkInputCompletionTest {
         }
     }
 
-    @Test
-    void incompleteInputFailsOperatorWithoutPreparingCommit() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void incompleteInputFailsOperatorWithoutPreparingCommit(boolean dirtyEnabled) throws Exception {
         SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
         IOException failure = new IOException("incomplete input");
         Mockito.doThrow(failure).when(writer).finish();
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                harness = open(writer)) {
+                harness = open(writer, dirtyEnabled)) {
             Assertions.assertSame(
                     failure, Assertions.assertThrows(IOException.class, harness::endInput));
             Mockito.verify(writer, Mockito.never()).prepareCommit(Mockito.anyLong());
@@ -86,15 +91,16 @@ class FlinkSinkInputCompletionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void restoredWriterWaitsForRealEndOfInput(boolean localCommitter) throws Exception {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void restoredWriterWaitsForRealEndOfInput(boolean localCommitter, boolean dirtyEnabled)
+            throws Exception {
         SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
         SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
                 recoverableSink(writer, localCommitter);
-        OperatorSubtaskState snapshot = checkpoint(sink);
+        OperatorSubtaskState snapshot = checkpoint(sink, dirtyEnabled);
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                restored = open(sink, snapshot)) {
+                restored = open(sink, snapshot, dirtyEnabled)) {
             Mockito.verify(sink)
                     .restoreWriter(Mockito.any(), Mockito.eq(Collections.singletonList("pending")));
             Mockito.verify(writer, Mockito.never()).finish();
@@ -115,15 +121,16 @@ class FlinkSinkInputCompletionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void restoredWriterCleanupDoesNotCompleteInput(boolean localCommitter) throws Exception {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void restoredWriterCleanupDoesNotCompleteInput(boolean localCommitter, boolean dirtyEnabled)
+            throws Exception {
         SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
         SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
                 recoverableSink(writer, localCommitter);
-        OperatorSubtaskState snapshot = checkpoint(sink);
+        OperatorSubtaskState snapshot = checkpoint(sink, dirtyEnabled);
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                restored = open(sink, snapshot)) {
+                restored = open(sink, snapshot, dirtyEnabled)) {
             Mockito.verify(sink)
                     .restoreWriter(Mockito.any(), Mockito.eq(Collections.singletonList("pending")));
             restored.prepareSnapshotPreBarrier(2L);
@@ -134,18 +141,18 @@ class FlinkSinkInputCompletionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void restoredIncompleteInputFailsWithoutPreparingCommit(boolean localCommitter)
-            throws Exception {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void restoredIncompleteInputFailsWithoutPreparingCommit(
+            boolean localCommitter, boolean dirtyEnabled) throws Exception {
         SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
         IOException failure = new IOException("incomplete restored input");
         Mockito.doThrow(failure).when(writer).finish();
         SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
                 recoverableSink(writer, localCommitter);
-        OperatorSubtaskState snapshot = checkpoint(sink);
+        OperatorSubtaskState snapshot = checkpoint(sink, dirtyEnabled);
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                restored = open(sink, snapshot)) {
+                restored = open(sink, snapshot, dirtyEnabled)) {
             Mockito.verify(sink)
                     .restoreWriter(Mockito.any(), Mockito.eq(Collections.singletonList("pending")));
             Assertions.assertSame(
@@ -179,10 +186,11 @@ class FlinkSinkInputCompletionTest {
     }
 
     private OperatorSubtaskState checkpoint(
-            SeaTunnelSink<SeaTunnelRow, String, String, String> sink) throws Exception {
+            SeaTunnelSink<SeaTunnelRow, String, String, String> sink, boolean dirtyEnabled)
+            throws Exception {
         try (OneInputStreamOperatorTestHarness<
                         SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-                harness = open(sink, null)) {
+                harness = open(sink, null, dirtyEnabled)) {
             harness.processElement(new StreamRecord<>(new SeaTunnelRow(new Object[] {0L})));
             harness.prepareSnapshotPreBarrier(1L);
             return harness.snapshot(1L, 0L);
@@ -191,8 +199,9 @@ class FlinkSinkInputCompletionTest {
 
     private OneInputStreamOperatorTestHarness<
                     SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
-            open(SinkWriter<SeaTunnelRow, String, String> writer) throws Exception {
-        return open(sink(writer), null);
+            open(SinkWriter<SeaTunnelRow, String, String> writer, boolean dirtyEnabled)
+                    throws Exception {
+        return open(sink(writer), null, dirtyEnabled);
     }
 
     private SeaTunnelSink<SeaTunnelRow, String, String, String> sink(
@@ -209,10 +218,17 @@ class FlinkSinkInputCompletionTest {
                     SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
             open(
                     SeaTunnelSink<SeaTunnelRow, String, String, String> sink,
-                    OperatorSubtaskState state)
+                    OperatorSubtaskState state,
+                    boolean dirtyEnabled)
                     throws Exception {
         FlinkSink<SeaTunnelRow, String, String, String> legacy =
-                new FlinkSink<>(sink, Collections.emptyList(), 1);
+                new FlinkSink<>(
+                        sink,
+                        Collections.emptyList(),
+                        1,
+                        dirtyEnabled
+                                ? Mockito.mock(DirtyRecordCollector.class)
+                                : NoOpDirtyRecordCollector.INSTANCE);
         OneInputStreamOperatorTestHarness<SeaTunnelRow, CommittableMessage<CommitWrapper<String>>>
                 harness =
                         new OneInputStreamOperatorTestHarness<>(

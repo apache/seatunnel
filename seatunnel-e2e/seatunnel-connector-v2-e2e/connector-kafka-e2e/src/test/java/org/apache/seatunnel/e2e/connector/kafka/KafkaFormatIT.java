@@ -390,6 +390,17 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testFormatCanalCheck(TestContainer container)
             throws IOException, InterruptedException {
+        checkFormatCanal(container, "noop");
+    }
+
+    @TestTemplate
+    public void testFormatCanalWithDirtyCollector(TestContainer container)
+            throws IOException, InterruptedException {
+        checkFormatCanal(container, "log");
+    }
+
+    private void checkFormatCanal(TestContainer container, String collectorType)
+            throws IOException, InterruptedException {
         LOG.info("====================== Check Canal======================");
         TopicPartition mergedPartition = new TopicPartition(CANAL_MERGE_KAFKA_SINK_TOPIC, 0);
         long mergeStartOffset =
@@ -402,7 +413,9 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
                         .endOffsets(Collections.singletonList(defaultPartition))
                         .get(defaultPartition);
         Container.ExecResult execCanalResultKafka =
-                container.executeJob("/canalFormatIT/kafka_source_canal_to_kafka.conf");
+                container.executeJob(
+                        "/canalFormatIT/kafka_source_canal_to_kafka.conf",
+                        Collections.singletonList("dirty_collector_type=" + collectorType));
         Assertions.assertEquals(
                 0, execCanalResultKafka.getExitCode(), execCanalResultKafka.getStderr());
         Container.ExecResult execCanalResultToPgSql =
@@ -417,11 +430,24 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testCanalIncompleteInputFailsBeforeCommit(TestContainer container)
             throws IOException, InterruptedException {
+        checkCanalIncompleteInput(container, "noop");
+    }
+
+    @TestTemplate
+    public void testCanalIncompleteInputWithDirtyCollector(TestContainer container)
+            throws IOException, InterruptedException {
+        checkCanalIncompleteInput(container, "log");
+    }
+
+    private void checkCanalIncompleteInput(TestContainer container, String collectorType)
+            throws IOException, InterruptedException {
         TopicPartition partition = new TopicPartition(CANAL_INCOMPLETE_TOPIC, 0);
         long startOffset =
                 kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition);
         Container.ExecResult result =
-                container.executeJob("/canalFormatIT/kafka_incomplete_update.conf");
+                container.executeJob(
+                        "/canalFormatIT/kafka_incomplete_update.conf",
+                        Collections.singletonList("dirty_collector_type=" + collectorType));
         String output = result.getStdout() + result.getStderr();
         Assertions.assertNotEquals(0, result.getExitCode(), output);
         Assertions.assertTrue(output.contains("unmatched UPDATE_BEFORE"), output);
