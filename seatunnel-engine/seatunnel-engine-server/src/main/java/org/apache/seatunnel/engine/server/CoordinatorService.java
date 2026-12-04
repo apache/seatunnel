@@ -32,7 +32,8 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
 import org.apache.seatunnel.engine.cluster.event.EventBuffer;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBuffer;
+import org.apache.seatunnel.engine.cluster.event.EventBufferFactory;
+import org.apache.seatunnel.engine.cluster.event.InMemoryEventBufferFactory;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -568,7 +569,7 @@ public class CoordinatorService {
             int stainTraceFileMaxEventsPerFile,
             int stainTraceFileMaxSizeMb,
             int stainTraceFileFlushIntervalSeconds,
-            NodeEngineImpl nodeEngine) {
+            EventBufferFactory eventBufferFactory) {
         List<EventHandler> handlers =
                 EventProcessor.loadEventHandlers(Thread.currentThread().getContextClassLoader());
 
@@ -576,8 +577,7 @@ public class CoordinatorService {
             String ringBufferName = "zeta-job-event";
             int maxBufferCapacity = 2000;
             EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
-                    HazelcastEventBuffer.create(
-                            nodeEngine.getHazelcastInstance(), ringBufferName, maxBufferCapacity);
+                    eventBufferFactory.create(ringBufferName, maxBufferCapacity);
             JobEventHttpReportHandler httpReportHandler =
                     new JobEventHttpReportHandler(
                             reportHttpEndpoint, reportHttpHeaders, eventBuffer);
@@ -588,8 +588,7 @@ public class CoordinatorService {
             String ringBufferName = "zeta-stain-trace-file-event";
             int maxBufferCapacity = 2000;
             EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
-                    HazelcastEventBuffer.create(
-                            nodeEngine.getHazelcastInstance(), ringBufferName, maxBufferCapacity);
+                    eventBufferFactory.create(ringBufferName, maxBufferCapacity);
             handlers.add(
                     new JobEventLocalFileHandler(
                             stainTraceFileBasePath,
@@ -634,6 +633,12 @@ public class CoordinatorService {
                         engineContext.getStateStores().finishedJobMetricsStore(),
                         engineContext.getStateStores().finishedJobDAGInfoStore(),
                         engineConfig.getHistoryJobExpireMinutes());
+        // A server that never ran init (local simulation and test doubles) has no buffer factory;
+        // job events are diagnostics, so an in-memory buffer is the safe fallback.
+        EventBufferFactory eventBufferFactory = seaTunnelServer.getEventBufferFactory();
+        if (eventBufferFactory == null) {
+            eventBufferFactory = new InMemoryEventBufferFactory();
+        }
         eventProcessor =
                 createJobEventProcessor(
                         engineConfig.getEventReportHttpApi(),
@@ -642,7 +647,7 @@ public class CoordinatorService {
                         engineConfig.getStainTraceFileMaxEventsPerFile(),
                         engineConfig.getStainTraceFileMaxSizeMb(),
                         engineConfig.getStainTraceFileFlushIntervalSeconds(),
-                        nodeEngine);
+                        eventBufferFactory);
 
         // If the user has configured the connector package service, create it  on the master node.
         ConnectorJarStorageConfig connectorJarStorageConfig =

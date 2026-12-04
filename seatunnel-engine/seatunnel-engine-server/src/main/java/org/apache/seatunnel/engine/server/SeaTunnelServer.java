@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
+import org.apache.seatunnel.engine.cluster.event.EventBufferFactory;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBufferFactory;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationValidator;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -131,6 +133,7 @@ public class SeaTunnelServer
     private volatile LeadershipSource leadershipSource;
 
     @Getter private EventService eventService;
+    @Getter private EventBufferFactory eventBufferFactory;
 
     /**
      * Constructs an uninitialized server.
@@ -179,6 +182,8 @@ public class SeaTunnelServer
     public void init(NodeEngine engine, Properties hzProperties) {
         this.nodeEngine = (NodeEngineImpl) engine;
         this.leadershipSource = new HazelcastLeadershipSource(nodeEngine, () -> isRunning);
+        this.eventBufferFactory =
+                new HazelcastEventBufferFactory(nodeEngine.getHazelcastInstance());
         BaseService.retainRunningJobDagJsonCache();
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type
@@ -195,6 +200,18 @@ public class SeaTunnelServer
 
         eventService = new EventService(nodeEngine);
 
+        // A managed service may be initialized again after a restart of the member. Register before
+        // starting the worker and the coordinator: both dispatch engine RPC calls as soon as their
+        // scheduled loops run, and a call that arrives before its handler is registered is lost.
+        CoordinatorRpcService.unregister(rpcDispatcher);
+        CoordinatorRpcService.register(rpcDispatcher, this);
+        TaskRpcService.unregister(rpcDispatcher);
+        TaskRpcService.register(rpcDispatcher, this);
+        ResourceRpcService.unregister(rpcDispatcher);
+        ResourceRpcService.register(rpcDispatcher, this);
+        CheckpointRpcService.unregister(rpcDispatcher);
+        CheckpointRpcService.register(rpcDispatcher, this);
+
         if (EngineConfig.ClusterRole.MASTER_AND_WORKER.ordinal()
                 == seaTunnelConfig.getEngineConfig().getClusterRole().ordinal()) {
             startWorker();
@@ -206,16 +223,6 @@ public class SeaTunnelServer
         } else {
             startMaster();
         }
-
-        // a managed service may be initialized again after a restart of the member
-        CoordinatorRpcService.unregister(rpcDispatcher);
-        CoordinatorRpcService.register(rpcDispatcher, this);
-        TaskRpcService.unregister(rpcDispatcher);
-        TaskRpcService.register(rpcDispatcher, this);
-        ResourceRpcService.unregister(rpcDispatcher);
-        ResourceRpcService.register(rpcDispatcher, this);
-        CheckpointRpcService.unregister(rpcDispatcher);
-        CheckpointRpcService.register(rpcDispatcher, this);
 
         seaTunnelHealthMonitor = new SeaTunnelHealthMonitor(((NodeEngineImpl) engine).getNode());
 
@@ -289,16 +296,21 @@ public class SeaTunnelServer
         getSlotService();
     }
 
+    /**
+     * Returns whether the node is still serving.
+     *
+     * @return false once shutdown has started
+     */
+    public boolean isRunning() {
+        return isRunning;
+    }
+
     @Override
     public void reset() {}
 
     @Override
     public void shutdown(boolean terminate) {
         isRunning = false;
-        CoordinatorRpcService.unregister(rpcDispatcher);
-        TaskRpcService.unregister(rpcDispatcher);
-        ResourceRpcService.unregister(rpcDispatcher);
-        CheckpointRpcService.unregister(rpcDispatcher);
 
         if (jettyService != null) {
             jettyService.shutdownJettyServer();
@@ -307,6 +319,7 @@ public class SeaTunnelServer
         if (taskExecutionService != null) {
             taskExecutionService.shutdown();
         }
+
         if (classLoaderService != null) {
             classLoaderService.close();
         }
@@ -327,6 +340,9 @@ public class SeaTunnelServer
 
         MetadataProviderManager.closeProviders();
         engineContext.close();
+        // The handlers stay registered: a stopping task can still issue one last call, and the
+        // handlers answer it as a no-op instead of failing with an unknown method. A restarted
+        // managed service re-registers them in init.
     }
 
     @Override

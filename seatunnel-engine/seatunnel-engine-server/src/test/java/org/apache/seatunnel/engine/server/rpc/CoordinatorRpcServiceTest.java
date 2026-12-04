@@ -98,6 +98,7 @@ class CoordinatorRpcServiceTest {
     @Test
     @SuppressWarnings("unchecked")
     void metricsSnapshotRoundTripAndReachTheServer() {
+        Mockito.when(server.isRunning()).thenReturn(true);
         TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 1, 3L), 0, 0);
         SeaTunnelMetricsContext context = new SeaTunnelMetricsContext();
         context.counter("records").inc(5);
@@ -124,6 +125,24 @@ class CoordinatorRpcServiceTest {
         Assertions.assertEquals(1, received.size());
         Assertions.assertEquals(
                 5L, received.values().iterator().next().counter("records").getCount());
+    }
+
+    @Test
+    void metricsSnapshotIsDroppedWhileTheServerStops() {
+        Mockito.when(server.isRunning()).thenReturn(false);
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(7L, 1, 3L), 0, 0);
+        SeaTunnelMetricsContext context = new SeaTunnelMetricsContext();
+        context.counter("records").inc(5);
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+        snapshot.put(location, context);
+        CoordinatorRpcService.register(dispatcher, server);
+
+        CoordinatorRpc.decodeEmptyResponse(
+                dispatcher.invoke(
+                        CoordinatorRpc.REPORT_METRICS,
+                        CoordinatorRpc.encodeMetricsSnapshotRequest(snapshot)));
+
+        Mockito.verify(server, Mockito.never()).updateMetrics(Mockito.anyMap());
     }
 
     @Test

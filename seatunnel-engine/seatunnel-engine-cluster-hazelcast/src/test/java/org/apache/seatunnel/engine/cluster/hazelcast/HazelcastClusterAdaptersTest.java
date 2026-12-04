@@ -103,9 +103,9 @@ class HazelcastClusterAdaptersTest {
         HazelcastInstance instance = newInstance();
         try {
             await(() -> instance.getCluster().getMembers().size() == 1);
-            HazelcastEventBuffer<String> buffer =
-                    HazelcastEventBuffer.create(
-                            instance, "event-buffer-" + UUID.randomUUID(), 2048);
+            EventBuffer<String> buffer =
+                    new HazelcastEventBufferFactory(instance)
+                            .create("event-buffer-" + UUID.randomUUID(), 2048);
 
             buffer.add("first");
             buffer.add("second");

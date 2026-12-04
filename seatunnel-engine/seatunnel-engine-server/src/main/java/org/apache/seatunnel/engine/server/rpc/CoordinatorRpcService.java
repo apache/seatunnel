@@ -148,7 +148,9 @@ public final class CoordinatorRpcService {
                 request -> {
                     Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
                             CoordinatorRpc.decodeMetricsSnapshotRequest(request);
-                    if (snapshot != null) {
+                    // A task can report once more while the node is stopping; the metrics store is
+                    // already closed then, and the snapshot would be discarded anyway.
+                    if (snapshot != null && server.isRunning()) {
                         server.updateMetrics(snapshot);
                     }
                     return CoordinatorRpc.encodeEmptyResponse();
