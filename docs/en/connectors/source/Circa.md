@@ -55,9 +55,12 @@ Circa list filters are JSON request bodies on GET requests. Paginated lists use 
 
 Relationship scans enumerate the complete parent lists independently, including older parents. Checkpoint restore refetches a partially consumed page and verifies its digest before skipping saved positions. A changed page causes a recoverable job failure to prevent silent skips. The remote paginated inventory can change during a scan, so a job has no point-in-time snapshot across pages. Subsequent jobs can supply the latest observed `cursor_timestamp` as `incremental_start`. Inclusive time bounds and overlap can re-read rows, so use the resource identity or the relationship's parent and contact IDs when deduplicating downstream.
 
+Include `api_key` in `env.shade.options` so SeaTunnel masks it when logging the parsed job configuration. If you configure a `shade.identifier`, encode the value with that configuration encryption method. See [Config Encryption and Decryption](../../introduction/configuration/config-encryption-decryption.md).
+
 ```hocon
 env {
   job.mode = "BATCH"
+  shade.options = ["api_key"]
   parallelism = 1
 }
 source {

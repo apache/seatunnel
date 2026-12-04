@@ -55,9 +55,12 @@ Circa 使用 GET 请求的 JSON 正文传递列表过滤条件。分页资源每
 
 联系人关联会独立完整扫描父资源，包括旧父记录。checkpoint 恢复时重新获取已部分读取的页面，校验摘要后才跳过已处理的位置。页面发生变化时作业会失败，避免静默漏数。服务的分页结果可能在作业期间变化，跨页无法获得统一快照。后续作业可将上轮的 `cursor_timestamp` 作为 `incremental_start`。闭区间及回读窗口可能带来重复记录，下游可按资源 ID 或父级与联系人 ID 组合去重。
 
+将 `api_key` 加入 `env.shade.options`，使 SeaTunnel 在记录解析后的作业配置时遮蔽该值。如果配置了 `shade.identifier`，请使用对应的配置加密方式处理密钥。参见[配置加密与解密](../../introduction/configuration/config-encryption-decryption.md)。
+
 ```hocon
 env {
   job.mode = "BATCH"
+  shade.options = ["api_key"]
   parallelism = 1
 }
 source {
