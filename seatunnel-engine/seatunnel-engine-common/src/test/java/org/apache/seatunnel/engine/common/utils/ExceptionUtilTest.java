@@ -19,7 +19,10 @@ package org.apache.seatunnel.engine.common.utils;
 
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.core.HazelcastInstanceNotActiveException;
+import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
+import com.hazelcast.spi.exception.TargetNotMemberException;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,5 +71,31 @@ public class ExceptionUtilTest {
     void testIsOperationNeedRetryException_withNonRetryableException() {
         Exception exception = new Exception("Non-retryable error");
         assertFalse(ExceptionUtil.isOperationNeedRetryException(exception));
+    }
+
+    @Test
+    void testIsRestartableException_withTopologyFailures() {
+        assertTrue(ExceptionUtil.isRestartableException(new MemberLeftException("left")));
+        assertTrue(ExceptionUtil.isRestartableException(new TargetNotMemberException("gone")));
+        assertTrue(
+                ExceptionUtil.isRestartableException(
+                        new HazelcastInstanceNotActiveException("shutdown")));
+    }
+
+    @Test
+    void testIsRestartableException_withNonTopologyFailure() {
+        assertFalse(ExceptionUtil.isRestartableException(new RetryableHazelcastException("retry")));
+        assertFalse(ExceptionUtil.isRestartableException(new IllegalArgumentException("bad")));
+    }
+
+    @Test
+    void testStackTraceToStringKeepsTheFailureAndItsCause() {
+        Exception failure =
+                new IllegalStateException("outer", new IllegalArgumentException("inner"));
+
+        String trace = ExceptionUtil.stackTraceToString(failure);
+
+        assertTrue(trace.contains("IllegalStateException: outer"));
+        assertTrue(trace.contains("Caused by: java.lang.IllegalArgumentException: inner"));
     }
 }
