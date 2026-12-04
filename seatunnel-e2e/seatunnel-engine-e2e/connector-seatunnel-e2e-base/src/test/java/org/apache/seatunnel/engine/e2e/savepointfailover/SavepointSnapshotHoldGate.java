@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * that blocks forever.
  */
 @Slf4j
-public final class SavepointBarrierHoldGate {
+public final class SavepointSnapshotHoldGate {
 
     /** Upper bound for a single hold so that a broken test cannot block a task thread forever. */
     private static final long MAX_HOLD_MILLIS = TimeUnit.MINUTES.toMillis(10);
@@ -61,7 +61,7 @@ public final class SavepointBarrierHoldGate {
     /** Number of rows the writer bound to each hold key has received. */
     private static final Map<String, AtomicLong> WRITTEN_ROWS = new ConcurrentHashMap<>();
 
-    private SavepointBarrierHoldGate() {}
+    private SavepointSnapshotHoldGate() {}
 
     /**
      * Arms the gate: every writer snapshot of this key blocks until {@link #release(String)}.

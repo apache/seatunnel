@@ -24,29 +24,29 @@ import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 
 /**
  * Test-only sink without committers or writer state that lets {@link
- * SavepointBarrierHoldSinkWriter#snapshotState(long)} block on {@link SavepointBarrierHoldGate}
+ * SavepointSnapshotHoldSinkWriter#snapshotState(long)} block on {@link SavepointSnapshotHoldGate}
  * until the test releases it.
  *
  * <p>Having no committer keeps the pipeline down to a split enumerator plus one chained
  * source-and-sink task per parallelism, so the barrier acknowledgement of every task goes straight
  * through the held writer.
  */
-public class SavepointBarrierHoldSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
+public class SavepointSnapshotHoldSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
 
     /** Key that binds this sink to the gate armed by the test. */
     private final String holdKey;
 
-    public SavepointBarrierHoldSink(String holdKey) {
+    public SavepointSnapshotHoldSink(String holdKey) {
         this.holdKey = holdKey;
     }
 
     @Override
     public AbstractSinkWriter<SeaTunnelRow, Void> createWriter(SinkWriter.Context context) {
-        return new SavepointBarrierHoldSinkWriter(context, holdKey);
+        return new SavepointSnapshotHoldSinkWriter(context, holdKey);
     }
 
     @Override
     public String getPluginName() {
-        return SavepointBarrierHoldSinkFactory.IDENTIFIER;
+        return SavepointSnapshotHoldSinkFactory.IDENTIFIER;
     }
 }

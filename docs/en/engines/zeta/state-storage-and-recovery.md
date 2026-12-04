@@ -113,10 +113,17 @@ curl -X POST http://<master>:8080/stop-job \
 
 ### Savepoint after master loss
 
-A stop-with-savepoint request is **not retried automatically by the SeaTunnel Engine client**. The
-request is sent to the master that owns the savepoint operation; if that member is lost while the
-request is in flight, the caller receives an error instead of the client quietly replaying the same
-request on the newly elected master.
+A stop-with-savepoint request sent through the SeaTunnel Engine client (CLI `-s <job-id>` and
+`SeaTunnelClient#savePointJob`) is **not replayed automatically when the connection to the member
+that owns the request is lost**. The request is sent to the master that owns the savepoint operation;
+if that member is lost while the request is in flight, the caller receives an error instead of the
+client quietly replaying the same request on the newly elected master.
+
+**The REST `stop-job` endpoint is not covered by this flag.** A REST stop-with-savepoint request
+never goes through the client codec: the receiving node either forwards `SavePointJobOperation` to
+the master or, on the master itself, calls `CoordinatorService#savePoint` directly, so the
+non-retryable flag does not apply and the server cannot tell a resubmission from a lost request
+either. A REST caller must inspect the job as described below before issuing another request.
 
 **A failed call does not prove that the savepoint was not persisted.** The error may be a
 client-side connection error rather than a savepoint failure: the savepoint may have failed before
@@ -144,15 +151,18 @@ still needed:
 3. Only if the job is still running and no completed savepoint matches what you need, issue a
    **new** stop-with-savepoint explicitly. Treat it as a new request, not as a replay of the lost
    one: it writes another savepoint and stops the job again, and older checkpoints remain subject
-   to `checkpoint.storage.max-retained`.
+   to `checkpoint.storage.max-retained`. Wait until the restored job has settled in `RUNNING`
+   before submitting it. The server cannot tell a manual resubmission from the automatic replay
+   this change removes, so a request that reaches the new master while the job is still being
+   restored puts it back into `DOING_SAVEPOINT`, its checkpoint is never acknowledged and the job
+   fails after `checkpoint.timeout` instead of being saved and stopped a second time.
 
 **Version scope.** Both the request protocol definition and its generated client codec carry the
 non-retryable flag, so the behavior applies to the SeaTunnel Engine client (CLI and Java client)
-built from a revision that contains this correction — the current `3.1.1-SNAPSHOT` development
-line and the releases that include it. Client artifacts from older releases still mark the request
-retryable and keep their previous behavior, and a mixed-version client/cluster pair follows the
-client's own retry policy. This is a retry-policy correction, not a promise of consistent behavior
-for mixed-version clients.
+built from a release that contains this correction; see the release notes of the first release that
+includes it. Client artifacts from older releases still mark the request retryable and keep their
+previous behavior, and a mixed-version client/cluster pair follows the client's own retry policy.
+This is a retry-policy correction, not a promise of consistent behavior for mixed-version clients.
 
 ### Restoring from a savepoint
 

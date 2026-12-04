@@ -28,7 +28,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Writer of {@link SavepointBarrierHoldSink}.
+ * Writer of {@link SavepointSnapshotHoldSink}.
  *
  * <p>Every row is counted and discarded; the interesting method is {@link #snapshotState(long)},
  * which is called for each checkpoint barrier after the task received it and before the task
@@ -37,7 +37,7 @@ import java.util.List;
  * window the test needs to switch the active master.
  */
 @Slf4j
-public class SavepointBarrierHoldSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
+public class SavepointSnapshotHoldSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
 
     private final String holdKey;
 
@@ -45,7 +45,7 @@ public class SavepointBarrierHoldSinkWriter extends AbstractSinkWriter<SeaTunnel
 
     private long writtenRows;
 
-    public SavepointBarrierHoldSinkWriter(SinkWriter.Context context, String holdKey) {
+    public SavepointSnapshotHoldSinkWriter(SinkWriter.Context context, String holdKey) {
         this.holdKey = holdKey;
         this.subtaskIndex = context.getIndexOfSubtask();
     }
@@ -53,7 +53,7 @@ public class SavepointBarrierHoldSinkWriter extends AbstractSinkWriter<SeaTunnel
     @Override
     public void write(SeaTunnelRow element) {
         writtenRows++;
-        SavepointBarrierHoldGate.onRow(holdKey);
+        SavepointSnapshotHoldGate.onRow(holdKey);
     }
 
     /**
@@ -71,7 +71,7 @@ public class SavepointBarrierHoldSinkWriter extends AbstractSinkWriter<SeaTunnel
                 checkpointId,
                 writtenRows,
                 holdKey);
-        SavepointBarrierHoldGate.awaitRelease(holdKey, checkpointId);
+        SavepointSnapshotHoldGate.awaitRelease(holdKey, checkpointId);
         log.warn(
                 "Writer {} released checkpoint {} from the snapshotState hold on key {}",
                 subtaskIndex,

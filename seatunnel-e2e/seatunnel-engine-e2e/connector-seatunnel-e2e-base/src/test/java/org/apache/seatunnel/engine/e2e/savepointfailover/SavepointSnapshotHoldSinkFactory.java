@@ -36,13 +36,13 @@ import com.google.auto.service.AutoService;
  * module, so the in-JVM Zeta cluster discovers it from the test classpath.
  */
 @AutoService(Factory.class)
-public class SavepointBarrierHoldSinkFactory implements TableSinkFactory {
+public class SavepointSnapshotHoldSinkFactory implements TableSinkFactory {
 
     /** Plugin name referenced by the test conf's {@code sink} block. */
-    public static final String IDENTIFIER = "SavepointBarrierHoldTest";
+    public static final String IDENTIFIER = "SavepointSnapshotHoldTest";
 
     /**
-     * Key that binds the sink to the gate armed by the test, see {@link SavepointBarrierHoldGate}.
+     * Key that binds the sink to the gate armed by the test, see {@link SavepointSnapshotHoldGate}.
      */
     public static final Option<String> HOLD_KEY =
             Options.key("hold_key")
@@ -64,6 +64,6 @@ public class SavepointBarrierHoldSinkFactory implements TableSinkFactory {
     @Override
     public TableSink createSink(TableSinkFactoryContext context) {
         ReadonlyConfig options = context.getOptions();
-        return () -> new SavepointBarrierHoldSink(options.get(HOLD_KEY));
+        return () -> new SavepointSnapshotHoldSink(options.get(HOLD_KEY));
     }
 }

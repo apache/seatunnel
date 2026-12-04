@@ -4,6 +4,13 @@
 
 ## dev
 
+### Zeta 客户端：负责 Savepoint 的 Master 丢失后不再重放带 Savepoint 的停止请求
+
+- **影响组件**：`seatunnel-engine-client`（`SeaTunnelSavePointJobCodec`）以及 `SeaTunnelEngine.yaml` 中的 `savePointJob` 请求定义。
+- **变更说明**：`savePointJob` 请求现在被标记为不可重试。当带 Savepoint 的停止请求仍在等待 barrier 确认、而负责该请求的成员连接丢失时，调用方会收到错误，客户端不会再把同一个请求重放到新选举出的 Master 上。
+- **兼容性影响**：依赖自动重放的调用方现在会看到失败。此前重放的请求会把刚恢复的作业重新推入 `DOING_SAVEPOINT`，其 Checkpoint 不会被确认，作业会在 `checkpoint.timeout` 之后失败。
+- **迁移指南**：重发前请先检查作业状态与 Checkpoint 历史，并等待恢复后的作业稳定处于 `RUNNING`。REST `stop-job` 接口不受影响：它从未使用客户端编解码代码。(#13486)
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

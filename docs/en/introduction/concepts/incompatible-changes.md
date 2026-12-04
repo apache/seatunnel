@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta client: a stop-with-savepoint request is no longer replayed after the owning master is lost
+
+- **Affected component**: `seatunnel-engine-client` (`SeaTunnelSavePointJobCodec`) and the `savePointJob` request definition in `SeaTunnelEngine.yaml`.
+- **Description**: The `savePointJob` request is now marked non-retryable. When the connection to the member that owns the request is lost while a stop-with-savepoint is still waiting for its barrier acknowledgements, the caller receives an error instead of the client replaying the same request on the newly elected master.
+- **Impact**: Callers that relied on the automatic replay now see a failure. Previously the replayed request pushed the just-restored job back into `DOING_SAVEPOINT`, its checkpoint was never acknowledged and the job failed after `checkpoint.timeout`.
+- **Migration Guide**: Inspect the job status and its checkpoint history before resubmitting, and wait until the restored job has settled in `RUNNING`. The REST `stop-job` endpoint is unaffected: it never used the client codec. (#13486)
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

@@ -79,9 +79,12 @@ import java.util.stream.Stream;
  *       checkpoint; no savepoint is requested and the active master survives.
  *   <li>{@code SavepointClusterRestartRestoreIT} restarts an entire cluster after a savepoint had
  *       already completed, so no savepoint is in flight either.
+ *   <li>{@code InterruptedSavepointFailoverIT} also kills the master while a savepoint barrier is
+ *       held, but it triggers the savepoint through {@code CoordinatorService#savePoint} on the
+ *       server side, so the client request that this PR makes non-retryable is never involved.
  * </ul>
  *
- * <p><b>How the window is pinned.</b> The job writes into {@link SavepointBarrierHoldSink}, whose
+ * <p><b>How the window is pinned.</b> The job writes into {@link SavepointSnapshotHoldSink}, whose
  * writer parks inside {@code snapshotState} after the barrier arrived and before the subtask
  * acknowledged it. Because {@code checkpoint.interval} in the job config is far larger than the
  * test duration, the only checkpoint that can reach the sink is the savepoint one. The test waits
@@ -152,7 +155,7 @@ public class SavepointInFlightMasterFailoverIT {
         HazelcastInstanceImpl workerNode2 = null;
         SeaTunnelClient engineClient = null;
 
-        SavepointBarrierHoldGate.arm(holdKey);
+        SavepointSnapshotHoldGate.arm(holdKey);
         try {
             masterNode1 =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
@@ -207,7 +210,7 @@ public class SavepointInFlightMasterFailoverIT {
                     .untilAsserted(
                             () ->
                                     Assertions.assertTrue(
-                                            SavepointBarrierHoldGate.writtenRows(holdKey) > 0,
+                                            SavepointSnapshotHoldGate.writtenRows(holdKey) > 0,
                                             "The sink has not received any row before the savepoint"));
 
             // Ask for the savepoint from another thread: SeaTunnelClient#savePointJob blocks until
@@ -233,10 +236,10 @@ public class SavepointInFlightMasterFailoverIT {
                                                 + pending.getCheckpointType());
                                 Assertions.assertEquals(
                                         pending.getCheckpointId(),
-                                        SavepointBarrierHoldGate.heldCheckpointId(holdKey),
+                                        SavepointSnapshotHoldGate.heldCheckpointId(holdKey),
                                         "The held barrier must belong to the pending savepoint");
                                 Assertions.assertTrue(
-                                        SavepointBarrierHoldGate.holdingWriters(holdKey) >= 1,
+                                        SavepointSnapshotHoldGate.holdingWriters(holdKey) >= 1,
                                         "The sink writer is not parked in snapshotState yet");
                                 Assertions.assertEquals(
                                         JobStatus.DOING_SAVEPOINT,
@@ -249,7 +252,7 @@ public class SavepointInFlightMasterFailoverIT {
                     "=====================shutdown active master {} while job {} is DOING_SAVEPOINT on checkpoint {}=====================",
                     activeMaster.getCluster().getLocalMember().getAddress(),
                     jobId,
-                    SavepointBarrierHoldGate.heldCheckpointId(holdKey));
+                    SavepointSnapshotHoldGate.heldCheckpointId(holdKey));
             activeMaster.shutdown();
 
             // The survivor must take over the coordinator role while the held task keeps the
@@ -259,7 +262,7 @@ public class SavepointInFlightMasterFailoverIT {
 
             // Let the parked writer go: the new master must be able to restore/cancel the task
             // group without waiting for a barrier acknowledgement that can never arrive.
-            SavepointBarrierHoldGate.release(holdKey);
+            SavepointSnapshotHoldGate.release(holdKey);
 
             Throwable savepointFailure = awaitSavepointSettled(savepointRequest);
             // A savepoint request is not idempotent. The client must observe the failure of the
@@ -297,7 +300,7 @@ public class SavepointInFlightMasterFailoverIT {
             client.cancelJob(jobId);
             awaitJobStatus(clientJobProxy, JobStatus.CANCELED);
         } finally {
-            SavepointBarrierHoldGate.clear(holdKey);
+            SavepointSnapshotHoldGate.clear(holdKey);
             if (engineClient != null) {
                 engineClient.close();
             }
