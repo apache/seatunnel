@@ -148,11 +148,12 @@ class IMapDagStoragePersistenceTest {
                 }
             }
             map.evictAll();
-            // IMap.size() counts only entries held in memory, so it shows what a load brought back.
-            assertEquals(0, map.size());
+            // IMap.keySet() and size() see only entries held in memory, so they show what a load
+            // brought back. IMap.get() would read a missing key through from the MapStore.
+            assertEquals(Collections.emptySet(), map.keySet());
 
             loader.loadKeys(reloadedKeys);
-            assertEquals(reloadedKeys.size(), map.size());
+            assertEquals(new HashSet<>(reloadedKeys), map.keySet());
 
             map.evictAll();
             loader.loadAll();

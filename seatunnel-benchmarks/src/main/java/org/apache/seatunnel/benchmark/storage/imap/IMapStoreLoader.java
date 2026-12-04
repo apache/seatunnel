@@ -40,20 +40,25 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * Reloads IMap entries from the MapStore and returns as soon as the load has finished.
+ * Reloads IMap entries from the MapStore and returns once a completion check sees the load done.
  *
  * <p>{@code IMap.loadAll} starts the load and then waits in Hazelcast's {@code
  * MapProxySupport.waitUntilLoaded}, which sleeps one second between completion checks. A timed
  * {@code loadAll} therefore reports whole seconds instead of the load cost. This loader submits the
  * same load operations and asks the same completion questions, but checks again after a small
  * fraction of the time already waited.
+ *
+ * <p>A timed call measures the load as this poller observes it. It includes the completion checks
+ * themselves and ends at the first check after the load finished, so it runs past the real
+ * completion by up to one check interval plus the thread wake-up delay. Differences of that size
+ * are measurement noise, which matters most for loads of a few milliseconds or less.
  */
 public final class IMapStoreLoader {
 
     private static final long MIN_POLL_INTERVAL_NANOS = TimeUnit.MICROSECONDS.toNanos(50);
     private static final long MAX_POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
-    /** The next check waits 1/32 of the time already waited, bounding the overshoot near 3%. */
+    /** The next check waits 1/32 of the time already waited, within the bounds above. */
     private static final int POLL_INTERVAL_SHIFT = 5;
 
     private final String mapName;
