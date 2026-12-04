@@ -30,7 +30,9 @@ import io.kubernetes.client.openapi.models.V1ObjectMeta;
 import io.kubernetes.client.openapi.models.V1Pod;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1Service;
+import okhttp3.MediaType;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 
 import java.util.Collections;
@@ -377,6 +379,13 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                                 + "/pods/"
                                 + master.getMetadata().getName()
                                 + ":18080/proxy/overview");
+                assertRestSubmitRejected(
+                        application,
+                        "/api/v1/namespaces/"
+                                + namespace
+                                + "/services/http:"
+                                + application.getClusterId()
+                                + ":18080/proxy/submit-job?format=hocon");
             } finally {
                 cancelAndAwait(application);
             }
@@ -435,6 +444,42 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                                                         response.peekBody(Long.MAX_VALUE)
                                                                 .string()
                                                                 .contains("projectVersion"));
+                                            }
+                                        }));
+    }
+
+    private static void assertRestSubmitRejected(
+            KubernetesApplicationClient application, String path) {
+        withPodDiagnostics(
+                application,
+                () ->
+                        Awaitility.await()
+                                .atMost(120, TimeUnit.SECONDS)
+                                .pollInterval(2, TimeUnit.SECONDS)
+                                .untilAsserted(
+                                        () -> {
+                                            Request request =
+                                                    new Request.Builder()
+                                                            .url(apiClient.getBasePath() + path)
+                                                            .post(
+                                                                    RequestBody.create(
+                                                                            "env { job.mode = BATCH }\n"
+                                                                                    + "source { FakeSource {} }\n"
+                                                                                    + "sink { Console {} }\n",
+                                                                            MediaType.parse(
+                                                                                    "text/plain; charset=utf-8")))
+                                                            .build();
+                                            try (Response response =
+                                                    apiClient
+                                                            .getHttpClient()
+                                                            .newCall(request)
+                                                            .execute()) {
+                                                assertEquals(400, response.code());
+                                                assertNotNull(response.body());
+                                                assertTrue(
+                                                        response.peekBody(Long.MAX_VALUE)
+                                                                .string()
+                                                                .contains("Application Mode"));
                                             }
                                         }));
     }
