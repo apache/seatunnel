@@ -1103,7 +1103,11 @@ class CoassembleIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/"
+                            + getStartModuleName()
+                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
                     CoassembleRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
