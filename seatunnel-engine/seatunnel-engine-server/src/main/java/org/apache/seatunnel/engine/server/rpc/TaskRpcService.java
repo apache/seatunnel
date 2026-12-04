@@ -59,6 +59,38 @@ public final class TaskRpcService {
                                 isExecuting(server, decoded.getLocation()));
                     }
                 });
+        registry.register(
+                TaskRpc.TASK_STATUS_UPDATE,
+                request -> {
+                    TaskRpc.TaskStatusUpdateRequest decoded =
+                            TaskRpc.decodeTaskStatusUpdateRequest(request);
+                    MDCContext context = decoded.getContext();
+                    try (MDCContext ignored = context == null ? null : context.activate()) {
+                        server.getCoordinatorService().updateTaskExecutionState(decoded.getState());
+                        return TaskRpc.encodeEmptyResponse();
+                    }
+                });
+        registry.register(
+                TaskRpc.CANCEL_TASK_GROUP,
+                request -> {
+                    TaskRpc.TaskGroupRequest decoded = TaskRpc.decodeTaskGroupRequest(request);
+                    MDCContext context = decoded.getContext();
+                    try (MDCContext ignored = context == null ? null : context.activate()) {
+                        server.getTaskExecutionService().cancelTaskGroup(decoded.getLocation());
+                        return TaskRpc.encodeEmptyResponse();
+                    }
+                });
+        registry.register(
+                TaskRpc.CLEAN_TASK_GROUP_CONTEXT,
+                request -> {
+                    TaskRpc.TaskGroupRequest decoded = TaskRpc.decodeTaskGroupRequest(request);
+                    MDCContext context = decoded.getContext();
+                    try (MDCContext ignored = context == null ? null : context.activate()) {
+                        server.getTaskExecutionService()
+                                .notifyCleanTaskGroupContext(decoded.getLocation());
+                        return TaskRpc.encodeEmptyResponse();
+                    }
+                });
     }
 
     /**
@@ -68,6 +100,9 @@ public final class TaskRpcService {
      */
     public static void unregister(RpcRegistry registry) {
         registry.unregister(TaskRpc.TASK_GROUP_EXECUTING);
+        registry.unregister(TaskRpc.TASK_STATUS_UPDATE);
+        registry.unregister(TaskRpc.CANCEL_TASK_GROUP);
+        registry.unregister(TaskRpc.CLEAN_TASK_GROUP_CONTEXT);
     }
 
     private static boolean isExecuting(SeaTunnelServer server, TaskGroupLocation location) {

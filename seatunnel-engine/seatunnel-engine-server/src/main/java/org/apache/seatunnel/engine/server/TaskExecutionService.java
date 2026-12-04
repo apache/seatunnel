@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -789,9 +790,24 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     logger.error("Failed to notify the job of task status", e);
                 }
             } catch (ExecutionException e) {
-                if (e.getCause() instanceof JobNotFoundException) {
+                // The RPC handler failure is wrapped by the transport, so classify the cause chain
+                // rather than the outermost exception.
+                Throwable failure = e.getCause();
+                if (ExceptionUtil.isCausedBy(failure, JobNotFoundException.class)) {
                     logger.warn("send notify task status failed because can't find job", e);
                     notifyStateSuccess = true;
+                } else if (ExceptionUtil.isCausedBy(failure, JobRestoreInProgressException.class)) {
+                    logger.info(ExceptionUtils.getMessage(e));
+                    logger.info(
+                            String.format(
+                                    "notify the job of the task(%s) status failed, retry in %s millis",
+                                    taskGroupLocation, sleepTime));
+                    try {
+                        Thread.sleep(sleepTime);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        logger.error("Failed to notify the job of task status", e);
+                    }
                 } else {
                     logger.warn(ExceptionUtils.getMessage(e));
                     logger.warn(

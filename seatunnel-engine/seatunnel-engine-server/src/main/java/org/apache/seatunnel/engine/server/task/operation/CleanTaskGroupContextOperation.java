@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -40,10 +41,12 @@ public class CleanTaskGroupContextOperation extends TracingOperation
 
     @Override
     public void runInternal() {
-
-        // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        TaskRpc.decodeEmptyResponse(
+                service.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.CLEAN_TASK_GROUP_CONTEXT,
+                                TaskRpc.encodeTaskGroupRequest(taskGroupLocation)));
     }
 
     @Override

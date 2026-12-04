@@ -1,0 +1,160 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.rpc;
+
+import org.apache.seatunnel.api.tracing.MDCContext;
+import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.util.concurrent.atomic.AtomicReference;
+
+class TaskRpcServiceTest {
+
+    private InMemoryRpcDispatcher dispatcher;
+    private SeaTunnelServer server;
+    private CoordinatorService coordinatorService;
+
+    @BeforeEach
+    void setUp() {
+        dispatcher = new InMemoryRpcDispatcher();
+        server = Mockito.mock(SeaTunnelServer.class);
+        coordinatorService = Mockito.mock(CoordinatorService.class);
+        Mockito.when(server.getCoordinatorService()).thenReturn(coordinatorService);
+    }
+
+    @Test
+    void registersEveryTaskMethod() {
+        TaskRpcService.register(dispatcher, server);
+
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_GROUP_EXECUTING).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.TASK_STATUS_UPDATE).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.CANCEL_TASK_GROUP).isPresent());
+        Assertions.assertTrue(dispatcher.handler(TaskRpc.CLEAN_TASK_GROUP_CONTEXT).isPresent());
+    }
+
+    @Test
+    void cancelAndCleanHandlersDelegateToTheTaskExecutionService() {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskRpcService.register(dispatcher, server);
+        TaskGroupLocation location = new TaskGroupLocation(7L, 3, 42L);
+
+        dispatcher.invoke(TaskRpc.CANCEL_TASK_GROUP, TaskRpc.encodeTaskGroupRequest(location));
+        dispatcher.invoke(
+                TaskRpc.CLEAN_TASK_GROUP_CONTEXT, TaskRpc.encodeTaskGroupRequest(location));
+
+        Mockito.verify(taskExecutionService).cancelTaskGroup(location);
+        Mockito.verify(taskExecutionService).notifyCleanTaskGroupContext(location);
+    }
+
+    @Test
+    void taskStatusUpdateRoundTripsTheStateAndTracingContext() {
+        TaskGroupLocation location = new TaskGroupLocation(7L, 3, 42L);
+        TaskExecutionState state = new TaskExecutionState(location, ExecutionState.FAILED, "boom");
+
+        TaskRpc.TaskStatusUpdateRequest decoded =
+                TaskRpc.decodeTaskStatusUpdateRequest(TaskRpc.encodeTaskStatusUpdateRequest(state));
+
+        Assertions.assertEquals(location, decoded.getState().getTaskGroupLocation());
+        Assertions.assertEquals(ExecutionState.FAILED, decoded.getState().getExecutionState());
+        Assertions.assertEquals("boom", decoded.getState().getThrowableMsg());
+        Assertions.assertNotNull(decoded.getContext());
+    }
+
+    @Test
+    void statusUpdateHandlerDelegatesToTheCoordinator() {
+        TaskRpcService.register(dispatcher, server);
+        TaskGroupLocation location = new TaskGroupLocation(7L, 3, 42L);
+        TaskExecutionState state = new TaskExecutionState(location, ExecutionState.FINISHED);
+        AtomicReference<TaskExecutionState> reported = new AtomicReference<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            reported.set(invocation.getArgument(0));
+                            return null;
+                        })
+                .when(coordinatorService)
+                .updateTaskExecutionState(Mockito.any());
+
+        byte[] response =
+                dispatcher.invoke(
+                        TaskRpc.TASK_STATUS_UPDATE, TaskRpc.encodeTaskStatusUpdateRequest(state));
+        TaskRpc.decodeEmptyResponse(response);
+
+        Assertions.assertEquals(location, reported.get().getTaskGroupLocation());
+        Assertions.assertEquals(ExecutionState.FINISHED, reported.get().getExecutionState());
+    }
+
+    @Test
+    void executingHandlerAnswersFromTheTaskExecutionService() {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskRpcService.register(dispatcher, server);
+        TaskGroupLocation running = new TaskGroupLocation(7L, 3, 42L);
+        TaskGroupLocation unknown = new TaskGroupLocation(7L, 3, 43L);
+        Mockito.when(taskExecutionService.getActiveExecutionContext(running))
+                .thenReturn(Mockito.mock(TaskGroupContext.class));
+        Mockito.when(taskExecutionService.getActiveExecutionContext(unknown))
+                .thenThrow(new TaskGroupContextNotFoundException(unknown.toString()));
+
+        Assertions.assertTrue(invokeExecutingCheck(running));
+        Assertions.assertFalse(invokeExecutingCheck(unknown));
+    }
+
+    @Test
+    void executingHandlerRunsInsideTheCallerTracingContext() {
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(server.getTaskExecutionService()).thenReturn(taskExecutionService);
+        TaskRpcService.register(dispatcher, server);
+        TaskGroupLocation location = new TaskGroupLocation(7L, 3, 42L);
+        AtomicReference<String> traceId = new AtomicReference<>();
+        Mockito.when(taskExecutionService.getActiveExecutionContext(location))
+                .thenAnswer(
+                        invocation -> {
+                            traceId.set(MDCContext.current().toString());
+                            return Mockito.mock(TaskGroupContext.class);
+                        });
+
+        MDCContext context = MDCContext.of(11L, 22L, 33L);
+        byte[] request;
+        try (MDCContext ignored = context.activate()) {
+            request = TaskRpc.encodeTaskGroupExecutingRequest(location);
+        }
+        dispatcher.invoke(TaskRpc.TASK_GROUP_EXECUTING, request);
+
+        Assertions.assertEquals("11/22/33", traceId.get());
+    }
+
+    private boolean invokeExecutingCheck(TaskGroupLocation location) {
+        return TaskRpc.decodeBooleanResponse(
+                dispatcher.invoke(
+                        TaskRpc.TASK_GROUP_EXECUTING,
+                        TaskRpc.encodeTaskGroupExecutingRequest(location)));
+    }
+}

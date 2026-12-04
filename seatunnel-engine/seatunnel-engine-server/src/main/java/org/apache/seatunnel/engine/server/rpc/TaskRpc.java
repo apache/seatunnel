@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import java.io.ByteArrayInputStream;
@@ -39,7 +41,7 @@ import java.nio.charset.StandardCharsets;
  * RpcMethod} plus a versioned frame, so the Hazelcast envelope and the quorum transport call the
  * same handler.
  *
- * <p>Each frame carries the tracing context of the caller, so a task check keeps its log
+ * <p>Each request frame carries the tracing context of the caller, so a task check keeps its log
  * correlation whichever transport delivered it.
  */
 @Experimental
@@ -53,6 +55,16 @@ public final class TaskRpc {
      */
     public static final RpcMethod TASK_GROUP_EXECUTING =
             new RpcMethod("Task", "checkTaskGroupIsExecuting");
+
+    /** Reports the state a task group reached to the coordinator. */
+    public static final RpcMethod TASK_STATUS_UPDATE = new RpcMethod("Task", "updateTaskStatus");
+
+    /** Asks a worker to cancel every task of a task group. */
+    public static final RpcMethod CANCEL_TASK_GROUP = new RpcMethod("Task", "cancelTaskGroup");
+
+    /** Asks a worker to drop the context it keeps for a finished task group. */
+    public static final RpcMethod CLEAN_TASK_GROUP_CONTEXT =
+            new RpcMethod("Task", "cleanTaskGroupContext");
 
     private static final int MAGIC = 0x53545431;
     private static final int FORMAT_VERSION = 1;
@@ -127,6 +139,170 @@ public final class TaskRpc {
                 });
     }
 
+    /**
+     * Encodes a task status update, carrying the caller's tracing context.
+     *
+     * @param state state the task group reached
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskStatusUpdateRequest(TaskExecutionState state) {
+        MDCContext context = MDCContext.current();
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskGroupLocation(out, state.getTaskGroupLocation());
+                    out.writeInt(state.getExecutionState().ordinal());
+                    writeString(out, state.getThrowableMsg());
+                    writeString(out, context.toString());
+                });
+    }
+
+    /**
+     * Decodes a task status update.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskStatusUpdateRequest}
+     * @return the reported state and the caller's tracing context
+     * @throws ClusterException when the frame is malformed, of another version or reports an
+     *     unknown execution state
+     */
+    public static TaskStatusUpdateRequest decodeTaskStatusUpdateRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskGroupLocation location = readTaskGroupLocation(in);
+                    ExecutionState[] states = ExecutionState.values();
+                    int ordinal = in.readInt();
+                    if (ordinal < 0 || ordinal >= states.length) {
+                        throw new ClusterException("Unknown execution state ordinal " + ordinal);
+                    }
+                    String throwableMsg = readString(in);
+                    String context = readString(in);
+                    return new TaskStatusUpdateRequest(
+                            new TaskExecutionState(location, states[ordinal], throwableMsg),
+                            context == null ? null : MDCContext.valueOf(context));
+                });
+    }
+
+    /**
+     * Encodes an empty answer that only confirms the call succeeded.
+     *
+     * @return frame bytes
+     */
+    public static byte[] encodeEmptyResponse() {
+        return toBytes(TaskRpc::writeHeader);
+    }
+
+    /**
+     * Decodes an empty answer.
+     *
+     * @param payload frame bytes produced by {@link #encodeEmptyResponse}
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static void decodeEmptyResponse(byte[] payload) {
+        fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    return null;
+                });
+    }
+
+    /**
+     * Encodes a request that names one task group, carrying the caller's tracing context.
+     *
+     * @param location task group the request applies to
+     * @return frame bytes
+     */
+    public static byte[] encodeTaskGroupRequest(TaskGroupLocation location) {
+        MDCContext context = MDCContext.current();
+        return toBytes(
+                out -> {
+                    writeHeader(out);
+                    writeTaskGroupLocation(out, location);
+                    writeString(out, context.toString());
+                });
+    }
+
+    /**
+     * Decodes a request that names one task group.
+     *
+     * @param payload frame bytes produced by {@link #encodeTaskGroupRequest}
+     * @return the task group and the caller's tracing context
+     * @throws ClusterException when the frame is malformed or of another version
+     */
+    public static TaskGroupRequest decodeTaskGroupRequest(byte[] payload) {
+        return fromBytes(
+                payload,
+                in -> {
+                    readHeader(in);
+                    TaskGroupLocation location = readTaskGroupLocation(in);
+                    String context = readString(in);
+                    return new TaskGroupRequest(
+                            location, context == null ? null : MDCContext.valueOf(context));
+                });
+    }
+
+    /** Decoded request for one task group. */
+    public static final class TaskGroupRequest {
+
+        private final TaskGroupLocation location;
+        private final MDCContext context;
+
+        private TaskGroupRequest(TaskGroupLocation location, MDCContext context) {
+            this.location = location;
+            this.context = context;
+        }
+
+        /**
+         * Returns the task group the request applies to.
+         *
+         * @return task group location
+         */
+        public TaskGroupLocation getLocation() {
+            return location;
+        }
+
+        /**
+         * Returns the tracing context of the caller, or {@code null} when none was sent.
+         *
+         * @return tracing context
+         */
+        public MDCContext getContext() {
+            return context;
+        }
+    }
+
+    /** Decoded task status update. */
+    public static final class TaskStatusUpdateRequest {
+
+        private final TaskExecutionState state;
+        private final MDCContext context;
+
+        private TaskStatusUpdateRequest(TaskExecutionState state, MDCContext context) {
+            this.state = state;
+            this.context = context;
+        }
+
+        /**
+         * Returns the reported state.
+         *
+         * @return task execution state
+         */
+        public TaskExecutionState getState() {
+            return state;
+        }
+
+        /**
+         * Returns the tracing context of the caller, or {@code null} when none was sent.
+         *
+         * @return tracing context
+         */
+        public MDCContext getContext() {
+            return context;
+        }
+    }
+
     /** Decoded task-group check. */
     public static final class TaskGroupExecutingRequest {
 
@@ -179,6 +355,17 @@ public final class TaskRpc {
                             + "; this node speaks version "
                             + FORMAT_VERSION);
         }
+    }
+
+    private static void writeTaskGroupLocation(DataOutputStream out, TaskGroupLocation location)
+            throws IOException {
+        out.writeLong(location.getJobId());
+        out.writeInt(location.getPipelineId());
+        out.writeLong(location.getTaskGroupId());
+    }
+
+    private static TaskGroupLocation readTaskGroupLocation(DataInputStream in) throws IOException {
+        return new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong());
     }
 
     private static void writeString(DataOutputStream out, String value) throws IOException {

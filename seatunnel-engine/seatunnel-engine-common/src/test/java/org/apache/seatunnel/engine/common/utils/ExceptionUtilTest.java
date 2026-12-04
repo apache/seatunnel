@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.common.utils;
 
+import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
@@ -86,6 +89,23 @@ public class ExceptionUtilTest {
     void testIsRestartableException_withNonTopologyFailure() {
         assertFalse(ExceptionUtil.isRestartableException(new RetryableHazelcastException("retry")));
         assertFalse(ExceptionUtil.isRestartableException(new IllegalArgumentException("bad")));
+    }
+
+    @Test
+    void testIsCausedByFindsABusinessFailureInsideATransportWrapper() {
+        Exception wrapper =
+                new RuntimeException("invocation", new JobNotFoundException("Job 7 not running"));
+
+        assertTrue(ExceptionUtil.isCausedBy(wrapper, JobNotFoundException.class));
+        assertFalse(ExceptionUtil.isCausedBy(wrapper, JobRestoreInProgressException.class));
+    }
+
+    @Test
+    void testIsCausedByHandlesMissingAndClosingCauseChains() {
+        assertFalse(ExceptionUtil.isCausedBy(null, JobNotFoundException.class));
+        assertFalse(
+                ExceptionUtil.isCausedBy(
+                        new RuntimeException("plain"), JobNotFoundException.class));
     }
 
     @Test

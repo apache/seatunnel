@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -53,9 +54,13 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
     }
 
     @Override
-    public void runInternal() throws Exception {
+    public void runInternal() {
         SeaTunnelServer server = getService();
-        server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation);
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.CANCEL_TASK_GROUP,
+                                TaskRpc.encodeTaskGroupRequest(taskGroupLocation)));
     }
 
     @Override

@@ -125,6 +125,32 @@ public final class ExceptionUtil {
     }
 
     /**
+     * Returns whether the failure or one of its causes is of the given type.
+     *
+     * <p>An RPC handler failure reaches the caller wrapped in the transport's invocation exception,
+     * so a caller that reacts to a business failure must inspect the cause chain instead of the
+     * outermost type.
+     *
+     * @param t failure to inspect
+     * @param type type to look for
+     * @return whether the chain contains an instance of {@code type}
+     */
+    public static boolean isCausedBy(Throwable t, Class<? extends Throwable> type) {
+        Throwable current = t;
+        while (current != null) {
+            if (type.isInstance(current)) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                return false;
+            }
+            current = cause;
+        }
+        return false;
+    }
+
+    /**
      * Returns true when the failure means the cluster topology changed, so the invocation should be
      * reported instead of retried on the old member.
      *
