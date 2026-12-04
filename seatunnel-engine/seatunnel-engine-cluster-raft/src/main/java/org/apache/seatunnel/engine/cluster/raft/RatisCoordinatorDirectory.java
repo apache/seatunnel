@@ -37,9 +37,26 @@ import java.util.Optional;
 public final class RatisCoordinatorDirectory implements CoordinatorDirectory {
 
     private final RatisMetadataServer server;
+    private final int rpcPort;
 
     public RatisCoordinatorDirectory(RatisMetadataServer server) {
+        this(server, -1);
+    }
+
+    /**
+     * Creates a directory that reports the coordinator's engine RPC address.
+     *
+     * <p>Voter addresses are Raft ports, so a redirect built from them would send a caller to the
+     * log-replication listener. Every controller is configured with the same {@code rpc-port}, so
+     * the leader's host plus that port is the address a redirected caller may use.
+     *
+     * @param server local controller
+     * @param rpcPort engine RPC port shared by the controllers, or a non-positive value to report
+     *     the Raft peer address unchanged
+     */
+    public RatisCoordinatorDirectory(RatisMetadataServer server, int rpcPort) {
         this.server = Objects.requireNonNull(server, "server");
+        this.rpcPort = rpcPort;
     }
 
     @Override
@@ -55,10 +72,16 @@ public final class RatisCoordinatorDirectory implements CoordinatorDirectory {
         }
         for (RaftPeer peer : server.getGroup().getPeers()) {
             if (peer.getId().toString().equals(leaderId)) {
-                return Optional.of(peer.getAddress());
+                return Optional.of(rpcPort > 0 ? rpcAddress(peer.getAddress()) : peer.getAddress());
             }
         }
         return Optional.empty();
+    }
+
+    private String rpcAddress(String raftAddress) {
+        int separator = raftAddress.lastIndexOf(':');
+        String host = separator < 0 ? raftAddress : raftAddress.substring(0, separator);
+        return host + ":" + rpcPort;
     }
 
     /** @return current coordinator generation, the Raft term */

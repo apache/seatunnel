@@ -20,6 +20,8 @@ package org.apache.seatunnel.core.starter.seatunnel;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
+import org.apache.seatunnel.engine.cluster.raft.RatisCoordinatorDirectory;
+import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationValidator;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -30,12 +32,17 @@ import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
+import org.apache.seatunnel.engine.rpc.NodeRole;
+import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
+import org.apache.seatunnel.engine.server.rpc.MembershipRpcService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Paths;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 
 /**
@@ -70,12 +77,14 @@ public class SeaTunnelQuorumController {
     private static void run() throws Exception {
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         RatisControlPlane plane = start(seaTunnelConfig);
+        GrpcRpcServer rpcServer = startRpc(seaTunnelConfig, plane);
 
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime()
                 .addShutdownHook(
                         new Thread(
                                 () -> {
+                                    rpcServer.close();
                                     plane.close();
                                     stopped.countDown();
                                 },
@@ -187,6 +196,61 @@ public class SeaTunnelQuorumController {
                 "Waiting to be elected leader; controller group {}",
                 plane.server().getGroupId().getUuid());
         return plane;
+    }
+
+    /**
+     * Starts the engine RPC listener of one controller.
+     *
+     * <p>Raft replicates metadata between controllers on the voter port; this listener is the
+     * separate surface workers and clients call. Only the methods that require the coordinator are
+     * marked as such, so a follower answers them with a redirect to the leader instead of running
+     * the handler and failing its leadership check.
+     *
+     * @param seaTunnelConfig parsed engine configuration
+     * @param plane controller that already owns the metadata log
+     * @return the started listener, owned by the caller
+     */
+    static GrpcRpcServer startRpc(SeaTunnelConfig seaTunnelConfig, RatisControlPlane plane) {
+        EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
+        ClusterConfig clusterConfig = engineConfig.getClusterConfig();
+        ControllerConfig controller = clusterConfig.getController();
+        String metadataDirectory = controller.getMetadataDirectory();
+        ControllerVoter self = controller.voter(clusterConfig.getNodeId());
+        if (self == null || metadataDirectory == null || metadataDirectory.trim().isEmpty()) {
+            throw new IllegalStateException(
+                    "A controller needs cluster.node-id in cluster.controller.voters and "
+                            + "cluster.controller.metadata-dir before it can serve RPC");
+        }
+
+        String clusterId =
+                MetadataDirectoryFormat.readClusterId(Paths.get(metadataDirectory))
+                        .orElseGet(() -> plane.server().getGroupId().getUuid().toString());
+        RatisCoordinatorDirectory directory =
+                new RatisCoordinatorDirectory(plane.server(), controller.getRpcPort());
+        InMemoryRpcDispatcher dispatcher = new InMemoryRpcDispatcher();
+        MembershipRpcService.register(dispatcher, plane.coordinator());
+
+        GrpcRpcServer rpcServer =
+                GrpcRpcServer.builder()
+                        .setClusterId(clusterId)
+                        .setHost(self.getHost())
+                        .setPort(controller.getRpcPort())
+                        .setRole(NodeRole.CONTROLLER)
+                        .setWorkerMode(engineConfig.getWorkerMode().name().toLowerCase(Locale.ROOT))
+                        .setRegistry(dispatcher)
+                        .setCoordinatorDirectory(directory)
+                        .setRequiresCoordinator(
+                                method ->
+                                        method.equals(MembershipRpc.REGISTER_WORKER)
+                                                || method.equals(MembershipRpc.WORKER_HEARTBEAT))
+                        .setGeneration(directory::generation)
+                        .build();
+        LOG.info(
+                "Quorum controller {} serves engine RPC on {}:{}",
+                clusterConfig.getNodeId(),
+                self.getHost(),
+                controller.getRpcPort());
+        return rpcServer;
     }
 
     /**

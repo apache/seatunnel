@@ -51,6 +51,7 @@ seatunnel:
         metadata-dir: /data/seatunnel/metadata
         coordinator-eligible: true
         election-timeout: 5s
+        rpc-port: 5804
       worker:
         heartbeat-interval: 5s
         lease-timeout: 60s
@@ -66,6 +67,7 @@ seatunnel:
 | `cluster.controller.metadata-dir` | 无 | 元数据日志、快照与 blob 的目录，控制器角色必填。 |
 | `cluster.controller.coordinator-eligible` | `true` | 该控制器是否可以被选举为 Leader。 |
 | `cluster.controller.election-timeout` | `5s` | 选举超时，支持 `ms`、`s`、`m`、`h` 单位。 |
+| `cluster.controller.rpc-port` | `5804` | 控制器对外提供引擎 RPC 的端口。它与 `voters` 里的仲裁端口分开，用于 Worker 注册心跳和引擎 RPC。 |
 | `cluster.worker.heartbeat-interval` | `5s` | Worker 心跳周期。 |
 | `cluster.worker.lease-timeout` | `60s` | Worker 租约。Worker 在 0.8 倍该值后自我隔离，早于协调者在租约加安全余量后的围栏。 |
 | `cluster.worker.rpc-failure-threshold` | `2` | 连续明确传输失败次数达到该值即快速判定失联，不必等待租约到期。 |

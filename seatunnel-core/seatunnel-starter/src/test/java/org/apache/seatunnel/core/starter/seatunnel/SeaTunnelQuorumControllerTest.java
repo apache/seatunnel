@@ -26,6 +26,11 @@ import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
+import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
+import org.apache.seatunnel.engine.rpc.HandshakeResponse;
+import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
+import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -90,6 +95,47 @@ class SeaTunnelQuorumControllerTest {
 
         try (RatisControlPlane plane = SeaTunnelQuorumController.start(config)) {
             await(plane::isCoordinator, 30_000, "merged-role controller leader");
+        }
+    }
+
+    @Test
+    void servesWorkerMembershipOverTheEngineRpcTransport() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("rpc");
+        SeaTunnelConfig config =
+                config(metadataDirectory, "1", ControllerVoter.parse("1@" + raftAddress));
+        config.getEngineConfig().getClusterConfig().getController().setRpcPort(freePort());
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
+                GrpcRpcServer rpcServer = SeaTunnelQuorumController.startRpc(config, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            String clusterId =
+                    MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow();
+            try (GrpcRpcClient client =
+                    GrpcRpcClient.builder()
+                            .setClusterId(clusterId)
+                            .setCoordinatorDirectory(
+                                    new StaticCoordinatorDirectory(
+                                            true, "127.0.0.1:" + rpcServer.getPort()))
+                            .build()) {
+                HandshakeResponse handshake = client.handshake(rpcServer.getAddress());
+                assertTrue(handshake.isAccepted());
+                assertEquals("127.0.0.1:" + rpcServer.getPort(), handshake.getCoordinatorAddress());
+
+                byte[] response =
+                        client.call(
+                                rpcServer.getAddress(),
+                                MembershipRpc.REGISTER_WORKER,
+                                0,
+                                MembershipRpc.encodeRegisterWorkerRequest(
+                                        "worker-1", "process-1", rpcServer.getAddress()));
+                MembershipRpc.RegisterWorkerResponse registered =
+                        MembershipRpc.decodeRegisterWorkerResponse(response);
+
+                assertTrue(registered.isAccepted());
+                assertTrue(registered.getEpoch() > 0);
+                assertEquals("worker-1", registered.getWorkerId());
+            }
         }
     }
 

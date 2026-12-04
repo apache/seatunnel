@@ -59,6 +59,7 @@ seatunnel:
         metadata-dir: /data/seatunnel/metadata
         coordinator-eligible: true
         election-timeout: 5s
+        rpc-port: 5804
       worker:
         heartbeat-interval: 5s
         lease-timeout: 60s
@@ -74,6 +75,7 @@ seatunnel:
 | `cluster.controller.metadata-dir` | none | Directory for the metadata log, snapshots and blobs. Required for a controller role. |
 | `cluster.controller.coordinator-eligible` | `true` | Whether this controller may be elected leader. |
 | `cluster.controller.election-timeout` | `5s` | Election timeout. Durations accept `ms`, `s`, `m`, `h`. |
+| `cluster.controller.rpc-port` | `5804` | Engine RPC listener of this controller. It is separate from the Raft port in `voters` and serves worker membership plus the engine RPC surface. |
 | `cluster.worker.heartbeat-interval` | `5s` | Worker heartbeat period. |
 | `cluster.worker.lease-timeout` | `60s` | Worker lease. A worker isolates itself at 0.8× this value, before the coordinator fences it after the lease plus a safety margin. |
 | `cluster.worker.rpc-failure-threshold` | `2` | Consecutive explicit transport rejections after which a worker is fenced without waiting for the lease. |

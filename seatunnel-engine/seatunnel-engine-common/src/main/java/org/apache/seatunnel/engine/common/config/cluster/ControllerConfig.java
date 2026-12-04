@@ -28,6 +28,7 @@ public class ControllerConfig {
     private String metadataDirectory;
     private boolean coordinatorEligible = true;
     private long electionTimeoutMillis = 5_000L;
+    private int rpcPort = 5804;
 
     /** @return configured voting controllers */
     public List<ControllerVoter> getVoters() {
@@ -72,6 +73,27 @@ public class ControllerConfig {
                     "Election timeout must be positive, got " + electionTimeoutMillis);
         }
         this.electionTimeoutMillis = electionTimeoutMillis;
+    }
+
+    /** @return port of the engine RPC listener served by this controller */
+    public int getRpcPort() {
+        return rpcPort;
+    }
+
+    /**
+     * Sets the port of the engine RPC listener.
+     *
+     * <p>It is separate from the Raft port in {@code cluster.controller.voters}: Raft replicates
+     * metadata between controllers, while the engine RPC surface serves workers and clients.
+     *
+     * @param rpcPort listener port
+     */
+    public void setRpcPort(int rpcPort) {
+        if (rpcPort <= 0 || rpcPort > 65535) {
+            throw new IllegalArgumentException(
+                    "Controller RPC port must be between 1 and 65535, got " + rpcPort);
+        }
+        this.rpcPort = rpcPort;
     }
 
     /**
