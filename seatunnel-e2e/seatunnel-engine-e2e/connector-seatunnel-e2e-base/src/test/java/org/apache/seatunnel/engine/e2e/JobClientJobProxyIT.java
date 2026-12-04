@@ -148,9 +148,15 @@ public class JobClientJobProxyIT extends SeaTunnelEngineContainer {
                 serverLogs.contains(
                         "org.apache.seatunnel.e2e.sink.inmemory.InMemorySaveModeHandler - handle data savemode with table path: test.table2"));
 
-        // restore will not execute savemode
+        // A restore without any stored savepoint/checkpoint is rejected before pipelines are
+        // built, so no savemode handler can run for it.
         execResult = restoreJob(server, "/savemode/fake_to_inmemory_savemode.conf", "1", null);
-        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        Assertions.assertNotEquals(0, execResult.getExitCode(), execResult.getStderr());
+        String restoreOutput = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertTrue(
+                restoreOutput.contains("No SAVEPOINT state found"),
+                "the restore must fail because there is no state to restore, but output was: "
+                        + restoreOutput);
         // clear old logs
         serverLogLength += serverLogs.length();
         serverLogs = server.getLogs().substring(serverLogLength);
