@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.cluster.hazelcast;
 
+import org.apache.seatunnel.engine.cluster.event.EventBuffer;
+import org.apache.seatunnel.engine.cluster.event.EventBufferBatch;
 import org.apache.seatunnel.engine.cluster.identity.CoordinatorIdentity;
 import org.apache.seatunnel.engine.cluster.membership.WorkerMember;
 
@@ -29,6 +31,9 @@ import com.hazelcast.core.HazelcastInstance;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -88,6 +93,32 @@ class HazelcastClusterAdaptersTest {
 
             assertTrue(second > first);
             assertTrue(first >= 0);
+        } finally {
+            instance.shutdown();
+        }
+    }
+
+    @Test
+    void eventBufferReadsBackWhatWasAppended() {
+        HazelcastInstance instance = newInstance();
+        try {
+            await(() -> instance.getCluster().getMembers().size() == 1);
+            HazelcastEventBuffer<String> buffer =
+                    HazelcastEventBuffer.create(
+                            instance, "event-buffer-" + UUID.randomUUID(), 2048);
+
+            buffer.add("first");
+            buffer.add("second");
+            await(() -> buffer.tailSequence() >= 1);
+
+            EventBufferBatch<String> batch =
+                    buffer.readMany(buffer.headSequence(), 0, EventBuffer.MAX_BATCH_SIZE);
+            List<String> events = new ArrayList<>();
+            batch.forEach(events::add);
+
+            assertEquals(2, batch.size());
+            assertEquals(2, batch.readCount());
+            assertEquals(Arrays.asList("first", "second"), events);
         } finally {
             instance.shutdown();
         }

@@ -31,6 +31,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.event.EventBuffer;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBuffer;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -97,11 +99,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.services.MembershipServiceEvent;
-import com.hazelcast.ringbuffer.Ringbuffer;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.Getter;
 import lombok.NonNull;
@@ -575,42 +575,26 @@ public class CoordinatorService {
         if (reportHttpEndpoint != null) {
             String ringBufferName = "zeta-job-event";
             int maxBufferCapacity = 2000;
-            nodeEngine
-                    .getHazelcastInstance()
-                    .getConfig()
-                    .addRingBufferConfig(
-                            new Config()
-                                    .getRingbufferConfig(ringBufferName)
-                                    .setCapacity(maxBufferCapacity)
-                                    .setBackupCount(0)
-                                    .setAsyncBackupCount(1)
-                                    .setTimeToLiveSeconds(0));
-            Ringbuffer ringbuffer = nodeEngine.getHazelcastInstance().getRingbuffer(ringBufferName);
+            EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
+                    HazelcastEventBuffer.create(
+                            nodeEngine.getHazelcastInstance(), ringBufferName, maxBufferCapacity);
             JobEventHttpReportHandler httpReportHandler =
                     new JobEventHttpReportHandler(
-                            reportHttpEndpoint, reportHttpHeaders, ringbuffer);
+                            reportHttpEndpoint, reportHttpHeaders, eventBuffer);
             handlers.add(httpReportHandler);
         }
 
         if (stainTraceFileBasePath != null && !stainTraceFileBasePath.isEmpty()) {
             String ringBufferName = "zeta-stain-trace-file-event";
             int maxBufferCapacity = 2000;
-            nodeEngine
-                    .getHazelcastInstance()
-                    .getConfig()
-                    .addRingBufferConfig(
-                            new Config()
-                                    .getRingbufferConfig(ringBufferName)
-                                    .setCapacity(maxBufferCapacity)
-                                    .setBackupCount(0)
-                                    .setAsyncBackupCount(1)
-                                    .setTimeToLiveSeconds(0));
-            Ringbuffer ringbuffer = nodeEngine.getHazelcastInstance().getRingbuffer(ringBufferName);
+            EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
+                    HazelcastEventBuffer.create(
+                            nodeEngine.getHazelcastInstance(), ringBufferName, maxBufferCapacity);
             handlers.add(
                     new JobEventLocalFileHandler(
                             stainTraceFileBasePath,
                             java.time.Duration.ofSeconds(stainTraceFileFlushIntervalSeconds),
-                            ringbuffer,
+                            eventBuffer,
                             stainTraceFileMaxEventsPerFile,
                             (long) stainTraceFileMaxSizeMb * 1024 * 1024L));
             logger.info(
