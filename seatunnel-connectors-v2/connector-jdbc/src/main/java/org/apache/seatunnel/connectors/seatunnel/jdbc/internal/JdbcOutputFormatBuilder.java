@@ -123,21 +123,28 @@ public class JdbcOutputFormatBuilder {
                 jdbcSinkConfig.getJdbcConnectionConfig(),
                 statementExecutorFactory,
                 commitOnFlush,
-                buildTableIdentifier(database, table, jdbcSinkConfig.getSimpleSql()));
+                buildTableIdentifier(
+                        database,
+                        table,
+                        jdbcSinkConfig.isUseCopyStatement(),
+                        jdbcSinkConfig.getSimpleSql()));
     }
 
     /**
      * Builds the {@code database.table} label used to identify the target table in sink failure
-     * messages.
+     * messages for the executor selected by {@link #build()}.
      *
-     * <p>A custom query decides its own target, so the label is omitted for it. {@code
-     * JdbcSinkFactory} fills {@code database} and {@code table} from the upstream metadata when
-     * they are not configured; using those values would report the source table as the destination
-     * of a failed insert. Returns {@code null} when neither option is configured as well, keeping
-     * the previous messages unchanged.
+     * <p>COPY takes precedence over a custom query and writes into the bound table, so it keeps the
+     * table label even when {@code query} is also configured. Only the custom-query executor
+     * chooses its own destination; {@code JdbcSinkFactory} fills {@code database} and {@code table}
+     * from the upstream metadata when they are not configured, so labeling that executor would
+     * report the source table as the destination.
+     *
+     * <p>Returns {@code null} when no table is known, keeping the previous messages unchanged.
      */
-    private static String buildTableIdentifier(String database, String table, String simpleSql) {
-        if (StringUtils.isNotBlank(simpleSql)) {
+    static String buildTableIdentifier(
+            String database, String table, boolean useCopyStatement, String simpleSql) {
+        if (!useCopyStatement && StringUtils.isNotBlank(simpleSql)) {
             return null;
         }
         if (StringUtils.isBlank(table)) {

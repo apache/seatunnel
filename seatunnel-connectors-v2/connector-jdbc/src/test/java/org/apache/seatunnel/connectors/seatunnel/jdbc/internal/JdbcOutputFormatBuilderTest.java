@@ -182,6 +182,32 @@ public class JdbcOutputFormatBuilderTest {
                 exception.getMessage());
     }
 
+    /**
+     * COPY takes precedence over the custom-query executor, so a sink that configures both options
+     * still labels the table it writes into on flush failures.
+     */
+    @Test
+    public void testCopyExecutorTakesPrecedenceOverCustomQueryForTableLabel() {
+        Assertions.assertEquals(
+                "sales.orders",
+                JdbcOutputFormatBuilder.buildTableIdentifier(
+                        "sales", "orders", true, "INSERT INTO other_table (id) VALUES (:id)"));
+    }
+
+    /**
+     * When the custom-query executor is selected, it decides its own destination and the label is
+     * omitted even though {@code database}/{@code table} may hold the upstream table.
+     */
+    @Test
+    public void testCustomQueryWithoutCopyOmitsTableLabel() {
+        Assertions.assertNull(
+                JdbcOutputFormatBuilder.buildTableIdentifier(
+                        "source_db",
+                        "customers",
+                        false,
+                        "INSERT INTO sales.orders (id) VALUES (:id)"));
+    }
+
     @Test
     public void testOracleAppendValuesKeepsConventionalInsertSql() {
         JdbcSinkConfig config =
