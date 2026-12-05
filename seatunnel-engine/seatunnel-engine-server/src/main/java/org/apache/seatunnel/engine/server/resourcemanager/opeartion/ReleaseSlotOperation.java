@@ -17,10 +17,12 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -30,7 +32,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class ReleaseSlotOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class ReleaseSlotOperation extends TracingOperation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private long jobID;
     private SlotProfile slotProfile;
@@ -57,6 +60,21 @@ public class ReleaseSlotOperation extends TracingOperation implements Identified
     @Override
     public Object getResponse() {
         return result;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return ResourceRpc.RELEASE_SLOT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return ResourceRpc.encodeReleaseSlotRequest(jobID, slotProfile);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return ResourceRpc.decodeWorkerProfileResponse(payload);
     }
 
     @Override

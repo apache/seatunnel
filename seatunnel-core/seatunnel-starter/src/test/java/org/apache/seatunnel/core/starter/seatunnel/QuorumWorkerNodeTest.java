@@ -36,12 +36,20 @@ import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.resourcemanager.QuorumResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
+import org.apache.seatunnel.engine.server.rpc.GrpcWorkerRpcTransport;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.hazelcast.cluster.Address;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -51,6 +59,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 class QuorumWorkerNodeTest {
@@ -182,6 +191,68 @@ class QuorumWorkerNodeTest {
     }
 
     @Test
+    void allocatesAndReleasesASlotOnTheWorkerOverTheEngineTransport() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("slots");
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+
+            SeaTunnelConfig workerConfig = workerConfig(controllerConfig);
+            try (QuorumWorkerNode node = QuorumWorkerNode.start(workerConfig)) {
+                String clusterId =
+                        MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow();
+                try (GrpcRpcClient client =
+                                GrpcRpcClient.builder()
+                                        .setClusterId(clusterId)
+                                        .setCoordinatorDirectory(
+                                                new StaticCoordinatorDirectory(false, null))
+                                        .build();
+                        GrpcWorkerRpcTransport transport =
+                                new GrpcWorkerRpcTransport(client, () -> 0L)) {
+                    QuorumResourceManager manager =
+                            new QuorumResourceManager(
+                                    workerConfig.getEngineConfig(),
+                                    plane.coordinator().membership(),
+                                    transport);
+                    try {
+                        manager.init();
+
+                        Address workerAddress = address(node.getWorkerAddress());
+                        Assertions.assertNotNull(
+                                manager.getRegisterWorker().get(workerAddress),
+                                "the worker profile must be registered from the membership");
+
+                        ResourceProfile request =
+                                new ResourceProfile(CPU.of(0), Memory.of(64L * 1024 * 1024));
+                        List<SlotProfile> slots =
+                                manager.applyResources(1L, Collections.singletonList(request), null)
+                                        .get(30, TimeUnit.SECONDS);
+
+                        Assertions.assertEquals(1, slots.size());
+                        Assertions.assertEquals(workerAddress, slots.get(0).getWorker());
+                        Assertions.assertEquals(1L, slots.get(0).getOwnerJobID());
+
+                        manager.releaseResources(1L, slots).get(30, TimeUnit.SECONDS);
+                        Assertions.assertTrue(
+                                manager.getRegisterWorker()
+                                                .get(workerAddress)
+                                                .getAssignedSlots()
+                                                .length
+                                        == 0);
+                    } finally {
+                        manager.close();
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void isolatesAndStopsWhenTheLeaseCannotBeRenewed() throws Exception {
         String raftAddress = "127.0.0.1:" + freePort();
         Path metadataDirectory = tempDir.resolve("isolation");
@@ -293,6 +364,13 @@ class QuorumWorkerNodeTest {
             }
         }
         throw new IllegalStateException("Timed out waiting for " + what);
+    }
+
+    private static Address address(String hostPort) throws Exception {
+        int separator = hostPort.lastIndexOf(':');
+        return new Address(
+                hostPort.substring(0, separator),
+                Integer.parseInt(hostPort.substring(separator + 1)));
     }
 
     private static int freePort() {

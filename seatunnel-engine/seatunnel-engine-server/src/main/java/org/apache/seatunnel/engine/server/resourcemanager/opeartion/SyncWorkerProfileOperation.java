@@ -17,9 +17,11 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -27,7 +29,8 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-public class SyncWorkerProfileOperation extends Operation implements IdentifiedDataSerializable {
+public class SyncWorkerProfileOperation extends Operation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private WorkerProfile result;
 
@@ -50,6 +53,21 @@ public class SyncWorkerProfileOperation extends Operation implements IdentifiedD
     @Override
     public Object getResponse() {
         return result;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return ResourceRpc.SYNC_WORKER_PROFILE;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return ResourceRpc.encodeEmptyRequest();
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return ResourceRpc.decodeWorkerProfileResponse(payload);
     }
 
     @Override

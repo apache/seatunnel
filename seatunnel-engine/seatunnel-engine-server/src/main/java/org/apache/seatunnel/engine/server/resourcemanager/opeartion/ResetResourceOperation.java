@@ -17,14 +17,17 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
-public class ResetResourceOperation extends Operation implements IdentifiedDataSerializable {
+public class ResetResourceOperation extends Operation
+        implements IdentifiedDataSerializable, RpcOperation {
     public ResetResourceOperation() {}
 
     @Override
@@ -38,6 +41,22 @@ public class ResetResourceOperation extends Operation implements IdentifiedDataS
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return ResourceRpc.RESET_RESOURCE;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return ResourceRpc.encodeEmptyRequest();
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        ResourceRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

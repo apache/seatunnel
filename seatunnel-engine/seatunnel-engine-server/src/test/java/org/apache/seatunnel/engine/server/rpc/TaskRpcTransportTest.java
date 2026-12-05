@@ -26,6 +26,8 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
@@ -145,6 +147,55 @@ class TaskRpcTransportTest {
                     Assertions.assertThrows(ExecutionException.class, future::get);
             Assertions.assertInstanceOf(ClusterUnavailableException.class, failure.getCause());
             Assertions.assertTrue(failure.getCause().getMessage().contains("connection reset"));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void theWorkerGrpcTransportAddressesTheWorkerAndDecodesTheResponse() throws Exception {
+        AtomicReference<String> workerAddress = new AtomicReference<>();
+        AtomicReference<RpcMethod> method = new AtomicReference<>();
+        Address worker = new Address("127.0.0.1", 5804);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (GrpcWorkerRpcTransport transport =
+                new GrpcWorkerRpcTransport(
+                        (address, invoked, request) -> {
+                            workerAddress.set(address);
+                            method.set(invoked);
+                            return ResourceRpc.encodeWorkerProfileResponse(
+                                    new WorkerProfile(worker));
+                        },
+                        executor,
+                        true)) {
+            Object response = transport.callWorker(worker, new SyncWorkerProfileOperation()).get();
+
+            Assertions.assertEquals("127.0.0.1:5804", workerAddress.get());
+            Assertions.assertEquals(ResourceRpc.SYNC_WORKER_PROFILE, method.get());
+            Assertions.assertEquals(worker, ((WorkerProfile) response).getAddress());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void theWorkerGrpcTransportWrapsCheckedFailuresAsClusterUnavailable() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (GrpcWorkerRpcTransport transport =
+                new GrpcWorkerRpcTransport(
+                        (address, method, payload) -> {
+                            throw new Exception("connection refused");
+                        },
+                        executor,
+                        true)) {
+            java.util.concurrent.CompletableFuture<Object> future =
+                    transport.callWorker(
+                            new Address("127.0.0.1", 5804), new SyncWorkerProfileOperation());
+
+            ExecutionException failure =
+                    Assertions.assertThrows(ExecutionException.class, future::get);
+            Assertions.assertInstanceOf(ClusterUnavailableException.class, failure.getCause());
+            Assertions.assertTrue(failure.getCause().getMessage().contains("connection refused"));
         } finally {
             executor.shutdownNow();
         }

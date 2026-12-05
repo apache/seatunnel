@@ -31,6 +31,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerPr
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.WorkerRpcTransport;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -61,6 +63,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
 
     protected final NodeEngine nodeEngine;
+
+    /**
+     * Transport for worker calls, or {@code null} to keep using the Hazelcast operation service.
+     *
+     * <p>It is set at assembly time by a control plane that reaches workers over its own transport.
+     * Only operations that are already an {@link RpcOperation} can travel over it.
+     */
+    private volatile WorkerRpcTransport workerRpcTransport;
 
     private final ExecutionMode mode;
 
@@ -347,7 +357,36 @@ public abstract class AbstractResourceManager implements ResourceManager {
     /** Adds deployment-specific cleanup to the common idempotent close lifecycle. */
     protected void closeResourceManager() throws Exception {}
 
+    /**
+     * Installs the transport that reaches workers on a non-Hazelcast control plane.
+     *
+     * @param workerRpcTransport transport for worker calls, or {@code null} to keep Hazelcast
+     */
+    public void setWorkerRpcTransport(WorkerRpcTransport workerRpcTransport) {
+        this.workerRpcTransport = workerRpcTransport;
+    }
+
+    /**
+     * Answers whether a worker is still part of the cluster.
+     *
+     * <p>The default reads the Hazelcast member view. A control plane without that view overrides
+     * this with its own membership.
+     *
+     * @param address worker address
+     * @return whether the worker can still be called
+     */
+    protected boolean isWorkerAlive(Address address) {
+        return nodeEngine != null && nodeEngine.getClusterService().getMember(address) != null;
+    }
+
+    @SuppressWarnings("unchecked")
     protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
+        WorkerRpcTransport transport = workerRpcTransport;
+        if (transport != null && operation instanceof RpcOperation) {
+            return (CompletableFuture<E>)
+                    new CompletableFuture<>(
+                            transport.callWorker(address, (RpcOperation) operation));
+        }
         return new CompletableFuture<>(
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
@@ -404,7 +443,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
+        if (isWorkerAlive(profile.getWorker())) {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
             return future.thenAccept(this::heartbeat);
