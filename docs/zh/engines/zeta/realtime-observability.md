@@ -123,7 +123,7 @@ env.engine.observability.async_boundaries = ["t_join"]
 
 为了在物理执行流阶段识别“某个 TransformChain 的起点是否为 boundary”，新增：
 
-- `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/actions/TransformChainConfig.java`
+- `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/actions/TransformChainConfig.java`
 
 并在创建 `TransformChainAction` 时把链路的 Transform `name` 列表写入 `config`：
 
@@ -167,11 +167,11 @@ UpstreamFlow
 为支持“默认容量 + override”，做了两层透传：
 
 1. `IntermediateQueue` 新增字段 `capacity`（0 表示使用默认）
-   - `seatunnel-engine/seatunnel-engine-core/.../IntermediateQueue.java`
+   - `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/internal/IntermediateQueue.java`
 2. `IntermediateQueueConfig` 新增字段 `capacity`，并在 `setFlowConfig` 时从 `IntermediateQueue` 写入
-   - `seatunnel-engine/seatunnel-engine-server/.../IntermediateQueueConfig.java`
+   - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/config/IntermediateQueueConfig.java`
 3. `SeaTunnelTask` 创建 `IntermediateQueueFlowLifeCycle` 时把 `capacity` 传给 TaskGroup，最终决定运行时队列容量
-   - `seatunnel-engine/seatunnel-engine-server/.../SeaTunnelTask.java`
+   - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/task/SeaTunnelTask.java`
 
 容量选择规则：
 
@@ -221,7 +221,7 @@ UpstreamFlow
 
 实现点：
 
-- `seatunnel-engine/seatunnel-engine-server/.../IntermediateBlockingQueue.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/task/group/queue/IntermediateBlockingQueue.java`
 
 统计方式（近似 Flink 的“阻塞时间口径”）：
 
@@ -628,7 +628,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 ### 14.1 单元测试（UT）
 
-- `seatunnel-engine-server`：验证计划生成稳定性 + observability config 解析。
+- `seatunnel-engine-runtime`：验证计划生成稳定性 + observability config 解析。
 - `seatunnel-engine-ui`：验证百分比格式化与 UI 渲染。
 
 ### 14.2 端到端测试（E2E/IT）

@@ -229,7 +229,7 @@ seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compa
 seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/common/config/ConfigProvider.java                        from https://github.com/hazelcast/hazelcast
 seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/common/config/SeaTunnelConfigSections.java               from https://github.com/hazelcast/hazelcast
 seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/common/config/YamlSeaTunnelConfigBuilder.java            from https://github.com/hazelcast/hazelcast
-seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/job/JobStatus.java                                    from https://github.com/apache/flink
+seatunnel-engine/seatunnel-engine-base/src/main/java/org/apache/seatunnel/engine/common/job/JobStatus.java                                 from https://github.com/apache/flink
 seatunnel-engine/seatunnel-engine-base/src/main/java/org/apache/seatunnel/engine/server/execution/ExecutionState.java                     from https://github.com/apache/flink
 seatunnel-engine/seatunnel-engine-base/src/main/java/org/apache/seatunnel/engine/common/utils/PassiveCompletableFuture.java               from https://github.com/hazelcast/hazelcast
 seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/CheckpointException.java               from https://github.com/apache/flink

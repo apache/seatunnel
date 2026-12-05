@@ -107,7 +107,7 @@ def get_cv2_e2e_modules(files):
 
 def get_engine_modules():
     # We don't run all connector e2e when engine module update
-    print(",connector-seatunnel-e2e-base,connector-console-seatunnel-e2e")
+    print(",connector-seatunnel-e2e-base,connector-console-seatunnel-e2e,seatunnel-engine-integration-tests")
 
 
 def get_engine_e2e_modules(files):

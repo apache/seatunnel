@@ -695,7 +695,7 @@ Choose parallelism from the smallest practical bound among:
 
 ### Key Source Files
 
-- [LogicalDag.java](../../../../seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/logical/LogicalDag.java)
+- [LogicalDag.java](../../../../seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/core/dag/logical/LogicalDag.java)
 - [PhysicalPlan.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlan.java)
 - [SubPlan.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/SubPlan.java)
 - [PhysicalVertex.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalVertex.java)

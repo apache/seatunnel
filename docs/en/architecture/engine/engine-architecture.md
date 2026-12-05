@@ -632,7 +632,7 @@ env {
 ### Key Source Files
 
 - Engine Core: `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/`
-- DAG: `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/`
+- DAG: `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/`
 - Checkpoint: `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/`
 
 ### Further Reading

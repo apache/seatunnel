@@ -124,7 +124,7 @@ This step ensures that async boundary Transform is not merged into upstream chai
 
 To identify "whether a TransformChain's starting point is a boundary" in physical execution flow phase, added:
 
-- `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/actions/TransformChainConfig.java`
+- `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/actions/TransformChainConfig.java`
 
 And when creating `TransformChainAction`, write the chain's Transform `name` list to `config`:
 
@@ -168,11 +168,11 @@ UpstreamFlow
 To support "default capacity + override", two-layer passthrough:
 
 1. `IntermediateQueue` adds field `capacity` (0 means use default)
-   - `seatunnel-engine/seatunnel-engine-core/.../IntermediateQueue.java`
+   - `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/internal/IntermediateQueue.java`
 2. `IntermediateQueueConfig` adds field `capacity`, and writes from `IntermediateQueue` during `setFlowConfig`
-   - `seatunnel-engine/seatunnel-engine-server/.../IntermediateQueueConfig.java`
+   - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/config/IntermediateQueueConfig.java`
 3. When `SeaTunnelTask` creates `IntermediateQueueFlowLifeCycle`, passes `capacity` to TaskGroup, ultimately deciding runtime queue capacity
-   - `seatunnel-engine/seatunnel-engine-server/.../SeaTunnelTask.java`
+   - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/task/SeaTunnelTask.java`
 
 Capacity selection rules:
 
@@ -222,7 +222,7 @@ Corresponding definition file:
 
 Implementation point:
 
-- `seatunnel-engine/seatunnel-engine-server/.../IntermediateBlockingQueue.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/task/group/queue/IntermediateBlockingQueue.java`
 
 Statistics method (similar to Flink's "blocking time measurement"):
 
@@ -629,7 +629,7 @@ In Job Detail's DAG view:
 
 ### 14.1 Unit Tests (UT)
 
-- `seatunnel-engine-server`: Verify plan generation stability + observability config parsing.
+- `seatunnel-engine-runtime`: Verify plan generation stability + observability config parsing.
 - `seatunnel-engine-ui`: Verify percentage formatting and UI rendering.
 
 ### 14.2 End-to-End Tests (E2E/IT)

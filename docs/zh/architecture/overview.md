@@ -360,7 +360,7 @@ stateDiagram-v2
 | `seatunnel-api` | `source`、`sink`、`transform`、`table` | 定义核心 API、表模型与跨引擎抽象 |
 | `seatunnel-connectors-v2` | `connector-jdbc`、`connector-kafka`、`connector-cdc-mysql` | 提供各类数据源与目标端连接器实现 |
 | `seatunnel-transforms-v2` | `src`（SQL、Filter 等） | 提供通用转换能力 |
-| `seatunnel-engine` | `seatunnel-engine-core`、`seatunnel-engine-server`、`seatunnel-engine-storage` | 承载 Zeta 执行、调度和检查点存储 |
+| `seatunnel-engine` | `seatunnel-engine-planner`、`seatunnel-engine-runtime`、`seatunnel-engine-store-backends` | 承载 Zeta 执行、调度和检查点存储 |
 | `seatunnel-translation` | `seatunnel-translation-flink`、`seatunnel-translation-spark` | 负责多引擎适配层 |
 | `seatunnel-formats` | `seatunnel-format-json`、`seatunnel-format-avro` | 处理不同数据格式 |
 | `seatunnel-core` | CLI 与提交入口 | 负责作业提交和命令行能力 |

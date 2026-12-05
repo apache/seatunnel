@@ -48,6 +48,8 @@ Workers read the latest report from the active coordinator on task restart. Afte
 failover the local view starts empty and workers repopulate it with their next reports.
 Enable this option once all members have been upgraded. Job recovery and savepoints use their existing stores.
 
+Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
+
 The distribution installs these providers in `lib/`. Maven users can keep the 3.1.0 storage coordinates when updating the version. Their relocation POMs resolve the corresponding engine artifacts.
 
 | Artifact | Responsibility |

@@ -68,7 +68,7 @@ test doubles for collaborators when possible.
 
 Keep one assertion scope per test method, so failures point to a single behavior.
 
-Real engine-side mock example from `JobInfoServiceNullSafetyTest` (module: `seatunnel-engine-server`):
+Real engine-side mock example from `JobInfoServiceNullSafetyTest` (module: `seatunnel-engine-hazelcast-compat`):
 
 ```java
 @BeforeEach

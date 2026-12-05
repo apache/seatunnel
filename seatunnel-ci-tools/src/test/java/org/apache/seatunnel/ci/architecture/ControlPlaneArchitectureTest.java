@@ -18,6 +18,7 @@
 package org.apache.seatunnel.ci.architecture;
 
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 import com.tngtech.archunit.base.DescribedPredicate;
@@ -71,10 +72,6 @@ class ControlPlaneArchitectureTest {
                                 planner,
                                 runtime,
                                 gateways,
-                                engine.resolve("seatunnel-engine-client"),
-                                engine.resolve("seatunnel-engine-server"),
-                                engine.resolve("seatunnel-engine-core"),
-                                engine.resolve("seatunnel-engine-common"),
                                 root.resolve("seatunnel-core/seatunnel-starter")));
         DescribedPredicate<JavaClass> backend =
                 DescribedPredicate.describe(
@@ -110,6 +107,26 @@ class ControlPlaneArchitectureTest {
                                                         publicApis.contains(module)
                                                                 ? backend.or(consumer)
                                                                 : backend)));
+    }
+
+    @Test
+    void releasedMetricOperationsUseTheEngineMetricsApi() {
+        Path classes =
+                ReactorClasses.root()
+                        .resolve(
+                                "seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compat/target/classes");
+        JavaClasses adapters = new ClassFileImporter().importPath(classes);
+        String[] operations = {
+            "org.apache.seatunnel.engine.server.metrics.JobMetricsUtil",
+            "org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation",
+            "org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation"
+        };
+        for (String operation : operations) {
+            noClasses()
+                    .that(JavaClass.Predicates.belongTo(DescribedPredicate.equalTo(adapters.get(operation))))
+                    .should().dependOnClassesThat().resideInAPackage("com.hazelcast.internal.metrics..")
+                    .check(adapters);
+        }
     }
 
     private static void checkProductionClasses(

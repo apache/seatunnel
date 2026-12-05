@@ -42,6 +42,8 @@ seatunnel:
 Worker 重启任务时从当前 Coordinator 读取快照。Coordinator 切换后，本地指标从空视图开始，
 各 Worker 下次上报时重新填充。请在所有成员升级后启用此选项。作业恢复信息和 savepoint 沿用原有存储。
 
+依赖 3.1.0 Maven 坐标 `seatunnel-engine-common`、`seatunnel-engine-core`、`seatunnel-engine-client` 或 `seatunnel-engine-server` 的应用可以直接更新版本。Maven 通过 `seatunnel-engine-hazelcast-compat` 解析原有 Java 入口和默认的内嵌 Hazelcast 实现。独立规划作业可以依赖 `seatunnel-engine-planner`。
+
 发行包在 `lib/` 装配存储实现。使用 Maven 的用户可以沿用 3.1.0 的存储坐标，更新版本后由 relocation POM 解析到对应的引擎制品。
 
 | 制品 | 职责 |
