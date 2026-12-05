@@ -1189,17 +1189,18 @@ class DingConnectIT extends TestSuiteBase {
                     getConnectorNamePrefix(),
                     getConnectorType(),
                     SEATUNNEL_HOME);
+            // Load the connector's matching OkHttp and Okio before the distribution libraries.
             return server.execInContainer(
                     "java",
                     "-cp",
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:"
+                            + "/libs/*:/tmp/seatunnel/connectors/*:"
                             + SEATUNNEL_HOME
                             + "starter/"
                             + getStartModuleName()
-                            + ".jar:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + ".jar:/tmp/seatunnel/lib/*",
                     DingConnectRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
