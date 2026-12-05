@@ -323,8 +323,10 @@ public class CancelDuringPipelineRetryBackoffIT {
                                                 "The cancelled job must not deploy another attempt"));
 
                 // The terminal state must stay stable and the pipeline must end CANCELED, not
-                // FAILED.
-                Assertions.assertEquals(JobStatus.CANCELED, jobProxy.getJobStatus());
+                // FAILED. This read is outside Awaitility, so it must use the fixture-owned
+                // deadline like every other status read: an unbounded synchronous call here could
+                // block past the test-owned timeout and keep the finally block from running.
+                Assertions.assertEquals(JobStatus.CANCELED, jobStatusWithDeadline(jobProxy));
                 Assertions.assertEquals(
                         PipelineStatus.CANCELED,
                         pipeline.getCurrPipelineStatus(),
