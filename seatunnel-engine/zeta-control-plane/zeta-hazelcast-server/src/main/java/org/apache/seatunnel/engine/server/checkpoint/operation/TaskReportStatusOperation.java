@@ -65,7 +65,7 @@ public class TaskReportStatusOperation extends TracingOperation
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
-        location = in.readObject(TaskLocation.class);
+        location = in.readObject();
         status = in.readObject();
     }
 

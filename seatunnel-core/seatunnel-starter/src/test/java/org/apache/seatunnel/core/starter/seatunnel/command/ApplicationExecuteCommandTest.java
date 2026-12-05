@@ -257,16 +257,16 @@ class ApplicationExecuteCommandTest {
         try (MockedStatic<ServiceLoader> spi = mockStatic(ServiceLoader.class)) {
             spi.when(() -> ServiceLoader.load(ApplicationPlatformFactory.class))
                     .thenReturn(providers);
-            ApplicationPlatformLoader loader = new ApplicationPlatformLoader();
-            assertSame(provider, loader.getClusterClientFactory(DeployType.KUBERNETES));
-            assertThrows(
-                    IllegalArgumentException.class,
-                    () -> loader.getClusterClientFactory(DeployType.STANDALONE));
             ServiceLoader<ApplicationPlatformLoader.Compatibility> legacy =
                     mock(ServiceLoader.class);
             spi.when(() -> ServiceLoader.load(ApplicationPlatformLoader.Compatibility.class))
                     .thenReturn(legacy);
             when(legacy.iterator()).thenAnswer(ignored -> Collections.emptyIterator());
+            ApplicationPlatformLoader loader = new ApplicationPlatformLoader();
+            assertSame(provider, loader.getClusterClientFactory(DeployType.KUBERNETES));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> loader.getClusterClientFactory(DeployType.STANDALONE));
             when(providers.iterator())
                     .thenAnswer(ignored -> Arrays.asList(provider, duplicate).iterator());
             assertThrows(

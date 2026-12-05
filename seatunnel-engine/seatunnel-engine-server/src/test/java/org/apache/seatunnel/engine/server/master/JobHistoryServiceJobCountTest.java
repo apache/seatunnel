@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
@@ -100,7 +101,7 @@ class JobHistoryServiceJobCountTest {
         finishedStates = newMap();
         history = history(finishedStates);
         coordinator = Mockito.mock(CoordinatorService.class, Mockito.CALLS_REAL_METHODS);
-        Field field = CoordinatorService.class.getDeclaredField("jobHistoryService");
+        Field field = JobDispatcher.class.getDeclaredField("jobHistoryService");
         field.setAccessible(true);
         field.set(coordinator, history);
     }
@@ -160,7 +161,7 @@ class JobHistoryServiceJobCountTest {
     void countsEmptyHistoryAndUninitializedCoordinator() throws Exception {
         assertMatchesListing();
         assertEquals(new JobCounter(0, 0, 0, 0, 0, 0, 0, 0, 0), coordinator.getJobCountMetrics());
-        Field field = CoordinatorService.class.getDeclaredField("jobHistoryService");
+        Field field = JobDispatcher.class.getDeclaredField("jobHistoryService");
         field.setAccessible(true);
         field.set(coordinator, null);
         assertEquals(new JobCounter(0, 0, 0, 0, 0, 0, 0, 0, 0), coordinator.getJobCountMetrics());

@@ -21,8 +21,8 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
@@ -113,11 +113,13 @@ class KubernetesApplicationTest {
     @Test
     void startsWorkerWithoutCreatingKubernetesClient() throws Exception {
         SeaTunnelConfig config = new SeaTunnelConfig();
-        try (MockedStatic<ConfigProvider> configurations = mockStatic(ConfigProvider.class);
+        try (MockedStatic<EngineYaml> configurations = mockStatic(EngineYaml.class);
                 MockedStatic<ZetaMemberLauncher> starter = mockStatic(ZetaMemberLauncher.class);
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
-            configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
+            configurations
+                    .when(() -> EngineYaml.load(EngineConfig.ClusterRole.WORKER))
+                    .thenReturn(config);
             RunningSeaTunnelServer worker = mock(RunningSeaTunnelServer.class);
             SeaTunnelServer server = mock(SeaTunnelServer.class);
             ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
@@ -165,11 +167,13 @@ class KubernetesApplicationTest {
     @Test
     void workerExitsWhenMasterMemberLeaves() throws Exception {
         SeaTunnelConfig config = new SeaTunnelConfig();
-        try (MockedStatic<ConfigProvider> configurations = mockStatic(ConfigProvider.class);
+        try (MockedStatic<EngineYaml> configurations = mockStatic(EngineYaml.class);
                 MockedStatic<ZetaMemberLauncher> starter = mockStatic(ZetaMemberLauncher.class);
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
-            configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
+            configurations
+                    .when(() -> EngineYaml.load(EngineConfig.ClusterRole.WORKER))
+                    .thenReturn(config);
             RunningSeaTunnelServer worker = mock(RunningSeaTunnelServer.class);
             SeaTunnelServer server = mock(SeaTunnelServer.class);
             ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);

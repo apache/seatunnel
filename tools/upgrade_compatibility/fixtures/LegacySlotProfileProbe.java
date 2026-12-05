@@ -17,6 +17,8 @@
 
 import org.apache.seatunnel.engine.imap.storage.file.common.FileConstants;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.persistence.FileMapStore;
@@ -170,6 +172,10 @@ public final class LegacySlotProfileProbe {
         TaskLocation location = new TaskLocation(new TaskGroupLocation(812L, 2, 3L), 4, 7);
         GetTaskGroupAddressOperation request = new GetTaskGroupAddressOperation(location);
         byte[] frame = service.toData(request).toByteArray();
+        verifyCheckpointFrame(service, fixture.resolveSibling("release-restore-operation.bin"),
+                new NotifyTaskRestoreOperation(location, Collections.emptyList()), write);
+        verifyCheckpointFrame(service, fixture.resolveSibling("release-task-status.bin"),
+                new TaskReportStatusOperation(location, null), write);
         Path embedded = fixture.resolveSibling("release-embedded-task.bin");
         if (write) {
             Files.write(fixture, frame);
@@ -185,6 +191,21 @@ public final class LegacySlotProfileProbe {
                 || !restored.equals(location) || location.hashCode() != restored.hashCode()
                 || !Arrays.equals(Files.readAllBytes(embedded), javaBytes(restored))) {
             throw new AssertionError("Released task ID, nested Java data or operation frame changed");
+        }
+    }
+
+    private static void verifyCheckpointFrame(InternalSerializationService service, Path fixture,
+            Object operation, boolean write) throws Exception {
+        byte[] frame = service.toData(operation).toByteArray();
+        if (write) {
+            Files.write(fixture, frame);
+            return;
+        }
+        byte[] released = Files.readAllBytes(fixture);
+        Object restored = service.toObject(new HeapData(released));
+        if (restored.getClass() != operation.getClass() || !Arrays.equals(frame, released)
+                || !Arrays.equals(frame, service.toData(restored).toByteArray())) {
+            throw new AssertionError("Released checkpoint operation changed: " + fixture);
         }
     }
 

@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
-import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -111,12 +110,8 @@ public class CheckpointBarrierTriggerErrorTest extends AbstractSeaTunnelServerTe
         voidPassiveCompletableFuture.join();
     }
 
-    private JobCheckpointManager getCheckpointManager(Long jobId)
-            throws NoSuchFieldException, IllegalAccessException {
-        JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
-        Field checkpointManagerField = JobMaster.class.getDeclaredField("checkpointManager");
-        checkpointManagerField.setAccessible(true);
-        return (JobCheckpointManager) checkpointManagerField.get(jobMaster);
+    private JobCheckpointManager getCheckpointManager(long jobId) {
+        return server.getCoordinatorService().getJobMaster(jobId).getCheckpointManager();
     }
 
     private void setCheckpointManager(JobCheckpointManager checkpointManager)

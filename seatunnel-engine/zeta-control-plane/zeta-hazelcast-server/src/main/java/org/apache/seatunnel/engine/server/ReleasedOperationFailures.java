@@ -49,12 +49,15 @@ final class ReleasedOperationFailures {
         if (failure instanceof CompletionException && failure.getCause() != null) {
             return toWire(failure.getCause());
         }
-        if (!(failure instanceof EngineOperationException)) {
-            return failure;
-        }
+        return failure instanceof EngineOperationException
+                ? toWire((EngineOperationException) failure)
+                : failure;
+    }
+
+    static RuntimeException toWire(EngineOperationException failure) {
         String message = failure.getMessage();
         Throwable cause = failure.getCause() == null ? null : toWire(failure.getCause());
-        Throwable released;
+        RuntimeException released;
         if (failure instanceof JobExecutionException) {
             released = new JobException(message, cause);
         } else if (failure instanceof SavepointException) {

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
@@ -115,12 +116,20 @@ public class SeaTunnelServer extends EngineMember
 
     @Override
     public CoordinatorService getCoordinatorService() {
-        return (CoordinatorService) super.getCoordinatorService();
+        try {
+            return (CoordinatorService) super.getCoordinatorService();
+        } catch (EngineOperationException failure) {
+            throw ReleasedOperationFailures.toWire(failure);
+        }
     }
 
     @Override
     public CoordinatorService awaitCoordinatorService(long timeoutMillis)
             throws InterruptedException {
-        return (CoordinatorService) super.awaitCoordinatorService(timeoutMillis);
+        try {
+            return (CoordinatorService) super.awaitCoordinatorService(timeoutMillis);
+        } catch (EngineOperationException failure) {
+            throw ReleasedOperationFailures.toWire(failure);
+        }
     }
 }

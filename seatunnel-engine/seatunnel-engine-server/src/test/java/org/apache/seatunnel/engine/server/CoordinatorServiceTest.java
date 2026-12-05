@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
@@ -81,6 +83,7 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
@@ -552,12 +555,12 @@ public class CoordinatorServiceTest {
                                 return true;
                             });
 
-            ReflectionUtils.setField(coordinatorService, "isActive", true);
+            ReflectionUtils.setField(coordinatorService, JobDispatcher.class, "isActive", true);
             invokePendingJobScheduler(coordinatorService);
             Assertions.assertTrue(firstScheduleStarted.await(5, TimeUnit.SECONDS));
 
-            ReflectionUtils.setField(coordinatorService, "isActive", false);
-            ReflectionUtils.setField(coordinatorService, "isActive", true);
+            ReflectionUtils.setField(coordinatorService, JobDispatcher.class, "isActive", false);
+            ReflectionUtils.setField(coordinatorService, JobDispatcher.class, "isActive", true);
             invokePendingJobScheduler(coordinatorService);
 
             await().during(500, TimeUnit.MILLISECONDS)
@@ -602,7 +605,7 @@ public class CoordinatorServiceTest {
                                 return true;
                             });
 
-            ReflectionUtils.setField(coordinatorService, "isActive", true);
+            ReflectionUtils.setField(coordinatorService, JobDispatcher.class, "isActive", true);
             invokePendingJobScheduler(coordinatorService);
             Assertions.assertTrue(firstScheduleStarted.await(5, TimeUnit.SECONDS));
 
@@ -650,7 +653,7 @@ public class CoordinatorServiceTest {
                                 return true;
                             });
 
-            ReflectionUtils.setField(coordinatorService, "isActive", true);
+            ReflectionUtils.setField(coordinatorService, JobDispatcher.class, "isActive", true);
             // This instance must not leave its coordinator pool available to run a competing
             // scheduler while the controlled scheduler performs the single test pass below.
             getCoordinatorExecutor(coordinatorService).shutdownNow();
@@ -780,6 +783,11 @@ public class CoordinatorServiceTest {
         Mockito.when(map.entrySet()).thenReturn(Collections.emptySet());
         Mockito.when(nodeEngine.getLogger(Mockito.any(Class.class))).thenReturn(logger);
         Mockito.when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
+        Mockito.when(nodeEngine.getSerializationService())
+                .thenReturn(Mockito.mock(InternalSerializationService.class));
+        Mockito.when(server.getNodeEngine()).thenReturn(nodeEngine);
+        MemberBindings bindings = new HazelcastMemberBindings.Factory().bind(server);
+        Mockito.when(server.getMemberBindings()).thenReturn(bindings);
         Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
         SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
         Mockito.when(server.getEngineContext()).thenReturn(engineContext);
@@ -841,15 +849,14 @@ public class CoordinatorServiceTest {
     }
 
     private void invokePendingJobScheduler(CoordinatorService coordinatorService) throws Exception {
-        Method method = CoordinatorService.class.getDeclaredMethod("startPendingJobScheduleThread");
+        Method method = JobDispatcher.class.getDeclaredMethod("startPendingJobScheduleThread");
         method.setAccessible(true);
         method.invoke(coordinatorService);
     }
 
     private void invokePendingJobSchedule(CoordinatorService coordinatorService, long scheduleEpoch)
             throws Exception {
-        Method method =
-                CoordinatorService.class.getDeclaredMethod("pendingJobSchedule", long.class);
+        Method method = JobDispatcher.class.getDeclaredMethod("pendingJobSchedule", long.class);
         method.setAccessible(true);
         method.invoke(coordinatorService, scheduleEpoch);
     }
@@ -975,7 +982,11 @@ public class CoordinatorServiceTest {
 
             CoordinatorService coordinatorService = server.getCoordinatorService();
             BlockingEventProcessor blockingEventProcessor = new BlockingEventProcessor();
-            ReflectionUtils.setField(coordinatorService, "eventProcessor", blockingEventProcessor);
+            ReflectionUtils.setField(
+                    coordinatorService,
+                    JobDispatcher.class,
+                    "eventProcessor",
+                    blockingEventProcessor);
 
             ScheduledExecutorService masterActiveListener =
                     (ScheduledExecutorService)
@@ -1435,7 +1446,8 @@ public class CoordinatorServiceTest {
                     instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             CoordinatorService coordinatorService = server.getCoordinatorService();
             InterruptiblePendingJobQueue pendingJobQueue = new InterruptiblePendingJobQueue();
-            ReflectionUtils.setField(coordinatorService, "pendingJobQueue", pendingJobQueue);
+            ReflectionUtils.setField(
+                    coordinatorService, JobDispatcher.class, "pendingJobQueue", pendingJobQueue);
 
             long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
             LogicalDag logicalDag =
@@ -1483,7 +1495,11 @@ public class CoordinatorServiceTest {
         try {
             Long jobId = 70001L;
             JobHistoryService jobHistoryService = Mockito.mock(JobHistoryService.class);
-            ReflectionUtils.setField(coordinatorService, "jobHistoryService", jobHistoryService);
+            ReflectionUtils.setField(
+                    coordinatorService,
+                    JobDispatcher.class,
+                    "jobHistoryService",
+                    jobHistoryService);
             Mockito.when(jobHistoryService.getJobDAGInfo(jobId)).thenReturn(null);
 
             JobDAGInfo pendingJobDAGInfo = new JobDAGInfo();
@@ -1581,7 +1597,7 @@ public class CoordinatorServiceTest {
     @SuppressWarnings("unchecked")
     private Map<Long, JobMaster> getRunningJobMasterMap(CoordinatorService coordinatorService)
             throws Exception {
-        Field field = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+        Field field = JobDispatcher.class.getDeclaredField("runningJobMasterMap");
         field.setAccessible(true);
         return (Map<Long, JobMaster>) field.get(coordinatorService);
     }
@@ -1589,22 +1605,22 @@ public class CoordinatorServiceTest {
     private void invokeRestoreJobFromMasterActiveSwitch(
             CoordinatorService coordinatorService, long jobId, JobInfo jobInfo) throws Exception {
         Method method =
-                CoordinatorService.class.getDeclaredMethod(
-                        "restoreJobFromMasterActiveSwitch", Long.class, JobInfo.class);
+                JobDispatcher.class.getDeclaredMethod(
+                        "restoreJobFromMasterActiveSwitch", Long.class, JobRegistration.class);
         method.setAccessible(true);
         method.invoke(coordinatorService, jobId, jobInfo);
     }
 
     private void invokeCheckNewActiveMaster(CoordinatorService coordinatorService)
             throws Exception {
-        Method method = CoordinatorService.class.getDeclaredMethod("checkNewActiveMaster");
+        Method method = JobDispatcher.class.getDeclaredMethod("checkNewActiveMaster");
         method.setAccessible(true);
         method.invoke(coordinatorService);
     }
 
     private void invokeClearCoordinatorService(CoordinatorService coordinatorService)
             throws Exception {
-        Method method = CoordinatorService.class.getDeclaredMethod("clearCoordinatorService");
+        Method method = JobDispatcher.class.getDeclaredMethod("clearCoordinatorService");
         method.setAccessible(true);
         method.invoke(coordinatorService);
     }
@@ -1682,7 +1698,7 @@ public class CoordinatorServiceTest {
                                         coordinatorService.getJobStatus(jobInformation.jobId)));
         JobMaster jobMaster = coordinatorService.getJobMaster(jobInformation.jobId);
 
-        Field mapField = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+        Field mapField = JobDispatcher.class.getDeclaredField("runningJobMasterMap");
         mapField.setAccessible(true);
         @SuppressWarnings("unchecked")
         Map<Long, JobMaster> runningJobMasterMap =
@@ -1703,8 +1719,7 @@ public class CoordinatorServiceTest {
                 new PassiveCompletableFuture<>(new CompletableFuture<>(delayedFuture));
 
         Field futureField =
-                CoordinatorService.class.getDeclaredField(
-                        "restoreAllJobFromMasterNodeSwitchFuture");
+                JobDispatcher.class.getDeclaredField("restoreAllJobFromMasterNodeSwitchFuture");
         futureField.setAccessible(true);
         futureField.set(coordinatorService, delayedPassiveFuture);
 
@@ -1783,7 +1798,7 @@ public class CoordinatorServiceTest {
                                         coordinatorService.getJobStatus(jobInformation.jobId)));
 
         try {
-            Field mapField = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+            Field mapField = JobDispatcher.class.getDeclaredField("runningJobMasterMap");
             mapField.setAccessible(true);
             @SuppressWarnings("unchecked")
             Map<Long, JobMaster> runningJobMasterMap =
@@ -1796,8 +1811,7 @@ public class CoordinatorServiceTest {
                     new PassiveCompletableFuture<>(failedFuture);
 
             Field futureField =
-                    CoordinatorService.class.getDeclaredField(
-                            "restoreAllJobFromMasterNodeSwitchFuture");
+                    JobDispatcher.class.getDeclaredField("restoreAllJobFromMasterNodeSwitchFuture");
             futureField.setAccessible(true);
             futureField.set(coordinatorService, failedPassiveFuture);
 
@@ -1829,7 +1843,7 @@ public class CoordinatorServiceTest {
                                         coordinatorService.getJobStatus(jobInformation.jobId)));
 
         try {
-            Field mapField = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+            Field mapField = JobDispatcher.class.getDeclaredField("runningJobMasterMap");
             mapField.setAccessible(true);
             @SuppressWarnings("unchecked")
             Map<Long, JobMaster> runningJobMasterMap =
@@ -1843,8 +1857,7 @@ public class CoordinatorServiceTest {
                     new PassiveCompletableFuture<>(completedFuture);
 
             Field futureField =
-                    CoordinatorService.class.getDeclaredField(
-                            "restoreAllJobFromMasterNodeSwitchFuture");
+                    JobDispatcher.class.getDeclaredField("restoreAllJobFromMasterNodeSwitchFuture");
             futureField.setAccessible(true);
             futureField.set(coordinatorService, completedPassiveFuture);
 
@@ -1910,12 +1923,16 @@ public class CoordinatorServiceTest {
                     .when(spiedRunningJobInfoStore)
                     .get(jobId);
             ReflectionUtils.setField(
-                    coordinatorService, "runningJobInfoStore", spiedRunningJobInfoStore);
+                    coordinatorService,
+                    JobDispatcher.class,
+                    "runningJobInfoStore",
+                    spiedRunningJobInfoStore);
             try {
                 invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
             } finally {
                 ReflectionUtils.setField(
                         coordinatorService,
+                        JobDispatcher.class,
                         "runningJobInfoStore",
                         new HazelcastJobInfoStateStore(runningJobInfoIMap));
             }
@@ -1971,7 +1988,10 @@ public class CoordinatorServiceTest {
                     instance.getMap(Constant.IMAP_RUNNING_JOB_STATE);
             runningJobStateIMap.put(jobId, JobStatus.RUNNING);
             ReflectionUtils.setField(
-                    coordinatorService, "pendingJobQueue", new AlwaysInterruptedPendingJobQueue());
+                    coordinatorService,
+                    JobDispatcher.class,
+                    "pendingJobQueue",
+                    new AlwaysInterruptedPendingJobQueue());
 
             InvocationTargetException invocationException =
                     Assertions.assertThrows(
@@ -1980,7 +2000,7 @@ public class CoordinatorServiceTest {
                                     invokeRestoreJobFromMasterActiveSwitch(
                                             coordinatorService, jobId, jobInfo));
             Assertions.assertInstanceOf(
-                    SeaTunnelEngineException.class, invocationException.getCause());
+                    EngineOperationException.class, invocationException.getCause());
             Assertions.assertInstanceOf(
                     InterruptedException.class, invocationException.getCause().getCause());
             Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(jobId));
