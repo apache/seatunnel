@@ -1232,6 +1232,20 @@ class KubernetesApplicationResourcesTest {
     }
 
     @Test
+    void memberConfigurationPrefersTheSelectedBackendOptionAndPreservesReleasedSettings()
+            throws Exception {
+        Map<String, String> options = options();
+        options.put(KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), "old.xml");
+        options.put(KubernetesOptions.MASTER_MEMBER_CONFIG.key(), "master.yaml");
+        options.put(KubernetesOptions.WORKER_HAZELCAST_CONFIG.key(), "worker.yml");
+        KubernetesApplicationConfig config =
+                KubernetesApplicationConfig.from(
+                        specification(), ReadonlyConfig.fromMap(new HashMap<>(options)));
+        assertEquals("/opt/seatunnel/config/master.yaml", config.getMasterMemberConfig());
+        assertEquals("/opt/seatunnel/config/worker.yml", config.getWorkerHazelcastConfig());
+    }
+
+    @Test
     void addsRoleSpecificHazelcastConfiguration() throws Exception {
         Map<String, String> options = options();
         options.put(KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), "hazelcast-master.yaml");

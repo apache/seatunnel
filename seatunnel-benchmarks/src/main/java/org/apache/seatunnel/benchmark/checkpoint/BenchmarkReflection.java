@@ -25,24 +25,27 @@ final class BenchmarkReflection {
     private BenchmarkReflection() {}
 
     /**
-     * Returns the named declared field, made accessible.
+     * Returns the nearest declaration of the named field in the engine class hierarchy, made
+     * accessible.
      *
      * @throws IllegalStateException naming the class and field when the field no longer exists, so
      *     an engine-internals rename fails the benchmark at setup instead of skewing its numbers
      */
     static Field requireField(Class<?> owner, String name) {
-        try {
-            Field field = owner.getDeclaredField(name);
-            field.setAccessible(true);
-            return field;
-        } catch (NoSuchFieldException e) {
-            throw new IllegalStateException(
-                    "Benchmark fixture reads "
-                            + owner.getName()
-                            + "#"
-                            + name
-                            + ", which no longer exists; update the fixture to the engine change",
-                    e);
+        for (Class<?> type = owner; type != null; type = type.getSuperclass()) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                // The engine can move a field to a superclass between benchmark revisions.
+            }
         }
+        throw new IllegalStateException(
+                "Benchmark fixture reads "
+                        + owner.getName()
+                        + "#"
+                        + name
+                        + ", which no longer exists; update the fixture to the engine change");
     }
 }

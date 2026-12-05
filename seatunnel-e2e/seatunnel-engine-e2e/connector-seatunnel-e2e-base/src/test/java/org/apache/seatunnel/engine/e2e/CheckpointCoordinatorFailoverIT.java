@@ -40,14 +40,14 @@ import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.StateStoreCheckpointIDCounter;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -380,7 +380,7 @@ public class CheckpointCoordinatorFailoverIT {
                                     + " one pipeline (pipelineId=%d, before=%d, after=%d)",
                             observedPipelineId.get(), ckIdBefore.get(), ckIdAfter.get()));
 
-            CheckpointCoordinator recoveredCoordinator =
+            PipelineCheckpointCoordinator recoveredCoordinator =
                     getJobMaster(masterNode2, jobId)
                             .getCheckpointManager()
                             .getCheckpointCoordinator(observedPipelineId.get());
@@ -425,15 +425,16 @@ public class CheckpointCoordinatorFailoverIT {
      * Regression test for the job-stuck-forever bug fixed by <a
      * href="https://github.com/apache/seatunnel/pull/10836">#10836</a> ("[Fix][Zeta] Job stuck
      * permanently after master failover, unable to complete"). That fix persists {@code
-     * CheckpointCoordinator#readyToCloseStartingTask} - the set of bounded-source starting subtasks
-     * that have already finished emitting data and are waiting for the final COMPLETED_POINT_TYPE
-     * checkpoint to formally close the pipeline - into {@code runningJobStateIMap} (keyed by {@code
-     * CheckpointCoordinator#getReadyToCloseImapKey()}) as each subtask reports in, and restores it
-     * in {@code CheckpointCoordinator#restoreCoordinator} after a master failover. Before the fix
-     * this bookkeeping lived only in the pre-failover master's JVM heap: a subtask that had already
-     * reported ready to close never reports again (there is nothing left for it to signal), so a
-     * fresh master starting from an empty set could never again observe {@code
-     * readyToCloseStartingTask.size() == plan.getStartingSubtasks().size()}. The completing
+     * PipelineCheckpointCoordinator#readyToCloseStartingTask} - the set of bounded-source starting
+     * subtasks that have already finished emitting data and are waiting for the final
+     * COMPLETED_POINT_TYPE checkpoint to formally close the pipeline - into {@code
+     * runningJobStateIMap} (keyed by {@code
+     * PipelineCheckpointCoordinator#getReadyToCloseImapKey()}) as each subtask reports in, and
+     * restores it in {@code PipelineCheckpointCoordinator#restoreCoordinator} after a master
+     * failover. Before the fix this bookkeeping lived only in the pre-failover master's JVM heap: a
+     * subtask that had already reported ready to close never reports again (there is nothing left
+     * for it to signal), so a fresh master starting from an empty set could never again observe
+     * {@code readyToCloseStartingTask.size() == plan.getStartingSubtasks().size()}. The completing
      * checkpoint then never fired and the job stayed RUNNING forever even though every source had
      * already produced all of its data.
      *
@@ -453,11 +454,11 @@ public class CheckpointCoordinatorFailoverIT {
      * seconds to drain). {@code checkpoint.interval} is set far beyond this test's real runtime so
      * the completing checkpoint is the only checkpoint ever attempted. The test aggregates the two
      * coordinators' entries in {@code runningJobStateIMap}, via {@code
-     * CheckpointCoordinator#getReadyToCloseImapKey()}, and waits until the aggregate is strictly
-     * between 0 and {@link #CLOSE_HANDSHAKE_STARTING_SUBTASKS}, i.e. equal to 1: the fast source's
-     * lone starting subtask has reported ready while the slow source's has not, so killing the
-     * active master precisely exercises recovery of a non-empty, not-yet-complete close set. That
-     * aggregate is transient, not stable, once it first turns non-zero -- see the tight poll
+     * PipelineCheckpointCoordinator#getReadyToCloseImapKey()}, and waits until the aggregate is
+     * strictly between 0 and {@link #CLOSE_HANDSHAKE_STARTING_SUBTASKS}, i.e. equal to 1: the fast
+     * source's lone starting subtask has reported ready while the slow source's has not, so killing
+     * the active master precisely exercises recovery of a non-empty, not-yet-complete close set.
+     * That aggregate is transient, not stable, once it first turns non-zero -- see the tight poll
      * interval and accompanying comment on the {@code Awaitility} block below.
      *
      * <p>Unlike this class's other two tests, the cluster here uses two dedicated master-only nodes
@@ -561,11 +562,13 @@ public class CheckpointCoordinatorFailoverIT {
             // table_fast's subtask has reported ready to close, table_slow's has not.
             //
             // This window is genuinely transient, not merely "eventually true and then stable":
-            // CheckpointCoordinator#readyToClose persists table_fast's entry and, in the same
+            // PipelineCheckpointCoordinator#readyToClose persists table_fast's entry and, in the
+            // same
             // call, immediately triggers its COMPLETED_POINT_TYPE checkpoint since that pipeline
             // has only one starting subtask (see CLOSE_HANDSHAKE_STARTING_SUBTASKS); once that
             // checkpoint finishes, the pipeline reaches a terminal state and its
-            // CheckpointCoordinator#shutdown removes this same IMap entry (readyToCloseImapKey)
+            // PipelineCheckpointCoordinator#shutdown removes this same IMap entry
+            // (readyToCloseImapKey)
             // because that path is a real completion, not a master-failover reset. For a 5-row,
             // one-split source this whole reported->completed->removed sequence can run to
             // completion inside a single JVM well under this loop's earlier poll interval, so a
@@ -714,7 +717,7 @@ public class CheckpointCoordinatorFailoverIT {
                                         FileUtils.getFileLineNumberFromDir(resources.getLeft()));
                             });
             JobMaster jobMaster = getJobMaster(first, jobId);
-            PhysicalVertex idleReader =
+            TaskGroupVertex idleReader =
                     jobMaster.getPhysicalPlan().getPipelineList().get(0).getPhysicalVertexList()
                             .stream()
                             .filter(
@@ -842,12 +845,12 @@ public class CheckpointCoordinatorFailoverIT {
                                         "Waiting for the source to start producing rows");
                             });
 
-            CheckpointCoordinator coordinator =
+            PipelineCheckpointCoordinator coordinator =
                     getJobMaster(node, jobId)
                             .getCheckpointManager()
                             .getCheckpointCoordinator(pipelineId);
             // Reflectively access the private lock and pendingCounter to time fault injection.
-            // Keep these field lookups in sync when refactoring CheckpointCoordinator.
+            // Keep these field lookups in sync when refactoring PipelineCheckpointCoordinator.
             Object triggerLock =
                     ReflectionUtils.getField(coordinator, "lock")
                             .orElseThrow(
@@ -922,7 +925,7 @@ public class CheckpointCoordinatorFailoverIT {
                     () ->
                             "Expected the job failure to be attributed to the checkpoint"
                                     + " coordinator's CHECKPOINT_INSIDE_ERROR path (see"
-                                    + " CheckpointCoordinator#handleCoordinatorError), but got: "
+                                    + " PipelineCheckpointCoordinator#handleCoordinatorError), but got: "
                                     + jobResult.getError());
             Assertions.assertTrue(
                     jobResult.getError().contains("can't find task group address"),
@@ -930,7 +933,9 @@ public class CheckpointCoordinatorFailoverIT {
                             "Expected the injected address lookup failure, but got: "
                                     + jobResult.getError());
             Assertions.assertTrue(
-                    jobResult.getError().contains("CheckpointCoordinator.triggerCheckpoint"),
+                    jobResult
+                            .getError()
+                            .contains("PipelineCheckpointCoordinator.sendCheckpointBarriers("),
                     () -> "Expected a barrier-dispatch failure, but got: " + jobResult.getError());
         } finally {
             if (engineClient != null) {
@@ -1011,11 +1016,11 @@ public class CheckpointCoordinatorFailoverIT {
      * Reads the exact bookkeeping the fix for <a
      * href="https://github.com/apache/seatunnel/pull/10836">#10836</a> persists: how many of a
      * pipeline's starting (source) subtasks have already called {@code
-     * CheckpointCoordinator#readyToClose}, as recorded in {@code runningJobStateIMap} under the key
-     * returned by {@code CheckpointCoordinator#getReadyToCloseImapKey()}. This is the same IMap
-     * entry {@code restoreCoordinator} reads back after a master failover, so polling it directly -
-     * rather than inferring readiness from a row-count threshold - reliably targets the exact
-     * window that fix protects.
+     * PipelineCheckpointCoordinator#readyToClose}, as recorded in {@code runningJobStateIMap} under
+     * the key returned by {@code PipelineCheckpointCoordinator#getReadyToCloseImapKey()}. This is
+     * the same IMap entry {@code restoreCoordinator} reads back after a master failover, so polling
+     * it directly - rather than inferring readiness from a row-count threshold - reliably targets
+     * the exact window that fix protects.
      *
      * <p>Returns 0 while the job master, checkpoint manager, or pipeline coordinator has not been
      * registered yet, instead of throwing, so callers can poll this from inside an Awaitility
@@ -1028,11 +1033,11 @@ public class CheckpointCoordinatorFailoverIT {
         if (jobMaster == null) {
             return 0;
         }
-        CheckpointManager checkpointManager = jobMaster.getCheckpointManager();
+        JobCheckpointManager checkpointManager = jobMaster.getCheckpointManager();
         if (checkpointManager == null) {
             return 0;
         }
-        CheckpointCoordinator coordinator;
+        PipelineCheckpointCoordinator coordinator;
         try {
             coordinator = checkpointManager.getCheckpointCoordinator(pipelineId);
         } catch (RuntimeException e) {
@@ -1041,7 +1046,10 @@ public class CheckpointCoordinatorFailoverIT {
         }
         IMap<Object, Object> runningJobStateIMap =
                 masterNode.getMap(Constant.IMAP_RUNNING_JOB_STATE);
-        Object stored = runningJobStateIMap.get(coordinator.getReadyToCloseImapKey());
+        // A 3.1.0 member and the new store must observe the same progress before a leader switch.
+        String legacyKey = "checkpoint_state_" + jobId + "_" + pipelineId + "_ready_to_close";
+        Assertions.assertEquals(legacyKey, coordinator.getReadyToCloseImapKey());
+        Object stored = runningJobStateIMap.get(legacyKey);
         return stored instanceof Set ? ((Set<?>) stored).size() : 0;
     }
 }

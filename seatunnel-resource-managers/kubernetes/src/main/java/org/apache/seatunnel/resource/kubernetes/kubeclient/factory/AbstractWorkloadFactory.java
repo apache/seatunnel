@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.kubernetes.kubeclient.factory;
 
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesToleration;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
@@ -124,7 +125,7 @@ public abstract class AbstractWorkloadFactory {
      * Builds the JVM command shared by master and worker containers.
      *
      * @param memoryMb container memory limit used for the heap size
-     * @param hazelcastConfig role-specific Hazelcast configuration file, or {@code null}
+     * @param memberConfig role-specific member configuration file, or {@code null}
      * @param jvmOptionsFiles ordered argument files applied through {@code @argfile}
      * @param main entrypoint class
      * @param args entrypoint arguments
@@ -132,7 +133,7 @@ public abstract class AbstractWorkloadFactory {
      */
     protected List<String> command(
             int memoryMb,
-            String hazelcastConfig,
+            String memberConfig,
             List<String> jvmOptionsFiles,
             String main,
             String... args) {
@@ -142,7 +143,7 @@ public abstract class AbstractWorkloadFactory {
         command.add(KubernetesConstants.JVM_MAX_HEAP_PREFIX + heapMb(memoryMb) + "m");
         command.add(KubernetesConstants.JVM_EXIT_ON_OUT_OF_MEMORY);
         command.addAll(KubernetesConstants.MANDATORY_JVM_MODULE_FLAGS);
-        command.add(KubernetesConstants.SYSPROP_HAZELCAST_LOGGING);
+        command.addAll(EngineYaml.clusterProvider().applicationJvmOptions(memberConfig));
         command.add(KubernetesConstants.SYSPROP_LOGS_PATH + home + "/logs");
         command.add(KubernetesConstants.SYSPROP_LOGS_FILE_NAME + "seatunnel-application");
         command.add(KubernetesConstants.SYSPROP_SEATUNNEL_HOME + home);
@@ -153,9 +154,6 @@ public abstract class AbstractWorkloadFactory {
         }
         if (parameters.getLog4jConfigFile() != null) {
             command.add(KubernetesConstants.SYSPROP_LOG4J_CONFIG + parameters.getLog4jConfigFile());
-        }
-        if (hazelcastConfig != null) {
-            command.add(KubernetesConstants.SYSPROP_HAZELCAST_CONFIG + hazelcastConfig);
         }
         for (String jvmOptionsFile : jvmOptionsFiles) {
             command.add("@" + jvmOptionsFile);

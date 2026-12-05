@@ -22,29 +22,30 @@ import org.apache.seatunnel.api.table.connector.TableSink;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * This is an SPI interface, used to create {@link TableSink}. Each plugin need to have it own
- * implementation.
- *
- * @param <IN> row type
- * @param <StateT> state type
- * @param <CommitInfoT> commit info type
- * @param <AggregatedCommitInfoT> aggregated commit info type
- */
+/** Creates a table sink during job planning. */
 public interface TableSinkFactory<IN, StateT, CommitInfoT, AggregatedCommitInfoT> extends Factory {
 
     /**
-     * We will never use this method now. So gave a default implement and return null.
+     * Creates the table sink for a configured plugin instance. The planner supplies the input
+     * catalog table, resolved options and connector class loader through the context. A factory
+     * that only describes a legacy sink may inherit the default implementation.
      *
-     * @param context TableFactoryContext
-     * @return return the sink created by this factory
+     * @param context the non-null planning context for this sink
+     * @return the table sink used to construct the connector
+     * @throws UnsupportedOperationException from the default implementation to select the legacy
+     *     sink
      */
     default TableSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT> createSink(
             TableSinkFactoryContext context) {
-        throw new UnsupportedOperationException(
-                "The Factory has not been implemented and the deprecated Plugin will be used.");
+        throw new UnsupportedOperationException(FactoryUtil.LEGACY_FACTORY_MESSAGE);
     }
 
+    /**
+     * Returns the option keys whose values must retain their table placeholders when building the
+     * sink context.
+     *
+     * @deprecated Retained for connectors that perform their own placeholder substitution.
+     */
     @Deprecated
     default List<String> excludeTablePlaceholderReplaceKeys() {
         return Collections.emptyList();

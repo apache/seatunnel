@@ -24,6 +24,9 @@
         <format>tar.gz</format>
     </formats>
     <includeBaseDirectory>true</includeBaseDirectory>
+    <componentDescriptors>
+        <componentDescriptor>src/main/assembly/zeta-runtime-libraries.xml</componentDescriptor>
+    </componentDescriptors>
     <fileSets>
         <fileSet>
             <directory>../</directory>
@@ -164,8 +167,19 @@
             <useTransitiveDependencies>false</useTransitiveDependencies>
             <unpack>false</unpack>
             <outputDirectory>/resource-managers/kubernetes</outputDirectory>
+            <outputFileNameMapping>seatunnel-resource-manager-kubernetes-${artifact.version}.jar</outputFileNameMapping>
             <includes>
-                <include>org.apache.seatunnel:seatunnel-resource-manager-kubernetes:jar</include>
+                <include>org.apache.seatunnel:seatunnel-resource-manager-kubernetes-runtime:jar</include>
+            </includes>
+            <scope>provided</scope>
+        </dependencySet>
+        <dependencySet>
+            <useProjectArtifact>false</useProjectArtifact>
+            <useTransitiveDependencies>false</useTransitiveDependencies>
+            <unpack>false</unpack>
+            <outputDirectory>/resource-managers/kubernetes</outputDirectory>
+            <includes>
+                <include>org.apache.seatunnel:seatunnel-resource-manager-kubernetes:jar:hazelcast</include>
             </includes>
             <scope>provided</scope>
         </dependencySet>

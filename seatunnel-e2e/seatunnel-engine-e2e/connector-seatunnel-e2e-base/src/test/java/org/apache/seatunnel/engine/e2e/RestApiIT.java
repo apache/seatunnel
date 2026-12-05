@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.rpc.ZetaRpcClient;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
@@ -53,10 +54,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -375,6 +378,12 @@ public class RestApiIT {
                 new HashSet<>(expectedNodeIds()),
                 reportedNodes,
                 "GET /logs must enumerate both members, got " + reportedNodes);
+        Set<String> legacyNodes =
+                new LogService(node1.node.getNodeEngine())
+                        .allNodeLogFormatJson(null).values().stream()
+                                .map(entry -> entry.asObject().getString("node", ""))
+                                .collect(Collectors.toSet());
+        Assertions.assertEquals(reportedNodes, legacyNodes);
         Assertions.assertTrue(
                 reportedNodes.stream().anyMatch(node -> node.endsWith(":" + node2HttpPort)),
                 "GET /logs must report node2 on its dynamic port, got " + reportedNodes);
@@ -1254,38 +1263,41 @@ public class RestApiIT {
 
     @Test
     public void testOverviewFilterByTag() {
-        Arrays.asList(node2, node1)
-                .forEach(
-                        instance -> {
-                            ports.forEach(
-                                    (key, value) -> {
-                                        given().get(
-                                                        HOST
-                                                                + key
-                                                                + CONTEXT_PATH
-                                                                + RestConstant.REST_URL_OVERVIEW
-                                                                + "?node=node1")
-                                                .then()
-                                                .statusCode(200)
-                                                .body("projectVersion", notNullValue())
-                                                .body("totalSlot", equalTo("20"))
-                                                .body("workers", equalTo("1"));
-                                        given().get(
-                                                        HOST
-                                                                + value
-                                                                + node1Config
-                                                                        .getEngineConfig()
-                                                                        .getHttpConfig()
-                                                                        .getContextPath()
-                                                                + RestConstant.REST_URL_OVERVIEW
-                                                                + "?node=node1")
-                                                .then()
-                                                .statusCode(200)
-                                                .body("projectVersion", notNullValue())
-                                                .body("totalSlot", equalTo("20"))
-                                                .body("workers", equalTo("1"));
-                                    });
-                        });
+        ports.forEach(
+                (memberPort, httpPort) -> {
+                    for (String endpoint :
+                            Arrays.asList(
+                                    HOST
+                                            + memberPort
+                                            + CONTEXT_PATH
+                                            + RestConstant.REST_URL_OVERVIEW,
+                                    HOST
+                                            + httpPort
+                                            + node1Config
+                                                    .getEngineConfig()
+                                                    .getHttpConfig()
+                                                    .getContextPath()
+                                            + RestConstant.REST_URL_OVERVIEW)) {
+                        given().queryParam("node", "node1")
+                                .get(endpoint)
+                                .then()
+                                .statusCode(200)
+                                .body("totalSlot", equalTo("20"))
+                                .body("workers", equalTo("1"));
+
+                        // Tags select worker capacity. Both submitted jobs still count when no
+                        // worker matches.
+                        given().queryParam("node", "missing-worker")
+                                .get(endpoint)
+                                .then()
+                                .statusCode(200)
+                                .body("totalSlot", equalTo("0"))
+                                .body("unassignedSlot", equalTo("0"))
+                                .body("workers", equalTo("0"))
+                                .body("runningJobs", equalTo("1"))
+                                .body("finishedJobs", equalTo("1"));
+                    }
+                });
     }
 
     @Test
@@ -1647,7 +1659,7 @@ public class RestApiIT {
     }
 
     @Test
-    public void testSubmitJobWithJsonFormat() {
+    public void testSubmitJobWithJsonFormat() throws Exception {
         // The nested schema field name and the top-level key cannot be parsed as config paths,
         // so both must stay literal instead of failing RestUtil.buildConfig.
         String jsonConfig =
@@ -1693,6 +1705,27 @@ public class RestApiIT {
                                                 .body("jobName", equalTo("test-json-job"));
                                     });
                         });
+
+        ZetaRpcClient rpc =
+                new ZetaRpcClient(
+                        URI.create(HOST + httpPort(node2) + ZetaRpcClient.PATH),
+                        Duration.ofSeconds(30));
+        long id = engineClient.getJobClient().getNewJobId();
+        rpc.submitJob(id, jsonConfig.getBytes(StandardCharsets.UTF_8));
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.FINISHED.name(), rpc.getJobStatus(id)));
+
+        given().get(buildHttpBaseUrl(httpPort(node2)) + RestConstant.REST_URL_JOB_INFO + "/" + id)
+                .then()
+                .statusCode(200)
+                .body("jobDag.vertexInfoMap", hasSize(2))
+                .body("jobDag.pipelineEdges['1']", hasSize(1))
+                .body("jobDag.pipelineEdges['1'][0].inputVertexId", equalTo("1"))
+                .body("jobDag.pipelineEdges['1'][0].targetVertexId", equalTo("2"));
     }
 
     @Test

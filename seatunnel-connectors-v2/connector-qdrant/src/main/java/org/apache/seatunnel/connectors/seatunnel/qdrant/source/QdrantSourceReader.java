@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Future;
 
 import static io.qdrant.client.WithPayloadSelectorFactory.enable;
 import static org.apache.seatunnel.api.table.catalog.PrimaryKey.isPrimaryKeyField;
@@ -66,7 +67,8 @@ public class QdrantSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
     @Override
     public void open() throws Exception {
         qdrantClient = qdrantParameters.buildQdrantClient();
-        qdrantClient.healthCheckAsync().get();
+        Future<?> health = qdrantClient.healthCheckAsync();
+        health.get();
     }
 
     @Override
@@ -88,7 +90,8 @@ public class QdrantSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> 
                         .build();
 
         while (true) {
-            Points.ScrollResponse response = qdrantClient.scrollAsync(request).get();
+            Future<Points.ScrollResponse> scroll = qdrantClient.scrollAsync(request);
+            Points.ScrollResponse response = scroll.get();
             List<Points.RetrievedPoint> points = response.getResultList();
 
             for (Points.RetrievedPoint point : points) {

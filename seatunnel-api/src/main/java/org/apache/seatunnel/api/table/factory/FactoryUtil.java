@@ -37,19 +37,18 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.connector.TableSink;
 import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
 import org.apache.seatunnel.common.constants.EngineType;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.constants.PluginType;
-import org.apache.seatunnel.common.utils.ExceptionUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import lombok.NonNull;
-import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
 
 import java.io.Serializable;
@@ -57,21 +56,30 @@ import java.net.URL;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
-import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.PLUGIN_NAME;
 
 /**
- * Use SPI to create {@link TableSourceFactory}, {@link TableSinkFactory} and {@link
- * CatalogFactory}.
+ * Discovers table factories in the connector class loader and prepares configured plugins for the
+ * planner. Source and sink discovery also supports plugins that predate the table factory API.
+ *
+ * <pre>
+ * configured source or sink
+ *   +-- table factory overrides creation --&gt; validate options --&gt; create with context
+ *   +-- no factory or inherited default --&gt; load legacy plugin --&gt; prepare with config
+ * </pre>
  */
-@Slf4j
 public final class FactoryUtil {
+
+    static final String LEGACY_FACTORY_MESSAGE =
+            "The Factory has not been implemented and the deprecated Plugin will be used.";
 
     private static final Logger LOG = LoggerFactory.getLogger(FactoryUtil.class);
 
@@ -110,14 +118,29 @@ public final class FactoryUtil {
             SeaTunnelSource<T, SplitT, StateT> source;
             final String factoryId = options.get(PLUGIN_NAME);
 
-            boolean fallback =
-                    isFallback(
+            factory =
+                    selectTableFactory(
                             classLoader,
                             TableSourceFactory.class,
                             factoryId,
-                            (sourceFactory) -> sourceFactory.createSource(null));
-
-            if (fallback) {
+                            factoryIdentifier,
+                            factory,
+                            "createSource",
+                            TableSourceFactoryContext.class);
+            TableSource<T, SplitT, StateT> tableSource = null;
+            if (factory != null) {
+                if (factory instanceof ChangeStreamTableSourceFactory && checkpoint != null) {
+                    ChangeStreamTableSourceFactory changeStreamFactory =
+                            (ChangeStreamTableSourceFactory) factory;
+                    ChangeStreamTableSourceState<Serializable, SourceSplit> state =
+                            changeStreamFactory.deserializeTableSourceState(checkpoint);
+                    tableSource =
+                            restoreTableSource(changeStreamFactory, options, classLoader, state);
+                } else {
+                    tableSource = createTableSource(factory, options, classLoader, metaDataConfig);
+                }
+            }
+            if (tableSource == null) {
                 source =
                         fallbackCreateSource.apply(
                                 PluginIdentifier.of(
@@ -125,25 +148,8 @@ public final class FactoryUtil {
                                         PluginType.SOURCE.getType(),
                                         factoryId));
                 source.prepare(options.toConfig());
-
             } else {
-                if (factory == null) {
-                    factory =
-                            discoverFactory(
-                                    classLoader, TableSourceFactory.class, factoryIdentifier);
-                }
-
-                if (factory instanceof ChangeStreamTableSourceFactory && checkpoint != null) {
-                    ChangeStreamTableSourceFactory changeStreamTableSourceFactory =
-                            (ChangeStreamTableSourceFactory) factory;
-                    ChangeStreamTableSourceState<Serializable, SourceSplit> state =
-                            changeStreamTableSourceFactory.deserializeTableSourceState(checkpoint);
-                    source =
-                            restoreAndPrepareSource(
-                                    changeStreamTableSourceFactory, options, classLoader, state);
-                } else {
-                    source = createAndPrepareSource(factory, options, classLoader, metaDataConfig);
-                }
+                source = tableSource.createSource();
             }
             List<CatalogTable> catalogTables;
             try {
@@ -181,7 +187,7 @@ public final class FactoryUtil {
     }
 
     private static <T, SplitT extends SourceSplit, StateT extends Serializable>
-            SeaTunnelSource<T, SplitT, StateT> createAndPrepareSource(
+            TableSource<T, SplitT, StateT> createTableSource(
                     TableSourceFactory factory,
                     ReadonlyConfig options,
                     ClassLoader classLoader,
@@ -189,12 +195,11 @@ public final class FactoryUtil {
         TableSourceFactoryContext context =
                 new TableSourceFactoryContext(options, classLoader, metaDataConfig);
         ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
-        TableSource<T, SplitT, StateT> tableSource = factory.createSource(context);
-        return tableSource.createSource();
+        return createOrFallback(() -> factory.createSource(context));
     }
 
     private static <T, SplitT extends SourceSplit, StateT extends Serializable>
-            SeaTunnelSource<T, SplitT, StateT> restoreAndPrepareSource(
+            TableSource<T, SplitT, StateT> restoreTableSource(
                     ChangeStreamTableSourceFactory factory,
                     ReadonlyConfig options,
                     ClassLoader classLoader,
@@ -202,8 +207,7 @@ public final class FactoryUtil {
         TableSourceFactoryContext context = new TableSourceFactoryContext(options, classLoader);
         ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
         LOG.info("Restore create source from checkpoint state: {}", state);
-        TableSource<T, SplitT, StateT> tableSource = factory.restoreSource(context, state);
-        return tableSource.createSource();
+        return Objects.requireNonNull(factory.restoreSource(context, state));
     }
 
     public static <IN, StateT, CommitInfoT, AggregatedCommitInfoT>
@@ -218,46 +222,44 @@ public final class FactoryUtil {
         try {
             final String factoryId = config.get(PLUGIN_NAME);
 
-            boolean fallback =
-                    isFallback(
+            TableSinkFactory<IN, StateT, CommitInfoT, AggregatedCommitInfoT> factory =
+                    selectTableFactory(
                             classLoader,
                             TableSinkFactory.class,
                             factoryId,
-                            (sinkFactory) -> sinkFactory.createSink(null));
-
-            if (fallback) {
-                SeaTunnelSink sink =
-                        fallbackCreateSink.apply(
-                                PluginIdentifier.of(
-                                        EngineType.SEATUNNEL.getEngine(),
-                                        PluginType.SINK.getType(),
-                                        factoryId));
-                sink.prepare(config.toConfig());
-                sink.setTypeInfo(catalogTable.getSeaTunnelRowType());
-
-                return sink;
+                            factoryIdentifier,
+                            tableSinkFactory,
+                            "createSink",
+                            TableSinkFactoryContext.class);
+            if (factory != null) {
+                TableSinkFactoryContext context =
+                        TableSinkFactoryContext.replacePlaceholderAndCreate(
+                                catalogTable,
+                                config,
+                                classLoader,
+                                factory.excludeTablePlaceholderReplaceKeys());
+                ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
+                TableSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT> tableSink =
+                        createOrFallback(() -> factory.createSink(context));
+                if (tableSink != null) {
+                    LOG.info(
+                            "Create sink '{}' with upstream input catalog-table[database: {}, schema: {}, table: {}]",
+                            factoryIdentifier,
+                            catalogTable.getTablePath().getDatabaseName(),
+                            catalogTable.getTablePath().getSchemaName(),
+                            catalogTable.getTablePath().getTableName());
+                    return tableSink.createSink();
+                }
             }
-
-            if (tableSinkFactory == null) {
-                tableSinkFactory =
-                        discoverFactory(classLoader, TableSinkFactory.class, factoryIdentifier);
-            }
-
-            TableSinkFactoryContext context =
-                    TableSinkFactoryContext.replacePlaceholderAndCreate(
-                            catalogTable,
-                            config,
-                            classLoader,
-                            tableSinkFactory.excludeTablePlaceholderReplaceKeys());
-            ConfigValidator.of(context.getOptions()).validate(tableSinkFactory.optionRule());
-
-            LOG.info(
-                    "Create sink '{}' with upstream input catalog-table[database: {}, schema: {}, table: {}]",
-                    factoryIdentifier,
-                    catalogTable.getTablePath().getDatabaseName(),
-                    catalogTable.getTablePath().getSchemaName(),
-                    catalogTable.getTablePath().getTableName());
-            return tableSinkFactory.createSink(context).createSink();
+            SeaTunnelSink sink =
+                    fallbackCreateSink.apply(
+                            PluginIdentifier.of(
+                                    EngineType.SEATUNNEL.getEngine(),
+                                    PluginType.SINK.getType(),
+                                    factoryId));
+            sink.prepare(config.toConfig());
+            sink.setTypeInfo(catalogTable.getSeaTunnelRowType());
+            return sink;
         } catch (Throwable t) {
             throw new FactoryException(
                     String.format(
@@ -462,26 +464,45 @@ public final class FactoryUtil {
         return factory.createTransform(context).createTransform();
     }
 
-    private static <T extends Factory> boolean isFallback(
-            ClassLoader classLoader,
-            Class<T> factoryClass,
-            String factoryId,
-            Consumer<T> virtualCreator) {
-        Optional<T> factory = discoverOptionalFactory(classLoader, factoryClass, factoryId);
-        if (!factory.isPresent()) {
-            return true;
+    /**
+     * The configured plugin selects the 3.1 legacy path. The caller may supply a different factory
+     * for creation once that plugin advertises table creation support.
+     */
+    private static <F extends Factory> F selectTableFactory(
+            ClassLoader loader,
+            Class<F> spi,
+            String configuredId,
+            String requestedId,
+            F supplied,
+            String method,
+            Class<?> context)
+            throws NoSuchMethodException {
+        F configured = discoverOptionalFactory(loader, spi, configuredId).orElse(null);
+        if (configured == null
+                || configured.getClass().getMethod(method, context).getDeclaringClass() == spi) {
+            return null;
         }
+        if (supplied != null) {
+            return supplied;
+        }
+        return configuredId.equalsIgnoreCase(requestedId)
+                ? configured
+                : discoverFactory(loader, spi, requestedId);
+    }
+
+    /**
+     * Older providers may explicitly delegate to the default method. Only its signal selects the
+     * legacy plugin.
+     */
+    private static <T> T createOrFallback(Supplier<T> create) {
         try {
-            virtualCreator.accept(factory.get());
-        } catch (Exception e) {
-            if (e instanceof UnsupportedOperationException
-                    && "The Factory has not been implemented and the deprecated Plugin will be used."
-                            .equals(e.getMessage())) {
-                return true;
+            return Objects.requireNonNull(create.get(), "Factory returned null");
+        } catch (UnsupportedOperationException e) {
+            if (LEGACY_FACTORY_MESSAGE.equals(e.getMessage())) {
+                return null;
             }
-            log.debug(ExceptionUtils.getMessage(e));
+            throw e;
         }
-        return false;
     }
 
     public static void ensureJobModeMatch(JobContext jobContext, SeaTunnelSource source) {

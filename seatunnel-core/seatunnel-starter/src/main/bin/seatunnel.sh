@@ -52,14 +52,6 @@ args_str=" $* "
 
 set +u
 # SeaTunnel Engine Config
-if [ -z $HAZELCAST_CLIENT_CONFIG ]; then
-    HAZELCAST_CLIENT_CONFIG=${CONF_DIR}/hazelcast-client.yaml
-fi
-
-if [ -z $HAZELCAST_CONFIG ]; then
-  HAZELCAST_CONFIG=${CONF_DIR}/hazelcast.yaml
-fi
-
 if [ -z $SEATUNNEL_CONFIG ]; then
     SEATUNNEL_CONFIG=${CONF_DIR}/seatunnel.yaml
 fi
@@ -68,9 +60,8 @@ if test ${JvmOption} ;then
     JAVA_OPTS="${JAVA_OPTS} ${JvmOption}"
 fi
 
-JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.client.config=${HAZELCAST_CLIENT_CONFIG}"
-JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config=${SEATUNNEL_CONFIG}"
-JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
+JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config=${SEATUNNEL_CONFIG} -Dseatunnel.config.dir=${CONF_DIR}"
+export HAZELCAST_CONFIG HAZELCAST_CLIENT_CONFIG
 
 # Client Debug Config
 # Usage instructions:
@@ -81,7 +72,7 @@ JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
 # Log4j2 Config
 JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.isThreadContextMapInheritable=true"
 if [ -e "${CONF_DIR}/log4j2_client.properties" ]; then
-  JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.logging.type=log4j2 -Dlog4j2.configurationFile=${CONF_DIR}/log4j2_client.properties"
+  JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.configurationFile=${CONF_DIR}/log4j2_client.properties"
   JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.logs.path=${APP_DIR}/logs"
   if [[ "$args_str" == *" -m local "* || "$args_str" == *" --master local "* || "$args_str" == *" -e local "* || "$args_str" == *" --deploy-mode local "* ]]; then
     ntime=$(echo `date "+%N"`|sed -r 's/^0+//')

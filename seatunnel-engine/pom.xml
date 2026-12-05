@@ -24,23 +24,23 @@
     <artifactId>seatunnel-engine</artifactId>
     <packaging>pom</packaging>
     <name>SeaTunnel : Engine :</name>
-
     <modules>
-        <module>seatunnel-engine-client</module>
-        <module>seatunnel-engine-common</module>
-        <module>seatunnel-engine-server</module>
-        <module>seatunnel-engine-core</module>
-        <module>seatunnel-engine-storage</module>
-        <module>seatunnel-engine-serializer</module>
+        <module>seatunnel-engine-control-plane</module>
+        <module>seatunnel-engine-config</module>
+        <module>seatunnel-engine-rpc</module>
+        <module>seatunnel-engine-store-backends</module>
+        <module>seatunnel-engine-hazelcast-compat</module>
+        <module>seatunnel-engine-base</module>
+        <module>seatunnel-engine-planner</module>
+        <module>seatunnel-engine-runtime</module>
         <module>seatunnel-engine-ui</module>
+        <module>seatunnel-engine-maven-compat</module>
     </modules>
-
     <properties>
         <!--  SeaTunnel Engine use     -->
         <disruptor.version>3.4.4</disruptor.version>
         <oshi.version>6.6.5</oshi.version>
     </properties>
-
     <dependencyManagement>
         <dependencies>
             <!-- SeaTunnel engine use begin -->
@@ -57,7 +57,6 @@
             </dependency>
         </dependencies>
     </dependencyManagement>
-
     <dependencies>
         <dependency>
             <groupId>org.scala-lang</groupId>
@@ -65,4 +64,74 @@
             <scope>provided</scope>
         </dependency>
     </dependencies>
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>3.4.1</version>
+                    <executions>
+                        <execution>
+                            <id>enforce-control-plane-boundaries</id>
+                            <phase>validate</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>com.hazelcast:*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-*hazelcast*</exclude>
+                                            <exclude>org.apache.seatunnel:zeta-*hazelcast*</exclude>
+                                            <exclude>org.rocksdb:*</exclude>
+                                            <exclude>io.grpc:*</exclude>
+                                            <exclude>org.apache.seatunnel:imap-storage-file</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc-*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-cluster-*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-store-*</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>org.apache.seatunnel:seatunnel-engine-rpc-core</include>
+                                            <include>org.apache.seatunnel:seatunnel-engine-cluster-api</include>
+                                            <include>org.apache.seatunnel:seatunnel-engine-store-api</include>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Bind concrete cluster, storage and RPC providers at engine startup.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>enforce-control-plane-api-direction</id>
+                            <phase>validate</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-runtime</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-planner</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc-core</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-common</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-core</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-client</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-server</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-starter</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Control-plane APIs must be usable independently of the engine runtime and its launchers.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                    </executions>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
 </project>

@@ -18,8 +18,14 @@
 package org.apache.seatunnel.common.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -41,5 +47,27 @@ public class CommonTest {
         assertEquals(
                 Common.appRootDir().toString() + File.separator + "plugins.tar.gz",
                 Common.pluginTarball().toString());
+    }
+
+    @Test
+    public void externalJobsReceiveOnlyUserLibraries(@TempDir Path home) throws IOException {
+        Path lib = Files.createDirectory(home.resolve("lib"));
+        Path driver = Files.createFile(lib.resolve("jdbc.jar"));
+        Path custom = Files.createDirectory(lib.resolve("custom"));
+        Path extension = Files.createFile(custom.resolve("seatunnel-engine-extension.jar"));
+        Path userEngineJar = Files.createFile(lib.resolve("seatunnel-engine-extension-1.0.jar"));
+        Files.createFile(lib.resolve("seatunnel-engine-rocksdbjni-9.10.0.jar"));
+        Files.createFile(
+                lib.resolve("seatunnel-engine-store-hazelcast-imap-file-3.1.1-SNAPSHOT.jar"));
+        Files.createFile(
+                lib.resolve("seatunnel-engine-cluster-hazelcast-3.1.1-SNAPSHOT-vendor.jar"));
+        String original = Common.getSeaTunnelHome();
+        try {
+            Common.setSeaTunnelHome(home.toString());
+            assertEquals(
+                    Set.of(driver, extension, userEngineJar), new HashSet<>(Common.getLibJars()));
+        } finally {
+            Common.setSeaTunnelHome(original);
+        }
     }
 }

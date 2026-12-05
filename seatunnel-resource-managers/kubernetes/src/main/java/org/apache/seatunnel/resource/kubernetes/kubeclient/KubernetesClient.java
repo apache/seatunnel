@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.resource.kubernetes.kubeclient;
 
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesApiFailure;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesConfigMap;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesJob;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesPod;
@@ -32,29 +32,29 @@ import java.util.List;
  *
  * <p>The interface deliberately exposes SeaTunnel Kubernetes resource wrappers instead of SDK
  * models so submission and worker lifecycle code remain independent of the client library. Failures
- * are reported as {@link KubernetesClientException}, which keeps the relocated client library out
- * of the API of the shaded artifact.
+ * are reported as exceptions implementing {@link KubernetesApiFailure}, which keeps the relocated
+ * client library out of the API of the shaded artifact.
  */
 public interface KubernetesClient extends AutoCloseable {
 
     /**
      * Reads an existing ConfigMap before Pods reference it for runtime configuration.
      *
-     * @throws KubernetesClientException if the ConfigMap is absent or the request fails
+     * @throws RuntimeException if the ConfigMap is absent or the request fails
      */
     KubernetesConfigMap getConfigMap(String name);
 
     /**
      * Reads an existing Secret that Pods reference for runtime configuration or key values.
      *
-     * @throws KubernetesClientException if the Secret is absent or the request fails
+     * @throws RuntimeException if the Secret is absent or the request fails
      */
     KubernetesSecret getSecret(String name);
 
     /**
      * Creates the suspended owner Job and returns its server-assigned metadata.
      *
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     KubernetesJob createJob(KubernetesJob job);
 
@@ -66,35 +66,35 @@ public interface KubernetesClient extends AutoCloseable {
      *
      * @param owner created Job supplying the owner reference
      * @param resources accompanying resources in creation order
-     * @throws KubernetesClientException if any resource cannot be created
+     * @throws RuntimeException if any resource cannot be created
      */
     void createAccompanyingResources(KubernetesJob owner, List<KubernetesResource<?>> resources);
 
     /**
      * Reads the durable owner Job for one application.
      *
-     * @throws KubernetesClientException if the Job is absent or the API request fails
+     * @throws RuntimeException if the Job is absent or the API request fails
      */
     KubernetesJob getJob(String name);
 
     /**
      * Starts a previously suspended owner Job without replacing concurrent controller fields.
      *
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     void startJob(String name);
 
     /**
      * Creates one worker Pod owned by the application Job.
      *
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     void createPod(KubernetesPod pod);
 
     /**
      * Returns Pods matching a namespace-local label selector.
      *
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     List<KubernetesPod> listPods(String selector);
 
@@ -110,21 +110,21 @@ public interface KubernetesClient extends AutoCloseable {
     /**
      * Deletes one worker Pod and accepts an already absent Pod.
      *
-     * @throws KubernetesClientException if deletion fails for any reason other than absence
+     * @throws RuntimeException if deletion fails for any reason other than absence
      */
     void deletePod(String name);
 
     /**
      * Deletes the owner Job so Kubernetes also removes the resources it owns.
      *
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     void deleteApplication(String id);
 
     /**
      * Deletes all worker Pods while preserving the application master.
      *
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     void deleteWorkers(String id);
 

@@ -123,8 +123,8 @@ public final class KubernetesConstants {
     public static final String DISABLED = "disabled";
 
     /**
-     * Mandatory JDK module flags for Java 11+, mirroring the cluster launcher scripts. Hazelcast
-     * and the Kerberos configuration reload need this reflective access.
+     * Mandatory JDK module flags for Java 11+, mirroring the cluster launcher scripts. The default
+     * backend and the Kerberos configuration reload need this reflective access.
      */
     public static final List<String> MANDATORY_JVM_MODULE_FLAGS =
             Collections.unmodifiableList(

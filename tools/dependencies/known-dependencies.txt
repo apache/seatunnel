@@ -155,4 +155,11 @@ okio-jvm-3.6.0.jar
 protobuf-java-3.24.3.jar
 snakeyaml-2.2.jar
 swagger-annotations-1.6.11.jar
-
+httpclient-4.4.1.jar
+httpcore-4.4.1.jar
+kotlin-stdlib-1.8.21.jar
+kotlin-stdlib-jdk7-1.8.21.jar
+kotlin-stdlib-jdk8-1.8.21.jar
+netty-buffer-4.1.17.Final.jar
+netty-common-4.1.17.Final.jar
+seatunnel-shade-hadoop3-uber-3.1.4-3.0.1.jar

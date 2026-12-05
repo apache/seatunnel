@@ -112,7 +112,7 @@ Overall two steps:
 
 Entry class:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/execution/ExecutionPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/execution/ExecutionPlanGenerator.java`
 
 Core strategy:
 
@@ -124,14 +124,14 @@ This step ensures that async boundary Transform is not merged into upstream chai
 
 To identify "whether a TransformChain's starting point is a boundary" in physical execution flow phase, added:
 
-- `seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/actions/TransformChainConfig.java`
+- `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/actions/TransformChainConfig.java`
 
 And when creating `TransformChainAction`, write the chain's Transform `name` list to `config`:
 
 - Chain start: `getStartTransformName()`
 - Chain end: `getEndTransformName()`
 
-This way `PhysicalPlanGenerator` can determine whether the chain starts with a boundary via `TransformChainAction.getConfig()`.
+This way `PhysicalPlanBuilder` can determine whether the chain starts with a boundary via `TransformChainAction.getConfig()`.
 
 ---
 
@@ -139,7 +139,7 @@ This way `PhysicalPlanGenerator` can determine whether the chain starts with a b
 
 Entry class:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanBuilder.java`
 
 ### 4.1 Insertion Point: splitAsyncBoundaryFromFlow
 
@@ -168,11 +168,11 @@ UpstreamFlow
 To support "default capacity + override", two-layer passthrough:
 
 1. `IntermediateQueue` adds field `capacity` (0 means use default)
-   - `seatunnel-engine/seatunnel-engine-core/.../IntermediateQueue.java`
+   - `seatunnel-engine/seatunnel-engine-planner/src/main/java/org/apache/seatunnel/engine/core/dag/internal/IntermediateQueue.java`
 2. `IntermediateQueueConfig` adds field `capacity`, and writes from `IntermediateQueue` during `setFlowConfig`
-   - `seatunnel-engine/seatunnel-engine-server/.../IntermediateQueueConfig.java`
+   - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/config/IntermediateQueueConfig.java`
 3. When `SeaTunnelTask` creates `IntermediateQueueFlowLifeCycle`, passes `capacity` to TaskGroup, ultimately deciding runtime queue capacity
-   - `seatunnel-engine/seatunnel-engine-server/.../SeaTunnelTask.java`
+   - `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/task/SeaTunnelTask.java`
 
 Capacity selection rules:
 
@@ -222,7 +222,7 @@ Corresponding definition file:
 
 Implementation point:
 
-- `seatunnel-engine/seatunnel-engine-server/.../IntermediateBlockingQueue.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/task/group/queue/IntermediateBlockingQueue.java`
 
 Statistics method (similar to Flink's "blocking time measurement"):
 
@@ -432,17 +432,17 @@ Sink side usually already has "pre-Sink queue" as natural observation point, the
 
 ### 8.1 Why Choose Master Pull + Memory Aggregation
 
-Existing engine metrics pipeline mainly uses "Master RPC pull worker metrics" (`CoordinatorService.getRunningJobMetrics()`), so current implementation follows this pipeline, avoiding introducing extra IMap/Topic/serialization protocol and write amplification.
+Existing engine metrics pipeline mainly uses "Master RPC pull worker metrics" (`JobDispatcher.getRunningJobMetrics()`), so current implementation follows this pipeline, avoiding introducing extra IMap/Topic/serialization protocol and write amplification.
 
-### 8.2 RealtimeMetricsService
+### 8.2 RealtimeJobMetrics
 
 Implementation class:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeJobMetrics.java`
 
 Startup location (Master only):
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/EngineMember.java`
 
 Scheduling thread:
 
@@ -501,11 +501,11 @@ Route prefix:
 
 Registration location:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyHttpServer.java`
 
 Implementation Servlet:
 
-- `seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/rest/servlet/RealtimeMetricsServlet.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/rest/servlet/RealtimeMetricsServlet.java`
 
 ### 9.1 List Jobs with Observability Enabled
 
@@ -552,7 +552,7 @@ Response structure description:
   - `emitBlockedNs`, `bpRatio`
   - `queueSize`, `queueCapacity`, `queueFillRatio`
 
-> Current implementation's `queueId` is `IntermediateQueue`'s id. To avoid conflict with actionId and distinguish queue types, `PhysicalPlanGenerator` encodes queue id:
+> Current implementation's `queueId` is `IntermediateQueue`'s id. To avoid conflict with actionId and distinguish queue types, `PhysicalPlanBuilder` encodes queue id:
 >
 > - async boundary queue: `queueId = -2 * actionId` (negative even)
 > - sink split queue: `queueId = -(2 * actionId + 1)` (negative odd)
@@ -599,7 +599,7 @@ In Job Detail's DAG view:
 
 ### 11.2 Master Side Overhead
 
-- Once per second call to `CoordinatorService.getRunningJobMetrics()` (existing capability)
+- Once per second call to `JobDispatcher.getRunningJobMetrics()` (existing capability)
 - Memory: Each job max `retentionMinutes * 60 / (bucketMs/1000)` buckets, bucket saves edges/vertices aggregation results (only within window)
 
 ---
@@ -629,7 +629,7 @@ In Job Detail's DAG view:
 
 ### 14.1 Unit Tests (UT)
 
-- `seatunnel-engine-server`: Verify plan generation stability + observability config parsing.
+- `seatunnel-engine-runtime`: Verify plan generation stability + observability config parsing.
 - `seatunnel-engine-ui`: Verify percentage formatting and UI rendering.
 
 ### 14.2 End-to-End Tests (E2E/IT)

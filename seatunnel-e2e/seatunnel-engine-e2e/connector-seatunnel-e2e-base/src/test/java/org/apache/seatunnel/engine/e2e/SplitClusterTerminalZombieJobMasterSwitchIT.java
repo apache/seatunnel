@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
@@ -398,7 +399,7 @@ public class SplitClusterTerminalZombieJobMasterSwitchIT {
 
             // History is reconstructed from the zombie footprint before the state keys are removed,
             // so the rebuilt entry must carry the real job name and the real state timestamps.
-            JobHistoryService.JobState rebuiltHistory =
+            JobHistory.JobState rebuiltHistory =
                     standbyCoordinator.getJobHistoryService().getJobDetailState(jobId);
             Assertions.assertNotNull(rebuiltHistory);
             Assertions.assertEquals(JobStatus.FAILED, rebuiltHistory.getJobStatus());

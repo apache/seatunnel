@@ -60,7 +60,7 @@
                      frontend-maven-plugin, they are not part of the source release -->
                 <exclude>**/node_modules/**</exclude>
                 <exclude>**/node/**</exclude>
-                <exclude>seatunnel-engine/seatunnel-engine-server/src/main/resources/ui/**</exclude>
+                <exclude>seatunnel-engine/seatunnel-engine-runtime/src/main/resources/ui/**</exclude>
                 <!--github ignore-->
                 <exclude>**/.github/**</exclude>
                 <exclude>**/.dlc.json</exclude>

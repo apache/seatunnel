@@ -24,21 +24,17 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.SystemUtils;
 
 import org.apache.seatunnel.core.starter.command.Command;
 import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.client.EngineClientProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
+import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
-import com.hazelcast.client.HazelcastClient;
-import com.hazelcast.client.config.ClientConfig;
-import com.hazelcast.client.impl.clientside.HazelcastClientInstanceImpl;
-import com.hazelcast.client.impl.clientside.HazelcastClientProxy;
-import com.hazelcast.cluster.Address;
-import com.hazelcast.cluster.Member;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Collection;
+import java.util.Locale;
 import java.util.Set;
 
 /** This command is used to execute the SeaTunnel engine job by SeaTunnel API. */
@@ -54,49 +50,61 @@ public class ServerExecuteCommand implements Command<ServerCommandArgs> {
     @Override
     public void execute() {
         checkEnvironment();
-        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
-        if (this.serverCommandArgs.isShowClusterMembers()) {
-            showClusterMembers();
+        String role = serverCommandArgs.getClusterRole();
+        EngineConfig.ClusterRole selected = role(role);
+        if (serverCommandArgs.isShowClusterMembers()) {
+            EngineClientProvider.select(EngineYaml.clusterBackend())
+                    .printClusterMembers(serverCommandArgs.getClusterName());
             return;
         }
+        MemberConfiguration seaTunnelConfig = EngineYaml.load(selected);
+        configureRole(seaTunnelConfig, selected);
 
-        String clusterRole = this.serverCommandArgs.getClusterRole();
-        if (StringUtils.isNotBlank(clusterRole)) {
-            applyClusterRole(seaTunnelConfig, clusterRole);
-        } else {
-            seaTunnelConfig
-                    .getEngineConfig()
-                    .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+        ZetaMemberLauncher.start(
+                seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerDeployment());
+    }
+
+    /** Returns the selected provider's member snapshot for callers of the 3.1 CLI API. */
+    @SuppressWarnings("rawtypes")
+    public Set showClusterMembers() {
+        EngineClientProvider provider = EngineClientProvider.select(EngineYaml.clusterBackend());
+        if (provider instanceof EngineClientProvider.ReleasedMembership) {
+            return ((EngineClientProvider.ReleasedMembership) provider)
+                    .showClusterMembers(serverCommandArgs.getClusterName());
         }
+        throw new UnsupportedOperationException(
+                "The 3.1 membership snapshot is unavailable for " + provider.identifier());
+    }
 
-        SeaTunnelServerStarter.createHazelcastInstance(
-                seaTunnelConfig, Thread.currentThread().getName());
+    private static EngineConfig.ClusterRole role(String value) {
+        if (StringUtils.isBlank(value)) {
+            return EngineConfig.ClusterRole.MASTER_AND_WORKER;
+        }
+        try {
+            return EngineConfig.ClusterRole.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException failure) {
+            throw new EngineOperationException("Not supported cluster role: " + value, failure);
+        }
     }
 
     /**
      * Applies the cluster role to the SeaTunnel config based on the provided role string. Supports
      * master, worker and master_and_worker (case-insensitive).
      *
-     * @param seaTunnelConfig the SeaTunnel config to configure
+     * @param configuration the SeaTunnel config to configure
      * @param clusterRole the cluster role string
      */
     @VisibleForTesting
-    static void applyClusterRole(SeaTunnelConfig seaTunnelConfig, String clusterRole) {
-        if (EngineConfig.ClusterRole.MASTER.toString().equalsIgnoreCase(clusterRole)) {
-            seaTunnelConfig.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
-        } else if (EngineConfig.ClusterRole.WORKER.toString().equalsIgnoreCase(clusterRole)) {
-            seaTunnelConfig.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
+    static void applyClusterRole(MemberConfiguration configuration, String clusterRole) {
+        configureRole(configuration, role(clusterRole));
+    }
 
-            // in hazelcast lite node will not store IMap data.
-            seaTunnelConfig.getHazelcastConfig().setLiteMember(true);
-        } else if (EngineConfig.ClusterRole.MASTER_AND_WORKER
-                .toString()
-                .equalsIgnoreCase(clusterRole)) {
-            seaTunnelConfig
-                    .getEngineConfig()
-                    .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+    private static void configureRole(
+            MemberConfiguration configuration, EngineConfig.ClusterRole selected) {
+        if (selected == EngineConfig.ClusterRole.WORKER) {
+            configuration.configureWorkerRole();
         } else {
-            throw new SeaTunnelEngineException("Not supported cluster role: " + clusterRole);
+            configuration.getEngineConfig().setClusterRole(selected);
         }
     }
 
@@ -110,70 +118,5 @@ public class ServerExecuteCommand implements Command<ServerCommandArgs> {
 
     static boolean isUnsupportedJavaVersion() {
         return !SystemUtils.isJavaVersionAtLeast(JavaVersion.JAVA_11);
-    }
-
-    @VisibleForTesting
-    public Set<Member> showClusterMembers() {
-        HazelcastClientInstanceImpl client = null;
-        try {
-            String clusterName = serverCommandArgs.getClusterName();
-            if (StringUtils.isBlank(clusterName)) {
-                throw new SeaTunnelEngineException(
-                        "Cluster name is required. Please specify it using -cn or --cluster option.");
-            }
-            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
-            clientConfig.setClusterName(clusterName);
-            client =
-                    ((HazelcastClientProxy) HazelcastClient.newHazelcastClient(clientConfig))
-                            .client;
-            if (!client.getLifecycleService().isRunning()) {
-                throw new SeaTunnelEngineException(
-                        String.format(
-                                "cluster: %s is not running, Please start the cluster first.",
-                                clusterName));
-            }
-            Set<Member> members = client.getCluster().getMembers();
-            if (members.isEmpty()) {
-                System.out.println("No active members found in the cluster.");
-                return members;
-            }
-
-            Collection<Member> memberList = client.getClientClusterService().getMemberList();
-
-            Member masterMember = client.getClientClusterService().getMasterMember();
-            System.out.printf(
-                    "%-36s %-20s %-20s %-10s\n", "Member ID", "Address", "Role", "Version");
-
-            for (Member member : members) {
-                System.out.printf(
-                        "%-36s %-20s %-20s %-10s\n",
-                        member.getUuid(),
-                        member.getAddress(),
-                        getRole(masterMember.getAddress(), member),
-                        member.getVersion());
-            }
-            return members;
-        } catch (Exception e) {
-            throw new SeaTunnelEngineException("Failed to get cluster members information", e);
-        } finally {
-            if (client != null) {
-                try {
-                    client.shutdown();
-                } catch (Exception e) {
-                    log.warn("Failed to shutdown Hazelcast client", e);
-                }
-            }
-        }
-    }
-
-    private String getRole(Address masterAddress, Member member) {
-
-        if (member.isLiteMember()) {
-            return EngineConfig.ClusterRole.WORKER.toString();
-        }
-        if (masterAddress.toString().equals(member.getAddress().toString())) {
-            return "ACTIVE MASTER";
-        }
-        return EngineConfig.ClusterRole.MASTER.toString();
     }
 }

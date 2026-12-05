@@ -19,7 +19,8 @@ package org.apache.seatunnel.resource.kubernetes.kubeclient;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesApiFailure;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesConfigMap;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesJob;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesPod;
@@ -106,7 +107,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      *
      * @param name application Job name in this connection's namespace
      * @return current Job object, including server-assigned ownership metadata
-     * @throws KubernetesClientException if the Job is absent or the API request fails
+     * @throws RuntimeException if the Job is absent or the API request fails
      */
     @Override
     public KubernetesJob getJob(String name) {
@@ -179,8 +180,8 @@ final class DefaultKubernetesClient implements KubernetesClient {
      * Requests a worker pod whose owner reference is supplied by the caller.
      *
      * @param pod desired pod metadata and container specification
-     * @throws KubernetesClientException on admission or transport failure; an ambiguous request may
-     *     have created the pod and the caller remains responsible for compensating cleanup
+     * @throws RuntimeException on admission or transport failure; an ambiguous request may have
+     *     created the pod and the caller remains responsible for compensating cleanup
      */
     @Override
     public void createPod(KubernetesPod pod) {
@@ -196,7 +197,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      *
      * @param selector Kubernetes label selector restricted to this connection's namespace
      * @return current matching pods; a missing pod is not synthesized
-     * @throws KubernetesClientException if the API request fails
+     * @throws RuntimeException if the API request fails
      */
     @Override
     public List<KubernetesPod> listPods(String selector) {
@@ -226,7 +227,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      * Requests immediate deletion of one worker, accepting an already absent pod.
      *
      * @param name worker pod name in this connection's namespace
-     * @throws KubernetesClientException if deletion fails for any reason other than an absent pod
+     * @throws RuntimeException if deletion fails for any reason other than an absent pod
      */
     @Override
     public void deletePod(String name) {
@@ -247,7 +248,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      */
     @Override
     public void deleteApplication(String id) {
-        KubernetesClientException failure = null;
+        RuntimeException failure = null;
         try {
             batch.deleteNamespacedJob(id, namespace, null, null, 0, null, "Foreground", null);
         } catch (ApiException e) {
@@ -258,7 +259,10 @@ final class DefaultKubernetesClient implements KubernetesClient {
         try {
             // Workers are disposable, so they are deleted immediately.
             deletePods(KubernetesResourceIdentity.selector(id, KubernetesConstants.WORKER_ROLE), 0);
-        } catch (KubernetesClientException e) {
+        } catch (RuntimeException e) {
+            if (!(e instanceof KubernetesApiFailure)) {
+                throw e;
+            }
             if (failure == null) {
                 failure = e;
             } else {
@@ -270,7 +274,10 @@ final class DefaultKubernetesClient implements KubernetesClient {
             // checkpoint retention can finish before the container is killed.
             deletePods(
                     KubernetesResourceIdentity.selector(id, KubernetesConstants.MASTER_ROLE), null);
-        } catch (KubernetesClientException e) {
+        } catch (RuntimeException e) {
+            if (!(e instanceof KubernetesApiFailure)) {
+                throw e;
+            }
             if (failure == null) {
                 failure = e;
             } else {
@@ -297,8 +304,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      * Deletes all worker pods for an application while preserving its Job and master pod.
      *
      * @param id application Job name used by the worker ownership labels
-     * @throws KubernetesClientException if collection deletion fails for a reason other than
-     *     absence
+     * @throws RuntimeException if collection deletion fails for a reason other than absence
      */
     @Override
     public void deleteWorkers(String id) {
@@ -314,7 +320,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      * @param selector label selector of the Pods to delete
      * @param gracePeriodSeconds termination grace period in seconds, or {@code null} to keep the
      *     {@code terminationGracePeriodSeconds} declared by each Pod
-     * @throws KubernetesClientException if the request fails for a reason other than absence
+     * @throws RuntimeException if the request fails for a reason other than absence
      */
     private void deletePods(String selector, Integer gracePeriodSeconds) {
         try {
@@ -345,7 +351,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
      * <p>Shared with {@link InformerPodWatch} so failures that the informer observes through the
      * SDK keep the provider's exception type and the per-code watch policy.
      */
-    static KubernetesClientException wrap(ApiException failure) {
+    static RuntimeException wrap(ApiException failure) {
         String detail = failure.getMessage();
         String message =
                 detail == null || detail.isEmpty()
@@ -355,7 +361,7 @@ final class DefaultKubernetesClient implements KubernetesClient {
         if (!body.isEmpty()) {
             message = message + " - " + body;
         }
-        return new KubernetesClientException(failure.getCode(), message, failure);
+        return KubernetesRequestException.create(failure.getCode(), message, failure);
     }
 
     /**

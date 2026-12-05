@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.resource.kubernetes.kubeclient;
 
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesApiFailure;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesPod;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesWatch;
 
@@ -280,11 +280,8 @@ final class InformerPodWatch implements KubernetesWatch {
     }
 
     private static boolean isNonRetryable(Exception failure) {
-        if (failure instanceof KubernetesClientException) {
-            int code = ((KubernetesClientException) failure).getCode();
-            return code == 401 || code == 403 || code == 404;
-        }
-        return false;
+        int code = KubernetesApiFailure.codeOf(failure);
+        return code == 401 || code == 403 || code == 404;
     }
 
     /**

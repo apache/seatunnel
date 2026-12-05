@@ -18,6 +18,27 @@ long-running streaming jobs.
 
 ---
 
+## Cluster backend and control state
+
+SeaTunnel 3.1.0 configurations continue to start the Hazelcast backend. It owns membership and ID allocation, stores control state in Hazelcast IMaps, and sends engine member commands on the Hazelcast channel. Running the default engine on Kubernetes, including Kubernetes discovery for Hazelcast members, keeps this behavior.
+
+During a rolling upgrade with 3.1.0, old and new Hazelcast members can take either role. Rolling upgrades across coordination backends are unsupported. Two independent election systems can elect two active coordinators. Changing the backend requires a separate deployment.
+
+The distribution includes the Hazelcast member backend. An extension can register a cluster configuration provider with `BackendOptions` and supply its own member services. For a cluster with independent services, `rpc.transport` selects its member transport and `store.backend` selects the store for all control state. An omitted setting uses the default declared by the cluster provider. If the provider declares no default, configure the service explicitly. The selected providers interpret `rpc.options` and `store.options`.
+
+Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
+
+On upgrade, Maven resolves the 3.1.0 coordinates `serializer-api` and `serializer-protobuf` to `seatunnel-engine-serializer-api` and `seatunnel-engine-serializer-protobuf`, respectively.
+
+The distribution installs these providers in `lib/`. Maven users can update the version of a 3.1.0 storage dependency and keep its artifact ID. External plugins that use `imap-storage-plugins` or `checkpoint-storage-plugins` as their Maven parent or as a dependency of type `pom` still receive the corresponding storage API.
+
+| Artifact | Responsibility |
+|---|---|
+| `seatunnel-engine-store-api` | Control state, `IMapStorageFactory` and `CheckpointStorageFactory` contracts |
+| `seatunnel-engine-store-hazelcast` | Distributed recovery metadata and the Hazelcast `MapStore` adapter |
+| `seatunnel-engine-store-hazelcast-imap-file` | File persistence and WAL replay for Hazelcast IMap. The released `IMapStorageFactory` identifier is `hdfs`. |
+| `seatunnel-engine-store-checkpoint-local-file` and `seatunnel-engine-store-checkpoint-hdfs` | Checkpoint and savepoint files selected by `localfile` or `hdfs` |
+
 ## 1. Checkpoint Storage
 
 ### What is stored

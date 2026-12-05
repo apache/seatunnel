@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.resource.kubernetes.kubeclient;
 
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesConfigMap;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesJob;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesPod;
@@ -355,8 +355,8 @@ class DefaultKubernetesClientTest {
                                                                 .build())
                                         .build());
         try (KubernetesClient api = new DefaultKubernetesClient(client, "test")) {
-            KubernetesClientException failure =
-                    assertThrows(KubernetesClientException.class, () -> api.deletePod("worker"));
+            KubernetesRequestException failure =
+                    assertThrows(KubernetesRequestException.class, () -> api.deletePod("worker"));
             assertEquals(403, failure.getCode());
             assertTrue(failure.getCause() instanceof ApiException, failure.toString());
             // The Kubernetes Status body explains RBAC, quota and admission failures.

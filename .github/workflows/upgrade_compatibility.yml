@@ -18,6 +18,26 @@
 name: Upgrade Compatibility
 
 on:
+  # Forks run the released distribution against changes to the engine, its packaging and fixtures.
+  push:
+    branches-ignore:
+      - 'gh-readonly-queue/**'
+    paths:
+      - 'pom.xml'
+      - 'seatunnel-engine/**'
+      - '!seatunnel-engine/seatunnel-engine-ui/**'
+      - '!seatunnel-engine/**/*.md'
+      - 'seatunnel-core/seatunnel-starter/pom.xml'
+      - 'seatunnel-core/seatunnel-starter/src/main/**'
+      - 'seatunnel-dist/pom.xml'
+      - 'seatunnel-dist/src/main/assembly/**'
+      - 'config/seatunnel.yaml'
+      - 'config/hazelcast*.yaml'
+      - 'config/v2.batch.config.template'
+      - 'seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf'
+      - 'seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/**'
+      - 'tools/upgrade_compatibility/**'
+      - '.github/workflows/upgrade_compatibility.yml'
   workflow_dispatch:
     inputs:
       old_version:
@@ -49,6 +69,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch verified Maven wrapper
+        run: |
+          bash tools/github/prepare_maven_wrapper.sh "$RUNNER_TEMP/maven-wrapper"
+          cp "$RUNNER_TEMP/maven-wrapper/"* .mvn/wrapper/
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -62,14 +87,17 @@ jobs:
       - name: Free disk space
         run: bash tools/github/free_disk_space.sh
 
-      - name: Build current dev distribution
+      - name: Build current distribution and install storage plugin POMs
         run: >
-          ./mvnw -B -T 1 package
+          ./mvnw -B -T 1 install
           -DskipTests
           -DskipIT=true
           -Dlicense.skipAddThirdParty=true
           -Dskip.ui=true
-          -pl seatunnel-dist -am
+          -pl seatunnel-dist,:imap-storage-plugins,:checkpoint-storage-plugins -am
+
+      - name: Compile external storage plugins against the installed Maven artifacts
+        run: python3 tools/upgrade_compatibility/verify_storage_plugin_poms.py
 
       - name: Run upgrade compatibility scenarios
         run: |

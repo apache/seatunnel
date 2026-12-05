@@ -22,6 +22,7 @@ metadata:
 spec:
   serviceName: "seatunnel"
   replicas: 2
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app: seatunnel
@@ -30,17 +31,21 @@ spec:
       labels:
         app: seatunnel
     spec:
+      serviceAccountName: seatunnel-discovery-e2e
       containers:
         - name: seatunnel
-          image: seatunnel:latest
+          image: seatunnel-discovery-e2e:local
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5801
               name: client
-          command: [ 'sh' ]
+          readinessProbe:
+            tcpSocket:
+              port: client
+          command: [ 'bash' ]
           args:
             - "/opt/seatunnel/bin/seatunnel-cluster.sh"
-            - "-DJvmOption=-Xms2G -Xmx2G"
+            - "-DJvmOption=-Xms256m -Xmx768m"
           resources:
             limits:
               cpu: "1"

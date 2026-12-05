@@ -1,0 +1,454 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.checkpoint;
+
+import org.apache.seatunnel.shade.com.google.common.base.Suppliers;
+
+import org.apache.seatunnel.api.tracing.MDCTracer;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.CheckedExceptions;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
+import org.apache.seatunnel.engine.core.dag.actions.Action;
+import org.apache.seatunnel.engine.core.job.Job;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.rpc.CheckpointTaskGateway;
+import org.apache.seatunnel.engine.serializer.api.Serializer;
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
+import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
+import org.apache.seatunnel.engine.store.CheckpointControlStore;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+
+/**
+ * Used to manage all checkpoints for a job.
+ *
+ * <p>Maintain the life cycle of the {@link PipelineCheckpointCoordinator} through the {@link
+ * CheckpointPlan} and the status of the job.
+ */
+@Slf4j
+public class JobCheckpointManager {
+
+    private final Long jobId;
+
+    private final Supplier<CheckpointTaskGateway> taskGateway;
+
+    /**
+     * key: the pipeline id of the job; <br>
+     * value: the checkpoint coordinator of the pipeline;
+     */
+    private final Map<Integer, PipelineCheckpointCoordinator> coordinatorMap;
+
+    private final CheckpointStorage checkpointStorage;
+
+    private final CheckpointConfig checkpointConfig;
+
+    private final JobController jobMaster;
+
+    private final CheckpointMonitorService checkpointMonitorService;
+
+    private final Serializer serializer = new ProtoStuffSerializer();
+
+    /** Constructs the per-job checkpoint service and its coordinator instances. */
+    @FunctionalInterface
+    public interface Factory {
+        /**
+         * Creates the checkpoint manager for one job and its pipelines. The restore source
+         * identifies the job whose state is read when a submission resumes another job. The
+         * supplied gateways and control stores are resolved for the active member.
+         */
+        JobCheckpointManager create(
+                long jobId,
+                boolean isRestoreJob,
+                RestoreMode restoreMode,
+                Long restoreSourceJobId,
+                boolean masterFailoverRestore,
+                Supplier<CheckpointTaskGateway> taskGateway,
+                JobController jobMaster,
+                Map<Integer, CheckpointPlan> checkpointPlanMap,
+                CheckpointConfig checkpointConfig,
+                CheckpointStorage checkpointStorage,
+                ExecutorService executorService,
+                SeaTunnelEngineContext engineContext,
+                CheckpointMonitorService checkpointMonitorService,
+                BiFunction<Long, Integer, CheckpointControlStore<TaskLocation, TaskGroupLocation>>
+                        controlStores);
+    }
+
+    public JobCheckpointManager(
+            long jobId,
+            boolean isRestoreJob,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            boolean masterFailoverRestore,
+            Supplier<CheckpointTaskGateway> taskGateway,
+            JobController jobMaster,
+            Map<Integer, CheckpointPlan> checkpointPlanMap,
+            CheckpointConfig checkpointConfig,
+            CheckpointStorage checkpointStorage,
+            ExecutorService executorService,
+            SeaTunnelEngineContext engineContext,
+            CheckpointMonitorService checkpointMonitorService,
+            BiFunction<Long, Integer, CheckpointControlStore<TaskLocation, TaskGroupLocation>>
+                    controlStores) {
+        this.jobId = jobId;
+        this.taskGateway = Suppliers.memoize(taskGateway::get);
+        this.jobMaster = jobMaster;
+        this.checkpointStorage = checkpointStorage;
+        this.checkpointConfig = checkpointConfig;
+        this.checkpointMonitorService = checkpointMonitorService;
+        CounterStateStore<String> checkpointCounterStore =
+                engineContext.getStateStores().checkpointCounterStore();
+
+        this.coordinatorMap =
+                MDCTracer.tracing(checkpointPlanMap.values().parallelStream())
+                        .map(
+                                plan -> {
+                                    StateStoreCheckpointIDCounter idCounter =
+                                            new StateStoreCheckpointIDCounter(
+                                                    jobId,
+                                                    plan.getPipelineId(),
+                                                    checkpointCounterStore);
+                                    try {
+                                        idCounter.start();
+                                        PipelineState pipelineState = null;
+                                        if (checkpointConfig.isCheckpointEnable() && isRestoreJob) {
+                                            if (masterFailoverRestore) {
+                                                pipelineState =
+                                                        checkpointStorage
+                                                                .getLatestCheckpointByJobIdAndPipelineId(
+                                                                        String.valueOf(jobId),
+                                                                        String.valueOf(
+                                                                                plan
+                                                                                        .getPipelineId()));
+                                            }
+                                            if (pipelineState == null
+                                                    && restoreSourceJobId != null) {
+                                                pipelineState =
+                                                        getLatestCheckpointStateByType(
+                                                                String.valueOf(restoreSourceJobId),
+                                                                String.valueOf(
+                                                                        plan.getPipelineId()),
+                                                                restoreMode);
+                                            }
+                                            if (pipelineState != null) {
+                                                long checkpointId = pipelineState.getCheckpointId();
+                                                idCounter.setCount(checkpointId + 1);
+                                                log.info(
+                                                        "pipeline({}) restore with {} on checkpointId({})",
+                                                        plan.getPipelineId(),
+                                                        restoreMode,
+                                                        checkpointId);
+                                            }
+                                        }
+                                        return createCoordinator(
+                                                checkpointStorage,
+                                                checkpointConfig,
+                                                jobId,
+                                                plan,
+                                                idCounter,
+                                                pipelineState,
+                                                executorService,
+                                                controlStores.apply(jobId, plan.getPipelineId()),
+                                                isRestoreJob,
+                                                checkpointMonitorService);
+                                    } catch (Exception e) {
+                                        CheckedExceptions.sneakyThrow(e);
+                                    }
+                                    throw new RuntimeException("Never throw here.");
+                                })
+                        .collect(
+                                Collectors.toMap(
+                                        PipelineCheckpointCoordinator::getPipelineId,
+                                        Function.identity()));
+    }
+
+    private PipelineState getLatestCheckpointStateByType(
+            String sourceJobId, String pipelineId, RestoreMode restoreMode) throws Exception {
+        if (restoreMode == null || !restoreMode.isRestore()) {
+            return checkpointStorage.getLatestCheckpointByJobIdAndPipelineId(
+                    sourceJobId, pipelineId);
+        }
+        List<PipelineState> pipelineStates =
+                checkpointStorage.getCheckpointsByJobIdAndPipelineId(sourceJobId, pipelineId);
+        return pipelineStates.stream()
+                .filter(
+                        state ->
+                                CheckpointRestoreUtils.matchesRestoreCheckpointType(
+                                        deserializeCheckpoint(state).getCheckpointType(),
+                                        restoreMode))
+                .max(Comparator.comparingLong(PipelineState::getCheckpointId))
+                .orElse(null);
+    }
+
+    private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {
+        try {
+            return serializer.deserialize(pipelineState.getStates(), CompletedCheckpoint.class);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Trigger savepoints and return futures that complete when the pending savepoint checkpoints
+     * are acknowledged.
+     */
+    @SuppressWarnings("unchecked")
+    public PassiveCompletableFuture<CompletedCheckpoint>[] triggerSavePoints() {
+        return MDCTracer.tracing(coordinatorMap.values().parallelStream())
+                .map(PipelineCheckpointCoordinator::startSavepoint)
+                .toArray(PassiveCompletableFuture[]::new);
+    }
+
+    /**
+     * Trigger savepoints and return futures that complete after every checkpoint coordinator
+     * reaches a stable terminal state.
+     */
+    @SuppressWarnings("unchecked")
+    public PassiveCompletableFuture<CheckpointCoordinatorState>[]
+            triggerSavePointsAndWaitComplete() {
+        return MDCTracer.tracing(coordinatorMap.values().parallelStream())
+                .map(PipelineCheckpointCoordinator::startSavepointAndWaitComplete)
+                .toArray(PassiveCompletableFuture[]::new);
+    }
+
+    public void reportedPipelineRunning(int pipelineId, boolean alreadyStarted) {
+        log.debug(
+                "reported pipeline running stack: {}",
+                Arrays.toString(Thread.currentThread().getStackTrace()));
+        getCheckpointCoordinator(pipelineId).restoreCoordinator(alreadyStarted);
+        if (!alreadyStarted && checkpointMonitorService != null) {
+            checkpointMonitorService.onPipelineRestored(jobId, pipelineId);
+        }
+    }
+
+    protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
+        jobMaster.handleCheckpointError(pipelineId, neverRestore);
+    }
+
+    private PipelineCheckpointCoordinator getCheckpointCoordinator(TaskLocation taskLocation) {
+        return getCheckpointCoordinator(taskLocation.getPipelineId());
+    }
+
+    public void reportCheckpointErrorFromTask(TaskLocation taskLocation, String errorMsg) {
+        getCheckpointCoordinator(taskLocation).reportCheckpointErrorFromTask(errorMsg);
+    }
+
+    /** Factory used by the 3.1 facade to preserve its original coordinator return type. */
+    protected PipelineCheckpointCoordinator createCoordinator(
+            CheckpointStorage checkpointStorage,
+            CheckpointConfig checkpointConfig,
+            long jobId,
+            CheckpointPlan plan,
+            CheckpointIDCounter counter,
+            PipelineState pipelineState,
+            ExecutorService executor,
+            CheckpointControlStore<TaskLocation, TaskGroupLocation> store,
+            boolean restoring,
+            CheckpointMonitorService monitor) {
+        return new PipelineCheckpointCoordinator(
+                this,
+                checkpointStorage,
+                checkpointConfig,
+                jobId,
+                plan,
+                counter,
+                pipelineState,
+                executor,
+                store,
+                restoring,
+                monitor);
+    }
+
+    public PipelineCheckpointCoordinator getCheckpointCoordinator(int pipelineId) {
+        PipelineCheckpointCoordinator coordinator = coordinatorMap.get(pipelineId);
+        if (coordinator == null) {
+            throw new RuntimeException(
+                    String.format("The checkpoint coordinator(%s) don't exist", pipelineId));
+        }
+        return coordinator;
+    }
+
+    /**
+     * Called by the {@link Task}. <br>
+     * used by Task to report the {@link SeaTunnelTaskState} of the state machine.
+     */
+    public void reportedTask(TaskLocation location, SeaTunnelTaskState status) {
+        // task address may change during restore.
+        log.debug("reported task({}) status {}", location.getTaskID(), status);
+        getCheckpointCoordinator(location).reportedTask(location, status);
+    }
+
+    /**
+     * Called by the {@link SourceSplitEnumeratorTask}. <br>
+     * used by SourceSplitEnumeratorTask to tell PipelineCheckpointCoordinator pipeline will trigger
+     * close barrier by SourceSplitEnumeratorTask.
+     */
+    public void readyToClose(TaskLocation taskLocation) {
+        getCheckpointCoordinator(taskLocation).readyToClose(taskLocation);
+    }
+
+    /**
+     * Called by the {@link SourceSplitEnumeratorTask}. <br>
+     * used by SourceSplitEnumeratorTask to tell PipelineCheckpointCoordinator pipeline will trigger
+     * close barrier of idle task by SourceSplitEnumeratorTask.
+     */
+    public void readyToCloseIdleTask(TaskLocation taskLocation) {
+        getCheckpointCoordinator(taskLocation).readyToCloseIdleTask(taskLocation);
+    }
+
+    /**
+     * Called by the JobController. <br>
+     * Listen to the {@link PipelineStatus} of the {@link Pipeline}, which is used to shut down the
+     * running {@link CheckpointIDCounter} at the end of the pipeline.
+     */
+    public CompletableFuture<Void> listenPipeline(int pipelineId, PipelineStatus pipelineStatus) {
+        return getCheckpointCoordinator(pipelineId)
+                .getCheckpointIdCounter()
+                .shutdown(pipelineStatus);
+    }
+
+    /**
+     * Called by the JobController. <br>
+     * Listen to the {@link JobStatus} of the {@link Job}.
+     */
+    public void clearCheckpointIfNeed(JobStatus jobStatus) {
+        if (checkpointConfig.isCheckpointEnable()
+                && (jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)
+                && !isSavePointEnd()) {
+            if (jobStatus == JobStatus.CANCELED && checkpointConfig.isRetainAfterJobCancelled()) {
+                log.info(
+                        "Job {} has retain-after-job-cancelled enabled, retaining checkpoint data",
+                        jobId);
+            } else {
+                checkpointStorage.deleteCheckpoint(jobId + "");
+            }
+        }
+        if (checkpointMonitorService != null
+                && (jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)) {
+            checkpointMonitorService.cleanupJob(jobId);
+        }
+    }
+
+    /**
+     * Called by the JobController. <br>
+     * Returns whether the pipeline has completed; No need to deploy/restore the {@link SubPlan} if
+     * the pipeline has been completed;
+     */
+    public boolean isCompletedPipeline(int pipelineId) {
+        return getCheckpointCoordinator(pipelineId).isNoErrorCompleted();
+    }
+
+    /**
+     * Called by the {@link Task}. <br>
+     * used for the ack of the checkpoint, including the state snapshot of all {@link Action} within
+     * the {@link Task}.
+     */
+    public void acknowledgeTask(
+            TaskLocation location, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
+        log.debug("checkpoint manager received ack {}", location);
+        PipelineCheckpointCoordinator coordinator = getCheckpointCoordinator(location);
+        if (coordinator.isCompleted()) {
+            log.info("The checkpoint coordinator({}) is completed", location.getPipelineId());
+            return;
+        }
+        coordinator.acknowledgeTask(location, barrier, states);
+    }
+
+    public void triggerSchemaChangeBeforeCheckpoint(TaskLocation location) {
+        log.debug(
+                "checkpoint manager received schema-change-before checkpoint operation {}",
+                location);
+        PipelineCheckpointCoordinator coordinator = getCheckpointCoordinator(location);
+        if (coordinator.isCompleted()) {
+            log.info("The checkpoint coordinator({}) is completed", location.getPipelineId());
+            return;
+        }
+
+        coordinator.scheduleSchemaChangeBeforeCheckpoint();
+    }
+
+    public void triggerSchemaChangeAfterCheckpoint(TaskLocation location) {
+        log.debug(
+                "checkpoint manager received schema-change-after checkpoint operation {}",
+                location);
+        PipelineCheckpointCoordinator coordinator = getCheckpointCoordinator(location);
+        if (coordinator.isCompleted()) {
+            log.info("The checkpoint coordinator({}) is completed", location.getPipelineId());
+            return;
+        }
+
+        coordinator.scheduleSchemaChangeAfterCheckpoint();
+    }
+
+    public boolean isSavePointEnd() {
+        return coordinatorMap.values().stream()
+                .map(PipelineCheckpointCoordinator::isEndOfSavePoint)
+                .reduce((v1, v2) -> v1 && v2)
+                .orElse(false);
+    }
+
+    public boolean isPipelineSavePointEnd(PipelineLocation pipelineLocation) {
+        return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
+    }
+
+    CheckpointTaskGateway taskGateway() {
+        return taskGateway.get();
+    }
+
+    /**
+     * Cancels outstanding checkpoints for the pipeline and returns its coordinator's terminal
+     * state. A coordinator that has already completed retains its outcome.
+     */
+    public PassiveCompletableFuture<CheckpointCoordinatorState> cancelCheckpoint(int pipelineId) {
+        return getCheckpointCoordinator(pipelineId).cancelCheckpoint();
+    }
+
+    /** Returns a read-only future for the pipeline's terminal checkpoint coordinator state. */
+    public PassiveCompletableFuture<CheckpointCoordinatorState> waitCheckpointCoordinatorComplete(
+            int pipelineId) {
+        return getCheckpointCoordinator(pipelineId).waitCheckpointCoordinatorComplete();
+    }
+}

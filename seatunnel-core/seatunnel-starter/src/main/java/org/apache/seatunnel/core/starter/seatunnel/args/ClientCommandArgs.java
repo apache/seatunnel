@@ -27,7 +27,7 @@ import org.apache.seatunnel.core.starter.enums.DryRun;
 import org.apache.seatunnel.core.starter.enums.MasterType;
 import org.apache.seatunnel.core.starter.seatunnel.command.ClientExecuteCommand;
 import org.apache.seatunnel.core.starter.seatunnel.command.SeaTunnelConfValidateCommand;
-import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
+import org.apache.seatunnel.engine.common.config.SampleDryRunOptions;
 
 import com.beust.jcommander.IParameterValidator;
 import com.beust.jcommander.IStringConverter;
@@ -252,7 +252,7 @@ public class ClientCommandArgs extends AbstractCommandArgs {
 
     /** Returns the configured sample limit, or the default limit when it was not specified. */
     public int getSampleLimit() {
-        return sampleLimit == null ? DryRunSampleConfig.DEFAULT_LIMIT : sampleLimit;
+        return sampleLimit == null ? SampleDryRunOptions.DEFAULT_LIMIT : sampleLimit;
     }
 
     /** Validates options that depend on other command-line arguments. */
@@ -303,7 +303,7 @@ public class ClientCommandArgs extends AbstractCommandArgs {
         }
     }
 
-    /** Validates that a sample limit is between 1 and {@link DryRunSampleConfig#MAX_LIMIT}. */
+    /** Validates that a sample limit is between 1 and {@link SampleDryRunOptions#MAX_LIMIT}. */
     public static class PositiveIntegerValidator implements IParameterValidator {
         @Override
         public void validate(String name, String value) throws ParameterException {
@@ -312,9 +312,9 @@ public class ClientCommandArgs extends AbstractCommandArgs {
                 if (limit < 1) {
                     throw new ParameterException(name + " must be greater than zero.");
                 }
-                if (limit > DryRunSampleConfig.MAX_LIMIT) {
+                if (limit > SampleDryRunOptions.MAX_LIMIT) {
                     throw new ParameterException(
-                            name + " must not exceed " + DryRunSampleConfig.MAX_LIMIT + ".");
+                            name + " must not exceed " + SampleDryRunOptions.MAX_LIMIT + ".");
                 }
             } catch (NumberFormatException e) {
                 throw new ParameterException(name + " must be an integer.", e);

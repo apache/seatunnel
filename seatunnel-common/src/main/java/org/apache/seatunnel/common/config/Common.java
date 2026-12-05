@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -48,6 +49,10 @@ public class Common {
     public static final int COLLECTION_SIZE = 16;
 
     private static final int APP_LIB_DIR_DEPTH = 2;
+
+    private static final Pattern ENGINE_PROVIDER_JAR =
+            Pattern.compile(
+                    "seatunnel-engine-(?:(?:cluster|store)-.+|hazelcast-compat|rocksdbjni)-[0-9].*\\.jar");
 
     private static final int PLUGIN_LIB_DIR_DEPTH = 3;
 
@@ -142,7 +147,12 @@ public class Common {
         return Paths.get(getSeaTunnelHome(), "lib");
     }
 
-    /** return lib jars, which located in 'lib/*' or 'lib/{dir}/*'. */
+    /**
+     * Lists the job libraries under lib/ and its immediate subdirectories for external runtimes.
+     * The binary distribution installs versioned Zeta providers directly under lib/.
+     *
+     * @return JARs which may be added to a job's classpath
+     */
     public static List<Path> getLibJars() {
         Path libRootDir = Common.libDir();
         if (!Files.exists(libRootDir) || !Files.isDirectory(libRootDir)) {
@@ -151,6 +161,12 @@ public class Common {
         try (Stream<Path> stream = Files.walk(libRootDir, APP_LIB_DIR_DEPTH, FOLLOW_LINKS)) {
             return stream.filter(it -> !it.toFile().isDirectory())
                     .filter(it -> it.getFileName().toString().endsWith(".jar"))
+                    .filter(
+                            it ->
+                                    !libRootDir.equals(it.getParent())
+                                            || !ENGINE_PROVIDER_JAR
+                                                    .matcher(it.getFileName().toString())
+                                                    .matches())
                     .collect(Collectors.toList());
         } catch (IOException e) {
             throw new RuntimeException(e);

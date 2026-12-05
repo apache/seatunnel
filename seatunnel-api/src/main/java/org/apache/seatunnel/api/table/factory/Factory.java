@@ -19,25 +19,24 @@ package org.apache.seatunnel.api.table.factory;
 
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 
-/** todo: use PluginIdentifier. This is the SPI interface. */
+/**
+ * Identifies a table plugin and describes the options used to configure it. Factories are
+ * discovered through {@link java.util.ServiceLoader} in the connector class loader. Implement the
+ * source, sink, transform or catalog subinterface for each role the plugin provides.
+ */
 public interface Factory {
 
     /**
-     * Returns a unique identifier among same factory interfaces.
+     * Identifies this plugin within its factory role. Discovery compares identifiers ignoring case.
+     * Source and sink factories for the same connector may share an identifier.
      *
-     * <p>For consistency, an identifier should be declared as one lower case word (e.g. {@code
-     * kafka}). If multiple factories exist for different versions, a version should be appended
-     * using "-" (e.g. {@code elasticsearch-7}).
+     * <p>Use a short name such as {@code kafka}. Append a version when several versions are
+     * registered separately, for example {@code elasticsearch-7}.
      */
     String factoryIdentifier();
 
     /**
-     * Returns the rule for options.
-     *
-     * <p>1. Used to verify whether the parameters configured by the user conform to the rules of
-     * the options;
-     *
-     * <p>2. Used for Web-UI to prompt user to configure option value;
+     * Describes the options used by the planner for validation and by the web UI for configuration.
      */
     OptionRule optionRule();
 }

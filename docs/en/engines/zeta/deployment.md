@@ -21,3 +21,7 @@ Each deployment mode has different usage scenarios, advantages, and disadvantage
 [Hybrid Cluster Mode Deployment](hybrid-cluster-deployment.md)
 
 [Separated Cluster Mode Deployment](separated-cluster-deployment.md)
+
+### Engine runtime libraries
+
+Deploy the complete distribution on each Master, Worker and client. The Zeta launcher loads the engine's provider JARs from `lib/seatunnel-engine-*.jar` alongside `starter/seatunnel-starter.jar`. Keep these files from the same build when upgrading an installation or preparing a container image. A custom Java launcher can use `starter/seatunnel-starter.jar:lib/*` on Linux or `starter\seatunnel-starter.jar;lib\*` on Windows. Spark and Flink exclude the distribution's Zeta provider libraries when they ship job dependencies.

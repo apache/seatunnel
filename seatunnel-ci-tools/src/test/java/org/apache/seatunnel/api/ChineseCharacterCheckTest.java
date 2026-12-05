@@ -38,8 +38,6 @@ import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import static org.apache.seatunnel.api.ImportClassCheckTest.isWindows;
-
 @Slf4j
 public class ChineseCharacterCheckTest {
 
@@ -76,8 +74,8 @@ public class ChineseCharacterCheckTest {
 
     private void checkChineseCharacters(CheckScope scope) {
         // Define path fragments for source and test Java files
-        String mainPathFragment = isWindows ? "src\\main\\java" : "src/main/java";
-        String testPathFragment2 = isWindows ? "src\\test\\java" : "src/test/java";
+        String mainPathFragment = Paths.get("src", "main", "java").toString();
+        String testPathFragment2 = Paths.get("src", "test", "java").toString();
 
         try (Stream<Path> paths = Files.walk(Paths.get(".."), FileVisitOption.FOLLOW_LINKS)) {
             List<String> filesWithChinese = new ArrayList<>();

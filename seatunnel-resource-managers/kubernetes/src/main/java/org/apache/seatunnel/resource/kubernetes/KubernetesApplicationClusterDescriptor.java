@@ -18,14 +18,15 @@
 package org.apache.seatunnel.resource.kubernetes;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.engine.client.SeaTunnelClient;
-import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
-import org.apache.seatunnel.engine.client.deployment.SeatunnelClientProvider;
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.client.EngineClient;
+import org.apache.seatunnel.engine.client.EngineClientProvider;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatform;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
 import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicationCli;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
@@ -33,7 +34,8 @@ import org.apache.seatunnel.resource.kubernetes.config.KubernetesConfigMapEntry;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesEnvFromReference;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesEnvironmentVariable;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesApiFailure;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesRequestException;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesResourceIdentity;
@@ -50,22 +52,21 @@ import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesP
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesResource;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesSecret;
 
-import com.hazelcast.client.config.ClientConfig;
 import io.kubernetes.client.openapi.models.V1Pod;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /** Submits one isolated application Job and discovers its control plane on demand. */
 @Slf4j
-final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<String> {
+final class KubernetesApplicationClusterDescriptor implements ApplicationPlatform<String> {
 
     private final KubernetesClient api;
     private final ReadonlyConfig options;
@@ -315,8 +316,8 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
     private KubernetesConfigMap getReadableConfigMap(String name, String option) throws Exception {
         try {
             return api.getConfigMap(name);
-        } catch (KubernetesClientException failure) {
-            if (failure.getCode() == 403) {
+        } catch (RuntimeException failure) {
+            if (KubernetesApiFailure.codeOf(failure) == 403) {
                 log.warn(
                         "No permission to verify {} ConfigMap {}; continuing without validation",
                         option,
@@ -342,8 +343,8 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
     private KubernetesSecret getReadableSecret(String name, String option) throws Exception {
         try {
             return api.getSecret(name);
-        } catch (KubernetesClientException failure) {
-            if (failure.getCode() == 403) {
+        } catch (RuntimeException failure) {
+            if (KubernetesApiFailure.codeOf(failure) == 403) {
                 log.warn(
                         "No permission to verify {} Secret {}; continuing without validation",
                         option,
@@ -370,24 +371,20 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
 
     /** @return whether a failed request may still have been applied by the API server */
     private static boolean ambiguousOutcome(Exception failure) {
-        if (!(failure instanceof KubernetesClientException)) {
-            return false;
-        }
-        int code = ((KubernetesClientException) failure).getCode();
+        int code = KubernetesApiFailure.codeOf(failure);
         return code == 0 || code >= 500;
     }
 
     private static Exception describe(String id, Exception failure) {
-        if (!(failure instanceof KubernetesClientException)) {
+        int code = KubernetesApiFailure.codeOf(failure);
+        if (code < 0) {
             return failure;
         }
-        KubernetesClientException clientFailure = (KubernetesClientException) failure;
-        return new KubernetesClientException(
-                clientFailure.getCode(),
+        return KubernetesRequestException.create(
+                code,
                 String.format(
-                        "Kubernetes application deployment failed for %s (HTTP %d)",
-                        id, clientFailure.getCode()),
-                clientFailure);
+                        "Kubernetes application deployment failed for %s (HTTP %d)", id, code),
+                failure);
     }
 
     private String awaitMaster(String id, long timeoutMillis) throws Exception {
@@ -421,18 +418,16 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
 
     /** Discovers the running master Pod without creating an Engine client. */
     @Override
-    public SeatunnelClientProvider retrieve(String applicationId) throws Exception {
+    public Supplier<? extends EngineClient> retrieve(String applicationId) throws Exception {
         validateApplicationId(applicationId);
         long timeout = options.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS);
         String host = awaitMaster(applicationId, timeout);
-        String address = masterAddress(host, options.get(ApplicationOptions.MASTER_PORT));
-        ClientConfig config = ConfigProvider.locateAndGetClientConfig();
-        config.setClusterName(SeatunnelApplicationConfig.clusterName(applicationId));
-        config.getNetworkConfig().setAddresses(Collections.singletonList(address));
-        config.getConnectionStrategyConfig()
-                .getConnectionRetryConfig()
-                .setClusterConnectTimeoutMillis(timeout);
-        return () -> new SeaTunnelClient(config);
+        MemberEndpoint address =
+                new MemberEndpoint(host, options.get(ApplicationOptions.MASTER_PORT));
+        String name = ApplicationConfiguration.clusterName(applicationId);
+        String backend = EngineYaml.clusterBackend();
+        EngineClientProvider clients = EngineClientProvider.select(backend);
+        return () -> clients.connect(name, address, timeout);
     }
 
     private static String masterAddress(String host, int port) {

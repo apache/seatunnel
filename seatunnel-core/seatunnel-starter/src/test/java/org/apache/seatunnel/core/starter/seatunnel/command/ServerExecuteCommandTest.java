@@ -21,7 +21,7 @@ import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.junit.jupiter.api.Assertions;
@@ -78,7 +78,7 @@ public class ServerExecuteCommandTest {
         // invalid value
         SeaTunnelConfig invalidConfig = new SeaTunnelConfig();
         Assertions.assertThrows(
-                SeaTunnelEngineException.class,
+                EngineOperationException.class,
                 () -> ServerExecuteCommand.applyClusterRole(invalidConfig, "invalid_role"));
     }
 

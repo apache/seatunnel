@@ -61,7 +61,7 @@ void testValidConfigWithTablePath() {
 
 每个测试方法尽量只覆盖一个断言范围，失败时能直接定位单一行为。
 
-引擎侧真实 mock 案例：`JobInfoServiceNullSafetyTest`（模块：`seatunnel-engine-server`）
+引擎侧真实 mock 案例：`JobInfoServiceNullSafetyTest`（模块：`seatunnel-engine-hazelcast-compat`）
 
 ```java
 @BeforeEach
@@ -81,7 +81,7 @@ void setUp() {
     when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO))
             .thenReturn(finishedJobVertexInfoMap);
 
-    jobInfoService = new JobInfoService(nodeEngine);
+    jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
 }
 
 @Test

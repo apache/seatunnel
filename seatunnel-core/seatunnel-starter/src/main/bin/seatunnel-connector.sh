@@ -47,6 +47,11 @@ fi
 
 set +u
 CLASS_PATH=${APP_DIR}/connectors/*:${APP_JAR}:${APP_DIR}/lib/seatunnel-transforms-v2.jar
+for engine_jar in "${APP_DIR}"/lib/seatunnel-engine-*.jar; do
+  if [ -f "${engine_jar}" ]; then
+    CLASS_PATH="${CLASS_PATH}:${engine_jar}"
+  fi
+done
 
 # The second pattern drops the notice log4j-api writes to stdout on every JVM newer than Java 8,
 # which would otherwise be parsed as extra connector identifiers by the connector check output.
@@ -56,7 +61,7 @@ CLASS_PATH=${APP_DIR}/connectors/*:${APP_JAR}:${APP_DIR}/lib/seatunnel-transform
 # the exit below. PIPESTATUS[0] then reports java's own status rather than grep's, which previously
 # let a failing java run be reported as success.
 set +e
-java -cp ${CLASS_PATH} ${LOAD_CLASS} ${args} \
+java -cp "${CLASS_PATH}" ${LOAD_CLASS} ${args} \
   | grep -v --line-buffered \
          -e 'org\.apache\.seatunnel\.plugin\.discovery\.AbstractPluginDiscovery' \
          -e '^WARNING: sun\.reflect\.Reflection\.getCallerClass is not supported'

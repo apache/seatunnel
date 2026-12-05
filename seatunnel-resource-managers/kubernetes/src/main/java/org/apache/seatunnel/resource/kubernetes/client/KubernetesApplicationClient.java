@@ -18,7 +18,7 @@
 package org.apache.seatunnel.resource.kubernetes.client;
 
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
-import org.apache.seatunnel.resource.kubernetes.exception.KubernetesClientException;
+import org.apache.seatunnel.resource.kubernetes.exception.KubernetesApiFailure;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesResourceIdentity;
@@ -81,8 +81,8 @@ public final class KubernetesApplicationClient implements AutoCloseable {
                 }
             }
             return state;
-        } catch (KubernetesClientException e) {
-            if (e.getCode() != 404) {
+        } catch (RuntimeException e) {
+            if (KubernetesApiFailure.codeOf(e) != 404) {
                 throw e;
             }
             log.debug("Kubernetes application {} no longer exists", applicationId);

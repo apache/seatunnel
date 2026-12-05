@@ -20,8 +20,9 @@ package org.apache.seatunnel.resource.kubernetes.config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionUtil;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 
 import lombok.Getter;
@@ -87,7 +88,8 @@ public final class KubernetesApplicationConfig {
     private static final String ENV_NAME_PATTERN = "[A-Za-z_][A-Za-z0-9_]*";
 
     /** Accepted suffixes of the runtime files the engine and Log4j2 read. */
-    private static final List<String> HAZELCAST_SUFFIXES = Arrays.asList(".yaml", ".yml", ".xml");
+    private static final List<String> MEMBER_CONFIG_SUFFIXES =
+            Arrays.asList(".yaml", ".yml", ".xml");
 
     private static final List<String> ENGINE_SUFFIXES = Arrays.asList(".yaml", ".yml");
 
@@ -103,8 +105,8 @@ public final class KubernetesApplicationConfig {
     private final String seatunnelHome;
     private final String checkpointDirectory;
     private final String secretDirectory;
-    private final String masterHazelcastConfig;
-    private final String workerHazelcastConfig;
+    private final String masterMemberConfig;
+    private final String workerMemberConfig;
     private final String masterJvmOptions;
     private final String workerJvmOptions;
     private final String jvmOptions;
@@ -129,6 +131,18 @@ public final class KubernetesApplicationConfig {
     private final List<KubernetesToleration> masterTolerations;
     private final List<KubernetesToleration> workerTolerations;
 
+    /** Returns the master member configuration path for callers compiled against 3.1.0. */
+    @Deprecated
+    public String getMasterHazelcastConfig() {
+        return masterMemberConfig;
+    }
+
+    /** Returns the worker member configuration path for callers compiled against 3.1.0. */
+    @Deprecated
+    public String getWorkerHazelcastConfig() {
+        return workerMemberConfig;
+    }
+
     private KubernetesApplicationConfig(
             ApplicationSpecification specification, ReadonlyConfig options) {
         this.specification = specification;
@@ -141,12 +155,10 @@ public final class KubernetesApplicationConfig {
         this.seatunnelHome = absolutePath(options, KubernetesOptions.SEATUNNEL_HOME);
         this.checkpointDirectory = absolutePath(options, KubernetesOptions.CHECKPOINT_DIRECTORY);
         this.secretDirectory = absolutePath(options, KubernetesOptions.SECRET_DIRECTORY);
-        this.masterHazelcastConfig =
-                hazelcastConfigPath(
-                        options, KubernetesOptions.MASTER_HAZELCAST_CONFIG, seatunnelHome);
-        this.workerHazelcastConfig =
-                hazelcastConfigPath(
-                        options, KubernetesOptions.WORKER_HAZELCAST_CONFIG, seatunnelHome);
+        this.masterMemberConfig =
+                memberConfigPath(options, KubernetesOptions.MASTER_MEMBER_CONFIG, seatunnelHome);
+        this.workerMemberConfig =
+                memberConfigPath(options, KubernetesOptions.WORKER_MEMBER_CONFIG, seatunnelHome);
         this.masterJvmOptions =
                 jvmOptionsFile(options, KubernetesOptions.MASTER_JVM_OPTIONS, seatunnelHome);
         this.workerJvmOptions =
@@ -203,8 +215,8 @@ public final class KubernetesApplicationConfig {
     /**
      * Reads the master's localized application specification from a local file.
      *
-     * <p>Common application fields are decoded by SeatunnelApplicationConfig; this class restores
-     * the Kubernetes fields needed to create workers. Credentials come from the master's service
+     * <p>Common application fields are decoded by ApplicationConfiguration; this class restores the
+     * Kubernetes fields needed to create workers. Credentials come from the master's service
      * account, not the submitter-local kubeconfig.
      *
      * @param path localized application properties
@@ -246,7 +258,7 @@ public final class KubernetesApplicationConfig {
             Path mountedJobConfig = Paths.get(jobConfigFile);
             if (Files.isRegularFile(mountedJobConfig)) {
                 properties.setProperty(
-                        SeatunnelApplicationConfig.JOB_CONFIG_KEY,
+                        ApplicationConfiguration.JOB_CONFIG_KEY,
                         new String(Files.readAllBytes(mountedJobConfig), StandardCharsets.UTF_8));
             } else if (inlineJobConfiguration.isEmpty()) {
                 throw new IOException(
@@ -263,11 +275,11 @@ public final class KubernetesApplicationConfig {
                         jobConfigFile);
             }
         }
-        return from(SeatunnelApplicationConfig.fromProperties(properties), options);
+        return from(ApplicationConfiguration.fromProperties(properties), options);
     }
 
     private static String inlineJobConfiguration(Properties properties) {
-        String inline = properties.getProperty(SeatunnelApplicationConfig.JOB_CONFIG_KEY);
+        String inline = properties.getProperty(ApplicationConfiguration.JOB_CONFIG_KEY);
         if (inline == null) {
             return "";
         }
@@ -294,7 +306,7 @@ public final class KubernetesApplicationConfig {
 
     private static KubernetesApplicationConfig read(Properties properties) throws IOException {
         return from(
-                SeatunnelApplicationConfig.fromProperties(properties),
+                ApplicationConfiguration.fromProperties(properties),
                 ReadonlyConfig.fromMap(kubernetesOptions(properties)));
     }
 
@@ -321,7 +333,7 @@ public final class KubernetesApplicationConfig {
      * object.
      */
     public void write(Writer writer) throws IOException {
-        Properties properties = SeatunnelApplicationConfig.toProperties(specification);
+        Properties properties = ApplicationConfiguration.toProperties(specification);
         properties.setProperty(KubernetesOptions.NAMESPACE.key(), namespace);
         properties.setProperty(KubernetesOptions.IMAGE.key(), image);
         properties.setProperty(KubernetesOptions.IMAGE_PULL_POLICY.key(), getImagePullPolicy());
@@ -334,16 +346,17 @@ public final class KubernetesApplicationConfig {
         if (jobConfigFile != null) {
             // The master replaces the inline job with the mounted file. Keeping the submitted text
             // as well would expose it through the Job object for the retention period.
-            properties.remove(SeatunnelApplicationConfig.JOB_CONFIG_KEY);
+            properties.remove(ApplicationConfiguration.JOB_CONFIG_KEY);
             properties.setProperty(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile);
         }
-        if (masterHazelcastConfig != null) {
+        // A 3.1.0 application master reads these persisted option names.
+        if (masterMemberConfig != null) {
             properties.setProperty(
-                    KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), masterHazelcastConfig);
+                    KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), masterMemberConfig);
         }
-        if (workerHazelcastConfig != null) {
+        if (workerMemberConfig != null) {
             properties.setProperty(
-                    KubernetesOptions.WORKER_HAZELCAST_CONFIG.key(), workerHazelcastConfig);
+                    KubernetesOptions.WORKER_HAZELCAST_CONFIG.key(), workerMemberConfig);
         }
         properties.setProperty(
                 KubernetesOptions.JVM_OPTIONS.key(),
@@ -802,14 +815,14 @@ public final class KubernetesApplicationConfig {
     }
 
     /**
-     * Resolves one Hazelcast member configuration file.
+     * Resolves one cluster member configuration file.
      *
      * @param options resolved deployment settings
      * @param option role-specific option
      * @param seatunnelHome distribution home used for relative file names
      * @return absolute container path, or {@code null} to keep the built-in configuration
      */
-    private static String hazelcastConfigPath(
+    private static String memberConfigPath(
             ReadonlyConfig options, Option<String> option, String seatunnelHome) {
         String value = optionalNonBlank(options, option);
         if (value == null) {
@@ -829,11 +842,7 @@ public final class KubernetesApplicationConfig {
             }
             path = configDirectory(seatunnelHome) + value;
         }
-        String lowerCase = path.toLowerCase(Locale.ROOT);
-        if (!hasSuffix(lowerCase, HAZELCAST_SUFFIXES)) {
-            throw new IllegalArgumentException(
-                    option.key() + " must reference a .yaml, .yml or .xml file");
-        }
+        EngineYaml.clusterProvider().validateApplicationMemberFile(option.key(), path);
         return path;
     }
 
