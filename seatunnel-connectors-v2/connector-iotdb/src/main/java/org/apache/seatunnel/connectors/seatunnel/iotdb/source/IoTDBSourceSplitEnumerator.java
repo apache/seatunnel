@@ -29,6 +29,7 @@ import org.apache.seatunnel.connectors.seatunnel.iotdb.state.IoTDBSourceState;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -110,8 +111,8 @@ public class IoTDBSourceSplitEnumerator
     }
 
     /**
-     * split the time range into numPartitions parts if numPartitions is 1, use the whole time range
-     * if (end - start) < numPartitions, use (end - start) partitions
+     * Splits the inclusive time range into adjacent partitions. The first partitions get one extra
+     * timestamp when the range cannot be divided evenly.
      *
      * <p>eg: start = 1, end = 10, numPartitions = 2 sql = "select * from test where age > 0 and age
      * < 10"
@@ -167,21 +168,28 @@ public class IoTDBSourceSplitEnumerator
             sqlBase = sqls[0];
             sqlCondition = sqls[1];
         }
-        long size = (end - start) / numPartitions + 1;
-        long remainder = (end + 1 - start) % numPartitions;
-        if (end - start < numPartitions) {
-            numPartitions = (int) (end - start);
+        if (numPartitions <= 0 || start > end) {
+            throw new IotdbConnectorException(
+                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
+                    "Time partitioning requires num_partitions > 0 and lower_bound <= upper_bound");
         }
-        if (tableId != null) {
-            long range = end - start + 1;
-            numPartitions = (int) Math.min(conf.get(NUM_PARTITIONS), range);
-            size = range / numPartitions;
-            remainder = range % numPartitions;
-        }
-        long currentStart = start;
-        int i = 0;
-        while (i < numPartitions) {
-            long partitionSize = tableId == null ? size : size + (i < remainder ? 1 : 0);
+        // The inclusive range can span all 2^64 signed long timestamps.
+        BigInteger currentStart = BigInteger.valueOf(start);
+        BigInteger distance = BigInteger.valueOf(end).subtract(currentStart);
+        BigInteger range = distance.add(BigInteger.ONE);
+        BigInteger maxPartitions = tableId == null ? distance.max(BigInteger.ONE) : range;
+        numPartitions = maxPartitions.min(BigInteger.valueOf(numPartitions)).intValueExact();
+        BigInteger[] division = range.divideAndRemainder(BigInteger.valueOf(numPartitions));
+        int remainder = division[1].intValueExact();
+        for (int i = 0; i < numPartitions; i++) {
+            BigInteger nextStart = currentStart.add(division[0]);
+            if (i < remainder) {
+                nextStart = nextStart.add(BigInteger.ONE);
+            }
+            String upperBound =
+                    i == numPartitions - 1 && end == Long.MAX_VALUE
+                            ? " <= " + end
+                            : " < " + nextStart;
             String query =
                     " where ("
                             + RESERVED_TIME
@@ -189,14 +197,9 @@ public class IoTDBSourceSplitEnumerator
                             + currentStart
                             + " and "
                             + RESERVED_TIME
-                            + " < "
-                            + (currentStart + partitionSize)
+                            + upperBound
                             + ") ";
-            i++;
-            currentStart += partitionSize;
-            if (tableId == null && i + 1 <= numPartitions) {
-                currentStart = currentStart - remainder;
-            }
+            currentStart = nextStart;
             query = sqlBase + query;
             if (!Strings.isNullOrEmpty(sqlCondition)) {
                 query = query + " and ( " + sqlCondition + " ) ";
@@ -206,7 +209,9 @@ public class IoTDBSourceSplitEnumerator
             }
             iotDBSourceSplits.add(
                     new IoTDBSourceSplit(
-                            tableId == null ? String.valueOf(query.hashCode()) : tableId + ":" + i,
+                            tableId == null
+                                    ? String.valueOf(query.hashCode())
+                                    : tableId + ":" + (i + 1),
                             query,
                             tableId));
         }

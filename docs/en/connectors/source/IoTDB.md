@@ -85,7 +85,7 @@ All tables share the source-level connection and client options, including `node
 
 `schema.table` identifies the output table for downstream routing; it does not change the IoTDB path in the SQL. Each schema must match its query's columns in order, starting with the time column. Different entries can have different field names and types.
 
-For a table with time partitions, provide all three partition options, a positive `num_partitions`, and `lower_bound < upper_bound`. The range is inclusive at both configured bounds and is divided into non-overlapping partitions. At most one partition per timestamp is created. `upper_bound = Long.MAX_VALUE` and ranges whose inclusive size exceeds `Long.MAX_VALUE` are not supported. Without partition options, that table's SQL runs unchanged as one split. Existing root-level partition behavior is unchanged.
+For a table with time partitions, provide all three partition options, a positive `num_partitions`, and `lower_bound < upper_bound`. The range is inclusive at both configured bounds and is divided into non-overlapping partitions. At most one partition per timestamp is created. `upper_bound = Long.MAX_VALUE` and ranges whose inclusive size exceeds `Long.MAX_VALUE` are not supported. Without partition options, that table's SQL runs unchanged as one split.
 
 Per-table time partitioning supports simple SELECT projections with optional WHERE and ALIGN BY clauses. Functions in the SELECT list, subqueries, quoted expressions/identifiers, SQL comments, semicolons, GROUP BY, ORDER BY, LIMIT/OFFSET, SLIMIT/SOFFSET, FILL and INTO are rejected in this mode because adding a time predicate cannot safely preserve their semantics. Leave partition options unset to execute such queries unchanged.
 
@@ -124,30 +124,17 @@ When the SQL uses `align by device`, the second field normally describes the IoT
 
 You can use the time column as a partition key in SQL queries.
 
-#### num_partitions [int]
+### num_partitions [int]
 
-the number of partitions
+The requested number of time partitions. See [Time-Range Partitioning](#time-range-partitioning) for the root-level split rules.
 
 ### upper_bound [long]
 
-the upper bound of the time range
+The last timestamp included in the query.
 
 ### lower_bound [long]
 
-the lower bound of the time range
-
-```
-     split the time range into numPartitions parts
-     if numPartitions = 1, the whole time range will be used
-     if (upper_bound - lower_bound) < numPartitions, will use (upper_bound - lower_bound) as numPartitions
-     
-     eg: lower_bound = 1, upper_bound = 10, numPartitions = 2
-     sql = "select * from test where age > 0 and age < 10"
-     
-     split result:
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+The first timestamp included in the query.
 
 ## Examples
 
@@ -277,10 +264,11 @@ The data format loaded to SeaTunnelRow is as follows:
 
 `lower_bound`, `upper_bound`, and `num_partitions` together let SeaTunnel split a single bounded query into multiple sub-queries, one per time partition. The partitions are distributed across the configured `parallelism`, so each sub-task owns a non-overlapping time slice.
 
-The split rule is:
+With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
 
-- If `num_partitions = 1`, the entire range `[lower_bound, upper_bound]` is used as a single partition.
-- Otherwise the range is divided into `num_partitions` equal slices. If `upper_bound - lower_bound < num_partitions`, the connector falls back to `upper_bound - lower_bound` partitions.
+Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+
+For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 
 For example, with `lower_bound = 1`, `upper_bound = 10`, and `num_partitions = 2` against the SQL `select * from test where age > 0 and age < 10`, the connector generates:
 
