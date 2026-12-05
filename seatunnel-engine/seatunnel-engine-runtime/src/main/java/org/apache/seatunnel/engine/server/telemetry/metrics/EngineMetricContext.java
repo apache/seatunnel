@@ -17,12 +17,26 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics;
 
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 
 /** Live node information used by engine Prometheus collectors during each scrape. */
 public interface EngineMetricContext {
     /** Returns the local engine whose coordination role may change between scrapes. */
     EngineMember server();
+
+    /**
+     * Looks up the local coordinator for this scrape. Leadership may change after a readiness
+     * check.
+     *
+     * @return the local coordinator
+     * @throws EngineOperationException if this member loses leadership or the coordinator is
+     *     starting
+     */
+    default JobDispatcher coordinator() {
+        return server().getCoordinatorService();
+    }
 
     /** Current leadership as observed by the cluster membership provider. */
     boolean isMaster();

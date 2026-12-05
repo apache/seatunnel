@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.hazelcast;
 
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
 
@@ -34,6 +37,15 @@ public final class HazelcastEngineMetricContext implements EngineMetricContext {
     @Override
     public SeaTunnelServer server() {
         return node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+    }
+
+    @Override
+    public JobDispatcher coordinator() {
+        try {
+            return server().getCoordinatorService();
+        } catch (SeaTunnelEngineException unavailable) {
+            throw new EngineOperationException(unavailable.getMessage(), unavailable);
+        }
     }
 
     @Override

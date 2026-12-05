@@ -53,7 +53,7 @@ public abstract class AbstractCollector extends Collector {
     }
 
     protected JobDispatcher getCoordinatorService() {
-        return getServer().getCoordinatorService();
+        return context.coordinator();
     }
 
     /**
