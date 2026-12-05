@@ -16,10 +16,10 @@
  */
 
 /**
- * Worker implementations for deployed tasks. Task payloads from SeaTunnel 3.1 refer to classes
- * in this package. The Hazelcast compatibility adapter accepts the released reader and writer
- * registration operations and schema-change checkpoint operations and dispatches them to the
- * worker using engine-owned endpoints and futures.
+ * Worker implementations for deployed tasks. Task payloads from SeaTunnel 3.1 refer to classes in
+ * this package. The Hazelcast compatibility adapter accepts the released reader and writer
+ * registration operations and schema-change checkpoint operations and dispatches them to the worker
+ * using engine-owned endpoints and futures.
  *
  * <p>Applications that linked directly to Hazelcast address or invocation-future methods on
  * SeaTunnelTask, SourceSplitEnumeratorTask or SinkAggregatedCommitterTask need to migrate those
