@@ -398,15 +398,6 @@ assert_output_with_retry() {
     done
 }
 
-run_isolated_launcher() {
-    local dist="$1" rpc="$2" store="$3"
-    local log_file="${dist}/${rpc}-launcher.log"
-    SEATUNNEL_HOME="${dist}" SEATUNNEL_CONFIG="${dist}/config/seatunnel.yaml" \
-        run_with_timeout "${JOB_TIMEOUT_SECONDS}" bash "${dist}/bin/seatunnel-cluster.sh" --role worker \
-        > "${log_file}" 2>&1
-    grep -Fq "Started isolated worker using ${rpc} and ${store}" "${log_file}" || fail "Isolated member startup failed; see ${log_file}"
-}
-
 verify_isolated_launcher() {
     local dist="${RUN_DIR}/isolated-member" java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     local classes="${dist}/provider" jar
@@ -424,6 +415,10 @@ seatunnel:
     backup-count: 3
     cluster:
       backend: upgrade-probe
+    rpc:
+      transport: probe-rpc
+    store:
+      backend: probe-store
 YAML
     "${java_bin}javac" --release 11 -cp "${dist}/starter/seatunnel-starter.jar" -d "${classes}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/IsolatedMemberProbe.java"
@@ -432,14 +427,10 @@ YAML
     printf '%s\n' 'IsolatedMemberProbe$ProbeTransport' > "${classes}/META-INF/services/org.apache.seatunnel.engine.rpc.MemberRpcTransport\$Provider"
     printf '%s\n' 'IsolatedMemberProbe$ProbeStore' > "${classes}/META-INF/services/org.apache.seatunnel.engine.store.MemberStateStoreProvider"
     "${java_bin}jar" cf "${dist}/lib/probe.jar" -C "${classes}" .
-    run_isolated_launcher "${dist}" grpc rocksdb
-    cat >> "${dist}/config/seatunnel.yaml" <<'YAML'
-    rpc:
-      transport: probe-rpc
-    store:
-      backend: probe-store
-YAML
-    run_isolated_launcher "${dist}" probe-rpc probe-store
+    SEATUNNEL_HOME="${dist}" SEATUNNEL_CONFIG="${dist}/config/seatunnel.yaml" \
+        run_with_timeout "${JOB_TIMEOUT_SECONDS}" bash "${dist}/bin/seatunnel-cluster.sh" --role worker \
+        > "${dist}/launcher.log" 2>&1
+    grep -Fq "Started isolated worker using probe-rpc and probe-store" "${dist}/launcher.log" || fail "Isolated member startup failed; see ${dist}/launcher.log"
 }
 
 verify_storage_plugins() {

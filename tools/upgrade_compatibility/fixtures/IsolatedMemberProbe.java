@@ -23,11 +23,12 @@ import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.MemberProvider;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.engine.store.EngineStateStores;
 import org.apache.seatunnel.engine.store.MemberStateStoreProvider;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 import java.time.Duration;
+import java.util.Map;
 
 /** A short-lived test provider that records the configuration delivered by the release launcher. */
 public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigurationProvider {
@@ -53,9 +54,8 @@ public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigu
         String rpc = engine.getRpcTransport();
         String store = engine.getStoreBackend();
         MemberRpcTransport.Provider transport = MemberRpcTransport.load(rpc);
-        if ("probe-rpc".equals(rpc)
-                && (!(transport instanceof ProbeTransport)
-                        || !(MemberStateStoreProvider.load(store) instanceof ProbeStore))) {
+        if (!(transport instanceof ProbeTransport)
+                || !(MemberStateStoreProvider.load(store) instanceof ProbeStore)) {
             throw new AssertionError("Launcher did not select the installed probe providers");
         }
         System.out.println("Started isolated worker using " + rpc + " and " + store);
@@ -73,7 +73,7 @@ public final class IsolatedMemberProbe implements MemberProvider, ClusterConfigu
         public MemberRpcTransport bind(
                 MemberEndpoint bindAddress,
                 Duration timeout,
-                MemberRpcTransport.Credentials credentials,
+                Map<String, String> options,
                 MemberRpcTransport.Handler handler) {
             throw new UnsupportedOperationException("The launcher probe does not bind a listener");
         }

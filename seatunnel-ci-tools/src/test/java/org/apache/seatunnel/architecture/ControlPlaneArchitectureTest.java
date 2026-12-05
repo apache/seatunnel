@@ -80,8 +80,6 @@ class ControlPlaneArchitectureTest {
                                             && name.contains(".hazelcast."))
                                     || hazelcastTypes.contains(name);
                         });
-        Path grpc = rpc.resolve("seatunnel-engine-rpc-grpc");
-        Set<String> grpcTypes = declaredTypes(Arrays.asList(grpc));
         Path planner = engine.resolve("seatunnel-engine-planner");
         Path runtime = engine.resolve("seatunnel-engine-runtime");
         Path gateways = rpc.resolve("seatunnel-engine-rpc-core");
@@ -92,25 +90,13 @@ class ControlPlaneArchitectureTest {
                                 runtime,
                                 gateways,
                                 root.resolve("seatunnel-core/seatunnel-starter")));
-        DescribedPredicate<JavaClass> clusterOrStore =
+        DescribedPredicate<JavaClass> backend =
                 DescribedPredicate.describe(
-                        "are provided by a cluster or storage backend, Hazelcast SDK or RocksDB JNI",
-                        target -> {
-                            String name = target.getBaseComponentType().getName();
-                            return hazelcast.test(target)
-                                    || name.startsWith("org.rocksdb.")
-                                    || backendTypes.contains(name);
-                        });
-        DescribedPredicate<JavaClass> grpcImplementation =
-                DescribedPredicate.describe(
-                        "are provided by the gRPC member transport or its SDK",
-                        target -> {
-                            String name = target.getBaseComponentType().getName();
-                            return name.startsWith("io.grpc.")
-                                    || name.startsWith("org.apache.seatunnel.shade.engine.grpc.")
-                                    || grpcTypes.contains(name);
-                        });
-        DescribedPredicate<JavaClass> backend = clusterOrStore.or(grpcImplementation);
+                        "are provided by Hazelcast or a concrete backend",
+                        target ->
+                                hazelcast.test(target)
+                                        || backendTypes.contains(
+                                                target.getBaseComponentType().getName()));
         DescribedPredicate<JavaClass> consumer =
                 DescribedPredicate.describe(
                         "are provided by the planner, RPC implementation, runtime or assembly modules",
@@ -148,11 +134,7 @@ class ControlPlaneArchitectureTest {
                                                         checkProductionClasses(module, hazelcast);
                                                     }
                                                 }));
-        DynamicTest grpcRule =
-                DynamicTest.dynamicTest(
-                        grpc.getFileName().toString(),
-                        () -> checkProductionClasses(grpc, clusterOrStore));
-        return Stream.concat(coreRules, Stream.concat(Stream.of(grpcRule), backendRules));
+        return Stream.concat(coreRules, backendRules);
     }
 
     @Test

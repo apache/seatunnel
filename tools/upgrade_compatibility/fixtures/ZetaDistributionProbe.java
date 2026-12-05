@@ -66,18 +66,11 @@ public final class ZetaDistributionProbe {
                 "cluster-hazelcast");
         check(
                 lib,
-                "org.apache.seatunnel.engine.store.rocksdb.RocksDbMemberStateStoreProvider",
-                "store-rocksdb");
-        check(
-                lib,
                 "org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore",
                 "store-hazelcast");
         check(lib, "org.apache.seatunnel.engine.imap.storage.file.IMapFileStorageFactory", "store-hazelcast-imap-file");
         check(lib, "org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorageFactory", "store-checkpoint-local-file");
         check(lib, "org.apache.seatunnel.engine.checkpoint.storage.hdfs.HdfsStorageFactory", "store-checkpoint-hdfs");
-        check(lib, "org.apache.seatunnel.engine.cluster.etcd.EtcdCoordinatorElection$Provider", "cluster-etcd");
-        check(lib, "org.apache.seatunnel.engine.rpc.grpc.GrpcMemberRpcProvider", "rpc-grpc");
-        check(lib, "org.rocksdb.RocksDB", "rocksdbjni");
         Path vendor = check(lib, "com.hazelcast.cluster.impl.MemberImpl", "cluster-hazelcast");
         if (!vendor.getFileName().toString().endsWith("-vendor.jar")) {
             throw new AssertionError(
@@ -129,14 +122,6 @@ public final class ZetaDistributionProbe {
                             adapterClasses,
                             "org/apache/seatunnel/engine/",
                             "org/apache/seatunnel/core/starter/seatunnel/");
-            Class.forName("org.apache.seatunnel.engine.rpc.MemberRpcTransport", true, core)
-                    .getMethod("load", String.class).invoke(null, "grpc");
-            Class<?> election = Class.forName("org.apache.seatunnel.engine.cluster.CoordinatorElection", true, core);
-            for (String backend : List.of("etcd", "kubernetes")) {
-                election.getMethod("provider", String.class).invoke(null, backend);
-            }
-            Class.forName("org.apache.seatunnel.engine.store.MemberStateStoreProvider", true, core)
-                    .getMethod("load", String.class).invoke(null, "rocksdb");
             Class.forName("org.apache.seatunnel.engine.server.WorkerTaskExecutor", false, core);
             Class.forName("org.apache.seatunnel.engine.server.JobDispatcher", false, core);
             System.out.println(

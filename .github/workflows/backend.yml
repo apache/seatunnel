@@ -1203,21 +1203,6 @@ jobs:
           cache: 'maven'
       - name: free disk space
         run: tools/github/free_disk_space.sh
-      - name: Verify etcd coordinator election
-        shell: bash
-        run: |
-          archive="$RUNNER_TEMP/etcd-v3.5.21-linux-amd64.tar.gz"
-          curl --fail --location --retry 3 --output "$archive" \
-            https://storage.googleapis.com/etcd/v3.5.21/etcd-v3.5.21-linux-amd64.tar.gz
-          echo "adddda4b06718e68671ffabff2f8cee48488ba61ad82900e639d108f2148501c  $archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP" etcd-v3.5.21-linux-amd64/etcd
-          export ETCD_BIN="$RUNNER_TEMP/etcd-v3.5.21-linux-amd64/etcd"
-          ./mvnw -B -T 1 package -pl :seatunnel-engine-cluster-etcd -am \
-            -Dtest=EtcdCoordinatorElectionTest \
-            -Dsurefire.failIfNoSpecifiedTests=false -Dlicense.skipAddThirdParty=true -Pci
-          backends=seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-backends
-          reports="$backends/seatunnel-engine-cluster-etcd/target/surefire-reports"
-          test -s "$reports"/TEST-*EtcdCoordinatorElectionTest.xml
       - name: run seatunnel zeta integration test
         run: |
           ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true --no-snapshot-updates -pl :connector-seatunnel-e2e-base,:connector-console-seatunnel-e2e -am -Pci
