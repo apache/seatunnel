@@ -18,6 +18,18 @@
 name: Upgrade Compatibility
 
 on:
+  # Fork builds run on push. Exercise the released distribution when the election or
+  # its client protocol changes, including updates to the compatibility tests themselves.
+  push:
+    branches-ignore:
+      - 'gh-readonly-queue/**'
+    paths:
+      - 'seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-api/**'
+      - 'seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-backends/**'
+      - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/resources/client-protocol-definition/**'
+      - 'seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/**'
+      - 'tools/upgrade_compatibility/**'
+      - '.github/workflows/upgrade_compatibility.yml'
   workflow_dispatch:
     inputs:
       old_version:
