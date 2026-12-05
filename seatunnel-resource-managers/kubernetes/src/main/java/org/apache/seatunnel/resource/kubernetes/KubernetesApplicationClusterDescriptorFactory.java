@@ -19,9 +19,8 @@ package org.apache.seatunnel.resource.kubernetes;
 
 import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDescriptorFactory;
 import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
+import org.apache.seatunnel.engine.client.deployment.LegacyApplicationPlatforms;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
-import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClient;
-import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesClientFactory;
 
 import com.google.auto.service.AutoService;
 
@@ -32,29 +31,21 @@ import java.util.Map;
 public final class KubernetesApplicationClusterDescriptorFactory
         implements ApplicationClusterDescriptorFactory<String> {
 
+    private final KubernetesApplicationPlatformFactory platform =
+            new KubernetesApplicationPlatformFactory();
+
     @Override
-    public String parseApplicationId(String applicationId) {
-        if (applicationId == null || applicationId.trim().isEmpty()) {
-            throw new IllegalArgumentException("Kubernetes Job name must not be empty");
-        }
-        return applicationId;
+    public String parseApplicationId(String id) {
+        return platform.parseApplicationId(id);
     }
 
-    /** @return the Kubernetes deployment target advertised by this SPI provider */
     @Override
     public DeployType getDeployType() {
-        return DeployType.KUBERNETES;
+        return platform.getDeployType();
     }
-    /**
-     * Opens one SDK connection whose lifetime belongs to the returned deployer.
-     *
-     * @param options namespace and optional submitter kubeconfig
-     * @return deployer for creating or retrieving Kubernetes applications
-     * @throws Exception if Kubernetes credentials or configuration cannot be loaded
-     */
+
     @Override
     public ClusterDescriptor<String> create(Map<String, String> options) throws Exception {
-        KubernetesClient kubernetesClient = KubernetesClientFactory.create(options, false);
-        return new KubernetesApplicationClusterDescriptor(kubernetesClient, options);
+        return LegacyApplicationPlatforms.descriptor(platform.create(options));
     }
 }

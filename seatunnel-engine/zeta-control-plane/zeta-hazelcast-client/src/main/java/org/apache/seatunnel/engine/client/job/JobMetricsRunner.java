@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.client.job;
 
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 
 import lombok.AllArgsConstructor;
@@ -102,7 +103,7 @@ public class JobMetricsRunner implements Runnable {
 
     @Data
     @AllArgsConstructor
-    public static class JobMetricsSummary {
+    public static class JobMetricsSummary implements EngineClient.MetricsSummary {
         private long sourceReadCount;
         private long sinkWriteCount;
         private long sinkCommittedCount;

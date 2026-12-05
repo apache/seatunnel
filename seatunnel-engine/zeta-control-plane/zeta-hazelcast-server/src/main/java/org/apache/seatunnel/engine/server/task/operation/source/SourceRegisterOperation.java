@@ -18,7 +18,9 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -73,7 +75,10 @@ public class SourceRegisterOperation extends TracingOperation
                                         try {
                                             Thread.currentThread()
                                                     .setContextClassLoader(classLoader);
-                                            task.receivedReader(readerTaskID, readerAddress);
+                                            task.registerReaderAt(
+                                                    readerTaskID,
+                                                    HazelcastMemberEndpoints.toEndpoint(
+                                                            readerAddress));
                                         } catch (Exception e) {
                                             NodeEngineUtil.sendOperationToMasterNode(
                                                     getNodeEngine(),
@@ -104,8 +109,8 @@ public class SourceRegisterOperation extends TracingOperation
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(readerTaskID);
-        out.writeObject(enumeratorTaskID);
+        out.writeObject(WireTaskLocation.of(readerTaskID));
+        out.writeObject(WireTaskLocation.of(enumeratorTaskID));
     }
 
     @Override

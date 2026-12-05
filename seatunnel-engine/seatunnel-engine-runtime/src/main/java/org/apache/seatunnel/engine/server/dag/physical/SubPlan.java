@@ -24,7 +24,7 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
@@ -403,10 +403,10 @@ public class SubPlan {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             log.warn(
                     "The cleaning operation before pipeline {} completion is not completed, with exception: {} ",
@@ -462,10 +462,10 @@ public class SubPlan {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
             this.currPipelineStatus = targetState;
             log.info(
                     String.format(
@@ -569,10 +569,10 @@ public class SubPlan {
                     return null;
                 },
                 new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
+                        EngineConfig.OPERATION_RETRY_TIME,
                         true,
                         ClusterFailures::isOperationRetryable,
-                        Constant.OPERATION_RETRY_SLEEP));
+                        EngineConfig.OPERATION_RETRY_SLEEP));
     }
 
     /**

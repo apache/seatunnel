@@ -45,7 +45,6 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
 import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
-import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacySchemaChangeTask;
 import org.apache.seatunnel.engine.server.task.flow.ActionFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
@@ -73,8 +72,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
-import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneakyThrow;
+import static org.apache.seatunnel.engine.common.utils.CheckedExceptions.sneaky;
+import static org.apache.seatunnel.engine.common.utils.CheckedExceptions.sneakyThrow;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.PREPARE_CLOSE;
@@ -103,7 +102,7 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
  * #createSourceFlowLifeCycle} (factory for the source-specific lifecycle).
  */
 @Slf4j
-public abstract class SeaTunnelTask extends AbstractTask implements LegacySchemaChangeTask {
+public abstract class SeaTunnelTask extends AbstractTask {
     private static final long serialVersionUID = 2604309561613784425L;
 
     protected volatile SeaTunnelTaskState currState;
@@ -510,7 +509,6 @@ public abstract class SeaTunnelTask extends AbstractTask implements LegacySchema
     }
 
     /** Returns the worker transport used for checkpoint and schema notifications. */
-    @Override
     public WorkerTaskGateway getWorkerTaskGateway() {
         return getExecutionContext().taskGateway();
     }

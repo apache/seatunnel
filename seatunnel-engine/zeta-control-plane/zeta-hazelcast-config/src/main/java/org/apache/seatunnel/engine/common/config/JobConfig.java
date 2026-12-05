@@ -27,6 +27,24 @@ import java.io.IOException;
 
 /** The serialized job configuration accepted by 3.1 clients and cluster members. */
 public class JobConfig extends JobSettings implements IdentifiedDataSerializable {
+    /**
+     * Adapts the locally validated CLI request before its transient sample options are consumed.
+     */
+    public static JobConfig forSubmission(JobSettings settings) {
+        if (settings instanceof JobConfig) {
+            return (JobConfig) settings;
+        }
+        JobConfig job = new JobConfig();
+        job.setName(settings.getName());
+        job.setJobContext(settings.getJobContext());
+        job.setEnvOptions(settings.getEnvOptions());
+        if (settings.isDryRunSample()) {
+            SampleDryRunOptions.configure(
+                    job, settings.getDryRunSampleLimit(), settings.isDryRunSamplePrintData());
+        }
+        return job;
+    }
+
     @Override
     public int getFactoryId() {
         return ConfigDataSerializerHook.FACTORY_ID;

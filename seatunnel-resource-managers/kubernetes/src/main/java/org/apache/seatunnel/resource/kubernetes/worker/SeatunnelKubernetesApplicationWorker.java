@@ -17,9 +17,10 @@
 
 package org.apache.seatunnel.resource.kubernetes.worker;
 
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
+import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
@@ -42,8 +43,8 @@ public final class SeatunnelKubernetesApplicationWorker {
         if (args.length != 3) {
             throw new IllegalArgumentException("Expected <cluster-name> <master-address> <slots>");
         }
-        SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
-        SeatunnelApplicationConfig.configure(config, args[0], args[1], Integer.parseInt(args[2]));
+        MemberConfiguration config = EngineYaml.load(EngineConfig.ClusterRole.WORKER);
+        ApplicationConfiguration.configure(config, args[0], args[1], Integer.parseInt(args[2]));
         config.configureApplicationWorkerProcess();
         RunningSeaTunnelServer worker =
                 ZetaMemberLauncher.start(config, null, new ResourceManagerDeployment());

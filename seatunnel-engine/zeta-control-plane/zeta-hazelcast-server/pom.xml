@@ -29,6 +29,11 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
+            <artifactId>zeta-hazelcast-compat</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
             <artifactId>imap-storage-file</artifactId>
             <version>${project.version}</version>
         </dependency>

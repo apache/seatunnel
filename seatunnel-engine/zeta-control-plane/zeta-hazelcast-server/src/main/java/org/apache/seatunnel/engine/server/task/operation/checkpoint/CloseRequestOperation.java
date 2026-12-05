@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -70,7 +71,7 @@ public class CloseRequestOperation extends TracingOperation implements Identifie
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(readerLocation);
+        out.writeObject(WireTaskLocation.of(readerLocation));
     }
 
     @Override

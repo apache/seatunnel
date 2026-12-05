@@ -38,6 +38,9 @@ import java.util.Objects;
 
 @Data
 public class EngineConfig {
+    public static final int OPERATION_RETRY_TIME = 30;
+    public static final int OPERATION_RETRY_SLEEP = 2000;
+    public static final String HOME_PROPERTY = "seatunnel.home";
 
     private int backupCount =
             ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT.defaultValue();

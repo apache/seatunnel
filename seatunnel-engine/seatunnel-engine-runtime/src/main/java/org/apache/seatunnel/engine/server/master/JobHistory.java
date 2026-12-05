@@ -24,7 +24,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
@@ -290,7 +290,7 @@ public abstract class JobHistory implements AutoCloseable {
             return objectMapper.writeValueAsString(status);
         } catch (JsonProcessingException e) {
             logger.error("Failed to list all job", e);
-            throw new SeaTunnelEngineException(e);
+            throw new EngineOperationException(e);
         }
     }
 

@@ -26,7 +26,7 @@ public final class RunningSeaTunnelServer implements AutoCloseable {
     private final EngineMember server;
     private final Runnable shutdown;
 
-    RunningSeaTunnelServer(EngineMember server, Runnable shutdown) {
+    public RunningSeaTunnelServer(EngineMember server, Runnable shutdown) {
         this.server = server;
         this.shutdown = shutdown;
     }

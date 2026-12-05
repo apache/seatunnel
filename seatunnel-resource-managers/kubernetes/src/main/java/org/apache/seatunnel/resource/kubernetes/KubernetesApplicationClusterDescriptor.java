@@ -18,10 +18,12 @@
 package org.apache.seatunnel.resource.kubernetes;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.engine.client.SeaTunnelClient;
-import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
-import org.apache.seatunnel.engine.client.deployment.SeatunnelClientProvider;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.client.EngineClient;
+import org.apache.seatunnel.engine.client.EngineClientProvider;
+import org.apache.seatunnel.engine.client.deployment.ApplicationPlatform;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
@@ -59,10 +61,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /** Submits one isolated application Job and discovers its control plane on demand. */
 @Slf4j
-final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<String> {
+final class KubernetesApplicationClusterDescriptor implements ApplicationPlatform<String> {
 
     private final KubernetesClient api;
     private final ReadonlyConfig options;
@@ -418,14 +421,16 @@ final class KubernetesApplicationClusterDescriptor implements ClusterDescriptor<
 
     /** Discovers the running master Pod without creating an Engine client. */
     @Override
-    public SeatunnelClientProvider retrieve(String applicationId) throws Exception {
+    public Supplier<? extends EngineClient> retrieve(String applicationId) throws Exception {
         validateApplicationId(applicationId);
         long timeout = options.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS);
         String host = awaitMaster(applicationId, timeout);
-        String address = masterAddress(host, options.get(ApplicationOptions.MASTER_PORT));
-        return SeaTunnelClient.forApplication(
-                        SeatunnelApplicationConfig.clusterName(applicationId), address, timeout)
-                ::get;
+        MemberEndpoint address =
+                new MemberEndpoint(host, options.get(ApplicationOptions.MASTER_PORT));
+        String name = ApplicationConfiguration.clusterName(applicationId);
+        String backend = EngineYaml.clusterBackend();
+        EngineClientProvider clients = EngineClientProvider.select(backend);
+        return () -> clients.connect(name, address, timeout);
     }
 
     private static String masterAddress(String host, int port) {

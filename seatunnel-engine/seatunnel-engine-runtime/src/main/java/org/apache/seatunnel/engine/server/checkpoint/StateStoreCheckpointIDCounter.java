@@ -19,8 +19,8 @@ package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.utils.CheckedExceptions;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -84,7 +84,7 @@ public class StateStoreCheckpointIDCounter implements CheckpointIDCounter {
                                 },
                                 operationRetryMaterial());
                     } catch (Exception e) {
-                        ExceptionUtil.sneakyThrow(e);
+                        CheckedExceptions.sneakyThrow(e);
                     }
                 });
     }
@@ -120,10 +120,10 @@ public class StateStoreCheckpointIDCounter implements CheckpointIDCounter {
 
     private RetryUtils.RetryMaterial operationRetryMaterial() {
         return new RetryUtils.RetryMaterial(
-                Constant.OPERATION_RETRY_TIME,
+                EngineConfig.OPERATION_RETRY_TIME,
                 true,
                 ClusterFailures::isOperationRetryable,
-                Constant.OPERATION_RETRY_SLEEP);
+                EngineConfig.OPERATION_RETRY_SLEEP);
     }
 
     public static String convertLongIntToBase64(long longValue, int intValue) {

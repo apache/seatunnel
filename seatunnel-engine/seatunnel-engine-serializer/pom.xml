@@ -33,6 +33,7 @@
 
     <modules>
         <module>serializer-api</module>
+        <module>serializer-java</module>
         <module>serializer-protobuf</module>
     </modules>
 

@@ -25,12 +25,15 @@ import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
 
 /** Job name, execution context and environment options used to plan and deploy a job. */
 @Data
-public class JobSettings {
+public class JobSettings implements Serializable {
+    private static final long serialVersionUID = 1L;
+
     private String name = EnvCommonOptions.JOB_NAME.defaultValue();
     private JobContext jobContext;
 

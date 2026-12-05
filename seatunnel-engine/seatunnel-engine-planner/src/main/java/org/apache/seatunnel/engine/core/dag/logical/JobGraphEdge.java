@@ -19,9 +19,12 @@ package org.apache.seatunnel.engine.core.dag.logical;
 
 import lombok.Data;
 
+import java.io.Serializable;
+
 /** A directed graph edge identified by its input and target vertex IDs. */
 @Data
-public class JobGraphEdge<V extends JobGraphVertex> {
+public class JobGraphEdge<V extends JobGraphVertex> implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     /** The input vertex connected to this edge. */
     private V inputVertex;

@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 
+import java.io.Serializable;
 import java.net.URL;
 import java.util.List;
 import java.util.Set;
@@ -38,7 +39,9 @@ import java.util.Set;
  */
 @Getter
 @AllArgsConstructor
-public final class TaskGroupDeployment {
+public final class TaskGroupDeployment implements Serializable {
+    private static final long serialVersionUID = 1L;
+
     private final long jobId;
     private final long executionId;
     private final TaskGroupType taskGroupType;

@@ -17,11 +17,11 @@
 
 package org.apache.seatunnel.engine.server.serializable;
 
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskProgress;
 import org.apache.seatunnel.engine.hazelcast.compat.TaskCommandMemberOperation;
 import org.apache.seatunnel.engine.hazelcast.compat.TaskGroupMemberOperation;
 import org.apache.seatunnel.engine.server.event.JobEventReportOperation;
-import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
@@ -161,9 +161,9 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                 case SINK_PREPARE_COMMIT_TYPE:
                     return new SinkPrepareCommitOperation();
                 case TASK_LOCATION_TYPE:
-                    return new TaskLocation();
+                    return new WireTaskLocation();
                 case PROGRESS_TYPE:
-                    return new Progress();
+                    return new WireTaskProgress();
                 case CLOSE_REQUEST_TYPE:
                     return new CloseRequestOperation();
                 case DEPLOY_TASK_OPERATOR:

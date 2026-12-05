@@ -17,10 +17,21 @@
 
 package org.apache.seatunnel.engine.config.hazelcast;
 
-import org.apache.seatunnel.engine.common.config.BackendOptions;
+import org.apache.seatunnel.engine.common.config.ClusterConfigurationProvider;
+import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.YamlSeaTunnelConfigBuilder;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 
 /** The built-in cluster and distributed store used by 3.1 deployments. */
-public final class HazelcastBackendOptions implements BackendOptions {
+public final class HazelcastBackendOptions implements ClusterConfigurationProvider {
     @Override
     public String identifier() {
         return "hazelcast";
@@ -34,5 +45,43 @@ public final class HazelcastBackendOptions implements BackendOptions {
     @Override
     public boolean isDefault(Role role) {
         return supports(role);
+    }
+
+    @Override
+    public SeaTunnelConfig loadMemberConfiguration(byte[] yaml, EngineConfig.ClusterRole role) {
+        if (System.getProperty("log4j2.configurationFile") != null
+                && System.getProperty("hazelcast.logging.type") == null) {
+            System.setProperty("hazelcast.logging.type", "log4j2");
+        }
+        YamlSeaTunnelConfigBuilder builder =
+                new YamlSeaTunnelConfigBuilder(new ByteArrayInputStream(yaml))
+                        .setProperties(System.getProperties());
+        String directory = System.getProperty("seatunnel.config.dir");
+        if (directory == null || System.getProperty("hazelcast.config") != null) {
+            return builder.build();
+        }
+        String override = System.getenv("HAZELCAST_CONFIG");
+        String name =
+                role == null || role == EngineConfig.ClusterRole.MASTER_AND_WORKER
+                        ? "hazelcast.yaml"
+                        : "hazelcast-" + role.name().toLowerCase(Locale.ROOT) + ".yaml";
+        File file =
+                override == null || override.isEmpty()
+                        ? new File(directory, name)
+                        : new File(override);
+        return builder.build(new SeaTunnelConfig(), () -> ConfigProvider.loadMemberConfig(file));
+    }
+
+    @Override
+    public List<String> applicationJvmOptions(String memberFile) {
+        String logger = "-Dhazelcast.logging.type=log4j2";
+        return memberFile == null
+                ? Collections.singletonList(logger)
+                : Arrays.asList(logger, "-Dhazelcast.config=" + memberFile);
+    }
+
+    @Override
+    public String servicePortName() {
+        return "hazelcast";
     }
 }

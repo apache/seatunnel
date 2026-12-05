@@ -27,6 +27,8 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
@@ -39,6 +41,12 @@ public final class LegacyJobPayloads {
     static Object wireValue(Object value) {
         if (value instanceof IdentifiedDataSerializable) {
             return value;
+        }
+        if (value instanceof Progress) {
+            return WireTaskProgress.of((Progress) value);
+        }
+        if (value instanceof TaskLocation) {
+            return WireTaskLocation.of((TaskLocation) value);
         }
         if (value instanceof TaskGroupDeployment) {
             return TaskGroupImmutableInformation.forWire((TaskGroupDeployment) value);

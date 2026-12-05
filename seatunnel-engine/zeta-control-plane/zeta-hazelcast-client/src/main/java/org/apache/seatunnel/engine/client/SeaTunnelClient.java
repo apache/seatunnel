@@ -20,10 +20,15 @@ package org.apache.seatunnel.engine.client;
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
+import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.client.job.JobClient;
+import org.apache.seatunnel.engine.client.job.JobMetricsRunner;
 import org.apache.seatunnel.engine.client.job.JobMetricsRunner.JobMetricsSummary;
+import org.apache.seatunnel.engine.client.job.JobStatusRunner;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.JobSettings;
+import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -43,11 +48,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
+public class SeaTunnelClient implements SeaTunnelClientInstance, EngineClient {
     private static final int INVALID_METRICS_LOG_INTERVAL_MS = 60_000;
     private static final int INVALID_METRICS_LOG_PREFIX_MAX_LEN = 512;
     private static final int INVALID_METRICS_LOG_TOKEN_MAX_LEN = 128;
@@ -75,6 +81,38 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
                 .getConnectionRetryConfig()
                 .setClusterConnectTimeoutMillis(timeoutMillis);
         return () -> new SeaTunnelClient(config);
+    }
+
+    @Override
+    public ClientJobProxy submit(
+            String path,
+            List<String> variables,
+            JobSettings settings,
+            MemberConfiguration configuration,
+            RestoreMode mode,
+            Long sourceJobId,
+            Long jobId)
+            throws ExecutionException, InterruptedException {
+        return new ClientJobExecutionEnvironment(
+                        JobConfig.forSubmission(settings),
+                        path,
+                        variables,
+                        hazelcastClient,
+                        (SeaTunnelConfig) configuration,
+                        mode,
+                        sourceJobId,
+                        jobId)
+                .execute();
+    }
+
+    @Override
+    public Runnable metricsReporter(long jobId) {
+        return new JobMetricsRunner(this, jobId);
+    }
+
+    @Override
+    public Runnable statusReporter(long jobId) {
+        return new JobStatusRunner(jobClient, jobId);
     }
 
     public SeaTunnelClient(@NonNull ClientConfig clientConfig) {

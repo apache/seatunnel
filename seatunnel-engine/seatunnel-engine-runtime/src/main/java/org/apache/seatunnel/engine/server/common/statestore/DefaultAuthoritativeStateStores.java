@@ -19,20 +19,20 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
-import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
 
 import java.util.Objects;
 
 /** Default immutable implementation of {@link AuthoritativeStateStores}. */
 public class DefaultAuthoritativeStateStores
-        implements AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord> {
+        implements AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup> {
 
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;
-    private final CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore;
-    private final CleanupStateStore<PipelineLocation, PipelineCleanupRecord>
+    private final CleanupStateStore<Long, PendingJobCleanup> jobCleanupStateStore;
+    private final CleanupStateStore<PipelineLocation, PendingPipelineCleanup>
             pipelineCleanupStateStore;
 
     /** Compatibility constructor for the counter-only bundle exposed in 3.1.0. */
@@ -50,8 +50,8 @@ public class DefaultAuthoritativeStateStores
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
             CounterStateStore<String> errorHandlerCounterStore,
-            CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore,
-            CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore) {
+            CleanupStateStore<Long, PendingJobCleanup> jobCleanupStateStore,
+            CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pipelineCleanupStateStore) {
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
@@ -73,7 +73,7 @@ public class DefaultAuthoritativeStateStores
     }
 
     @Override
-    public CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore() {
+    public CleanupStateStore<Long, PendingJobCleanup> jobCleanupStateStore() {
         if (jobCleanupStateStore == null) {
             throw new IllegalStateException("The counter-only bundle has no cleanup stores");
         }
@@ -81,7 +81,7 @@ public class DefaultAuthoritativeStateStores
     }
 
     @Override
-    public CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
+    public CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pipelineCleanupStateStore() {
         if (pipelineCleanupStateStore == null) {
             throw new IllegalStateException("The counter-only bundle has no cleanup stores");
         }

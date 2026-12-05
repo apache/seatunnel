@@ -34,9 +34,9 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlGate;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
-import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.config.SampleDryRunOptions;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.server.metrics.ConnectorMetricsCalcContext;
 import org.apache.seatunnel.engine.server.task.flow.OneInputFlowLifeCycle;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
@@ -212,11 +212,11 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
                         ? currentTimeMillisSupplier
                         : System::currentTimeMillis;
         this.dryRunSampleEnabled =
-                taskEnvOption != null && DryRunSampleConfig.isEnabled(taskEnvOption);
+                taskEnvOption != null && SampleDryRunOptions.isEnabled(taskEnvOption);
         this.dryRunSampleLimit =
-                this.dryRunSampleEnabled ? DryRunSampleConfig.getLimit(taskEnvOption) : 0;
+                this.dryRunSampleEnabled ? SampleDryRunOptions.getLimit(taskEnvOption) : 0;
         this.dryRunSamplePrintData =
-                this.dryRunSampleEnabled && DryRunSampleConfig.isPrintData(taskEnvOption);
+                this.dryRunSampleEnabled && SampleDryRunOptions.isPrintData(taskEnvOption);
         this.dryRunSampleComplete = dryRunSampleComplete;
         if (rowType instanceof MultipleRowType) {
             ((MultipleRowType) rowType)
@@ -301,7 +301,7 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
                 } else if (rowType instanceof MultipleRowType) {
                     size = ((SeaTunnelRow) row).getBytesSize(rowTypeMap.get(tableId));
                 } else {
-                    throw new SeaTunnelEngineException(
+                    throw new EngineOperationException(
                             "Unsupported row type: " + rowType.getClass().getName());
                 }
                 flowControlGate.audit((SeaTunnelRow) row);
@@ -344,7 +344,7 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
                 rowTypeMap.put(
                         tableId, dataTypeChangeEventHandler.reset(currentRowType).apply(event));
             } else {
-                throw new SeaTunnelEngineException(
+                throw new EngineOperationException(
                         "Unsupported row type: " + rowType.getClass().getName());
             }
             sendRecordToNext(new Record<>(event));

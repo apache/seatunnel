@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.checkpoint.operation;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -57,7 +58,7 @@ public class TaskReportStatusOperation extends TracingOperation
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(location);
+        out.writeObject(WireTaskLocation.of(location));
         out.writeObject(status);
     }
 

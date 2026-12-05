@@ -17,6 +17,10 @@
 
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
+import java.io.ObjectOutputStream;
+import java.io.ByteArrayOutputStream;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -44,6 +48,7 @@ public final class LegacySlotProfileProbe {
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         try {
             Path file = Path.of(args[1]);
+            verifyTaskLocation(serialization, file.resolveSibling("release-task-location.bin"), "write".equals(args[0]));
             Address worker = new Address("fe80::1", 5802);
             worker.setScopeId("2");
             ResourceProfile capacity = new ResourceProfile(CPU.of(2), Memory.of(1024));
@@ -92,6 +97,36 @@ public final class LegacySlotProfileProbe {
         } finally {
             serialization.dispose();
         }
+    }
+
+    private static void verifyTaskLocation(InternalSerializationService service, Path fixture, boolean write) throws Exception {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(812L, 2, 3L), 4, 7);
+        GetTaskGroupAddressOperation request = new GetTaskGroupAddressOperation(location);
+        byte[] frame = service.toData(request).toByteArray();
+        Path embedded = fixture.resolveSibling("release-embedded-task.bin");
+        if (write) {
+            Files.write(fixture, frame);
+            Files.write(embedded, javaBytes(location));
+            return;
+        }
+        byte[] released = Files.readAllBytes(fixture);
+        GetTaskGroupAddressOperation decoded = service.toObject(new HeapData(released));
+        java.lang.reflect.Field field = decoded.getClass().getDeclaredField("taskLocation");
+        field.setAccessible(true);
+        TaskLocation restored = (TaskLocation) field.get(decoded);
+        if (!Arrays.equals(frame, released) || !location.equals(restored)
+                || !restored.equals(location) || location.hashCode() != restored.hashCode()
+                || !Arrays.equals(Files.readAllBytes(embedded), javaBytes(restored))) {
+            throw new AssertionError("Released task ID, nested Java data or operation frame changed");
+        }
+    }
+
+    private static byte[] javaBytes(Object value) throws Exception {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        try (ObjectOutputStream objects = new ObjectOutputStream(data)) {
+            objects.writeObject(value);
+        }
+        return data.toByteArray();
     }
 
     private static void verifyMapStoreEncoding(Path fixture, SlotProfile used, boolean write) throws Exception {

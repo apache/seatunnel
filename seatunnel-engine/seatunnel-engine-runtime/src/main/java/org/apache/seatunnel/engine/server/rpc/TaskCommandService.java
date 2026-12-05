@@ -19,8 +19,8 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.protocol.TaskCommandProtocol;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -80,14 +80,14 @@ public final class TaskCommandService {
                                 Objects.requireNonNull(
                                         member.getTaskExecutionService().getTask(task)),
                         new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
+                                EngineConfig.OPERATION_RETRY_TIME,
                                 true,
                                 error ->
                                         error instanceof TaskGroupContextNotFoundException
                                                 || error instanceof NullPointerException
                                                         && !member.taskIsEnded(
                                                                 task.getTaskGroupLocation()),
-                                Constant.OPERATION_RETRY_SLEEP));
+                                EngineConfig.OPERATION_RETRY_SLEEP));
         target.startCall();
     }
 
@@ -123,7 +123,7 @@ public final class TaskCommandService {
             thread.setContextClassLoader(context.getClassLoader(location.getTaskID()));
             callback.invoke(task);
         } catch (Exception e) {
-            throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
+            throw new EngineOperationException(ExceptionUtils.getMessage(e));
         } finally {
             thread.setContextClassLoader(previous);
         }

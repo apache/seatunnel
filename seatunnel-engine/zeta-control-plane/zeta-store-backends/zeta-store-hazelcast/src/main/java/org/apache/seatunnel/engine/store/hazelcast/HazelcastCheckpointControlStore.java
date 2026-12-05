@@ -28,15 +28,23 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /** Reads and writes the checkpoint coordinator entries in the 3.1 running job state map. */
 public final class HazelcastCheckpointControlStore<T, G> implements CheckpointControlStore<T, G> {
     private final IMap<Object, Object> states;
+    private final UnaryOperator<T> wireTask;
     private final String statusKey;
     private final String readyToCloseKey;
 
     public HazelcastCheckpointControlStore(
             IMap<Object, Object> states, long jobId, int pipelineId) {
+        this(states, jobId, pipelineId, UnaryOperator.identity());
+    }
+
+    HazelcastCheckpointControlStore(
+            IMap<Object, Object> states, long jobId, int pipelineId, UnaryOperator<T> wireTask) {
+        this.wireTask = wireTask;
         this.states = Objects.requireNonNull(states, "states");
         this.statusKey = statusKey(jobId, pipelineId);
         this.readyToCloseKey = readyToCloseKey(jobId, pipelineId);
@@ -70,12 +78,14 @@ public final class HazelcastCheckpointControlStore<T, G> implements CheckpointCo
     @Override
     @SuppressWarnings("unchecked")
     public void addReadyToCloseTasks(Set<T> tasks) {
+        Set<T> wireTasks = new HashSet<>(tasks.size());
+        tasks.forEach(task -> wireTasks.add(wireTask.apply(task)));
         states.compute(
                 readyToCloseKey,
                 (ignored, value) -> {
                     Set<T> merged =
                             value instanceof Set ? new HashSet<>((Set<T>) value) : new HashSet<>();
-                    merged.addAll(tasks);
+                    merged.addAll(wireTasks);
                     return merged;
                 });
     }

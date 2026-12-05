@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.master.cleanup;
 
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyResourceTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -41,6 +43,24 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
     private Set<Object> stateKeys = new LinkedHashSet<>();
     private Set<Object> timestampKeys = new LinkedHashSet<>();
     private long createTimeMillis;
+
+    public PendingJobCleanup toPending() {
+        return new PendingJobCleanup(
+                ownerInitializationTimestamp,
+                finalStatus,
+                stateKeys,
+                timestampKeys,
+                createTimeMillis);
+    }
+
+    public static JobCleanupRecord fromPending(PendingJobCleanup state) {
+        return new JobCleanupRecord(
+                state.getOwnerInitializationTimestamp(),
+                state.getFinalStatus(),
+                state.getStateKeys(),
+                state.getTimestampKeys(),
+                state.getCreateTimeMillis());
+    }
 
     @Override
     public int getFactoryId() {
@@ -78,7 +98,10 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
         }
         out.writeInt(values.size());
         for (Object value : values) {
-            out.writeObject(value);
+            out.writeObject(
+                    value instanceof TaskLocation
+                            ? WireTaskLocation.of((TaskLocation) value)
+                            : value);
         }
     }
 

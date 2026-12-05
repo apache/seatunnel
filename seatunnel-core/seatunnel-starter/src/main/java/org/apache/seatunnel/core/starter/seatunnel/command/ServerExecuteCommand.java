@@ -24,71 +24,81 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.SystemUtils;
 
 import org.apache.seatunnel.core.starter.command.Command;
 import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
-import org.apache.seatunnel.engine.client.ClusterMembersCommandSupport;
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.client.EngineClientProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
+import org.apache.seatunnel.engine.common.config.MemberConfiguration;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Locale;
+import java.util.Set;
+
 /** This command is used to execute the SeaTunnel engine job by SeaTunnel API. */
 @Slf4j
-public class ServerExecuteCommand extends ClusterMembersCommandSupport
-        implements Command<ServerCommandArgs> {
+public class ServerExecuteCommand implements Command<ServerCommandArgs> {
 
     private final ServerCommandArgs serverCommandArgs;
 
     public ServerExecuteCommand(ServerCommandArgs serverCommandArgs) {
-        super(serverCommandArgs::getClusterName);
         this.serverCommandArgs = serverCommandArgs;
     }
 
     @Override
     public void execute() {
         checkEnvironment();
-        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
-        if (this.serverCommandArgs.isShowClusterMembers()) {
+        String role = serverCommandArgs.getClusterRole();
+        EngineConfig.ClusterRole selected = role(role);
+        if (serverCommandArgs.isShowClusterMembers()) {
             showClusterMembers();
             return;
         }
-
-        String clusterRole = this.serverCommandArgs.getClusterRole();
-        if (StringUtils.isNotBlank(clusterRole)) {
-            applyClusterRole(seaTunnelConfig, clusterRole);
-        } else {
-            seaTunnelConfig
-                    .getEngineConfig()
-                    .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
-        }
+        MemberConfiguration seaTunnelConfig = EngineYaml.load(selected);
+        configureRole(seaTunnelConfig, selected);
 
         ZetaMemberLauncher.start(
                 seaTunnelConfig, Thread.currentThread().getName(), new ResourceManagerDeployment());
+    }
+
+    /** Returns the selected provider's member snapshot for callers of the 3.1 CLI API. */
+    @SuppressWarnings("rawtypes")
+    public Set showClusterMembers() {
+        return EngineClientProvider.select(EngineYaml.clusterBackend())
+                .showClusterMembers(serverCommandArgs.getClusterName());
+    }
+
+    private static EngineConfig.ClusterRole role(String value) {
+        if (StringUtils.isBlank(value)) {
+            return EngineConfig.ClusterRole.MASTER_AND_WORKER;
+        }
+        try {
+            return EngineConfig.ClusterRole.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException failure) {
+            throw new EngineOperationException("Not supported cluster role: " + value, failure);
+        }
     }
 
     /**
      * Applies the cluster role to the SeaTunnel config based on the provided role string. Supports
      * master, worker and master_and_worker (case-insensitive).
      *
-     * @param seaTunnelConfig the SeaTunnel config to configure
+     * @param configuration the SeaTunnel config to configure
      * @param clusterRole the cluster role string
      */
     @VisibleForTesting
-    static void applyClusterRole(SeaTunnelConfig seaTunnelConfig, String clusterRole) {
-        if (EngineConfig.ClusterRole.MASTER.toString().equalsIgnoreCase(clusterRole)) {
-            seaTunnelConfig.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
-        } else if (EngineConfig.ClusterRole.WORKER.toString().equalsIgnoreCase(clusterRole)) {
-            seaTunnelConfig.configureWorkerRole();
-        } else if (EngineConfig.ClusterRole.MASTER_AND_WORKER
-                .toString()
-                .equalsIgnoreCase(clusterRole)) {
-            seaTunnelConfig
-                    .getEngineConfig()
-                    .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+    static void applyClusterRole(MemberConfiguration configuration, String clusterRole) {
+        configureRole(configuration, role(clusterRole));
+    }
+
+    private static void configureRole(
+            MemberConfiguration configuration, EngineConfig.ClusterRole selected) {
+        if (selected == EngineConfig.ClusterRole.WORKER) {
+            configuration.configureWorkerRole();
         } else {
-            throw new SeaTunnelEngineException("Not supported cluster role: " + clusterRole);
+            configuration.getEngineConfig().setClusterRole(selected);
         }
     }
 

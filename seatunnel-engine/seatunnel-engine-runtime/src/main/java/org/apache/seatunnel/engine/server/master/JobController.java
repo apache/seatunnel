@@ -40,12 +40,11 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -75,8 +74,8 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineSlotAllocator;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
-import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.server.metrics.JobMetricAggregates;
 import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceScheduler;
@@ -85,6 +84,9 @@ import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import lombok.Getter;
 import lombok.NonNull;
@@ -112,8 +114,7 @@ import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_
 import static org.apache.seatunnel.common.constants.JobMode.BATCH;
 
 public class JobController {
-    private static final org.slf4j.Logger LOGGER =
-            org.slf4j.LoggerFactory.getLogger(JobController.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(JobController.class);
 
     private final Object metricsLock = new Object();
 
@@ -619,10 +620,10 @@ public class JobController {
                             return null;
                         },
                         new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
+                                EngineConfig.OPERATION_RETRY_TIME,
                                 true,
                                 ClusterFailures::isOperationRetryable,
-                                Constant.OPERATION_RETRY_SLEEP));
+                                EngineConfig.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 LOGGER.warn(
                         String.format(
@@ -830,7 +831,7 @@ public class JobController {
                         });
     }
 
-    private JobCleanupRecord createJobCleanupRecord() {
+    private PendingJobCleanup createJobCleanupRecord() {
         Long jobId = getJobImmutableInformation().getJobId();
         Set<Object> stateKeys = new LinkedHashSet<>();
         Set<Object> timestampKeys = new LinkedHashSet<>();
@@ -866,7 +867,7 @@ public class JobController {
                                 stateKeys.add(checkpointCoordinator.getReadyToCloseImapKey());
                             }
                         });
-        return new JobCleanupRecord(
+        return new PendingJobCleanup(
                 initializationTimestamp,
                 physicalPlan.getJobStatus(),
                 stateKeys,
@@ -876,8 +877,8 @@ public class JobController {
 
     private void scheduleRemoveJobStateMaps() {
         Long jobId = getJobImmutableInformation().getJobId();
-        JobCleanupRecord cleanupRecord = createJobCleanupRecord();
-        CleanupStateStore<Long, JobCleanupRecord> pendingJobCleanupStore =
+        PendingJobCleanup cleanupRecord = createJobCleanupRecord();
+        CleanupStateStore<Long, PendingJobCleanup> pendingJobCleanupStore =
                 seaTunnelServer.getEngineContext().getStateStores().jobCleanupStateStore();
         pendingJobCleanupStore.put(jobId, cleanupRecord);
 
@@ -967,10 +968,10 @@ public class JobController {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOGGER.warn(
                     String.format(
@@ -1010,10 +1011,10 @@ public class JobController {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOGGER.warn(
                     String.format(
@@ -1160,7 +1161,7 @@ public class JobController {
                         }
                     } catch (Exception e) {
                         if (!ClusterFailures.isMemberInactive(e)) {
-                            throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
+                            throw new EngineOperationException(ExceptionUtils.getMessage(e));
                         }
                         LOGGER.warn(
                                 String.format(
@@ -1214,11 +1215,11 @@ public class JobController {
                             taskGroups.put(taskGroupLocation, slotProfile.workerEndpoint()));
         }
 
-        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupStore =
+        CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pendingCleanupStore =
                 seaTunnelServer.getEngineContext().getStateStores().pipelineCleanupStateStore();
         long now = System.currentTimeMillis();
-        PipelineCleanupRecord newRecord =
-                PipelineCleanupRecord.fromEndpoints(
+        PendingPipelineCleanup newRecord =
+                new PendingPipelineCleanup(
                         pipelineLocation,
                         pipelineStatus,
                         savepointEnd,
@@ -1230,16 +1231,16 @@ public class JobController {
                         0);
 
         while (true) {
-            PipelineCleanupRecord existing = pendingCleanupStore.get(pipelineLocation);
+            PendingPipelineCleanup existing = pendingCleanupStore.get(pipelineLocation);
             if (existing == null) {
-                PipelineCleanupRecord prev =
+                PendingPipelineCleanup prev =
                         pendingCleanupStore.putIfAbsent(pipelineLocation, newRecord);
                 if (prev == null) {
                     return;
                 }
                 existing = prev;
             }
-            PipelineCleanupRecord merged = existing.mergeFrom(newRecord);
+            PendingPipelineCleanup merged = existing.mergeFrom(newRecord);
             if (merged.equals(existing)) {
                 return;
             }
@@ -1407,7 +1408,7 @@ public class JobController {
                         Optional<Exception> failureException =
                                 getSavepointFailureException(savepointCompletionResult);
                         if (failureException.isPresent()) {
-                            throw new SeaTunnelEngineException(failureException.get());
+                            throw new EngineOperationException(failureException.get());
                         }
                         return savepointCompleted;
                     } finally {
@@ -1578,12 +1579,12 @@ public class JobController {
                             pipelineOwnedSlotProfiles.equals(
                                     ownedSlotProfilesStore.get(pipelineLocation)),
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             exception -> exception instanceof NullPointerException && isRunning,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            throw new SeaTunnelEngineException("Cannot persist the slots owned by the pipeline", e);
+            throw new EngineOperationException("Cannot persist the slots owned by the pipeline", e);
         }
     }
 

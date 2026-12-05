@@ -20,7 +20,7 @@ package org.apache.seatunnel.resource.kubernetes.config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionUtil;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 
@@ -203,8 +203,8 @@ public final class KubernetesApplicationConfig {
     /**
      * Reads the master's localized application specification from a local file.
      *
-     * <p>Common application fields are decoded by SeatunnelApplicationConfig; this class restores
-     * the Kubernetes fields needed to create workers. Credentials come from the master's service
+     * <p>Common application fields are decoded by ApplicationConfiguration; this class restores the
+     * Kubernetes fields needed to create workers. Credentials come from the master's service
      * account, not the submitter-local kubeconfig.
      *
      * @param path localized application properties
@@ -246,7 +246,7 @@ public final class KubernetesApplicationConfig {
             Path mountedJobConfig = Paths.get(jobConfigFile);
             if (Files.isRegularFile(mountedJobConfig)) {
                 properties.setProperty(
-                        SeatunnelApplicationConfig.JOB_CONFIG_KEY,
+                        ApplicationConfiguration.JOB_CONFIG_KEY,
                         new String(Files.readAllBytes(mountedJobConfig), StandardCharsets.UTF_8));
             } else if (inlineJobConfiguration.isEmpty()) {
                 throw new IOException(
@@ -263,11 +263,11 @@ public final class KubernetesApplicationConfig {
                         jobConfigFile);
             }
         }
-        return from(SeatunnelApplicationConfig.fromProperties(properties), options);
+        return from(ApplicationConfiguration.fromProperties(properties), options);
     }
 
     private static String inlineJobConfiguration(Properties properties) {
-        String inline = properties.getProperty(SeatunnelApplicationConfig.JOB_CONFIG_KEY);
+        String inline = properties.getProperty(ApplicationConfiguration.JOB_CONFIG_KEY);
         if (inline == null) {
             return "";
         }
@@ -294,7 +294,7 @@ public final class KubernetesApplicationConfig {
 
     private static KubernetesApplicationConfig read(Properties properties) throws IOException {
         return from(
-                SeatunnelApplicationConfig.fromProperties(properties),
+                ApplicationConfiguration.fromProperties(properties),
                 ReadonlyConfig.fromMap(kubernetesOptions(properties)));
     }
 
@@ -321,7 +321,7 @@ public final class KubernetesApplicationConfig {
      * object.
      */
     public void write(Writer writer) throws IOException {
-        Properties properties = SeatunnelApplicationConfig.toProperties(specification);
+        Properties properties = ApplicationConfiguration.toProperties(specification);
         properties.setProperty(KubernetesOptions.NAMESPACE.key(), namespace);
         properties.setProperty(KubernetesOptions.IMAGE.key(), image);
         properties.setProperty(KubernetesOptions.IMAGE_PULL_POLICY.key(), getImagePullPolicy());
@@ -334,7 +334,7 @@ public final class KubernetesApplicationConfig {
         if (jobConfigFile != null) {
             // The master replaces the inline job with the mounted file. Keeping the submitted text
             // as well would expose it through the Job object for the retention period.
-            properties.remove(SeatunnelApplicationConfig.JOB_CONFIG_KEY);
+            properties.remove(ApplicationConfiguration.JOB_CONFIG_KEY);
             properties.setProperty(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile);
         }
         if (masterHazelcastConfig != null) {

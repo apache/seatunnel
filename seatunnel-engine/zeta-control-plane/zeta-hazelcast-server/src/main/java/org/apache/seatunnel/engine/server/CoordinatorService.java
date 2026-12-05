@@ -19,11 +19,21 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.RestoringJobException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 
@@ -56,6 +66,46 @@ public class CoordinatorService extends JobDispatcher {
                 jobId, HazelcastDeploymentPayloadCodec.bytes(deployment), fromSavepoint);
     }
 
+    @Override
+    public PassiveCompletableFuture<Void> submitDeployment(
+            long jobId, byte[] deployment, boolean fromSavepoint) {
+        return ReleasedOperationFailures.toWire(
+                super.submitDeployment(jobId, deployment, fromSavepoint));
+    }
+
+    @Override
+    public PassiveCompletableFuture<Void> savePoint(long jobId) {
+        return ReleasedOperationFailures.toWire(super.savePoint(jobId));
+    }
+
+    @Override
+    public JobDAGInfo getJobInfo(long jobId) {
+        try {
+            return super.getJobInfo(jobId);
+        } catch (MissingJobException missing) {
+            throw new JobNotFoundException(missing.getMessage(), missing.getCause());
+        }
+    }
+
+    @Override
+    public void updateTaskExecutionState(TaskExecutionState state) {
+        try {
+            super.updateTaskExecutionState(state);
+        } catch (MissingJobException missing) {
+            throw new JobNotFoundException(missing.getMessage(), missing.getCause());
+        } catch (RestoringJobException restoring) {
+            throw new JobRestoreInProgressException(restoring.getMessage(), restoring.getCause());
+        }
+    }
+
+    public void schedulePendingJobCleanup(long jobId, JobCleanupRecord record) {
+        super.schedulePendingJobCleanup(jobId, record == null ? null : record.toPending());
+    }
+
+    void processPendingPipelineCleanup(PipelineLocation pipeline, PipelineCleanupRecord record) {
+        super.processPendingPipelineCleanup(pipeline, record == null ? null : record.toPending());
+    }
+
     public void failedTaskOnMemberRemoved(MembershipServiceEvent event) {
         failedTaskOnMemberRemoved(
                 HazelcastMemberEndpoints.toEndpoint(event.getMember().getAddress()));
@@ -81,15 +131,12 @@ public class CoordinatorService extends JobDispatcher {
     }
 
     @Override
-    public org.apache.seatunnel.engine.server.resourcemanager.ResourceManager getResourceManager() {
-        return (org.apache.seatunnel.engine.server.resourcemanager.ResourceManager)
-                super.getResourceManager();
+    public ResourceManager getResourceManager() {
+        return (ResourceManager) super.getResourceManager();
     }
 
     @Override
-    public org.apache.seatunnel.engine.server.resourcemanager.ResourceManager
-            getInitializedResourceManager() {
-        return (org.apache.seatunnel.engine.server.resourcemanager.ResourceManager)
-                super.getInitializedResourceManager();
+    public ResourceManager getInitializedResourceManager() {
+        return (ResourceManager) super.getInitializedResourceManager();
     }
 }

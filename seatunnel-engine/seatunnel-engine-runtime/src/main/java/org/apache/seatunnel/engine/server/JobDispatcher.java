@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactor
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
@@ -33,16 +34,15 @@ import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
-import org.apache.seatunnel.engine.common.exception.JobException;
-import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
-import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
-import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.common.exception.JobExecutionException;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.RestoringJobException;
+import org.apache.seatunnel.engine.common.exception.SavepointException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -76,8 +76,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
-import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
-import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.server.metrics.JobMetricAggregates;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
@@ -96,9 +96,13 @@ import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.store.event.EventBuffer;
 import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lombok.Getter;
 import lombok.NonNull;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -110,6 +114,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -131,7 +136,7 @@ import static org.apache.seatunnel.common.constants.JobMode.BATCH;
 public class JobDispatcher {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
     private final SeaTunnelEngineContext engineContext;
-    private final org.slf4j.Logger logger;
+    private final Logger logger;
 
     private volatile WorkerResourceManager resourceManager;
 
@@ -185,9 +190,9 @@ public class JobDispatcher {
     private SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
             ownedSlotProfilesStore;
 
-    private CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupStore;
+    private CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pendingPipelineCleanupStore;
 
-    private CleanupStateStore<Long, JobCleanupRecord> pendingJobCleanupStore;
+    private CleanupStateStore<Long, PendingJobCleanup> pendingJobCleanupStore;
 
     /** If this node is a master node */
     private volatile boolean isActive = false;
@@ -225,7 +230,7 @@ public class JobDispatcher {
         this.engineContext = engineContext;
         this.engineConfig = engineConfig;
         this.resourceManagerFactory = resourceManagerFactory;
-        this.logger = org.slf4j.LoggerFactory.getLogger(getClass());
+        this.logger = LoggerFactory.getLogger(getClass());
         this.executorService = createCoordinatorExecutor();
 
         int metricsFetchThreads =
@@ -519,7 +524,7 @@ public class JobDispatcher {
         if (reportHttpEndpoint != null) {
             String ringBufferName = "zeta-job-event";
             int maxBufferCapacity = 2000;
-            EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
+            EventBuffer<Event> eventBuffer =
                     eventBufferFactory.create(ringBufferName, maxBufferCapacity);
             JobEventHttpReportHandler httpReportHandler =
                     new JobEventHttpReportHandler(
@@ -530,12 +535,12 @@ public class JobDispatcher {
         if (stainTraceFileBasePath != null && !stainTraceFileBasePath.isEmpty()) {
             String ringBufferName = "zeta-stain-trace-file-event";
             int maxBufferCapacity = 2000;
-            EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
+            EventBuffer<Event> eventBuffer =
                     eventBufferFactory.create(ringBufferName, maxBufferCapacity);
             handlers.add(
                     new JobEventLocalFileHandler(
                             stainTraceFileBasePath,
-                            java.time.Duration.ofSeconds(stainTraceFileFlushIntervalSeconds),
+                            Duration.ofSeconds(stainTraceFileFlushIntervalSeconds),
                             eventBuffer,
                             stainTraceFileMaxEventsPerFile,
                             (long) stainTraceFileMaxSizeMb * 1024 * 1024L));
@@ -607,7 +612,7 @@ public class JobDispatcher {
         if (pendingJobCleanupStore == null || pendingJobCleanupStore.isEmpty()) {
             return;
         }
-        for (Map.Entry<Long, JobCleanupRecord> entry : pendingJobCleanupStore.entrySet()) {
+        for (Map.Entry<Long, PendingJobCleanup> entry : pendingJobCleanupStore.entrySet()) {
             schedulePendingJobCleanup(entry.getKey(), entry.getValue());
         }
     }
@@ -616,14 +621,14 @@ public class JobDispatcher {
         if (!isActive) {
             return;
         }
-        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupStore =
+        CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pendingCleanupStore =
                 this.pendingPipelineCleanupStore;
         if (pendingCleanupStore == null || pendingCleanupStore.isEmpty()) {
             return;
         }
 
         try {
-            for (Map.Entry<PipelineLocation, PipelineCleanupRecord> entry :
+            for (Map.Entry<PipelineLocation, PendingPipelineCleanup> entry :
                     pendingCleanupStore.entrySet()) {
                 processPendingPipelineCleanup(entry.getKey(), entry.getValue());
             }
@@ -643,11 +648,11 @@ public class JobDispatcher {
 
     @VisibleForTesting
     void processPendingPipelineCleanup(
-            PipelineLocation pipelineLocation, PipelineCleanupRecord record) {
+            PipelineLocation pipelineLocation, PendingPipelineCleanup record) {
         if (pipelineLocation == null || record == null) {
             return;
         }
-        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupStore =
+        CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pendingCleanupStore =
                 pendingPipelineCleanupStore;
         if (pendingCleanupStore == null) {
             return;
@@ -660,7 +665,7 @@ public class JobDispatcher {
 
             // entrySet() is a snapshot. Revalidate it while holding the same key lock used by
             // restore invalidation so an old execution round cannot clean a newer round.
-            PipelineCleanupRecord currentRecord = pendingCleanupStore.get(pipelineLocation);
+            PendingPipelineCleanup currentRecord = pendingCleanupStore.get(pipelineLocation);
             if (!record.equals(currentRecord)) {
                 return;
             }
@@ -675,15 +680,15 @@ public class JobDispatcher {
             }
 
             long now = System.currentTimeMillis();
-            PipelineCleanupRecord updated = copy(record);
+            PendingPipelineCleanup updated = copy(record);
             updated.setLastAttemptTimeMillis(now);
             updated.setAttemptCount(record.getAttemptCount() + 1);
 
-            if (!updated.isMetricsImapCleaned() && cleanupPipelineMetrics(pipelineLocation)) {
-                updated.setMetricsImapCleaned(true);
+            if (!updated.isMetricsCleaned() && cleanupPipelineMetrics(pipelineLocation)) {
+                updated.setMetricsCleaned(true);
             }
 
-            Map<TaskGroupLocation, MemberEndpoint> taskGroups = updated.taskEndpoints();
+            Map<TaskGroupLocation, MemberEndpoint> taskGroups = updated.getTaskGroups();
             if (taskGroups != null && !taskGroups.isEmpty()) {
                 for (Map.Entry<TaskGroupLocation, MemberEndpoint> taskGroup :
                         taskGroups.entrySet()) {
@@ -735,7 +740,7 @@ public class JobDispatcher {
     }
 
     private void removePendingCleanupRecord(
-            PipelineLocation pipelineLocation, PipelineCleanupRecord record) {
+            PipelineLocation pipelineLocation, PendingPipelineCleanup record) {
         try {
             pendingPipelineCleanupStore.remove(pipelineLocation, record);
         } catch (Exception e) {
@@ -747,7 +752,7 @@ public class JobDispatcher {
         }
     }
 
-    private boolean shouldCleanup(PipelineCleanupRecord record) {
+    private boolean shouldCleanup(PendingPipelineCleanup record) {
         if (record == null || record.getFinalStatus() == null) {
             return false;
         }
@@ -765,25 +770,25 @@ public class JobDispatcher {
         return state instanceof PipelineStatus ? (PipelineStatus) state : null;
     }
 
-    private PipelineCleanupRecord copy(PipelineCleanupRecord record) {
-        Map<TaskGroupLocation, MemberEndpoint> taskGroups = record.taskEndpoints();
+    private PendingPipelineCleanup copy(PendingPipelineCleanup record) {
+        Map<TaskGroupLocation, MemberEndpoint> taskGroups = record.getTaskGroups();
         Set<TaskGroupLocation> cleanedTaskGroups =
                 record.getCleanedTaskGroups() == null
                         ? new HashSet<>()
                         : new HashSet<>(record.getCleanedTaskGroups());
-        return PipelineCleanupRecord.fromEndpoints(
+        return new PendingPipelineCleanup(
                 record.getPipelineLocation(),
                 record.getFinalStatus(),
                 record.isSavepointEnd(),
                 taskGroups,
                 cleanedTaskGroups,
-                record.isMetricsImapCleaned(),
+                record.isMetricsCleaned(),
                 record.getCreateTimeMillis(),
                 record.getLastAttemptTimeMillis(),
                 record.getAttemptCount());
     }
 
-    public void schedulePendingJobCleanup(long jobId, JobCleanupRecord record) {
+    public void schedulePendingJobCleanup(long jobId, PendingJobCleanup record) {
         if (record == null) {
             return;
         }
@@ -813,7 +818,7 @@ public class JobDispatcher {
                 TimeUnit.MILLISECONDS);
     }
 
-    private void processPendingJobCleanup(long jobId, JobCleanupRecord record) {
+    private void processPendingJobCleanup(long jobId, PendingJobCleanup record) {
         if (record == null || pendingJobCleanupStore == null) {
             return;
         }
@@ -856,7 +861,7 @@ public class JobDispatcher {
         removePendingJobCleanupRecord(jobId, record);
     }
 
-    private void removePendingJobCleanupRecord(long jobId, JobCleanupRecord record) {
+    private void removePendingJobCleanupRecord(long jobId, PendingJobCleanup record) {
         try {
             pendingJobCleanupStore.remove(jobId, record);
         } catch (Exception e) {
@@ -868,22 +873,22 @@ public class JobDispatcher {
         }
     }
 
-    private boolean shouldCleanup(JobCleanupRecord record) {
+    private boolean shouldCleanup(PendingJobCleanup record) {
         return record.getFinalStatus() != null && record.getFinalStatus().isEndState();
     }
 
-    private boolean isCleanupDelayElapsed(JobCleanupRecord record) {
+    private boolean isCleanupDelayElapsed(PendingJobCleanup record) {
         long cleanupDueTime =
                 record.getCreateTimeMillis() + engineConfig.getStateCleanupDelayMillis();
         return System.currentTimeMillis() >= cleanupDueTime;
     }
 
-    private boolean isCleanupOwnedByCurrentJob(long jobId, JobCleanupRecord record) {
+    private boolean isCleanupOwnedByCurrentJob(long jobId, PendingJobCleanup record) {
         return isCleanupOwnedByCurrentJob(runningJobInfoStore.get(jobId), jobId, record);
     }
 
     private boolean isCleanupOwnedByCurrentJob(
-            JobRegistration currentJobInfo, long jobId, JobCleanupRecord record) {
+            JobRegistration currentJobInfo, long jobId, PendingJobCleanup record) {
         if (currentJobInfo == null || record == null) {
             return false;
         }
@@ -896,7 +901,7 @@ public class JobDispatcher {
         return jobState instanceof JobStatus && ((JobStatus) jobState).isEndState();
     }
 
-    private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
+    private void cleanupPendingJobStateMaps(PendingJobCleanup record) {
         removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsStore, record.getTimestampKeys());
     }
@@ -937,12 +942,12 @@ public class JobDispatcher {
                     RetryUtils.retryWithException(
                             () -> runningJobInfoStore.jobsForRecovery(runningJobMasterMap.keySet()),
                             new RetryUtils.RetryMaterial(
-                                    Constant.OPERATION_RETRY_TIME,
+                                    EngineConfig.OPERATION_RETRY_TIME,
                                     true,
                                     ClusterFailures::isOperationRetryable,
-                                    Constant.OPERATION_RETRY_SLEEP));
+                                    EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            throw new SeaTunnelEngineException(
+            throw new EngineOperationException(
                     "Failed to fetch stored running jobs during master switch restore", e);
         }
         if (needRestoreFromMasterNodeSwitchJobs.isEmpty()) {
@@ -962,10 +967,10 @@ public class JobDispatcher {
                         RetryUtils.retryWithException(
                                 () -> runningJobStateStore.get(entry.getKey()),
                                 new RetryUtils.RetryMaterial(
-                                        Constant.OPERATION_RETRY_TIME,
+                                        EngineConfig.OPERATION_RETRY_TIME,
                                         true,
                                         ClusterFailures::isOperationRetryable,
-                                        Constant.OPERATION_RETRY_SLEEP));
+                                        EngineConfig.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 logger.warn(
                         String.format(
@@ -989,7 +994,7 @@ public class JobDispatcher {
                 Thread.sleep(1000);
             } catch (InterruptedException e) {
                 logger.error(ExceptionUtils.getMessage(e));
-                throw new SeaTunnelEngineException("wait worker register error", e);
+                throw new EngineOperationException("wait worker register error", e);
             }
         }
         List<CompletableFuture<Void>> collect =
@@ -1029,7 +1034,7 @@ public class JobDispatcher {
             voidCompletableFuture.get();
         } catch (Exception e) {
             logger.error(ExceptionUtils.getMessage(e));
-            throw new SeaTunnelEngineException(e);
+            throw new EngineOperationException(e);
         }
     }
 
@@ -1053,12 +1058,12 @@ public class JobDispatcher {
                     RetryUtils.retryWithException(
                             () -> runningJobStateStore.get(jobId),
                             new RetryUtils.RetryMaterial(
-                                    Constant.OPERATION_RETRY_TIME,
+                                    EngineConfig.OPERATION_RETRY_TIME,
                                     true,
                                     ClusterFailures::isOperationRetryable,
-                                    Constant.OPERATION_RETRY_SLEEP));
+                                    EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            throw new SeaTunnelEngineException(
+            throw new EngineOperationException(
                     String.format("Job id %s restore failed, can not get job state", jobId), e);
         }
         if (jobState == null) {
@@ -1066,7 +1071,7 @@ public class JobDispatcher {
             return;
         }
         if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
-            JobCleanupRecord cleanupRecord =
+            PendingJobCleanup cleanupRecord =
                     pendingJobCleanupStore != null ? pendingJobCleanupStore.get(jobId) : null;
             if (cleanupRecord != null) {
                 schedulePendingJobCleanup(jobId, cleanupRecord);
@@ -1092,7 +1097,7 @@ public class JobDispatcher {
         try {
             jobMaster.init(jobInfo.getInitializationTimestamp(), true);
         } catch (Exception e) {
-            throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
+            throw new EngineOperationException(String.format("Job id %s init failed", jobId), e);
         }
 
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
@@ -1100,7 +1105,7 @@ public class JobDispatcher {
             pendingJobQueue.put(pendingJobInfo);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new SeaTunnelEngineException(
+            throw new EngineOperationException(
                     String.format(
                             "Job id %s restore interrupted while entering pending queue", jobId),
                     e);
@@ -1118,7 +1123,7 @@ public class JobDispatcher {
         runningJobInfoStore.remove(jobId);
     }
 
-    private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
+    private void cleanupPendingJobStateForRestore(long jobId, PendingJobCleanup record) {
         removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsStore, record.getTimestampKeys());
         removePendingJobCleanupRecord(jobId, record);
@@ -1137,12 +1142,12 @@ public class JobDispatcher {
      */
     @VisibleForTesting
     void cleanupPendingPipelineCleanupForRestore(long jobId) {
-        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupStore =
+        CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pendingCleanupStore =
                 pendingPipelineCleanupStore;
         if (pendingCleanupStore == null || pendingCleanupStore.isEmpty()) {
             return;
         }
-        for (Map.Entry<PipelineLocation, PipelineCleanupRecord> entry :
+        for (Map.Entry<PipelineLocation, PendingPipelineCleanup> entry :
                 pendingCleanupStore.entrySet()) {
             PipelineLocation pipelineLocation = entry.getKey();
             if (pipelineLocation == null) {
@@ -1152,7 +1157,7 @@ public class JobDispatcher {
             try {
                 pendingCleanupStore.lock(pipelineLocation);
                 locked = true;
-                PipelineCleanupRecord currentRecord = pendingCleanupStore.get(pipelineLocation);
+                PendingPipelineCleanup currentRecord = pendingCleanupStore.get(pipelineLocation);
                 boolean sameJob =
                         pipelineLocation.getJobId() == jobId
                                 || (currentRecord != null
@@ -1313,7 +1318,7 @@ public class JobDispatcher {
                 processor.close();
             }
         } catch (Exception e) {
-            throw new SeaTunnelEngineException("close event processor error", e);
+            throw new EngineOperationException("close event processor error", e);
         }
     }
 
@@ -1376,7 +1381,7 @@ public class JobDispatcher {
                         if (isStartWithSavePoint) {
                             cleanupPendingPipelineCleanupForRestore(jobId);
                         }
-                        JobCleanupRecord pendingCleanupRecord =
+                        PendingJobCleanup pendingCleanupRecord =
                                 pendingJobCleanupStore != null
                                         ? pendingJobCleanupStore.get(jobId)
                                         : null;
@@ -1385,7 +1390,7 @@ public class JobDispatcher {
                             if (isStartWithSavePoint) {
                                 cleanupPendingJobStateForRestore(jobId, pendingCleanupRecord);
                             } else {
-                                throw new JobException(
+                                throw new JobExecutionException(
                                         String.format(
                                                 "The job id %s is waiting for terminal state cleanup, please retry later.",
                                                 jobId));
@@ -1407,7 +1412,7 @@ public class JobDispatcher {
                         if (!isStartWithSavePoint
                                 && getJobHistoryService().getJobMetrics(jobId)
                                         != JobMetrics.empty()) {
-                            throw new JobException(
+                            throw new JobExecutionException(
                                     String.format(
                                             "The job id %s has already been submitted and is not starting with a savepoint.",
                                             jobId));
@@ -1432,7 +1437,7 @@ public class JobDispatcher {
                     } catch (Throwable e) {
                         String errorMsg = ExceptionUtils.getMessage(e);
                         logger.error(String.format("submit job %s error %s ", jobId, errorMsg));
-                        jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
+                        jobSubmitFuture.completeExceptionally(new JobExecutionException(errorMsg));
                     }
                     if (!jobSubmitFuture.isCompletedExceptionally()) {
                         jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
@@ -1481,8 +1486,8 @@ public class JobDispatcher {
     public PassiveCompletableFuture<Void> savePoint(long jobId) {
         CompletableFuture<Void> voidCompletableFuture = new CompletableFuture<>();
         if (!runningJobMasterMap.containsKey(jobId)) {
-            SavePointFailedException exception =
-                    new SavePointFailedException(
+            SavepointException exception =
+                    new SavepointException(
                             "The job with id '" + jobId + "' not running, save point failed");
             logger.warn(exception.getMessage(), exception);
             voidCompletableFuture.completeExceptionally(exception);
@@ -1494,7 +1499,7 @@ public class JobDispatcher {
                                         JobController runningJobMaster =
                                                 runningJobMasterMap.get(jobId);
                                         if (!runningJobMaster.savePoint().join()) {
-                                            throw new SavePointFailedException(
+                                            throw new SavepointException(
                                                     "The job with id '"
                                                             + jobId
                                                             + "' save point failed");
@@ -1527,7 +1532,7 @@ public class JobDispatcher {
             try {
                 jobState = jobStateFuture.get();
             } catch (Exception e) {
-                throw new SeaTunnelEngineException("get job state error", e);
+                throw new EngineOperationException("get job state error", e);
             }
 
             CompletableFuture<JobResult> future = new CompletableFuture<>();
@@ -1760,8 +1765,7 @@ public class JobDispatcher {
             return Collections.emptyList();
         }
 
-        List<java.util.concurrent.Callable<RawJobMetrics>> tasks =
-                new ArrayList<>(addresses.size());
+        List<Callable<RawJobMetrics>> tasks = new ArrayList<>(addresses.size());
         for (MemberEndpoint address : addresses) {
             tasks.add(
                     () ->
@@ -1903,7 +1907,7 @@ public class JobDispatcher {
             return restoreJobDAGInfo(runningJobInfo);
         }
 
-        throw new JobNotFoundException(String.format("Job %s not found", jobId));
+        throw new MissingJobException(String.format("Job %s not found", jobId));
     }
 
     private JobDAGInfo restoreJobDAGInfo(JobRegistration jobInfo) {
@@ -2013,9 +2017,9 @@ public class JobDispatcher {
         return jobStateTimestamps[status.ordinal()];
     }
 
-    private JobCleanupRecord createTerminalZombieCleanupRecord(
+    private PendingJobCleanup createTerminalZombieCleanupRecord(
             long jobId, JobRegistration jobInfo, JobStatus finalStatus) {
-        return new JobCleanupRecord(
+        return new PendingJobCleanup(
                 jobInfo.getInitializationTimestamp(),
                 finalStatus,
                 collectTerminalZombieKeys(
@@ -2073,13 +2077,13 @@ public class JobDispatcher {
                     String.format(
                             "Job %s not found and restore still in progress, worker will retry",
                             taskGroupLocation.getJobId()));
-            throw new JobRestoreInProgressException(
+            throw new RestoringJobException(
                     String.format(
                             "Job %s not running (restore in progress)",
                             taskGroupLocation.getJobId()));
         }
         if (runningJobMaster == null) {
-            throw new JobNotFoundException(
+            throw new MissingJobException(
                     String.format("Job %s not running", taskGroupLocation.getJobId()));
         }
         runningJobMaster.updateTaskExecutionState(taskExecutionState);
@@ -2139,7 +2143,7 @@ public class JobDispatcher {
                                 new TaskExecutionState(
                                         taskGroupLocation,
                                         ExecutionState.FAILED,
-                                        new JobException(
+                                        new JobExecutionException(
                                                 String.format(
                                                         "The taskGroup(%s) deployed node(%s) offline",
                                                         taskGroupLocation, lostAddress))));
@@ -2237,7 +2241,7 @@ public class JobDispatcher {
 
     public JobConnectorPackages getConnectorPackageService() {
         if (connectorPackageService == null) {
-            throw new SeaTunnelEngineException(
+            throw new EngineOperationException(
                     "The user is not configured to enable connector package service, can not get connector package service service from master node.");
         }
         return connectorPackageService;
@@ -2385,7 +2389,7 @@ public class JobDispatcher {
         if (pendingJobCleanupStore == null || pendingJobCleanupStore.isEmpty()) {
             return;
         }
-        for (Map.Entry<Long, JobCleanupRecord> entry : pendingJobCleanupStore.entrySet()) {
+        for (Map.Entry<Long, PendingJobCleanup> entry : pendingJobCleanupStore.entrySet()) {
             processPendingJobCleanup(entry.getKey(), entry.getValue());
         }
     }

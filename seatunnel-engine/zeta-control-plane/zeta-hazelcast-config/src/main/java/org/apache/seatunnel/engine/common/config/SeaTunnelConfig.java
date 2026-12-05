@@ -71,7 +71,8 @@ public class SeaTunnelConfig implements MemberConfiguration {
      * @param clusterName cluster identity shared by the application's workers and master
      * @param masterAddress required master endpoint for a worker, or null for the master
      */
-    void configureApplicationMembership(String clusterName, String masterAddress) {
+    @Override
+    public void configureApplicationMembership(String clusterName, String masterAddress) {
         HazelcastMemberSettings.configureApplication(hazelcastConfig, clusterName, masterAddress);
     }
 
@@ -99,6 +100,12 @@ public class SeaTunnelConfig implements MemberConfiguration {
     public void configureWorkerRole() {
         engineConfig.setClusterRole(EngineConfig.ClusterRole.WORKER);
         hazelcastConfig.setLiteMember(true);
+    }
+
+    @Override
+    public void configureLocalMember(String clusterName) {
+        hazelcastConfig.setClusterName(clusterName);
+        hazelcastConfig.getNetworkConfig().setPortAutoIncrement(true);
     }
 
     public Config getHazelcastConfig() {

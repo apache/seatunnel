@@ -26,7 +26,7 @@ import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -72,7 +72,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneakyThrow;
+import static org.apache.seatunnel.engine.common.utils.CheckedExceptions.sneakyThrow;
 import static org.apache.seatunnel.engine.core.checkpoint.CheckpointType.CHECKPOINT_TYPE;
 import static org.apache.seatunnel.engine.core.checkpoint.CheckpointType.SAVEPOINT_TYPE;
 import static org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan.COORDINATOR_INDEX;
@@ -613,10 +613,10 @@ public class PipelineCheckpointCoordinator {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOG.error(
                     "Failed to persist ready-to-close tasks to the checkpoint store after retries, key: {}."
@@ -1575,10 +1575,10 @@ public class PipelineCheckpointCoordinator {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             LOG.warn(
                     "Set {} state {} to the checkpoint store failed, skip do it",

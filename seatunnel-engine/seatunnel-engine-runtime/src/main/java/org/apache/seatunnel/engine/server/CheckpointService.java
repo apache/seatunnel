@@ -21,7 +21,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
-import org.apache.seatunnel.engine.common.utils.FactoryUtil;
+import org.apache.seatunnel.engine.common.utils.FactoryDiscovery;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.Serializer;
@@ -55,7 +55,7 @@ public class CheckpointService {
     @SneakyThrows
     public CheckpointService(CheckpointConfig config) {
         this.checkpointStorage =
-                FactoryUtil.discoverFactory(
+                FactoryDiscovery.discoverFactory(
                                 Thread.currentThread().getContextClassLoader(),
                                 CheckpointStorageFactory.class,
                                 config.getStorage().getStorage())

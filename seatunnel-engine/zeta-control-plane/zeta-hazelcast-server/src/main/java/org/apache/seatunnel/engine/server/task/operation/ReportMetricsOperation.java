@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -53,7 +54,7 @@ public class ReportMetricsOperation extends TracingOperation implements Identifi
         out.writeInt(localMap == null ? 0 : localMap.size());
         if (localMap != null) {
             for (Map.Entry<TaskLocation, SeaTunnelMetricsContext> e : localMap.entrySet()) {
-                out.writeObject(e.getKey());
+                out.writeObject(WireTaskLocation.of(e.getKey()));
                 out.writeObject(e.getValue());
             }
         }

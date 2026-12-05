@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -378,7 +378,7 @@ public class SlotRequestBatch {
                         .map(
                                 profile ->
                                         releaseResourceWithRetry(
-                                                profile, Constant.OPERATION_RETRY_TIME))
+                                                profile, EngineConfig.OPERATION_RETRY_TIME))
                         .collect(Collectors.toList());
         return getAllOfFuture(releaseFutures);
     }

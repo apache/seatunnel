@@ -26,12 +26,13 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
-import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
-import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.store.EngineStateStores;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
@@ -40,9 +41,9 @@ import org.apache.seatunnel.engine.store.SlotProfileStateStore;
  * Member specialization of the storage API. These types preserve the descriptors and task snapshot
  * accessors used by 3.1.0 callers.
  */
-public interface EngineStateStores extends org.apache.seatunnel.engine.store.EngineStateStores {
+public interface EngineStateStores extends EngineStateStores {
     @Override
-    AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord> authoritative();
+    AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup> authoritative();
 
     @Override
     AuxiliaryStateStores auxiliary();
@@ -78,13 +79,14 @@ public interface EngineStateStores extends org.apache.seatunnel.engine.store.Eng
      * Job cleanup records carried across coordinator failover until their state has been removed.
      */
     @Override
-    default CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore() {
+    default CleanupStateStore<Long, PendingJobCleanup> jobCleanupStateStore() {
         return authoritative().jobCleanupStateStore();
     }
 
     /** Pipeline cleanup records that serialize delayed cleanup against a new pipeline execution. */
     @Override
-    default CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
+    default CleanupStateStore<PipelineLocation, PendingPipelineCleanup>
+            pipelineCleanupStateStore() {
         return authoritative().pipelineCleanupStateStore();
     }
 

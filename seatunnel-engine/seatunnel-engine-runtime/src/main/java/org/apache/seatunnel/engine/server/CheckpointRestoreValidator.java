@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.engine.common.exception.JobException;
+import org.apache.seatunnel.engine.common.exception.JobExecutionException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -39,12 +39,12 @@ final class CheckpointRestoreValidator {
 
         Long restoreSourceJobId = jobImmutableInformation.getRestoreSourceJobId();
         if (restoreSourceJobId == null) {
-            throw new JobException(
+            throw new JobExecutionException(
                     "restoreSourceJobId is required when restoreMode="
                             + jobImmutableInformation.getRestoreMode());
         }
         if (restoreSourceJobId == destinationJobId) {
-            throw new JobException(
+            throw new JobExecutionException(
                     "restoreSourceJobId must reference a historical terminal source job when restoreMode=CHECKPOINT");
         }
 
@@ -53,7 +53,7 @@ final class CheckpointRestoreValidator {
                         ? null
                         : activeSourceJobStatusResolver.apply(restoreSourceJobId);
         if (sourceJobStatus != null && !sourceJobStatus.isEndState()) {
-            throw new JobException(
+            throw new JobExecutionException(
                     String.format(
                             "checkpoint restore requires a terminal source job, restoreSourceJobId=%s, current source job status=%s",
                             restoreSourceJobId, sourceJobStatus));

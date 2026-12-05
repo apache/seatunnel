@@ -21,7 +21,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.engine.cluster.ClusterMembership;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.config.SeaTunnelProperties;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
@@ -120,11 +120,7 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
             return new File(userDefinedStoragePath).getAbsolutePath();
         } else {
             // get SeatunnelHome
-            return new File(
-                            System.getProperty(
-                                    SeaTunnelProperties.SEATUNNEL_HOME.getName(),
-                                    SeaTunnelProperties.SEATUNNEL_HOME.getDefaultValue()))
-                    .getAbsolutePath();
+            return new File(System.getProperty(EngineConfig.HOME_PROPERTY, "")).getAbsolutePath();
         }
     }
 

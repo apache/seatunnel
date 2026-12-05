@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.common.config;
 import org.w3c.dom.Node;
 
 import com.hazelcast.config.AbstractYamlConfigBuilder;
+import com.hazelcast.config.Config;
 import com.hazelcast.config.InvalidConfigurationException;
 import com.hazelcast.internal.config.yaml.YamlDomChecker;
 import com.hazelcast.internal.nio.IOUtil;
@@ -30,6 +31,7 @@ import lombok.NonNull;
 
 import java.io.InputStream;
 import java.util.Properties;
+import java.util.function.Supplier;
 
 import static com.hazelcast.internal.config.yaml.W3cDomUtil.asW3cNode;
 
@@ -63,13 +65,17 @@ public class YamlSeaTunnelConfigBuilder extends AbstractYamlConfigBuilder {
     }
 
     public SeaTunnelConfig build(SeaTunnelConfig config) {
+        return build(config, () -> ConfigProvider.locateAndGetMemberConfig(getProperties()));
+    }
+
+    public SeaTunnelConfig build(SeaTunnelConfig config, Supplier<Config> memberConfig) {
         try {
             parseAndBuildConfig(config);
         } catch (Exception e) {
             throw ExceptionUtil.rethrow(e);
         }
         config.getEngineConfig().validateBackends();
-        config.setHazelcastConfig(ConfigProvider.locateAndGetMemberConfig(getProperties()));
+        config.setHazelcastConfig(memberConfig.get());
         return config;
     }
 

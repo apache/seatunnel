@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.rest;
 
 /** Shared query keys, metric names, and endpoint paths used by SeaTunnel Engine REST handlers. */
 public class RestConstant {
+    public static final String REST_SUBMIT_JOBS_PARAMS = "params";
 
     public static final String JOB_ID = "jobId";
 

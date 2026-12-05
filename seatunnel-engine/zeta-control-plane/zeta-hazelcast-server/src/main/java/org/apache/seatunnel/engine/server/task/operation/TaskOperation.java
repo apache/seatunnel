@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
@@ -44,7 +45,7 @@ public abstract class TaskOperation extends TracingOperation implements Identifi
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(taskLocation);
+        out.writeObject(WireTaskLocation.of(taskLocation));
     }
 
     @Override

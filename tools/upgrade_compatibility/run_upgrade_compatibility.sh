@@ -398,6 +398,38 @@ assert_output_with_retry() {
     done
 }
 
+verify_isolated_launcher() {
+    local dist="${RUN_DIR}/isolated-member" java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
+    local classes="${dist}/provider" jar
+    mkdir -p "${dist}/bin" "${dist}/lib" "${dist}/config" "${classes}/META-INF/services"
+    cp "${CURRENT_DIST_DIR}/bin/seatunnel-cluster.sh" "${dist}/bin/"
+    ln -snf "${CURRENT_DIST_DIR}/starter" "${dist}/starter"
+    for jar in "${CURRENT_DIST_DIR}"/lib/*.jar; do
+        case "${jar##*/}" in *hazelcast*) continue ;; esac
+        ln -snf "${jar}" "${dist}/lib/"
+    done
+    touch "${dist}/config/jvm_worker_options"
+    cat > "${dist}/config/seatunnel.yaml" <<'YAML'
+seatunnel:
+  engine:
+    backup-count: 3
+    cluster:
+      backend: upgrade-probe
+    store:
+      backend: upgrade-probe
+      task-metrics-backend: upgrade-probe
+YAML
+    "${java_bin}javac" --release 11 -cp "${dist}/starter/seatunnel-starter.jar" -d "${classes}" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/IsolatedMemberProbe.java"
+    printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.server.MemberProvider"
+    printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.common.config.BackendOptions"
+    "${java_bin}jar" cf "${dist}/lib/probe.jar" -C "${classes}" .
+    SEATUNNEL_HOME="${dist}" SEATUNNEL_CONFIG="${dist}/config/seatunnel.yaml" \
+        run_with_timeout "${JOB_TIMEOUT_SECONDS}" bash "${dist}/bin/seatunnel-cluster.sh" --role worker \
+        > "${dist}/launcher.log" 2>&1
+    grep -Fq "Started isolated worker" "${dist}/launcher.log" || fail "Isolated member startup failed; see ${dist}/launcher.log"
+}
+
 verify_release_sdk() {
     local classes="${RUN_DIR}/release-sdk-classes"
     local old_classpath="${OLD_DIST_DIR}/starter/seatunnel-starter.jar:${OLD_DIST_DIR}/lib/*:${OLD_DIST_DIR}/starter/logging/*"
@@ -410,6 +442,7 @@ verify_release_sdk() {
     local streaming_job="${ROOT_DIR}/seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf"
     local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     mkdir -p "${classes}"
+    verify_isolated_launcher
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_classpath}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/ZetaDistributionProbe.java" "${CURRENT_DIST_DIR}"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" "-DSEATUNNEL_HOME=${CURRENT_DIST_DIR}" \

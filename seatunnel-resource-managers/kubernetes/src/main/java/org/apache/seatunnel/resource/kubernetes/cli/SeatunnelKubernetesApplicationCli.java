@@ -17,9 +17,10 @@
 
 package org.apache.seatunnel.resource.kubernetes.cli;
 
-import org.apache.seatunnel.engine.common.config.ConfigProvider;
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.EngineYaml;
+import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.server.EngineMember;
@@ -58,7 +59,7 @@ public final class SeatunnelKubernetesApplicationCli {
                             System.getenv(KubernetesConstants.SPECIFICATION_ENV));
             ApplicationSpecification specification = parameters.getSpecification();
             log.debug("Loaded application specification {}", specification.getName());
-            SeaTunnelConfig engineConfiguration = configureEngine(id, specification);
+            MemberConfiguration engineConfiguration = configureEngine(id, specification);
             KubernetesResourceManagerDriver driver = createDriver(parameters, id, clusterName(id));
             RunningSeaTunnelServer master =
                     startMaster(engineConfiguration, specification, id, driver);
@@ -91,7 +92,7 @@ public final class SeatunnelKubernetesApplicationCli {
      * @return cluster name shared only by this application's master and workers
      */
     private static String clusterName(String id) {
-        return SeatunnelApplicationConfig.clusterName(id);
+        return ApplicationConfiguration.clusterName(id);
     }
 
     /**
@@ -101,15 +102,15 @@ public final class SeatunnelKubernetesApplicationCli {
      * @param specification resolved application fields
      * @return configuration ready for master startup
      */
-    private static SeaTunnelConfig configureEngine(
+    private static MemberConfiguration configureEngine(
             String id, ApplicationSpecification specification) {
-        SeaTunnelConfig engineConfiguration = ConfigProvider.locateAndGetSeaTunnelConfig();
-        SeatunnelApplicationConfig.configure(
+        MemberConfiguration engineConfiguration = EngineYaml.load(EngineConfig.ClusterRole.MASTER);
+        ApplicationConfiguration.configure(
                 engineConfiguration,
                 clusterName(id),
                 null,
                 specification.getWorkerSpecification().getSlots());
-        SeatunnelApplicationConfig.configureCheckpointRetention(engineConfiguration);
+        ApplicationConfiguration.configureCheckpointRetention(engineConfiguration);
         String host = System.getenv(KubernetesConstants.MASTER_HOST_ENV);
         String publicAddress =
                 host == null || host.trim().isEmpty()
@@ -151,7 +152,7 @@ public final class SeatunnelKubernetesApplicationCli {
      * @return running application master
      */
     private static RunningSeaTunnelServer startMaster(
-            SeaTunnelConfig engineConfiguration,
+            MemberConfiguration engineConfiguration,
             ApplicationSpecification specification,
             String id,
             KubernetesResourceManagerDriver driver) {

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.common;
 
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+
 public class Constant {
     public static final String SEATUNNEL_SERVICE_NAME = "st:impl:seaTunnelServer";
 
@@ -37,9 +39,9 @@ public class Constant {
 
     public static final String HAZELCAST_SEATUNNEL_DEFAULT_YAML = "seatunnel.yaml";
 
-    public static final int OPERATION_RETRY_TIME = 30;
+    public static final int OPERATION_RETRY_TIME = EngineConfig.OPERATION_RETRY_TIME;
 
-    public static final int OPERATION_RETRY_SLEEP = 2000;
+    public static final int OPERATION_RETRY_SLEEP = EngineConfig.OPERATION_RETRY_SLEEP;
 
     public static final String IMAP_RUNNING_JOB_INFO = "engine_runningJobInfo";
 

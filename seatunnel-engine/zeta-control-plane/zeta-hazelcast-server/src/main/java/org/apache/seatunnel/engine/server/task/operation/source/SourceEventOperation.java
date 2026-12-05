@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.common.utils.SerializationUtils;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -45,7 +46,7 @@ public abstract class SourceEventOperation extends TaskOperation {
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(currentTaskLocation);
+        out.writeObject(WireTaskLocation.of(currentTaskLocation));
         out.writeObject(sourceEvent);
     }
 

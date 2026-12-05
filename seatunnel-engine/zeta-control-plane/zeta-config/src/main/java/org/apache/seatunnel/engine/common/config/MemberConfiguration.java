@@ -21,4 +21,29 @@ package org.apache.seatunnel.engine.common.config;
 public interface MemberConfiguration {
     /** Returns the settings validated before the launcher creates the member. */
     EngineConfig getEngineConfig();
+
+    /** Applies worker-only membership semantics before startup. */
+    default void configureWorkerRole() {
+        getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
+    }
+
+    default void configureLocalMember(String clusterName) {
+        throw new UnsupportedOperationException(
+                "The cluster backend does not support local deployment");
+    }
+
+    default void configureApplicationMembership(String clusterName, String masterAddress) {
+        throw new UnsupportedOperationException(
+                "The cluster backend does not support application membership");
+    }
+
+    default void setApplicationMasterEndpoint(int port, String publicAddress) {
+        throw new UnsupportedOperationException(
+                "The cluster backend does not support application master endpoints");
+    }
+
+    default void configureApplicationWorkerProcess() {
+        throw new UnsupportedOperationException(
+                "The cluster backend does not support application workers");
+    }
 }

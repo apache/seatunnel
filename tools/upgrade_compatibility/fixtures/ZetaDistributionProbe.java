@@ -28,7 +28,7 @@ public final class ZetaDistributionProbe {
 
     public static void main(String[] args) throws Exception {
         Path home = Paths.get(args[0]).toRealPath();
-        checkSubmissionClasspath(home.resolve("starter/seatunnel-starter.jar"));
+        checkEngineClasspath(home);
         Path lib = home.resolve("lib");
         check(lib, "org.apache.seatunnel.engine.common.config.ConfigProvider", "hazelcast-config");
         check(lib, "org.apache.seatunnel.engine.client.SeaTunnelClient", "hazelcast-client");
@@ -66,27 +66,48 @@ public final class ZetaDistributionProbe {
                 .getMethod("updateAttribute", java.util.Map.class);
     }
 
-    private static void checkSubmissionClasspath(Path starter) throws Exception {
-        try (URLClassLoader core = new URLClassLoader(
-                new URL[] {starter.toUri().toURL()}, ClassLoader.getPlatformClassLoader())) {
-            if (core.getResource("com/hazelcast/core/HazelcastInstance.class") != null) {
-                throw new AssertionError("Hazelcast was bundled in the core starter");
+    private static void checkEngineClasspath(Path home) throws Exception {
+        Path starter = home.resolve("starter/seatunnel-starter.jar");
+        java.util.List<URL> urls = new java.util.ArrayList<>();
+        urls.add(starter.toUri().toURL());
+        for (Path directory : List.of(home.resolve("lib"), home.resolve("starter/logging"))) {
+            try (java.nio.file.DirectoryStream<Path> jars = java.nio.file.Files.newDirectoryStream(directory, "*.jar")) {
+                for (Path jar : jars) {
+                    if (!jar.getFileName().toString().contains("hazelcast")) {
+                        urls.add(jar.toUri().toURL());
+                    }
+                }
             }
-            for (String name : List.of(
-                    "org.apache.seatunnel.engine.store.EngineStateStores",
-                    "org.apache.seatunnel.engine.store.TaskMetricsStore",
-                    "org.apache.seatunnel.engine.store.ConnectorJarRefCountStore",
-                    "org.apache.seatunnel.engine.protocol.ZetaJobProtocol",
-                    "org.apache.seatunnel.engine.rpc.ZetaRpcClient",
-                    "org.apache.seatunnel.engine.core.parse.JobDefinitionParser",
-                    "org.apache.seatunnel.engine.core.job.JobDeployment",
-                    "org.apache.seatunnel.engine.server.MemberJobPlanner",
-                    "org.apache.seatunnel.engine.server.rest.service.MemberLogService",
-                    "org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages")) {
-                Class<?> type = Class.forName(name, false, core);
-                type.getDeclaredConstructors();
-                type.getDeclaredMethods();
+        }
+        try (URLClassLoader core = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
+                java.util.jar.JarFile jar = new java.util.jar.JarFile(starter.toFile())) {
+            if (core.getResource("com/hazelcast/core/HazelcastInstance.class") != null
+                    || core.getResource("hazelcast-client.yaml") != null) {
+                throw new AssertionError("Hazelcast was bundled in the core distribution");
             }
+            int linked = 0;
+            for (java.util.jar.JarEntry entry : Collections.list(jar.entries())) {
+                String name = entry.getName();
+                if (name.endsWith(".class") && (name.startsWith("org/apache/seatunnel/engine/") ||
+                        name.startsWith("org/apache/seatunnel/core/starter/seatunnel/"))) {
+                    try (java.io.InputStream input = jar.getInputStream(entry)) {
+                        String bytecode = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                        if (bytecode.contains("com/hazelcast/")) {
+                            throw new AssertionError("Hazelcast bytecode reference in " + name);
+                        }
+                        Class<?> type = Class.forName(name.substring(0, name.length() - 6).replace('/', '.'), false, core);
+                        type.getDeclaredConstructors();
+                        type.getDeclaredMethods();
+                        type.getDeclaredFields();
+                        linked++;
+                    } catch (LinkageError failure) {
+                        throw new AssertionError("Cannot link " + name + " without Hazelcast", failure);
+                    }
+                }
+            }
+            Class.forName("org.apache.seatunnel.engine.server.WorkerTaskExecutor", false, core);
+            Class.forName("org.apache.seatunnel.engine.server.JobDispatcher", false, core);
+            System.out.println("Linked " + linked + " engine and launcher classes without Hazelcast");
         }
     }
 

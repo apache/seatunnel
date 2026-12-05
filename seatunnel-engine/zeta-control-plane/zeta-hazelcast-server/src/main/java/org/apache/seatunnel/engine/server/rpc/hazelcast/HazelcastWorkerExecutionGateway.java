@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.engine.server.rpc.hazelcast;
 
+import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.RestoringJobException;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -31,6 +35,8 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Future;
 
 /** Worker reporting on the existing member connection, retaining 3.1 operation IDs and futures. */
@@ -58,7 +64,27 @@ public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGat
 
     @Override
     public Future<?> reportState(TaskGroupLocation group, TaskExecutionState state) {
-        return send(new NotifyTaskStatusOperation(group, state));
+        CompletableFuture<Object> result = new CompletableFuture<>();
+        send(new NotifyTaskStatusOperation(group, state))
+                .whenComplete(
+                        (value, failure) -> {
+                            if (failure == null) {
+                                result.complete(value);
+                                return;
+                            }
+                            Throwable cause =
+                                    failure instanceof CompletionException
+                                                    && failure.getCause() != null
+                                            ? failure.getCause()
+                                            : failure;
+                            if (cause instanceof JobNotFoundException) {
+                                cause = new MissingJobException(cause.getMessage(), cause);
+                            } else if (cause instanceof JobRestoreInProgressException) {
+                                cause = new RestoringJobException(cause.getMessage(), cause);
+                            }
+                            result.completeExceptionally(cause);
+                        });
+        return result;
     }
 
     @Override
@@ -66,7 +92,7 @@ public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGat
         return send(new ReportMetricsOperation(metrics));
     }
 
-    private Future<?> send(Operation operation) {
+    private CompletableFuture<?> send(Operation operation) {
         return node.getOperationService()
                 .createInvocationBuilder(
                         EngineMember.SERVICE_NAME, operation, node.getMasterAddress())

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -75,8 +76,8 @@ public class SourceNoMoreElementOperation extends TracingOperation
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(currentTaskID);
-        out.writeObject(enumeratorTaskID);
+        out.writeObject(WireTaskLocation.of(currentTaskID));
+        out.writeObject(WireTaskLocation.of(enumeratorTaskID));
     }
 
     @Override

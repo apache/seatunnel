@@ -20,9 +20,8 @@ package org.apache.seatunnel.engine.server.dag.physical;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStateEvent;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -280,10 +279,10 @@ public class PhysicalPlan {
                     return null;
                 },
                 new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
+                        EngineConfig.OPERATION_RETRY_TIME,
                         true,
                         ClusterFailures::isOperationRetryable,
-                        Constant.OPERATION_RETRY_SLEEP));
+                        EngineConfig.OPERATION_RETRY_SLEEP));
         log.info(
                 String.format("%s turned from state %s to %s.", jobFullName, current, targetState));
     }
@@ -333,7 +332,7 @@ public class PhysicalPlan {
             // consistency check
             if (current.isEndState()) {
                 String message = "Job is trying to leave terminal state " + current;
-                throw new SeaTunnelEngineException(message);
+                throw new EngineOperationException(message);
             }
 
             // Now do the actual state transition, we must update runningJobStateTimestampsStore

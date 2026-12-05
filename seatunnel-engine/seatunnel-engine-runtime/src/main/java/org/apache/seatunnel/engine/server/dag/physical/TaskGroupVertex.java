@@ -24,9 +24,9 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.cluster.ClusterIdGenerator;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.common.exception.TaskGroupDeployException;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.common.exception.TaskDeploymentException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
@@ -375,10 +375,10 @@ public class TaskGroupVertex {
                         return null;
                     },
                     new RetryUtils.RetryMaterial(
-                            Constant.OPERATION_RETRY_TIME,
+                            EngineConfig.OPERATION_RETRY_TIME,
                             true,
                             ClusterFailures::isOperationRetryable,
-                            Constant.OPERATION_RETRY_SLEEP));
+                            EngineConfig.OPERATION_RETRY_SLEEP));
             this.currExecutionState = targetState;
             log.info(
                     String.format(
@@ -491,10 +491,10 @@ public class TaskGroupVertex {
                             return null;
                         },
                         new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
+                                EngineConfig.OPERATION_RETRY_TIME,
                                 true,
                                 ClusterFailures::isOperationRetryable,
-                                Constant.OPERATION_RETRY_SLEEP));
+                                EngineConfig.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 log.warn(ExceptionUtils.getMessage(e));
                 // If master/worker node done, The job will restore and fix the state from
@@ -519,7 +519,7 @@ public class TaskGroupVertex {
 
     public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
-            throw new SeaTunnelEngineException(
+            throw new EngineOperationException(
                     String.format(
                             "The state must be end state from ExecutionService, can not be %s",
                             taskExecutionState.getExecutionState()));
@@ -577,7 +577,7 @@ public class TaskGroupVertex {
                 TaskDeployState deployState = deploy(jobMaster.slotAllocation(taskGroupLocation));
                 if (!deployState.isSuccess()) {
                     makeTaskGroupFailing(
-                            new TaskGroupDeployException(deployState.getThrowableMsg()));
+                            new TaskDeploymentException(deployState.getThrowableMsg()));
                 } else {
                     updateTaskState(ExecutionState.RUNNING);
                 }

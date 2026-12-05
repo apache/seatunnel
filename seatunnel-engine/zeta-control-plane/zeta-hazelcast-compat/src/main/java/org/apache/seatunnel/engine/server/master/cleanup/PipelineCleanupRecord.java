@@ -194,38 +194,32 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
      * @return merged cleanup record
      */
     public PipelineCleanupRecord mergeFrom(PipelineCleanupRecord other) {
-        if (other == null) {
-            return this;
-        }
-        Map<TaskGroupLocation, Address> mergedTaskGroups = new HashMap<>();
-        if (this.taskGroups != null) {
-            mergedTaskGroups.putAll(this.taskGroups);
-        }
-        if (other.taskGroups != null) {
-            mergedTaskGroups.putAll(other.taskGroups);
-        }
+        return other == null ? this : fromPending(toPending().mergeFrom(other.toPending()));
+    }
 
-        Set<TaskGroupLocation> mergedCleaned = new HashSet<>();
-        if (this.cleanedTaskGroups != null) {
-            mergedCleaned.addAll(this.cleanedTaskGroups);
-        }
-        if (other.cleanedTaskGroups != null) {
-            mergedCleaned.addAll(other.cleanedTaskGroups);
-        }
+    public PendingPipelineCleanup toPending() {
+        return new PendingPipelineCleanup(
+                pipelineLocation,
+                finalStatus,
+                savepointEnd,
+                taskEndpoints(),
+                cleanedTaskGroups,
+                metricsImapCleaned,
+                createTimeMillis,
+                lastAttemptTimeMillis,
+                attemptCount);
+    }
 
-        PipelineCleanupRecord merged =
-                new PipelineCleanupRecord(
-                        this.pipelineLocation != null
-                                ? this.pipelineLocation
-                                : other.pipelineLocation,
-                        other.finalStatus != null ? other.finalStatus : this.finalStatus,
-                        this.savepointEnd || other.savepointEnd,
-                        mergedTaskGroups,
-                        mergedCleaned,
-                        this.metricsImapCleaned || other.metricsImapCleaned,
-                        this.createTimeMillis != 0 ? this.createTimeMillis : other.createTimeMillis,
-                        Math.max(this.lastAttemptTimeMillis, other.lastAttemptTimeMillis),
-                        Math.max(this.attemptCount, other.attemptCount));
-        return merged;
+    public static PipelineCleanupRecord fromPending(PendingPipelineCleanup state) {
+        return fromEndpoints(
+                state.getPipelineLocation(),
+                state.getFinalStatus(),
+                state.isSavepointEnd(),
+                state.getTaskGroups(),
+                state.getCleanedTaskGroups(),
+                state.isMetricsCleaned(),
+                state.getCreateTimeMillis(),
+                state.getLastAttemptTimeMillis(),
+                state.getAttemptCount());
     }
 }

@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -463,8 +464,8 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(server.getCheckpointMonitorService().getOverview(jobId).isPresent());
 
         Method method =
-                CoordinatorService.class.getDeclaredMethod(
-                        "restoreJobFromMasterActiveSwitch", Long.class, JobInfo.class);
+                JobDispatcher.class.getDeclaredMethod(
+                        "restoreJobFromMasterActiveSwitch", Long.class, JobRegistration.class);
         method.setAccessible(true);
 
         method.invoke(coordinatorService, jobId, runningJobInfoIMap.get(jobId));
@@ -530,8 +531,8 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         storeCheckpoint(jobId);
 
         Method method =
-                CoordinatorService.class.getDeclaredMethod(
-                        "restoreJobFromMasterActiveSwitch", Long.class, JobInfo.class);
+                JobDispatcher.class.getDeclaredMethod(
+                        "restoreJobFromMasterActiveSwitch", Long.class, JobRegistration.class);
         method.setAccessible(true);
         method.invoke(coordinatorService, jobId, runningJobInfoIMap.get(jobId));
 
@@ -609,8 +610,8 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     private void invokeRestoreJobFromMasterActiveSwitch(
             CoordinatorService coordinatorService, long jobId, JobInfo jobInfo) throws Exception {
         Method method =
-                CoordinatorService.class.getDeclaredMethod(
-                        "restoreJobFromMasterActiveSwitch", Long.class, JobInfo.class);
+                JobDispatcher.class.getDeclaredMethod(
+                        "restoreJobFromMasterActiveSwitch", Long.class, JobRegistration.class);
         method.setAccessible(true);
         method.invoke(coordinatorService, jobId, jobInfo);
     }

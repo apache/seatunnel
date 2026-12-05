@@ -65,7 +65,6 @@ REM port in your IDE. After that, you can happily debug your code.
 REM set "JAVA_OPTS=!JAVA_OPTS! -Xdebug -Xrunjdwp:server=y,transport=dt_socket,address=5001,suspend=n"
 
 if exist "%CONF_DIR%\log4j2.properties" (
-    set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.logging.type=log4j2
     set "JAVA_OPTS=!JAVA_OPTS! -Dlog4j2.configurationFile=%CONF_DIR%\log4j2.properties"
     set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.logs.path=%APP_DIR%\logs"
     set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.logs.file_name=seatunnel-engine-server"
@@ -80,8 +79,6 @@ if "%NODE_ROLE%" == "master" (
             set "JAVA_OPTS=!JAVA_OPTS! !line!"
         )
     )
-    REM SeaTunnel Engine Config
-    set "HAZELCAST_CONFIG=%CONF_DIR%\hazelcast-master.yaml"
 
 ) else if "%NODE_ROLE%" == "worker" (
     set "OUT=%WORKER_OUT%"
@@ -92,8 +89,6 @@ if "%NODE_ROLE%" == "master" (
             set "JAVA_OPTS=!JAVA_OPTS! !line!"
         )
     )
-    REM SeaTunnel Engine Config
-    set "HAZELCAST_CONFIG=%CONF_DIR%\hazelcast-worker.yaml"
 ) else if "%NODE_ROLE%" == "master_and_worker" (
     set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.logs.file_name=seatunnel-engine-server"
     for /f "usebackq delims=" %%I in ("%APP_DIR%\config\jvm_options") do (
@@ -102,8 +97,6 @@ if "%NODE_ROLE%" == "master" (
             set "JAVA_OPTS=!JAVA_OPTS! !line!"
         )
     )
-    REM SeaTunnel Engine Config
-    set "HAZELCAST_CONFIG=%CONF_DIR%\hazelcast.yaml"
 ) else (
     echo Unknown node role: %NODE_ROLE%
     exit 1
@@ -154,12 +147,8 @@ if defined GC_LOG_PATH (
     if defined GC_LOG_DIR if not exist "!GC_LOG_DIR!" mkdir "!GC_LOG_DIR!"
 )
 
-IF NOT EXIST "%HAZELCAST_CONFIG%" (
-    echo Error: File %HAZELCAST_CONFIG% does not exist.
-    exit /b 1
-)
 set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG%"
-set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.config=%HAZELCAST_CONFIG%"
+set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config.dir=%CONF_DIR%"
 set "CLASS_PATH=%APP_DIR%\lib\*;%APP_JAR%"
 
 if "%HELP%"=="false" (

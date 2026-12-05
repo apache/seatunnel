@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast;
 
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastPartitionedMetricsSt
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /** Binds the legacy engine metrics API to the Hazelcast store's task keys and payloads. */
@@ -44,6 +46,16 @@ public class HazelcastMetricsSnapshotStateStore
                 metricsMap,
                 partitionCount,
                 task -> task.getTaskGroupLocation().getPipelineLocation());
+    }
+
+    @Override
+    public void merge(Map<TaskLocation, SeaTunnelMetricsContext> snapshot) {
+        if (snapshot == null || snapshot.isEmpty()) {
+            return;
+        }
+        Map<TaskLocation, SeaTunnelMetricsContext> wireSnapshot = new HashMap<>(snapshot.size());
+        snapshot.forEach((task, metrics) -> wireSnapshot.put(WireTaskLocation.of(task), metrics));
+        super.merge(wireSnapshot);
     }
 
     @Override

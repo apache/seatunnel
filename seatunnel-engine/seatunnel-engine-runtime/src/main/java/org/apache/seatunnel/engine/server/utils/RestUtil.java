@@ -36,7 +36,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-import static org.apache.seatunnel.engine.common.Constant.REST_SUBMIT_JOBS_PARAMS;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_SUBMIT_JOBS_PARAMS;
 
 public class RestUtil {
     private RestUtil() {}

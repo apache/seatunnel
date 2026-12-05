@@ -30,8 +30,8 @@ import org.apache.seatunnel.engine.cluster.metrics.ClusterMetricCollector;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
-import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
-import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.RestoringJobException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -738,10 +738,10 @@ public class WorkerTaskExecutor {
                 notifyStateSuccess = true;
             } catch (InterruptedException e) {
                 logger.error("send notify task status failed", e);
-            } catch (JobNotFoundException e) {
+            } catch (MissingJobException e) {
                 logger.warn("send notify task status failed because can't find job", e);
                 notifyStateSuccess = true;
-            } catch (JobRestoreInProgressException e) {
+            } catch (RestoringJobException e) {
                 logger.info(ExceptionUtils.getMessage(e));
                 logger.info(
                         String.format(
@@ -754,7 +754,7 @@ public class WorkerTaskExecutor {
                     logger.error("Interrupted while reporting task state", e);
                 }
             } catch (ExecutionException e) {
-                if (e.getCause() instanceof JobNotFoundException) {
+                if (e.getCause() instanceof MissingJobException) {
                     logger.warn("send notify task status failed because can't find job", e);
                     notifyStateSuccess = true;
                 } else {

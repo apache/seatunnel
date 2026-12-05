@@ -96,7 +96,7 @@ import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_ERROR_REC
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_PREPARE_COMMIT_NANOS;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_RECORDS_IN;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_WRITE_NANOS;
-import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.common.utils.CheckedExceptions.sneaky;
 import static org.apache.seatunnel.engine.server.task.AbstractTask.serializeStates;
 
 /** Drives the sink writer lifecycle, checkpointing, and final stain trace event emission. */

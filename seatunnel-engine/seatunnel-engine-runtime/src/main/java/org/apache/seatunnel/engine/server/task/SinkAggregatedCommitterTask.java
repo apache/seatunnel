@@ -30,7 +30,6 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.rpc.hazelcast.LegacyWriterRegistration;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -55,7 +54,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.common.utils.CheckedExceptions.sneaky;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.INIT;
@@ -67,7 +66,7 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 
 @Slf4j
 public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
-        extends CoordinatorTask implements LegacyWriterRegistration {
+        extends CoordinatorTask {
 
     private static final long serialVersionUID = 5906594537520393503L;
 

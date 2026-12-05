@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.task.flow;
 
 import org.apache.seatunnel.api.common.metrics.Counter;
+import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.signal.Signal;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -28,7 +29,7 @@ import org.apache.seatunnel.api.transform.Collector;
 import org.apache.seatunnel.api.transform.SeaTunnelFlatMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelMapTransform;
 import org.apache.seatunnel.api.transform.SeaTunnelTransform;
-import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
+import org.apache.seatunnel.engine.common.config.SampleDryRunOptions;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
 import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
@@ -113,12 +114,11 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
         // Use the task's metrics context so metrics can be reported by WorkerTaskExecutor.
         // (TaskExecutionContext#getOrCreateMetricsContext reads from the master IMAP and may return
         // a fresh context which is not tracked/reported on the worker.)
-        final org.apache.seatunnel.api.common.metrics.MetricsContext metricsContext =
-                runningTask.getMetricsContext();
+        final MetricsContext metricsContext = runningTask.getMetricsContext();
         Map<String, Object> jobEnvOptions = runningTask.getJobEnvOptions();
-        this.dryRunSampleEnabled = DryRunSampleConfig.isEnabled(jobEnvOptions);
-        this.dryRunSampleLimit = DryRunSampleConfig.getLimit(jobEnvOptions);
-        this.dryRunSamplePrintData = DryRunSampleConfig.isPrintData(jobEnvOptions);
+        this.dryRunSampleEnabled = SampleDryRunOptions.isEnabled(jobEnvOptions);
+        this.dryRunSampleLimit = SampleDryRunOptions.getLimit(jobEnvOptions);
+        this.dryRunSamplePrintData = SampleDryRunOptions.isPrintData(jobEnvOptions);
         this.processNs = metricsContext.counter(TRANSFORM_PROCESS_NANOS + "#" + action.getId());
         this.recordsIn = metricsContext.counter(TRANSFORM_RECORDS_IN + "#" + action.getId());
         this.recordsOut = metricsContext.counter(TRANSFORM_RECORDS_OUT + "#" + action.getId());

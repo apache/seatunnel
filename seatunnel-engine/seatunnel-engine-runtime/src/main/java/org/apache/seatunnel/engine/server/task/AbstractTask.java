@@ -39,7 +39,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
-import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.common.utils.CheckedExceptions.sneaky;
 
 public abstract class AbstractTask implements Task {
     private static final long serialVersionUID = -2524701323779523718L;

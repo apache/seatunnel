@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore.hazelcast;
 
 import org.apache.seatunnel.shade.com.google.common.base.Suppliers;
 
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RefCount;
@@ -37,6 +38,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -100,7 +103,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             slotProfileStateStore;
     private final Supplier<ConnectorJarRefCountStore<ConnectorJarIdentifier>>
             connectorJarRefCountStore;
-    private volatile AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord>
+    private volatile AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup>
             authoritativeStateStores;
     private volatile AuxiliaryStateStores auxiliaryStateStores;
 
@@ -167,8 +170,14 @@ public class HazelcastEngineStateStores implements EngineStateStores {
                     new DefaultAuthoritativeStateStores(
                             checkpointCounterStore,
                             errorHandlerCounterStore,
-                            stores.cleanup(EngineStateStoreNames.PENDING_JOB_CLEANUP),
-                            stores.cleanup(EngineStateStoreNames.PENDING_PIPELINE_CLEANUP));
+                            new CleanupRecordStore<>(
+                                    stores.cleanup(EngineStateStoreNames.PENDING_JOB_CLEANUP),
+                                    JobCleanupRecord::fromPending,
+                                    JobCleanupRecord::toPending),
+                            new CleanupRecordStore<>(
+                                    stores.cleanup(EngineStateStoreNames.PENDING_PIPELINE_CLEANUP),
+                                    PipelineCleanupRecord::fromPending,
+                                    PipelineCleanupRecord::toPending));
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore,
@@ -188,7 +197,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     @Override
     public CheckpointControlStore<TaskLocation, TaskGroupLocation> checkpointControlStore(
             long jobId, int pipelineId) {
-        return stores.checkpoint(jobId, pipelineId);
+        return stores.checkpoint(jobId, pipelineId, WireTaskLocation::of);
     }
 
     @Override
@@ -210,7 +219,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     }
 
     @Override
-    public AuthoritativeStateStores<JobCleanupRecord, PipelineCleanupRecord> authoritative() {
+    public AuthoritativeStateStores<PendingJobCleanup, PendingPipelineCleanup> authoritative() {
         ensureInitialized();
         return authoritativeStateStores;
     }

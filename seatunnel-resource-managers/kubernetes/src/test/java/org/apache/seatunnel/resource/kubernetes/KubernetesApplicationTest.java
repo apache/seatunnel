@@ -18,8 +18,8 @@
 package org.apache.seatunnel.resource.kubernetes;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
-import org.apache.seatunnel.engine.client.deployment.SeatunnelClientProvider;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -70,6 +70,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static com.github.stefanbirkner.systemlambda.SystemLambda.catchSystemExit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -215,17 +216,17 @@ class KubernetesApplicationTest {
         when(api.getJob("existing-job")).thenReturn(job(new V1JobStatus().active(1)));
         when(api.listPods(anyString()))
                 .thenReturn(Collections.singletonList(pod("master", "Running")));
-        SeatunnelClientProvider provider;
-        SeaTunnelClient first;
+        Supplier<? extends EngineClient> provider;
+        EngineClient first;
         try (KubernetesApplicationClusterDescriptor descriptor =
                 new KubernetesApplicationClusterDescriptor(api, options())) {
             provider = descriptor.retrieve("existing-job");
             assertTrue(nativeClients.constructed().isEmpty());
-            first = provider.getClusterClient();
+            first = provider.get();
         }
         verify(first, never()).close();
-        try (SeaTunnelClient client = first;
-                SeaTunnelClient second = provider.getClusterClient()) {
+        try (EngineClient client = first;
+                EngineClient second = provider.get()) {
             assertSame(client, nativeClients.constructed().get(0));
             assertSame(second, nativeClients.constructed().get(1));
             assertNotSame(client, second);

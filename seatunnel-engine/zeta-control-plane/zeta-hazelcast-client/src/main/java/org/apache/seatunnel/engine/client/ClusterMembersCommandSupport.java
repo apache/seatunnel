@@ -49,9 +49,12 @@ public abstract class ClusterMembersCommandSupport {
      * @throws SeaTunnelEngineException if the cluster name is missing or inspection fails
      */
     public Set<Member> showClusterMembers() {
+        return showClusterMembers(requestedClusterName.get());
+    }
+
+    public static Set<Member> showClusterMembers(String clusterName) {
         HazelcastClientInstanceImpl client = null;
         try {
-            String clusterName = requestedClusterName.get();
             if (clusterName == null || clusterName.trim().isEmpty()) {
                 throw new SeaTunnelEngineException(
                         "Cluster name is required. Please specify it using -cn or --cluster option.");
@@ -99,7 +102,7 @@ public abstract class ClusterMembersCommandSupport {
         }
     }
 
-    private String getRole(Address masterAddress, Member member) {
+    private static String getRole(Address masterAddress, Member member) {
 
         if (member.isLiteMember()) {
             return EngineConfig.ClusterRole.WORKER.toString();

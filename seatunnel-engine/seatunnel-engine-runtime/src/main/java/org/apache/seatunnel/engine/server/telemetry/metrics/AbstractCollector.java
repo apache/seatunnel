@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.telemetry.metrics;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.JobDispatcher;
 
@@ -65,7 +65,7 @@ public abstract class AbstractCollector extends Collector {
     protected JobDispatcher getReadyCoordinatorService() {
         try {
             return getCoordinatorService();
-        } catch (SeaTunnelEngineException e) {
+        } catch (EngineOperationException e) {
             logger.debug(
                     "Coordinator service is unavailable while collecting metrics; skipping this scrape",
                     e);

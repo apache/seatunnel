@@ -17,9 +17,9 @@
 
 package org.apache.seatunnel.engine.server.exception;
 
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 
-public class TaskGroupContextNotFoundException extends SeaTunnelEngineException {
+public class TaskGroupContextNotFoundException extends EngineOperationException {
     public TaskGroupContextNotFoundException(String message) {
         super(message);
     }

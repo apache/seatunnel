@@ -91,7 +91,7 @@ done
 JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.contextSelector=org.apache.logging.log4j.core.async.AsyncLoggerContextSelector"
 JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.isThreadContextMapInheritable=true -DAsyncLogger.ThreadNameStrategy=UNCACHED"
 if [ -e "${CONF_DIR}/log4j2.properties" ]; then
-  JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.logging.type=log4j2 -Dlog4j2.configurationFile=${CONF_DIR}/log4j2.properties"
+  JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.configurationFile=${CONF_DIR}/log4j2.properties"
   JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.logs.path=${APP_DIR}/logs"
 fi
 
@@ -103,10 +103,6 @@ if [ "$NODE_ROLE" = "master" ]; then
           JAVA_OPTS="$JAVA_OPTS $line"
       fi
   done < ${APP_DIR}/config/jvm_master_options
-  # SeaTunnel Engine Config
-  if [ -z $HAZELCAST_CONFIG ]; then
-    HAZELCAST_CONFIG=${CONF_DIR}/hazelcast-master.yaml
-  fi
 elif [ "$NODE_ROLE" = "worker" ]; then
   OUT=$WORKER_OUT
   JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.logs.file_name=seatunnel-engine-worker"
@@ -115,9 +111,6 @@ elif [ "$NODE_ROLE" = "worker" ]; then
           JAVA_OPTS="$JAVA_OPTS $line"
       fi
   done < ${APP_DIR}/config/jvm_worker_options
-  if [ -z $HAZELCAST_CONFIG ]; then
-    HAZELCAST_CONFIG=${CONF_DIR}/hazelcast-worker.yaml
-  fi
 elif [ "$NODE_ROLE" = "master_and_worker" ]; then
   JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.logs.file_name=seatunnel-engine-server"
   while IFS= read -r line || [ -n "$line" ]; do
@@ -125,20 +118,15 @@ elif [ "$NODE_ROLE" = "master_and_worker" ]; then
           JAVA_OPTS="$JAVA_OPTS $line"
       fi
   done < ${APP_DIR}/config/jvm_options
-  if [ -z $HAZELCAST_CONFIG ]; then
-    HAZELCAST_CONFIG=${CONF_DIR}/hazelcast.yaml
-  fi
 else
   echo "Unknown node role: $NODE_ROLE"
   exit 1
 fi
 
-if [ ! -f "$HAZELCAST_CONFIG" ]; then
-    echo "Error: File $HAZELCAST_CONFIG does not exist."
-    exit 1
-fi
 JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config=${SEATUNNEL_CONFIG}"
-JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
+JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config.dir=${CONF_DIR}"
+# Forward a legacy override set in seatunnel-env.sh to the selected provider.
+export HAZELCAST_CONFIG
 # Server Debug Config
 # Usage instructions:
 # If you need to debug your code in cluster mode, please enable this configuration option and listen to the specified

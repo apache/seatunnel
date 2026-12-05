@@ -20,10 +20,12 @@ package org.apache.seatunnel.engine.server.persistence;
 import org.apache.seatunnel.shade.com.google.common.collect.Maps;
 
 import org.apache.seatunnel.engine.common.utils.FactoryUtil;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.imap.storage.api.ExpirableValue;
 import org.apache.seatunnel.engine.imap.storage.api.IMapStorage;
 import org.apache.seatunnel.engine.imap.storage.api.IMapStorageFactory;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.EntryLoader.MetadataAwareValue;
@@ -35,8 +37,11 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Persists engine IMaps to {@link IMapStorage}.
@@ -92,7 +97,10 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
 
     @Override
     public void store(Object key, MetadataAwareValue<Object> value) {
-        mapStorage.store(key, value.getValue(), value.getExpirationTime());
+        mapStorage.store(
+                key,
+                taskSet(value.getValue(), WireTaskLocation::persisted),
+                value.getExpirationTime());
     }
 
     @Override
@@ -102,8 +110,27 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
                 (key, value) ->
                         values.put(
                                 key,
-                                new ExpirableValue(value.getValue(), value.getExpirationTime())));
+                                new ExpirableValue(
+                                        taskSet(value.getValue(), WireTaskLocation::persisted),
+                                        value.getExpirationTime())));
         mapStorage.storeAllWithExpirationTime(values);
+    }
+
+    /** The WAL uses released task classes, while map values use their identified wire encoding. */
+    private static Object taskSet(Object value, UnaryOperator<TaskLocation> convert) {
+        if (!(value instanceof Set)) {
+            return value;
+        }
+        Set<?> tasks = (Set<?>) value;
+        if (tasks.stream().noneMatch(TaskLocation.class::isInstance)) {
+            return value;
+        }
+        Set<Object> converted = new HashSet<>(tasks.size());
+        for (Object entry : tasks) {
+            converted.add(
+                    entry instanceof TaskLocation ? convert.apply((TaskLocation) entry) : entry);
+        }
+        return converted;
     }
 
     @Override
@@ -139,7 +166,8 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
                         retMap.put(
                                 key,
                                 new MetadataAwareValue<>(
-                                        value.getValue(), value.getExpirationTime()));
+                                        taskSet(value.getValue(), WireTaskLocation::of),
+                                        value.getExpirationTime()));
                     }
                 });
 
@@ -177,7 +205,7 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
         }
 
         @Override
-        public java.util.Set<Object> storeAll(Map<Object, Object> map) {
+        public Set<Object> storeAll(Map<Object, Object> map) {
             return Collections.emptySet();
         }
 
@@ -187,7 +215,7 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
         }
 
         @Override
-        public java.util.Set<Object> deleteAll(Collection<Object> keys) {
+        public Set<Object> deleteAll(Collection<Object> keys) {
             return Collections.emptySet();
         }
 
@@ -197,7 +225,7 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
         }
 
         @Override
-        public java.util.Set<Object> loadAllKeys() {
+        public Set<Object> loadAllKeys() {
             return Collections.emptySet();
         }
 

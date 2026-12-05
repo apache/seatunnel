@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 
 import lombok.NonNull;
 
+import java.io.Serializable;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +36,9 @@ import java.util.Set;
  * vertex payload and jar lists identify the class loader needed to decode each vertex. This value
  * owns no class loaders and holds no reference to a running cluster.
  */
-public class JobDeployment {
+public class JobDeployment implements Serializable {
+    private static final long serialVersionUID = 1L;
+
     long jobId;
 
     String jobName;
@@ -96,7 +99,7 @@ public class JobDeployment {
                             logicalVertexPayloads.add(codec.encode(v));
                             logicalVertexJarsList.add(v.getAction().getJarUrls());
                         });
-        this.logicalDagPayload = codec.encode(logicalDag);
+        this.logicalDagPayload = codec.encode(logicalDag.descriptor());
         this.jobConfig = logicalDag.getJobConfig();
         this.pluginJarsUrls = pluginJarsUrls;
         this.connectorJarIdentifiers = connectorJarIdentifiers;

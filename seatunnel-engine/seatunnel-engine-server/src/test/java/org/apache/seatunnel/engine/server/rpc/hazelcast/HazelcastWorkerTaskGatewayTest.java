@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskProgress;
 import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
@@ -126,7 +127,7 @@ class HazelcastWorkerTaskGatewayTest {
 
     @Test
     void preservesProgressFieldsAndJavaSerialVersionUsedByDeployedTasks() throws Exception {
-        Progress progress = new Progress();
+        WireTaskProgress progress = new WireTaskProgress();
         assertEquals(
                 3797895521101992221L,
                 ObjectStreamClass.lookup(Progress.class).getSerialVersionUID());

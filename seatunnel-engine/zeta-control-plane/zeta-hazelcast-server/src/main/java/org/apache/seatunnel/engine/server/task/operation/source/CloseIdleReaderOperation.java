@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
@@ -53,7 +54,7 @@ public class CloseIdleReaderOperation extends TracingOperation
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeLong(jobId);
-        out.writeObject(taskLocation);
+        out.writeObject(WireTaskLocation.of(taskLocation));
     }
 
     @Override

@@ -22,13 +22,16 @@ import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.classloader.JobClassLoaderService;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
+import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.event.JobEventReporter;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
@@ -84,7 +87,7 @@ public interface MemberBindings {
             EngineMember member);
 
     /** Factory for scheduled task groups of this coordinator. */
-    org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex.Factory planVertices();
+    TaskGroupVertex.Factory planVertices();
 
     /** Returns the event buffers bound to this member's cluster. */
     EventBufferFactory eventBuffers();
@@ -109,7 +112,10 @@ public interface MemberBindings {
     String distributedStoreBackend();
 
     /** Creates the class-loader service for deployed tasks. */
-    ClassLoaderService classLoaderService(boolean cacheMode);
+    default ClassLoaderService classLoaderService(boolean cacheMode) {
+        return new JobClassLoaderService(
+                cacheMode, () -> clusterBackend().localEndpoint().getHost());
+    }
 
     /** Creates the scheduler's slot service for a worker. The member initializes it once. */
     WorkerSlots slotService(WorkerTaskExecutor worker, SlotServiceConfig config);
@@ -124,7 +130,7 @@ public interface MemberBindings {
     RealtimeJobMetrics realtimeMetricsService(JobDispatcher coordinator);
 
     /** Creates history records with the wire layout selected for this member. */
-    org.apache.seatunnel.engine.server.master.JobHistory.Factory jobHistoryFactory();
+    JobHistory.Factory jobHistoryFactory();
 
     /** Binds collection of and decoding of this cluster's worker metrics. */
     WorkerMetricQueries workerMetrics();
@@ -172,7 +178,9 @@ public interface MemberBindings {
     }
 
     /** Returns the deployment payload codec attached to this member's serialization service. */
-    DeploymentPayloadCodec payloadCodec();
+    default DeploymentPayloadCodec payloadCodec() {
+        return JavaDeploymentPayloadCodec.INSTANCE;
+    }
 
     /** Service-provider entry point used once the member and its local engine are available. */
     interface Factory {

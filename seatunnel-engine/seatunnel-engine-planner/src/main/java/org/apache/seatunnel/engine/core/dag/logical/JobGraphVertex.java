@@ -22,12 +22,14 @@ import org.apache.seatunnel.engine.core.dag.actions.Action;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.io.Serializable;
 import java.util.Objects;
 
 /** A logical action and its requested parallelism in an engine job graph. */
 @Getter
 @Setter
-public class JobGraphVertex {
+public class JobGraphVertex implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     private Long vertexId;
     private Action action;

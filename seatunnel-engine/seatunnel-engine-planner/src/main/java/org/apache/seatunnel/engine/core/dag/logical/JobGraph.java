@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import lombok.Getter;
 import lombok.NonNull;
 
+import java.io.Serializable;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -38,7 +39,8 @@ import java.util.Set;
  * @param <V> the graph's vertex type
  * @param <E> the graph's edge type
  */
-public class JobGraph<V extends JobGraphVertex, E extends JobGraphEdge<V>> {
+public class JobGraph<V extends JobGraphVertex, E extends JobGraphEdge<V>> implements Serializable {
+    private static final long serialVersionUID = 1L;
 
     @Getter protected JobSettings jobConfig;
     private final Set<E> edges = new LinkedHashSet<>();
@@ -51,6 +53,17 @@ public class JobGraph<V extends JobGraphVertex, E extends JobGraphEdge<V>> {
     public JobGraph(@NonNull JobSettings jobConfig, @NonNull IdGenerator idGenerator) {
         this.jobConfig = jobConfig;
         this.idGenerator = idGenerator;
+    }
+
+    /** Captures only topology. Each action is decoded separately with its own plugin loader. */
+    public JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> descriptor() {
+        JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> result =
+                new JobGraph<>(jobConfig, idGenerator);
+        result.setStartWithSavePoint(isStartWithSavePoint);
+        for (JobGraphEdge<?> edge : edges) {
+            result.addEdge(new JobGraphEdge<>(edge.getInputVertexId(), edge.getTargetVertexId()));
+        }
+        return result;
     }
 
     public void addLogicalVertex(V logicalVertex) {

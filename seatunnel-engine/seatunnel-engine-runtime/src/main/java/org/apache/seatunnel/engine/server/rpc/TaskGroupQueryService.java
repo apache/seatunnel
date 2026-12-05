@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.protocol.TaskGroupProtocol;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -90,9 +90,9 @@ public final class TaskGroupQueryService {
                                 .getJobMaster(location.getJobId())
                                 .queryTaskGroupEndpoint(location),
                 new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
+                        EngineConfig.OPERATION_RETRY_TIME,
                         true,
                         Objects::nonNull,
-                        Constant.OPERATION_RETRY_SLEEP));
+                        EngineConfig.OPERATION_RETRY_SLEEP));
     }
 }

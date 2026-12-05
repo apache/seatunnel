@@ -121,7 +121,15 @@ public final class HazelcastStoreFactory {
 
     /** Binds a pipeline coordinator to its original job/pipeline-prefixed recovery entries. */
     public <T, G> CheckpointControlStore<T, G> checkpoint(long jobId, int pipelineId) {
+        return checkpoint(jobId, pipelineId, UnaryOperator.identity());
+    }
+
+    public <T, G> CheckpointControlStore<T, G> checkpoint(
+            long jobId, int pipelineId, UnaryOperator<T> wireTask) {
         return new HazelcastCheckpointControlStore<>(
-                member.get().getMap(EngineStateStoreNames.RUNNING_JOB_STATE), jobId, pipelineId);
+                member.get().getMap(EngineStateStoreNames.RUNNING_JOB_STATE),
+                jobId,
+                pipelineId,
+                wireTask);
     }
 }

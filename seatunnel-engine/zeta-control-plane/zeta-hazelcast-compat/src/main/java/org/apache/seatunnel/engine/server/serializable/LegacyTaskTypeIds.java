@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.serializable;
 
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
-import org.apache.seatunnel.engine.server.task.Progress;
 
 import com.hazelcast.internal.serialization.impl.FactoryIdHelper;
 
@@ -44,7 +43,7 @@ public final class LegacyTaskTypeIds {
 
     public static final int TASK_LOCATION_TYPE = 9;
 
-    public static final int PROGRESS_TYPE = Progress.TYPE_ID;
+    public static final int PROGRESS_TYPE = 10;
 
     public static final int CLOSE_REQUEST_TYPE = 11;
 

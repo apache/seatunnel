@@ -52,8 +52,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
-import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
+import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
@@ -217,15 +217,11 @@ public class CoordinatorServiceTest {
                         });
 
         // 2) Re-inject stale terminal metadata using the locations we collected earlier.
-        IMap<Long, org.apache.seatunnel.engine.core.job.JobInfo> runningJobInfoIMap =
-                instance1.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Long, JobInfo> runningJobInfoIMap = instance1.getMap(Constant.IMAP_RUNNING_JOB_INFO);
         IMap<Object, Object> runningJobStateIMap =
                 instance1.getMap(Constant.IMAP_RUNNING_JOB_STATE);
 
-        runningJobInfoIMap.put(
-                jobId,
-                new org.apache.seatunnel.engine.core.job.JobInfo(
-                        System.currentTimeMillis(), jobData));
+        runningJobInfoIMap.put(jobId, new JobInfo(System.currentTimeMillis(), jobData));
         runningJobStateIMap.put(jobId, JobStatus.CANCELED);
 
         for (PipelineLocation pipelineLocation : pipelineLocations) {
@@ -251,7 +247,7 @@ public class CoordinatorServiceTest {
                         });
 
         // 4) Metadata should be cleaned up on the new master.
-        IMap<Long, org.apache.seatunnel.engine.core.job.JobInfo> runningJobInfoOnInstance2 =
+        IMap<Long, JobInfo> runningJobInfoOnInstance2 =
                 instance2.getMap(Constant.IMAP_RUNNING_JOB_INFO);
         IMap<Object, Object> runningJobStateOnInstance2 =
                 instance2.getMap(Constant.IMAP_RUNNING_JOB_STATE);
@@ -796,11 +792,11 @@ public class CoordinatorServiceTest {
                 .thenReturn(Mockito.mock(StateTimestampStateStore.class));
         Mockito.when(stateStores.slotProfileStateStore())
                 .thenReturn(Mockito.mock(SlotProfileStateStore.class));
-        CleanupStateStore<Long, JobCleanupRecord> jobCleanupStore =
+        CleanupStateStore<Long, PendingJobCleanup> jobCleanupStore =
                 Mockito.mock(CleanupStateStore.class);
         Mockito.when(jobCleanupStore.isEmpty()).thenReturn(true);
         Mockito.when(stateStores.jobCleanupStateStore()).thenReturn(jobCleanupStore);
-        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStore =
+        CleanupStateStore<PipelineLocation, PendingPipelineCleanup> pipelineCleanupStore =
                 Mockito.mock(CleanupStateStore.class);
         Mockito.when(pipelineCleanupStore.isEmpty()).thenReturn(true);
         Mockito.when(stateStores.pipelineCleanupStateStore()).thenReturn(pipelineCleanupStore);

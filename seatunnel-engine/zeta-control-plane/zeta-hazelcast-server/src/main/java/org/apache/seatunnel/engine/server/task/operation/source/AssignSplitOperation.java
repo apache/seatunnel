@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -89,7 +90,7 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
         for (byte[] split : splits) {
             out.writeByteArray(split);
         }
-        out.writeObject(taskID);
+        out.writeObject(WireTaskLocation.of(taskID));
     }
 
     @Override

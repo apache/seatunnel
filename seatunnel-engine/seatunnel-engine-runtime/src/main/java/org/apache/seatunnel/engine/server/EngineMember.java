@@ -22,11 +22,10 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.cluster.ClusterRegistration;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
-import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
@@ -414,7 +413,7 @@ public class EngineMember {
             if (isMasterNode()) {
                 getCoordinatorService().memberRemoved(removed);
             }
-        } catch (SeaTunnelEngineException e) {
+        } catch (EngineOperationException e) {
             log.error("Error handling departed member {}", removed, e);
         }
     }
@@ -447,14 +446,14 @@ public class EngineMember {
             }
 
             if (!isMasterNode()) {
-                throw new SeaTunnelEngineException("This is not a master node now.");
+                throw new EngineOperationException("This is not a master node now.");
             }
             // Return retryable exception to retry from the worker node, because the coordinator is
             // not ready yet. By this way, we can release the operation thread and retry later.
             throw clusterBackend.coordinatorUnavailable(
                     "Can not get coordinator service from an active master node.");
         } else {
-            throw new SeaTunnelEngineException(
+            throw new EngineOperationException(
                     "Please don't get coordinator service from an inactive master node");
         }
     }
@@ -470,14 +469,14 @@ public class EngineMember {
      * @return the active coordinator service
      * @throws RuntimeException the backend's retryable failure if the budget expires before
      *     activation
-     * @throws SeaTunnelEngineException if this member stopped being the master
+     * @throws EngineOperationException if this member stopped being the master
      * @throws InterruptedException if the wait is interrupted
      */
     public JobDispatcher awaitCoordinatorService(long timeoutMillis) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (true) {
             if (!isMasterNode()) {
-                throw new SeaTunnelEngineException("This is not a master node now.");
+                throw new EngineOperationException("This is not a master node now.");
             }
             if (isCoordinatorActive()) {
                 return coordinatorService;
@@ -522,16 +521,16 @@ public class EngineMember {
                     RetryUtils.retryWithException(
                             () -> clusterBackend.isLocalCoordinator(),
                             new RetryUtils.RetryMaterial(
-                                    Constant.OPERATION_RETRY_TIME,
+                                    EngineConfig.OPERATION_RETRY_TIME,
                                     true,
                                     exception ->
                                             isRunning && exception instanceof NullPointerException,
-                                    Constant.OPERATION_RETRY_SLEEP)));
+                                    EngineConfig.OPERATION_RETRY_SLEEP)));
         } catch (InterruptedException e) {
             log.info("master node check interrupted");
             return false;
         } catch (Exception e) {
-            throw new SeaTunnelEngineException("cluster have no master node", e);
+            throw new EngineOperationException("cluster have no master node", e);
         }
     }
 

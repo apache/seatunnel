@@ -24,7 +24,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
+import org.apache.seatunnel.engine.common.utils.CheckedExceptions;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
@@ -189,7 +189,7 @@ public class JobCheckpointManager {
                                                 isRestoreJob,
                                                 checkpointMonitorService);
                                     } catch (Exception e) {
-                                        ExceptionUtil.sneakyThrow(e);
+                                        CheckedExceptions.sneakyThrow(e);
                                     }
                                     throw new RuntimeException("Never throw here.");
                                 })

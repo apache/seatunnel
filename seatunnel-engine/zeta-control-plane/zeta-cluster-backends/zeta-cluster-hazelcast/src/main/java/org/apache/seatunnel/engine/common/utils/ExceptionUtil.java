@@ -82,38 +82,24 @@ public final class ExceptionUtil {
     /** javac hack for unchecking the checked exception. */
     @SuppressWarnings("unchecked")
     public static <T extends Throwable> void sneakyThrow(Throwable t) throws T {
-        throw (T) t;
+        CheckedExceptions.sneakyThrow(t);
     }
 
     @SuppressWarnings("unchecked")
     public static <T extends Exception> void sneakyThrow(Exception t) throws T {
-        throw (T) t;
+        CheckedExceptions.sneakyThrow(t);
     }
 
     public static void sneaky(RunnableWithException runnable) {
-        try {
-            runnable.run();
-        } catch (Exception r) {
-            sneakyThrow(r);
-        }
+        CheckedExceptions.sneaky(runnable);
     }
 
     public static <T> void sneaky(ConsumerWithException<T> consumer, T t) {
-        try {
-            consumer.accept(t);
-        } catch (Exception r) {
-            sneakyThrow(r);
-        }
+        CheckedExceptions.sneaky(consumer, t);
     }
 
     public static <R, E extends Throwable> R sneaky(SupplierWithException<R, E> supplier) {
-        try {
-            return supplier.get();
-        } catch (Throwable r) {
-            sneakyThrow(r);
-        }
-        // This method wouldn't be executed.
-        throw new RuntimeException("Never throw here.");
+        return CheckedExceptions.sneaky(supplier);
     }
 
     /** Tests the innermost cause using the cluster error policies on the engine class path. */

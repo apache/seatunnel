@@ -25,6 +25,11 @@ import com.hazelcast.internal.config.YamlConfigLocator;
 import lombok.NonNull;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Properties;
 
@@ -99,12 +104,24 @@ public final class ConfigProvider {
     @NonNull public static ClientConfig locateAndGetClientConfig() {
         validateSuffixInSystemProperty(SYSPROP_CLIENT_CONFIG);
 
+        if (System.getProperty("log4j2.configurationFile") != null
+                && System.getProperty("hazelcast.logging.type") == null) {
+            System.setProperty("hazelcast.logging.type", "log4j2");
+        }
+        Path file = clientFile();
         ClientConfig config;
         YamlClientConfigLocator yamlConfigLocator = new YamlClientConfigLocator();
 
         if (yamlConfigLocator.locateFromSystemProperty()) {
             // 1. Try loading config if provided in system property, and it is an YAML file
             config = new YamlClientConfigBuilder(yamlConfigLocator.getIn()).build();
+        } else if (file != null) {
+            try (InputStream input = Files.newInputStream(file)) {
+                config = new YamlClientConfigBuilder(input).build();
+            } catch (IOException failure) {
+                throw new IllegalArgumentException(
+                        "Could not read client configuration " + file, failure);
+            }
         } else if (yamlConfigLocator.locateInWorkDirOrOnClasspath()) {
             // 2. Try loading YAML config from the working directory or from the classpath
             config = new YamlClientConfigBuilder(yamlConfigLocator.getIn()).build();
@@ -118,6 +135,19 @@ public final class ConfigProvider {
             config.getNetworkConfig().setAddresses(Arrays.asList(stDockerMemberList.split(",")));
         }
         return config;
+    }
+
+    private static Path clientFile() {
+        String override = System.getenv("HAZELCAST_CLIENT_CONFIG");
+        if (override != null && !override.isEmpty()) {
+            return Path.of(override);
+        }
+        String directory = System.getProperty("seatunnel.config.dir");
+        if (directory == null) {
+            return null;
+        }
+        Path file = Path.of(directory, "hazelcast-client.yaml");
+        return Files.isRegularFile(file) ? file : null;
     }
 
     @NonNull public static Config locateAndGetMemberConfig(Properties properties) {
@@ -146,6 +176,21 @@ public final class ConfigProvider {
                             .setProperties(properties)
                             .build();
         }
+        return configureMemberList(config);
+    }
+
+    /** Loads a role-specific file selected by the distribution launcher. */
+    public static Config loadMemberConfig(File file) {
+        try (InputStream input = Files.newInputStream(file.toPath())) {
+            return configureMemberList(
+                    new YamlConfigBuilder(input).setProperties(System.getProperties()).build());
+        } catch (IOException failure) {
+            throw new IllegalArgumentException(
+                    "Could not read member configuration " + file, failure);
+        }
+    }
+
+    private static Config configureMemberList(Config config) {
         String stDockerMemberList = System.getenv("ST_DOCKER_MEMBER_LIST");
         if (stDockerMemberList != null) {
             if (config.getNetworkConfig().getJoin().getTcpIpConfig().isEnabled()) {

@@ -18,7 +18,9 @@
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -56,7 +58,8 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
                 () -> {
                     SinkAggregatedCommitterTask<?, ?> task =
                             server.getTaskExecutionService().getTask(committerTaskID);
-                    task.receivedWriterRegister(writerTaskID, readerAddress);
+                    task.registerWriterAt(
+                            writerTaskID, HazelcastMemberEndpoints.toEndpoint(readerAddress));
                     return null;
                 },
                 new RetryUtils.RetryMaterial(
@@ -76,8 +79,8 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(writerTaskID);
-        out.writeObject(committerTaskID);
+        out.writeObject(WireTaskLocation.of(writerTaskID));
+        out.writeObject(WireTaskLocation.of(committerTaskID));
     }
 
     @Override
