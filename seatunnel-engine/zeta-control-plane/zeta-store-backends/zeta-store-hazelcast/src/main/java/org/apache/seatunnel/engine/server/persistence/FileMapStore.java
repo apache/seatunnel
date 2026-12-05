@@ -97,10 +97,7 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
 
     @Override
     public void store(Object key, MetadataAwareValue<Object> value) {
-        mapStorage.store(
-                key,
-                taskSet(value.getValue(), WireTaskLocation::persisted),
-                value.getExpirationTime());
+        mapStorage.store(key, persistedValue(value.getValue()), value.getExpirationTime());
     }
 
     @Override
@@ -111,9 +108,16 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
                         values.put(
                                 key,
                                 new ExpirableValue(
-                                        taskSet(value.getValue(), WireTaskLocation::persisted),
+                                        persistedValue(value.getValue()),
                                         value.getExpirationTime())));
         mapStorage.storeAllWithExpirationTime(values);
+    }
+
+    private static Object persistedValue(Object value) {
+        Object converted = taskSet(value, WireTaskLocation::persisted);
+        // The released Protostuff runtime drops the elements of a root HashSet. Its
+        // unmodifiable-set schema preserves the elements and is readable by 3.1.0.
+        return converted == value ? value : Collections.unmodifiableSet((Set<?>) converted);
     }
 
     /** The WAL uses released task classes, while map values use their identified wire encoding. */

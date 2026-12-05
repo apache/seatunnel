@@ -389,7 +389,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
 
         ScheduledExecutorService monitorService = server.getMonitorService();
         server.getSeaTunnelConfig().getEngineConfig().setStateCleanupDelayMillis(50L);
-        ReflectionUtils.setField(server, "monitorService", null);
+        ReflectionUtils.setField(server, EngineMember.class, "monitorService", null);
         try {
             coordinatorService.schedulePendingJobCleanup(jobId, cleanupRecord);
 
@@ -412,7 +412,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                                                 taskGroupLocation));
                             });
         } finally {
-            ReflectionUtils.setField(server, "monitorService", monitorService);
+            ReflectionUtils.setField(server, EngineMember.class, "monitorService", monitorService);
             server.getSeaTunnelConfig().getEngineConfig().setStateCleanupDelayMillis(0L);
         }
     }
@@ -571,13 +571,17 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                 .when(spiedRunningJobInfoStore)
                 .get(jobId);
         ReflectionUtils.setField(
-                coordinatorService, "runningJobInfoStore", spiedRunningJobInfoStore);
+                coordinatorService,
+                JobDispatcher.class,
+                "runningJobInfoStore",
+                spiedRunningJobInfoStore);
 
         try {
             invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
         } finally {
             ReflectionUtils.setField(
                     coordinatorService,
+                    JobDispatcher.class,
                     "runningJobInfoStore",
                     new HazelcastJobInfoStateStore(runningJobInfoIMap));
         }
@@ -594,7 +598,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     @SuppressWarnings("unchecked")
     private Map<Long, JobMaster> getRunningJobMasterMap(CoordinatorService coordinatorService)
             throws Exception {
-        Field field = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+        Field field = JobDispatcher.class.getDeclaredField("runningJobMasterMap");
         field.setAccessible(true);
         return (Map<Long, JobMaster>) field.get(coordinatorService);
     }

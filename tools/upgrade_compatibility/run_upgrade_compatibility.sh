@@ -454,6 +454,7 @@ verify_release_sdk() {
     local slot_fixture="${classes}/release-slot-allocation.bin"
     "${java_bin}java" -cp "${classes}:${old_classpath}" LegacySlotProfileProbe write "${slot_fixture}"
     "${java_bin}java" -cp "${classes}:${current_classpath}" LegacySlotProfileProbe verify "${slot_fixture}"
+    "${java_bin}java" -cp "${classes}:${old_classpath}" LegacySlotProfileProbe read-back "${slot_fixture}"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${classes}:${current_classpath}" \
         "-Dseatunnel.config=${CURRENT_DIST_DIR}/config/seatunnel.yaml" \
         "-Dhazelcast.config=${CURRENT_DIST_DIR}/config/hazelcast.yaml" \

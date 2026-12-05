@@ -15,12 +15,11 @@
  * limitations under the License.
  */
 
+import org.apache.seatunnel.engine.imap.storage.file.common.FileConstants;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
-import java.io.ObjectOutputStream;
-import java.io.ByteArrayOutputStream;
+import org.apache.seatunnel.engine.server.persistence.FileMapStore;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -28,18 +27,25 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.internal.serialization.impl.HeapData;
+import com.hazelcast.map.EntryLoader.MetadataAwareValue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
 
 /** Exchanges the original slot and worker payloads with the upgraded serializer in a separate JVM. */
 public final class LegacySlotProfileProbe {
@@ -48,6 +54,10 @@ public final class LegacySlotProfileProbe {
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         try {
             Path file = Path.of(args[1]);
+            verifyReadyTasks(serialization, file.getParent(), args[0]);
+            if ("read-back".equals(args[0])) {
+                return;
+            }
             verifyTaskLocation(serialization, file.resolveSibling("release-task-location.bin"), "write".equals(args[0]));
             Address worker = new Address("fe80::1", 5802);
             worker.setScopeId("2");
@@ -97,6 +107,63 @@ public final class LegacySlotProfileProbe {
         } finally {
             serialization.dispose();
         }
+    }
+
+    /** Old writer, upgraded reader/writer, then an unmodified old reader of the same WAL. */
+    private static void verifyReadyTasks(InternalSerializationService service, Path directory, String mode) throws Exception {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(812L, 2, 3L), 4, 7);
+        Path identity = directory.resolve("released-ready-task.bin");
+        long expiration = 4102444800000L;
+        Properties properties = new Properties();
+        properties.setProperty("type", "hdfs");
+        properties.setProperty("fs.defaultFS", "file:///");
+        properties.setProperty("fs.file.impl", "org.apache.hadoop.fs.LocalFileSystem");
+        properties.setProperty(FileConstants.FileInitProperties.BUSINESS_KEY, "ready-tasks");
+        properties.setProperty(FileConstants.FileInitProperties.NAMESPACE_KEY, directory.resolve("ready-task-wal").toString());
+        properties.setProperty(FileConstants.FileInitProperties.CLUSTER_NAME, "upgrade");
+        FileMapStore store = new FileMapStore();
+        store.init(null, properties, "running-job-state");
+        try {
+            if ("write".equals(mode)) {
+                Files.write(identity, service.toData(location).toByteArray());
+                Set<TaskLocation> tasks = new HashSet<>(Collections.singleton(location));
+                store.store("released-ready", new MetadataAwareValue<>(tasks, expiration));
+                store.store("available-ready", new MetadataAwareValue<>(Collections.unmodifiableSet(tasks), expiration));
+                return;
+            }
+            boolean upgraded = "verify".equals(mode);
+            if (upgraded) {
+                // A plain HashSet written by 3.1.0 contains no elements in the WAL.
+                if (!readReadyTasks(store, "released-ready", expiration).isEmpty()) {
+                    throw new AssertionError("Invented checkpoint task from an empty released WAL record");
+                }
+            }
+            String key = upgraded ? "available-ready" : "upgraded-ready";
+            Set<?> tasks = readReadyTasks(store, key, expiration);
+            if (tasks.size() != 1 || !tasks.contains(location)) {
+                throw new AssertionError("Checkpoint task missing from " + key);
+            }
+            byte[] frame = Files.readAllBytes(identity);
+            if (!Arrays.equals(frame, service.toData(tasks.iterator().next()).toByteArray())) {
+                throw new AssertionError("Checkpoint task wire key changed in " + key);
+            }
+            if (upgraded) {
+                TaskLocation fromReleasedMember = service.toObject(new HeapData(frame));
+                Set<TaskLocation> liveTasks = new HashSet<>(Collections.singleton(fromReleasedMember));
+                store.storeAll(Collections.singletonMap("upgraded-ready",
+                        new MetadataAwareValue<>(liveTasks, expiration)));
+            }
+        } finally {
+            store.destroy();
+        }
+    }
+
+    private static Set<?> readReadyTasks(FileMapStore store, String key, long expiration) {
+        MetadataAwareValue<Object> record = store.loadAll(Collections.singleton(key)).get(key);
+        if (record == null || record.getExpirationTime() != expiration) {
+            throw new AssertionError("Pending checkpoint task set or expiry missing from " + key);
+        }
+        return (Set<?>) record.getValue();
     }
 
     private static void verifyTaskLocation(InternalSerializationService service, Path fixture, boolean write) throws Exception {

@@ -202,7 +202,7 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
                 pipelineLocation,
                 finalStatus,
                 savepointEnd,
-                taskEndpoints(),
+                taskGroups == null ? null : taskEndpoints(),
                 cleanedTaskGroups,
                 metricsImapCleaned,
                 createTimeMillis,

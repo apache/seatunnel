@@ -370,7 +370,7 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
         coordinatorService.runPendingPipelineCleanupOnce();
 
         Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation));
-        Assertions.assertFalse(pendingCleanupIMap.containsKey(pipelineLocation));
+        Assertions.assertNull(pendingCleanupIMap.get(pipelineLocation));
     }
 
     private void upsertMetricsForPipeline(PipelineLocation pipelineLocation) {

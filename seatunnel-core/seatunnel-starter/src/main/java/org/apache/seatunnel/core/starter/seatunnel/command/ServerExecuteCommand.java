@@ -53,7 +53,8 @@ public class ServerExecuteCommand implements Command<ServerCommandArgs> {
         String role = serverCommandArgs.getClusterRole();
         EngineConfig.ClusterRole selected = role(role);
         if (serverCommandArgs.isShowClusterMembers()) {
-            showClusterMembers();
+            EngineClientProvider.select(EngineYaml.clusterBackend())
+                    .printClusterMembers(serverCommandArgs.getClusterName());
             return;
         }
         MemberConfiguration seaTunnelConfig = EngineYaml.load(selected);
@@ -66,8 +67,13 @@ public class ServerExecuteCommand implements Command<ServerCommandArgs> {
     /** Returns the selected provider's member snapshot for callers of the 3.1 CLI API. */
     @SuppressWarnings("rawtypes")
     public Set showClusterMembers() {
-        return EngineClientProvider.select(EngineYaml.clusterBackend())
-                .showClusterMembers(serverCommandArgs.getClusterName());
+        EngineClientProvider provider = EngineClientProvider.select(EngineYaml.clusterBackend());
+        if (provider instanceof EngineClientProvider.ReleasedMembership) {
+            return ((EngineClientProvider.ReleasedMembership) provider)
+                    .showClusterMembers(serverCommandArgs.getClusterName());
+        }
+        throw new UnsupportedOperationException(
+                "The 3.1 membership snapshot is unavailable for " + provider.identifier());
     }
 
     private static EngineConfig.ClusterRole role(String value) {

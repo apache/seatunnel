@@ -27,7 +27,7 @@ import java.util.Collections;
 import java.util.Set;
 
 /** The released SDK and its configuration, selected only for Hazelcast deployments. */
-public final class HazelcastClientProvider implements EngineClientProvider {
+public final class HazelcastClientProvider implements EngineClientProvider.ReleasedMembership {
     @Override
     public String identifier() {
         return "hazelcast";

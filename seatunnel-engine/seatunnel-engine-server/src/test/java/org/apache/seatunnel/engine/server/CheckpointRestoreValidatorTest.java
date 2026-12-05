@@ -17,14 +17,14 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.common.utils.ReflectionUtils;
-import org.apache.seatunnel.engine.common.exception.JobException;
+import org.apache.seatunnel.engine.common.exception.JobExecutionException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 class CheckpointRestoreValidatorTest {
 
@@ -32,9 +32,9 @@ class CheckpointRestoreValidatorTest {
     void shouldRejectCheckpointRestoreWhenSourceJobIsStillRunning() {
         long sourceJobId = 1001L;
 
-        JobException exception =
+        JobExecutionException exception =
                 Assertions.assertThrows(
-                        JobException.class,
+                        JobExecutionException.class,
                         () ->
                                 CheckpointRestoreValidator.validate(
                                         newRestoreJob(sourceJobId),
@@ -59,18 +59,10 @@ class CheckpointRestoreValidatorTest {
                                 newRestoreJob(sourceJobId), 1002L, ignored -> JobStatus.CANCELED));
     }
 
-    private JobImmutableInformation newRestoreJob(long sourceJobId) {
-        JobImmutableInformation jobImmutableInformation = new JobImmutableInformation();
-        ReflectionUtils.setField(
-                jobImmutableInformation,
-                JobImmutableInformation.class,
-                "restoreMode",
-                RestoreMode.CHECKPOINT);
-        ReflectionUtils.setField(
-                jobImmutableInformation,
-                JobImmutableInformation.class,
-                "restoreSourceJobId",
-                sourceJobId);
-        return jobImmutableInformation;
+    private JobDeployment newRestoreJob(long sourceJobId) {
+        JobDeployment deployment = Mockito.mock(JobDeployment.class);
+        Mockito.when(deployment.getRestoreMode()).thenReturn(RestoreMode.CHECKPOINT);
+        Mockito.when(deployment.getRestoreSourceJobId()).thenReturn(sourceJobId);
+        return deployment;
     }
 }

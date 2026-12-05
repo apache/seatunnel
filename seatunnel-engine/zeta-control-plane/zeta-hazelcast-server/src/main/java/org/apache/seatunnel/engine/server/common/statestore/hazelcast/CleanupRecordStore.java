@@ -22,11 +22,12 @@ import org.apache.seatunnel.engine.store.CleanupStateStore;
 import java.util.AbstractMap;
 import java.util.Collection;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** Translates both sides of conditional operations into the persisted 3.1 record format. */
+/** Adapts released cleanup records and compares the original stored representation on updates. */
 final class CleanupRecordStore<K, V, W> implements CleanupStateStore<K, V> {
     private final CleanupStateStore<K, W> store;
     private final Function<V, W> encode;
@@ -65,12 +66,18 @@ final class CleanupRecordStore<K, V, W> implements CleanupStateStore<K, V> {
 
     @Override
     public boolean remove(K key, V value) {
-        return store.remove(key, encode.apply(value));
+        W stored = store.get(key);
+        return stored != null
+                && Objects.equals(decode.apply(stored), value)
+                && store.remove(key, stored);
     }
 
     @Override
     public boolean replace(K key, V previous, V next) {
-        return store.replace(key, encode.apply(previous), encode.apply(next));
+        W stored = store.get(key);
+        return stored != null
+                && Objects.equals(decode.apply(stored), previous)
+                && store.replace(key, stored, encode.apply(next));
     }
 
     @Override

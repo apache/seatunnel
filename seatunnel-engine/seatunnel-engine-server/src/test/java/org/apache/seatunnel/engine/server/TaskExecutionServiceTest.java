@@ -190,7 +190,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             classLoaders.put(task.getTaskID(), Thread.currentThread().getContextClassLoader());
         }
 
-        ReflectionUtils.setField(service, "executorService", workers);
+        ReflectionUtils.setField(service, WorkerTaskExecutor.class, "executorService", workers);
         Future<PassiveCompletableFuture<TaskExecutionState>> deployment = null;
         try {
             Future<PassiveCompletableFuture<TaskExecutionState>> submittedDeployment =
@@ -241,7 +241,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             deployer.shutdownNow();
             workers.awaitTermination(10, TimeUnit.SECONDS);
             deployer.awaitTermination(10, TimeUnit.SECONDS);
-            ReflectionUtils.setField(service, "executorService", originalExecutor);
+            ReflectionUtils.setField(
+                    service, WorkerTaskExecutor.class, "executorService", originalExecutor);
         }
     }
 

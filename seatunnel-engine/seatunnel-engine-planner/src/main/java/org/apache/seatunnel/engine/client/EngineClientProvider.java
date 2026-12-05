@@ -28,8 +28,18 @@ public interface EngineClientProvider {
 
     EngineClient connect(String clusterName, MemberEndpoint endpoint, Long timeoutMillis);
 
-    /** Prints the membership report and returns the membership snapshot for the legacy CLI API. */
-    Set<?> showClusterMembers(String clusterName);
+    /** Prints the cluster membership report and closes the diagnostic connection. */
+    void printClusterMembers(String clusterName);
+
+    /** Binary compatibility for applications invoking the 3.1 CLI command as a Java API. */
+    interface ReleasedMembership extends EngineClientProvider {
+        Set<?> showClusterMembers(String clusterName);
+
+        @Override
+        default void printClusterMembers(String clusterName) {
+            showClusterMembers(clusterName);
+        }
+    }
 
     static EngineClientProvider select(String backend) {
         EngineClientProvider selected = null;
