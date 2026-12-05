@@ -28,7 +28,7 @@ import org.apache.seatunnel.engine.server.log.FormatType;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
-import org.apache.seatunnel.engine.server.rest.service.LogService;
+import org.apache.seatunnel.engine.server.rest.service.MemberLogService;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
 import org.apache.seatunnel.engine.server.rest.service.OverviewService;
 import org.apache.seatunnel.engine.server.rest.service.RunningThreadService;
@@ -95,7 +95,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     private final SystemMonitoringService systemMonitoringService;
     private final ThreadDumpService threadDumpService;
     private final RunningThreadService runningThreadService;
-    private final LogService logService;
+    private final MemberLogService logService;
     private final TraceTaskMappingService traceTaskMappingService;
     private final OptionRulesService optionRulesService;
     private final WorkerResourceService workerResourceService;
@@ -119,7 +119,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
         this.systemMonitoringService = HazelcastRestServices.systemMonitoring(nodeEngine);
         this.threadDumpService = new ThreadDumpService();
         this.runningThreadService = new RunningThreadService();
-        this.logService = new LogService(new HazelcastHttpMemberDirectory(nodeEngine));
+        this.logService = new MemberLogService(new HazelcastHttpMemberDirectory(nodeEngine));
         this.traceTaskMappingService =
                 new TraceTaskMappingService(
                         () -> HazelcastRestServices.findServer(nodeEngine, true),
@@ -337,7 +337,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
             switch (formatType) {
                 case JSON:
                     this.prepareResponse(
-                            httpGetCommand, jsonResponse(logService.allNodeLogFormatJson(jobId)));
+                            httpGetCommand, jsonResponse(logService.allNodeLogsJson(jobId)));
                     return;
                 case HTML:
                 default:

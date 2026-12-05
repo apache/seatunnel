@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.rest.service.LogService;
+import org.apache.seatunnel.engine.server.rest.service.MemberLogService;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -32,9 +32,9 @@ import java.io.IOException;
 @Slf4j
 public class AllLogNameServlet extends LogBaseServlet {
 
-    private final LogService logService;
+    private final MemberLogService logService;
 
-    public AllLogNameServlet(LogService logService, HttpConfig httpConfig) {
+    public AllLogNameServlet(MemberLogService logService, HttpConfig httpConfig) {
         super(httpConfig);
         this.logService = logService;
     }

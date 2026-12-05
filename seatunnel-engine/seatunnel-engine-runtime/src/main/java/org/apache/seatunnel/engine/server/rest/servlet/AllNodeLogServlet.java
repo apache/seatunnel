@@ -21,7 +21,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.log.FormatType;
-import org.apache.seatunnel.engine.server.rest.service.LogService;
+import org.apache.seatunnel.engine.server.rest.service.MemberLogService;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -34,9 +34,9 @@ import java.io.IOException;
 @Slf4j
 public class AllNodeLogServlet extends LogBaseServlet {
 
-    private final LogService logService;
+    private final MemberLogService logService;
 
-    public AllNodeLogServlet(LogService logService, HttpConfig httpConfig) {
+    public AllNodeLogServlet(MemberLogService logService, HttpConfig httpConfig) {
         super(httpConfig);
         this.logService = logService;
     }
@@ -61,7 +61,7 @@ public class AllNodeLogServlet extends LogBaseServlet {
             FormatType formatType = FormatType.fromString(req.getParameter("format"));
             switch (formatType) {
                 case JSON:
-                    writeJson(resp, logService.allNodeLogFormatJson(jobId));
+                    writeJson(resp, logService.allNodeLogsJson(jobId));
                     return;
                 case HTML:
                 default:

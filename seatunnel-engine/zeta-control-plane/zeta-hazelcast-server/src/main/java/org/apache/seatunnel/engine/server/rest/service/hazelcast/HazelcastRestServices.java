@@ -26,8 +26,8 @@ import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOpera
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
-import org.apache.seatunnel.engine.server.rest.service.LogService;
 import org.apache.seatunnel.engine.server.rest.service.LoggerLevelService;
+import org.apache.seatunnel.engine.server.rest.service.MemberLogService;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
 import org.apache.seatunnel.engine.server.rest.service.OverviewService;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
@@ -124,7 +124,7 @@ public final class HazelcastRestServices {
                                         : server.getCheckpointMonitorService()),
                 new EncryptConfigService(),
                 new JobInfoService(new HazelcastRestJobGateway(nodeEngine)),
-                new LogService(httpMembers),
+                new MemberLogService(httpMembers),
                 new LoggerLevelService(httpMembers),
                 new OptionRulesService(),
                 new OverviewService(resources::getOverviewInfo),

@@ -37,11 +37,12 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOGS;
 
-@Slf4j
-public class LogService extends BaseLogService {
+/** Lists and serves logs through the member directory supplied by the cluster backend. */
+@Slf4j(topic = "org.apache.seatunnel.engine.server.rest.service.LogService")
+public class MemberLogService extends BaseLogService {
     private final HttpMemberDirectory members;
 
-    public LogService(HttpMemberDirectory members) {
+    public MemberLogService(HttpMemberDirectory members) {
         this.members = members;
     }
 
@@ -116,7 +117,7 @@ public class LogService extends BaseLogService {
         return allLogNameList;
     }
 
-    public ArrayNode allNodeLogFormatJson(String jobId) {
+    public ArrayNode allNodeLogsJson(String jobId) {
 
         return allLogNameList(jobId).stream()
                 .map(

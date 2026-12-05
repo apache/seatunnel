@@ -378,6 +378,12 @@ public class RestApiIT {
                 new HashSet<>(expectedNodeIds()),
                 reportedNodes,
                 "GET /logs must enumerate both members, got " + reportedNodes);
+        Set<String> legacyNodes =
+                new LogService(node1.node.getNodeEngine())
+                        .allNodeLogFormatJson(null).values().stream()
+                                .map(entry -> entry.asObject().getString("node", ""))
+                                .collect(Collectors.toSet());
+        Assertions.assertEquals(reportedNodes, legacyNodes);
         Assertions.assertTrue(
                 reportedNodes.stream().anyMatch(node -> node.endsWith(":" + node2HttpPort)),
                 "GET /logs must report node2 on its dynamic port, got " + reportedNodes);

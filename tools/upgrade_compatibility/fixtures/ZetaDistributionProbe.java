@@ -40,6 +40,7 @@ public final class ZetaDistributionProbe {
                 lib,
                 "org.apache.seatunnel.engine.server.HazelcastMemberProvider",
                 "hazelcast-server");
+        check(lib, "org.apache.seatunnel.engine.server.rest.service.LogService", "hazelcast-server");
         check(
                 lib,
                 "org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend",
@@ -80,6 +81,7 @@ public final class ZetaDistributionProbe {
                     "org.apache.seatunnel.engine.core.parse.JobDefinitionParser",
                     "org.apache.seatunnel.engine.core.job.JobDeployment",
                     "org.apache.seatunnel.engine.server.MemberJobPlanner",
+                    "org.apache.seatunnel.engine.server.rest.service.MemberLogService",
                     "org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages")) {
                 Class<?> type = Class.forName(name, false, core);
                 type.getDeclaredConstructors();

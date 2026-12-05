@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.EventService;
 import org.apache.seatunnel.engine.server.JettyService;
+import org.apache.seatunnel.engine.server.rest.service.LogService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
@@ -41,6 +42,7 @@ import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
+import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.lang.invoke.MethodHandles;
@@ -69,6 +71,8 @@ public final class LegacySdkProbe {
         lookup.findVirtual(CheckpointCoordinator.class, "notifyTaskStart", MethodType.methodType(InvocationFuture[].class));
         lookup.findConstructor(JettyService.class,
                 MethodType.methodType(void.class, NodeEngineImpl.class, SeaTunnelConfig.class));
+        lookup.findConstructor(LogService.class, MethodType.methodType(void.class, NodeEngineImpl.class));
+        lookup.findVirtual(LogService.class, "allNodeLogFormatJson", MethodType.methodType(JsonArray.class, String.class));
         lookup.findVirtual(JettyService.class, "enableHttps",
                 MethodType.methodType(void.class, Server.class, SeaTunnelConfig.class));
         lookup.findVirtual(JettyService.class, "createJettyServer", MethodType.methodType(void.class));

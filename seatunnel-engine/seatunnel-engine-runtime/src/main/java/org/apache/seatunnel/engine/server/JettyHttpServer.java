@@ -117,7 +117,7 @@ public class JettyHttpServer {
             if (httpConfig.isEnableDynamicPort()) {
                 port = chooseAppropriatePort(port, httpConfig.getPortRange());
             }
-            // LogService and LoggerLevelService must resolve each member's own connector:
+            // MemberLogService and LoggerLevelService must resolve each member's own connector:
             // multiple members can share the same HttpConfig.
             httpConnector = new ServerConnector(server);
             httpConnector.setPort(port);

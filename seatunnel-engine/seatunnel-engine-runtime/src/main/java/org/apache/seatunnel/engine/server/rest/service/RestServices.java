@@ -32,7 +32,7 @@ public class RestServices {
     CheckpointMonitorRestService checkpointMonitorRest;
     EncryptConfigService encryptConfig;
     JobInfoService jobInfo;
-    LogService log;
+    MemberLogService log;
     LoggerLevelService loggerLevel;
     OptionRulesService optionRules;
     OverviewService overview;
