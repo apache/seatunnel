@@ -22,7 +22,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
-import org.apache.seatunnel.engine.client.SeaTunnelHazelcastClient;
+import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
@@ -48,7 +48,7 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
 
     private final List<String> variables;
 
-    private final SeaTunnelHazelcastClient seaTunnelHazelcastClient;
+    private final EngineClient engineClient;
 
     private final JobClient jobClient;
 
@@ -65,7 +65,7 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
             JobConfig jobConfig,
             String jobFilePath,
             List<String> variables,
-            SeaTunnelHazelcastClient seaTunnelHazelcastClient,
+            EngineClient engineClient,
             SeaTunnelConfig seaTunnelConfig,
             boolean isStartWithSavePoint,
             Long jobId) {
@@ -73,7 +73,7 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
                 jobConfig,
                 jobFilePath,
                 variables,
-                seaTunnelHazelcastClient,
+                engineClient,
                 seaTunnelConfig,
                 isStartWithSavePoint ? RestoreMode.SAVEPOINT : RestoreMode.NONE,
                 isStartWithSavePoint ? jobId : null,
@@ -84,7 +84,7 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
             JobConfig jobConfig,
             String jobFilePath,
             List<String> variables,
-            SeaTunnelHazelcastClient seaTunnelHazelcastClient,
+            EngineClient engineClient,
             SeaTunnelConfig seaTunnelConfig,
             RestoreMode restoreMode,
             Long restoreSourceJobId,
@@ -92,8 +92,8 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
         super(jobConfig, restoreMode);
         this.jobFilePath = jobFilePath;
         this.variables = variables;
-        this.seaTunnelHazelcastClient = seaTunnelHazelcastClient;
-        this.jobClient = new JobClient(seaTunnelHazelcastClient);
+        this.engineClient = engineClient;
+        this.jobClient = new JobClient(engineClient);
         this.seaTunnelConfig = seaTunnelConfig;
         this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
         this.restoreSourceJobId = restoreSourceJobId;
@@ -106,24 +106,17 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
             finalJobId = jobClient.getNewJobId();
         }
         this.jobConfig.setJobContext(new JobContext(finalJobId));
-        this.connectorPackageClient = new ConnectorPackageClient(seaTunnelHazelcastClient);
+        this.connectorPackageClient = new ConnectorPackageClient(engineClient);
     }
 
     public ClientJobExecutionEnvironment(
             JobConfig jobConfig,
             String jobFilePath,
             List<String> variables,
-            SeaTunnelHazelcastClient seaTunnelHazelcastClient,
+            EngineClient engineClient,
             SeaTunnelConfig seaTunnelConfig,
             Long jobId) {
-        this(
-                jobConfig,
-                jobFilePath,
-                variables,
-                seaTunnelHazelcastClient,
-                seaTunnelConfig,
-                false,
-                jobId);
+        this(jobConfig, jobFilePath, variables, engineClient, seaTunnelConfig, false, jobId);
     }
 
     /** Search all jars in SEATUNNEL_HOME/plugins */
@@ -221,12 +214,11 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
     public ClientJobProxy execute() throws ExecutionException, InterruptedException {
         LogicalDag logicalDag = getLogicalDag();
         JobImmutableInformation jobImmutableInformation =
-                new JobImmutableInformation(
+                engineClient.createJobImmutableInformation(
                         Long.parseLong(jobConfig.getJobContext().getJobId()),
                         jobConfig.getName(),
                         restoreMode,
                         restoreSourceJobId,
-                        seaTunnelHazelcastClient.getSerializationService(),
                         logicalDag,
                         new ArrayList<>(jarUrls),
                         new ArrayList<>(connectorJarIdentifiers));

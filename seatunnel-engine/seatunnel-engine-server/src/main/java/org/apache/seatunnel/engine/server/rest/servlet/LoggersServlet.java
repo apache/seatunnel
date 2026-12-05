@@ -17,14 +17,17 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.log.LogLevels;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.LoggerLevelService;
 
 import org.apache.logging.log4j.Level;
 
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.internal.json.JsonValue;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.http.HttpServletRequest;
@@ -44,9 +47,18 @@ public class LoggersServlet extends BaseServlet {
 
     private final LoggerLevelService loggerLevelService;
 
+    public LoggersServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.loggerLevelService = new LoggerLevelService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public LoggersServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.loggerLevelService = new LoggerLevelService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override
@@ -142,11 +154,10 @@ public class LoggersServlet extends BaseServlet {
             return null;
         }
         try {
-            JsonValue json = Json.parse(new String(body, StandardCharsets.UTF_8));
-            return json.isObject()
-                    ? json.asObject().getString(LoggerLevelService.LEVEL, null)
-                    : null;
-        } catch (RuntimeException e) {
+            JsonNode json = JsonUtils.stringToJsonNode(new String(body, StandardCharsets.UTF_8));
+            JsonNode levelNode = json.isObject() ? json.get(LoggerLevelService.LEVEL) : null;
+            return levelNode != null && levelNode.isTextual() ? levelNode.asText() : null;
+        } catch (Exception e) {
             // an unparsable body is reported as a missing level instead of a server error
             return null;
         }
@@ -178,9 +189,9 @@ public class LoggersServlet extends BaseServlet {
     }
 
     private void badRequest(HttpServletResponse resp, String message) throws IOException {
-        writeJson(
-                resp,
-                new JsonObject().add("status", "fail").add("message", message),
-                HttpServletResponse.SC_BAD_REQUEST);
+        ObjectNode error = JsonUtils.createObjectNode();
+        error.put("status", "fail");
+        error.put("message", message);
+        writeJson(resp, error, HttpServletResponse.SC_BAD_REQUEST);
     }
 }

@@ -50,6 +50,9 @@ public class EnvOptionRule implements Factory {
                         MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY,
                         EnvCommonOptions.CUSTOM_PARAMETERS,
                         EnvCommonOptions.NODE_TAG_FILTER,
+                        EnvCommonOptions.JOB_WORKER_MEMORY_MB,
+                        EnvCommonOptions.JOB_WORKER_CPU_CORES,
+                        EnvCommonOptions.JOB_WORKER_SLOTS,
                         EnvCommonOptions.SINK_FLUSH_INTERVAL)
                 .build();
     }

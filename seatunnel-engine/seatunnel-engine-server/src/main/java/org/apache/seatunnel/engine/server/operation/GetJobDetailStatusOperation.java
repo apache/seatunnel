@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.operation;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -70,11 +71,13 @@ public class GetJobDetailStatusOperation extends Operation
         SeaTunnelServer service = getService();
         CompletableFuture<String> future =
                 CompletableFuture.supplyAsync(
-                        () -> {
-                            return service.getCoordinatorService()
-                                    .getJobHistoryService()
-                                    .getJobDetailStateAsString(jobId);
-                        },
+                        () ->
+                                CoordinatorRpc.decodeTextResponse(
+                                        service.getRpcDispatcher()
+                                                .invoke(
+                                                        CoordinatorRpc.JOB_DETAIL_STATUS,
+                                                        CoordinatorRpc.encodeJobDetailStatusRequest(
+                                                                jobId))),
                         getNodeEngine()
                                 .getExecutionService()
                                 .getExecutor("get_job_detail_status_operation"));

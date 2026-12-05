@@ -18,29 +18,25 @@
 package org.apache.seatunnel.engine.client;
 
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
-import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.client.job.JobMetricsRunner.JobMetricsSummary;
+import org.apache.seatunnel.engine.common.config.EngineClientConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetClusterHealthMetricsCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelPrintMessageCodec;
+
+import org.slf4j.Logger;
 
 import com.hazelcast.client.config.ClientConfig;
-import com.hazelcast.cluster.Member;
-import com.hazelcast.logging.ILogger;
 import lombok.Getter;
 import lombok.NonNull;
 
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -50,12 +46,43 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
     private static final int INVALID_METRICS_LOG_TOKEN_MAX_LEN = 128;
     private static final int INVALID_METRICS_LOG_TOKEN_MAX_COUNT = 5;
     private static final AtomicLong LAST_INVALID_METRICS_LOG_TIME_MS = new AtomicLong(0L);
-    private final SeaTunnelHazelcastClient hazelcastClient;
+    private final EngineClient engineClient;
     @Getter private final JobClient jobClient;
 
+    /**
+     * Creates a client for a cluster on the Hazelcast control plane.
+     *
+     * @param clientConfig Hazelcast client configuration
+     */
     public SeaTunnelClient(@NonNull ClientConfig clientConfig) {
-        this.hazelcastClient = new SeaTunnelHazelcastClient(clientConfig);
-        this.jobClient = new JobClient(this.hazelcastClient);
+        this(new HazelcastEngineClient(new SeaTunnelHazelcastClient(clientConfig)));
+    }
+
+    /**
+     * Creates a client for a cluster on the engine's own control plane.
+     *
+     * <p>The engine's client protocol reaches the controllers by gRPC, so no Hazelcast client or
+     * member is involved.
+     *
+     * @param engineClientConfig controller endpoints of the cluster
+     */
+    public SeaTunnelClient(@NonNull EngineClientConfig engineClientConfig) {
+        this(new GrpcEngineClient(engineClientConfig));
+    }
+
+    /**
+     * Creates a client over an already assembled transport.
+     *
+     * @param engineClient business transport to the control plane
+     */
+    public SeaTunnelClient(@NonNull EngineClient engineClient) {
+        this.engineClient = engineClient;
+        this.jobClient = new JobClient(engineClient);
+    }
+
+    /** @return the transport this client sends its calls over */
+    public EngineClient getEngineClient() {
+        return engineClient;
     }
 
     @Override
@@ -73,7 +100,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
             @NonNull JobConfig jobConfig,
             @NonNull SeaTunnelConfig seaTunnelConfig) {
         return new ClientJobExecutionEnvironment(
-                jobConfig, filePath, variables, hazelcastClient, seaTunnelConfig, null);
+                jobConfig, filePath, variables, engineClient, seaTunnelConfig, null);
     }
 
     @Override
@@ -84,7 +111,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
             @NonNull SeaTunnelConfig seaTunnelConfig,
             Long jobId) {
         return new ClientJobExecutionEnvironment(
-                jobConfig, filePath, variables, hazelcastClient, seaTunnelConfig, jobId);
+                jobConfig, filePath, variables, engineClient, seaTunnelConfig, jobId);
     }
 
     @Override
@@ -107,7 +134,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
                 jobConfig,
                 filePath,
                 variables,
-                hazelcastClient,
+                engineClient,
                 seaTunnelConfig,
                 RestoreMode.SAVEPOINT,
                 jobId,
@@ -130,7 +157,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
                 jobConfig,
                 filePath,
                 variables,
-                hazelcastClient,
+                engineClient,
                 seaTunnelConfig,
                 RestoreMode.CHECKPOINT,
                 sourceJobId,
@@ -139,23 +166,21 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
 
     @Override
     public JobClient createJobClient() {
-        return new JobClient(hazelcastClient);
+        return new JobClient(engineClient);
     }
 
     @Override
     public void close() {
-        hazelcastClient.getHazelcastInstance().shutdown();
+        engineClient.close();
         MetadataProviderManager.closeProviders();
     }
 
-    public ILogger getLogger() {
-        return hazelcastClient.getLogger(getClass());
+    public Logger getLogger() {
+        return engineClient.getLogger(getClass());
     }
 
     public String printMessageToMaster(@NonNull String msg) {
-        return hazelcastClient.requestOnMasterAndDecodeResponse(
-                SeaTunnelPrintMessageCodec.encodeRequest(msg),
-                SeaTunnelPrintMessageCodec::decodeResponse);
+        return engineClient.printMessageToMaster(msg);
     }
 
     /**
@@ -208,39 +233,11 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
     }
 
     public Map<String, String> getClusterHealthMetrics() {
-        Set<Member> members = hazelcastClient.getHazelcastInstance().getCluster().getMembers();
-        Map<String, String> healthMetricsMap = new HashMap<>();
-        members.forEach(
-                member -> {
-                    healthMetricsMap.put(
-                            member.getAddress().toString(), getMetricsByMember(member));
-                });
-        return healthMetricsMap;
+        return engineClient.getClusterHealthMetrics();
     }
 
     public String getHealthMetrics(String address) {
-        Set<Member> members = hazelcastClient.getHazelcastInstance().getCluster().getMembers();
-        Member member =
-                members.stream()
-                        .filter(m -> m.getAddress().toString().equals(address))
-                        .findFirst()
-                        .orElseThrow(
-                                () ->
-                                        new IllegalArgumentException(
-                                                "Member with address "
-                                                        + address
-                                                        + " not found in the cluster."));
-        return getMetricsByMember(member);
-    }
-
-    private String getMetricsByMember(Member member) {
-        String metrics =
-                hazelcastClient.requestAndDecodeResponse(
-                        member.getUuid(),
-                        SeaTunnelGetClusterHealthMetricsCodec.encodeRequest(),
-                        SeaTunnelGetClusterHealthMetricsCodec::decodeResponse);
-        return JsonUtils.toJsonString(
-                parseHealthMetricsString(metrics, member.getAddress().toString(), getLogger()));
+        return engineClient.getHealthMetrics(address);
     }
 
     static Map<String, String> parseHealthMetricsString(String metrics) {
@@ -248,7 +245,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
     }
 
     static Map<String, String> parseHealthMetricsString(
-            String metrics, String memberAddress, ILogger logger) {
+            String metrics, String memberAddress, Logger logger) {
         Map<String, String> kvMap = new LinkedHashMap<>();
         if (metrics == null || metrics.isEmpty()) {
             return kvMap;
@@ -295,11 +292,11 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
     }
 
     private static void logInvalidHealthMetricsIfNeeded(
-            String metrics, String memberAddress, List<String> invalidTokens, ILogger logger) {
+            String metrics, String memberAddress, List<String> invalidTokens, Logger logger) {
         if (logger == null || invalidTokens == null || invalidTokens.isEmpty()) {
             return;
         }
-        if (!logger.isWarningEnabled()) {
+        if (!logger.isWarnEnabled()) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -314,7 +311,7 @@ public class SeaTunnelClient implements SeaTunnelClientInstance, AutoCloseable {
         String address = memberAddress == null ? "unknown" : memberAddress;
         String prefix =
                 truncateForLog(metrics == null ? "" : metrics, INVALID_METRICS_LOG_PREFIX_MAX_LEN);
-        logger.warning(
+        logger.warn(
                 "Invalid zeta health metrics token(s) from member "
                         + address
                         + ", tokens="

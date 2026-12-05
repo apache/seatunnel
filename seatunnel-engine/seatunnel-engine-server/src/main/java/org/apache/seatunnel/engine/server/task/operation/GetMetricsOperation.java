@@ -18,12 +18,13 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
-import org.apache.seatunnel.engine.server.metrics.ZetaMetricsCollector;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.internal.metrics.MetricDescriptor;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -35,11 +36,9 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
 
-import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
-
-public class GetMetricsOperation extends Operation implements IdentifiedDataSerializable {
+public class GetMetricsOperation extends Operation
+        implements IdentifiedDataSerializable, RpcOperation {
     private RawJobMetrics response;
     private Set<Long> runningJobIds;
     /** Optional metric name prefixes for filtering (e.g. "intermediate_queue_"). */
@@ -58,8 +57,6 @@ public class GetMetricsOperation extends Operation implements IdentifiedDataSeri
 
     @Override
     public void run() {
-        ILogger logger = getLogger();
-
         Address callerAddress = getCallerAddress();
 
         NodeEngineImpl nodeEngine = (NodeEngineImpl) getNodeEngine();
@@ -76,41 +73,16 @@ public class GetMetricsOperation extends Operation implements IdentifiedDataSeri
                             + " because it is not master. Master is: "
                             + masterAddress);
         }
-        Predicate<MetricDescriptor> metricDescriptorPredicate =
-                dis -> {
-                    String jobIdStr = dis.tagValue(JOB_ID);
-                    if (jobIdStr == null) {
-                        return false;
-                    }
-                    long jobId;
-                    try {
-                        jobId = Long.parseLong(jobIdStr);
-                    } catch (Exception e) {
-                        return false;
-                    }
-                    if (!runningJobIds.contains(jobId)) {
-                        return false;
-                    }
-                    if (metricNamePrefixes == null || metricNamePrefixes.length == 0) {
-                        return true;
-                    }
-                    String metricName = dis.metric();
-                    if (metricName == null) {
-                        return false;
-                    }
-                    for (String prefix : metricNamePrefixes) {
-                        if (prefix != null && metricName.startsWith(prefix)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-
-        ZetaMetricsCollector metricsRenderer =
-                new ZetaMetricsCollector(
-                        metricDescriptorPredicate, nodeEngine.getLocalMember(), logger);
-        nodeEngine.getMetricsRegistry().collect(metricsRenderer);
-        response = metricsRenderer.getMetrics();
+        // The filter and the registry lookup live in the metrics source so the quorum control
+        // plane can serve the same handler from its own registry.
+        SeaTunnelServer server = getService();
+        response =
+                TaskRpc.decodeRawJobMetricsResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        TaskRpc.COLLECT_JOB_METRICS,
+                                        TaskRpc.encodeCollectJobMetricsRequest(
+                                                runningJobIds, metricNamePrefixes)));
     }
 
     @Override
@@ -160,5 +132,20 @@ public class GetMetricsOperation extends Operation implements IdentifiedDataSeri
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.GET_METRICS_OPERATION;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.COLLECT_JOB_METRICS;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeCollectJobMetricsRequest(runningJobIds, metricNamePrefixes);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return TaskRpc.decodeRawJobMetricsResponse(payload);
     }
 }

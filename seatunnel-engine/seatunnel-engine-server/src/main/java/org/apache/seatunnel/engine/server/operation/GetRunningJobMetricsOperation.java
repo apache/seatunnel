@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -29,8 +30,6 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
 import java.util.concurrent.ExecutionException;
-
-import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJsonString;
 
 public class GetRunningJobMetricsOperation extends Operation
         implements IdentifiedDataSerializable, AllowedDuringPassiveState {
@@ -64,10 +63,12 @@ public class GetRunningJobMetricsOperation extends Operation
         SeaTunnelServer service = getService();
         CompletableFuture<String> future =
                 CompletableFuture.supplyAsync(
-                        () -> {
-                            return toJsonString(
-                                    service.getCoordinatorService().getRunningJobMetrics());
-                        },
+                        () ->
+                                CoordinatorRpc.decodeTextResponse(
+                                        service.getRpcDispatcher()
+                                                .invoke(
+                                                        CoordinatorRpc.RUNNING_JOB_METRICS,
+                                                        CoordinatorRpc.encodeEmptyRequest())),
                         getNodeEngine()
                                 .getExecutionService()
                                 .getExecutor("get_running_job_metrics_operation"));

@@ -201,14 +201,19 @@ public class TaskDeploymentClassLoaderLeakIT {
                             Arrays.asList(
                                     nodeEngine
                                             .getSerializationService()
-                                            .toData(new NoOpValidTask(1L)),
+                                            .toData(new NoOpValidTask(1L))
+                                            .toByteArray(),
                                     nodeEngine
                                             .getSerializationService()
-                                            .toData(new NoOpValidTask(2L)),
+                                            .toData(new NoOpValidTask(2L))
+                                            .toByteArray(),
                                     // Not a Task: deploying this throws ClassCastException while
                                     // deserializing the third task, after the first two tasks'
                                     // classloaders have already been acquired above.
-                                    nodeEngine.getSerializationService().toData("not a task")),
+                                    nodeEngine
+                                            .getSerializationService()
+                                            .toData("not a task")
+                                            .toByteArray()),
                             Arrays.asList(firstTaskJars, secondTaskJars, poisonTaskJars),
                             Arrays.asList(emptySet(), emptySet(), emptySet()));
 

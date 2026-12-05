@@ -20,11 +20,12 @@ package org.apache.seatunnel.engine.server.metrics;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
+import org.slf4j.Logger;
+
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.collectors.MetricsCollector;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
-import com.hazelcast.logging.ILogger;
 
 import java.util.Collections;
 import java.util.List;
@@ -36,10 +37,10 @@ public class JobMetricsCollector implements MetricsCollector {
 
     private final List<String> taskGroupLocationStrs;
     private final MetricsCompressor compressor;
-    private final ILogger logger;
+    private final Logger logger;
     private final UnaryOperator<MetricDescriptor> addPrefixFn;
 
-    public JobMetricsCollector(TaskGroupLocation taskGroupLocation, Member member, ILogger logger) {
+    public JobMetricsCollector(TaskGroupLocation taskGroupLocation, Member member, Logger logger) {
         Objects.requireNonNull(member, "member");
         this.logger = Objects.requireNonNull(logger, "logger");
 
@@ -49,7 +50,7 @@ public class JobMetricsCollector implements MetricsCollector {
     }
 
     public JobMetricsCollector(
-            List<TaskGroupLocation> taskGroupLocations, Member member, ILogger logger) {
+            List<TaskGroupLocation> taskGroupLocations, Member member, Logger logger) {
         Objects.requireNonNull(member, "member");
         this.logger = Objects.requireNonNull(logger, "logger");
 
@@ -84,7 +85,7 @@ public class JobMetricsCollector implements MetricsCollector {
         String taskGroupLocationStr =
                 JobMetricsUtil.getTaskGroupLocationFromMetricsDescriptor(descriptor);
         if (taskGroupLocationStrs.contains(taskGroupLocationStr)) {
-            logger.warning("Exception when rendering job metrics: " + e, e);
+            logger.warn("Exception when rendering job metrics: " + e, e);
         }
     }
 

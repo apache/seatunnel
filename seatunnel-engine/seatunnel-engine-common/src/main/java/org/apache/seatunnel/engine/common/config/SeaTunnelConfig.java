@@ -19,15 +19,16 @@ package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.engine.common.Constant;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.config.Config;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 
 import java.io.File;
 
 public class SeaTunnelConfig {
 
-    private static final ILogger LOGGER = Logger.getLogger(SeaTunnelConfig.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(SeaTunnelConfig.class);
 
     private final EngineConfig engineConfig = new EngineConfig();
 

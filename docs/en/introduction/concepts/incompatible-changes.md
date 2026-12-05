@@ -5,6 +5,48 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: the quorum control plane is the default backend
+
+- **Affected component**: Zeta cluster mode, `seatunnel.yaml`, and the cluster start scripts.
+- **Description**: `cluster.backend` now defaults to `raft` (the embedded quorum control plane)
+  instead of `hazelcast`. The packaged `seatunnel.yaml` contains a single-controller quorum
+  configuration (`1@localhost:5803`) and formats its metadata directory on first start. The
+  packaged Kubernetes configuration sets `backend: hazelcast`. `seatunnel-cluster.sh` and
+  `seatunnel.sh` only pass `-Dhazelcast.config` when the configuration selects the Hazelcast
+  backend. An existing cluster that does not declare `backend` and has no `controller.voters`
+  fails startup with a message naming both migration paths instead of silently becoming several
+  single-node quorum clusters. The startup check also reads the `hazelcast*.yaml` files next to
+  `seatunnel.yaml`: if `backend` is not declared and a member file still configures tcp-ip members
+  other than the packaged defaults, multicast or Kubernetes discovery, startup is refused with the
+  same two migration paths.
+- **Impact**: A deployment that relied on the old default and has no `cluster` section no longer
+  starts. Local mode (`-m local`) still uses its in-process Hazelcast member. REST v2 is now also
+  served by quorum controllers; REST v1, worker tags and the cluster-wide health metrics fan-out
+  remain Hazelcast-only.
+- **Migration Guide**: Add `cluster.backend: hazelcast` to keep the Hazelcast control plane
+  unchanged, or run `seatunnel-config-convert.sh --input hazelcast.yaml --metadata-dir <dir>` to
+  translate the Hazelcast members into controller voters, then initialize every controller's
+  metadata directory with the same `--cluster-id`. See `docs/en/engines/zeta/cluster-control-plane.md`.
+
+### Engine client: control-plane-neutral client APIs
+
+- **Affected component**: `seatunnel-engine-client` and code that constructs its classes directly.
+- **Description**: The engine client gained an `EngineClient` seam so the same client code can reach
+  a Hazelcast cluster or the quorum (`cluster.backend: raft`) control plane. The public entry points
+  `SeaTunnelClient(ClientConfig)`, `SeaTunnelClient#getJobClient()`, `JobClient`, `ClientJobProxy`
+  and `ClientJobExecutionEnvironment` keep their names and business methods, but the direct
+  constructors now take an `EngineClient` instead of a `SeaTunnelHazelcastClient`.
+  `SeaTunnelClient#getLogger()` now returns an SLF4J `Logger` instead of Hazelcast `ILogger`, in
+  line with the engine no longer exposing Hazelcast types to business code.
+- **Impact**: Source-compatible only for callers that use `SeaTunnelClient` and `JobClient` through
+  their public entry points. A caller that instantiates `JobClient`, `ClientJobProxy` or
+  `ClientJobExecutionEnvironment` itself must compile against the new constructors, and a caller
+  that used the Hazelcast `ILogger` returned by `getLogger()` must switch to SLF4J.
+- **Migration Guide**: Keep using `new SeaTunnelClient(clientConfig)` for a Hazelcast cluster, or
+  use `new SeaTunnelClient(EngineClientConfig)` with the controller addresses for a quorum cluster.
+  Read the job client from `SeaTunnelClient#getJobClient()` instead of constructing it.
+  Replace `ILogger` calls with the equivalent SLF4J methods (`info`, `warn`, `error`, `debug`).
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.

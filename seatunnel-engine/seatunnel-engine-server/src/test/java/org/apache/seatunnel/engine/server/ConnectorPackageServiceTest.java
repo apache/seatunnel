@@ -58,11 +58,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.extern.slf4j.Slf4j;
@@ -91,12 +91,12 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class ConnectorPackageServiceTest {
 
-    protected static ILogger LOGGER;
+    protected static Logger LOGGER;
     private SeaTunnelConfig SEATUNNEL_CONFIG;
 
     @BeforeAll
     public void beforeClass() throws Exception {
-        LOGGER = Logger.getLogger(ConnectorPackageServiceTest.class);
+        LOGGER = LoggerFactory.getLogger(ConnectorPackageServiceTest.class);
         String yaml =
                 "seatunnel:\n"
                         + "    engine:\n"
@@ -317,7 +317,8 @@ public class ConnectorPackageServiceTest {
                             digest, ConnectorJarType.COMMON_PLUGIN_JAR, data, fileName);
             ConnectorJarIdentifier commonJarIdentifier =
                     connectorPackageService.storageConnectorJarFile(
-                            jobId, nodeEngine.getSerializationService().toData(connectorJar));
+                            jobId,
+                            (Data) nodeEngine.getSerializationService().toData(connectorJar));
             commonJarIdentifiers.add(commonJarIdentifier);
         }
 
@@ -432,7 +433,7 @@ public class ConnectorPackageServiceTest {
                 return new HashSet<>(FileUtils.searchJarFiles(Common.pluginRootDir()));
             }
         } catch (IOException | SeaTunnelEngineException e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format("Can't search plugin jars in %s.", Common.pluginRootDir()), e);
         }
         return Collections.emptySet();
@@ -461,7 +462,10 @@ public class ConnectorPackageServiceTest {
                     ConnectorJarIdentifier connectorJarIdentifier =
                             connectorPackageService.storageConnectorJarFile(
                                     jobId,
-                                    nodeEngine.getSerializationService().toData(connectorJar));
+                                    (Data)
+                                            nodeEngine
+                                                    .getSerializationService()
+                                                    .toData(connectorJar));
                     pluginJarIdentifiers.add(connectorJarIdentifier);
                 });
         return pluginJarIdentifiers;
@@ -523,7 +527,7 @@ public class ConnectorPackageServiceTest {
             }
             return outputStream.toByteArray();
         } catch (IOException e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "Failed to read the connector jar package file : { %s } , the file to be read may not exist",
                             filePath.toString()));

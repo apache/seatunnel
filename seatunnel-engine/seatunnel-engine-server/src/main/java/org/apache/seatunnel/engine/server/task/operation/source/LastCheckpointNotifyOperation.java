@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -29,7 +32,7 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 
 public class LastCheckpointNotifyOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private long jobId;
     private TaskLocation taskLocation;
@@ -42,12 +45,25 @@ public class LastCheckpointNotifyOperation extends TracingOperation
     }
 
     @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.LAST_CHECKPOINT_NOTIFY;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeJobTaskRequest(jobId, taskLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService()
-                .getJobMaster(jobId)
-                .getCheckpointManager()
-                .readyToClose(taskLocation);
+        decodeResponse(server.getRpcDispatcher().invoke(rpcMethod(), encodeRequest()));
     }
 
     @Override

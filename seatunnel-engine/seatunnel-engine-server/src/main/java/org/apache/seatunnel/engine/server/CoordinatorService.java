@@ -31,11 +31,16 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.event.EventBuffer;
+import org.apache.seatunnel.engine.cluster.event.EventBufferFactory;
+import org.apache.seatunnel.engine.cluster.event.InMemoryEventBufferFactory;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
@@ -54,7 +59,12 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -77,25 +87,29 @@ import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
+import org.apache.seatunnel.engine.server.resourcemanager.QuorumResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerResources;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
-import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.impl.HeapData;
 import com.hazelcast.internal.services.MembershipServiceEvent;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.map.IMap;
-import com.hazelcast.ringbuffer.Ringbuffer;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.Getter;
 import lombok.NonNull;
@@ -133,9 +147,10 @@ import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJobMet
 /** Coordinates job submission, scheduling, recovery, and event reporting on the master node. */
 public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
-    private final NodeEngineImpl nodeEngine;
+    private final CoordinatorRuntime coordinatorRuntime;
+    private final CoordinatorHost seaTunnelServer;
     private final SeaTunnelEngineContext engineContext;
-    private final ILogger logger;
+    private final Logger logger;
 
     private volatile ResourceManager resourceManager;
 
@@ -150,38 +165,38 @@ public class CoordinatorService {
      * IMap key is jobId and value is {@link JobInfo}. Tuple2 key is JobMaster init timestamp and
      * value is the jobImmutableInformation which is sent by client when submit job
      *
-     * <p>This IMap is used to recovery runningJobInfoIMap in JobMaster when a new master node
+     * <p>This IMap is used to recovery runningJobInfoStore in JobMaster when a new master node
      * active
      */
-    private IMap<Long, JobInfo> runningJobInfoIMap;
+    private JobInfoStateStore runningJobInfoStore;
 
     /**
-     * IMap key is one of jobId {@link
+     * The key is one of jobId {@link
+     * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
+     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}.
+     *
+     * <p>The value is one of {@link JobStatus} {@link PipelineStatus} {@link
+     * org.apache.seatunnel.engine.server.execution.ExecutionState}.
+     *
+     * <p>The store is used to recover running job state in JobMaster when a new master node becomes
+     * active.
+     */
+    private JobStateStore runningJobStateStore;
+
+    /**
+     * The key is one of jobId {@link
      * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
      * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}
      *
-     * <p>The value of IMap is one of {@link JobStatus} {@link PipelineStatus} {@link
-     * org.apache.seatunnel.engine.server.execution.ExecutionState}
+     * <p>The value is one of {@link org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan}
+     * stateTimestamps {@link org.apache.seatunnel.engine.server.dag.physical.SubPlan}
+     * stateTimestamps {@link org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex}
+     * stateTimestamps
      *
-     * <p>This IMap is used to recovery runningJobStateIMap in JobMaster when a new master node
+     * <p>This store is used to recover the timestamps in JobMaster when a new master node becomes
      * active
      */
-    private IMap<Object, Object> runningJobStateIMap;
-
-    /**
-     * IMap key is one of jobId {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
-     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}
-     *
-     * <p>The value of IMap is one of {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan} stateTimestamps {@link
-     * org.apache.seatunnel.engine.server.dag.physical.SubPlan} stateTimestamps {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex} stateTimestamps
-     *
-     * <p>This IMap is used to recovery runningJobStateTimestampsIMap in JobMaster when a new master
-     * node active
-     */
-    private IMap<Object, Long[]> runningJobStateTimestampsIMap;
+    private StateTimestampStateStore runningJobStateTimestampsIMap;
 
     /**
      * key: job id; <br>
@@ -216,14 +231,14 @@ public class CoordinatorService {
      *
      * <p>The value of IMap is map of {@link TaskGroupLocation} and the {@link SlotProfile} it used.
      *
-     * <p>This IMap is used to recovery ownedSlotProfilesIMap in JobMaster when a new master node
+     * <p>This IMap is used to recovery ownedSlotProfilesStore in JobMaster when a new master node
      * active
      */
-    private IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap;
+    private SlotProfileStateStore ownedSlotProfilesStore;
 
-    private IMap<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupIMap;
+    private CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupIMap;
 
-    private IMap<Long, JobCleanupRecord> pendingJobCleanupIMap;
+    private CleanupStateStore<Long, JobCleanupRecord> pendingJobCleanupIMap;
 
     /** If this node is a master node */
     private volatile boolean isActive = false;
@@ -231,15 +246,13 @@ public class CoordinatorService {
     private ExecutorService executorService;
     private final ExecutorService metricsFetchExecutor;
 
-    private final SeaTunnelServer seaTunnelServer;
-
     private final ScheduledExecutorService masterActiveListener;
 
     private final ScheduledExecutorService pipelineCleanupScheduler;
 
     private final EngineConfig engineConfig;
 
-    private final ResourceManagerFactory resourceManagerFactory;
+    private final java.util.function.Supplier<ResourceManager> resourceManagerSupplier;
 
     private ConnectorPackageService connectorPackageService;
 
@@ -272,11 +285,39 @@ public class CoordinatorService {
             @NonNull SeaTunnelEngineContext engineContext,
             EngineConfig engineConfig,
             ResourceManagerFactory resourceManagerFactory) {
-        this.nodeEngine = nodeEngine;
+        this(
+                new HazelcastCoordinatorRuntime(nodeEngine),
+                seaTunnelServer,
+                engineContext,
+                engineConfig,
+                () -> resourceManagerFactory.createResourceManager(nodeEngine, engineConfig));
+    }
+
+    /**
+     * Creates a coordinator on any control plane.
+     *
+     * <p>The runtime reaches the workers and allocates ids; the host supplies the services of the
+     * process the coordinator runs in; the supplier creates the resource manager on first use, so a
+     * coordinator that never schedules a job never touches the worker set.
+     *
+     * @param coordinatorRuntime control plane the coordinator runs on
+     * @param coordinatorHost services of the hosting process
+     * @param engineContext shared engine context
+     * @param engineConfig engine configuration
+     * @param resourceManagerSupplier creates the resource manager on first use
+     */
+    public CoordinatorService(
+            @NonNull CoordinatorRuntime coordinatorRuntime,
+            @NonNull CoordinatorHost coordinatorHost,
+            @NonNull SeaTunnelEngineContext engineContext,
+            EngineConfig engineConfig,
+            @NonNull java.util.function.Supplier<ResourceManager> resourceManagerSupplier) {
+        this.coordinatorRuntime = coordinatorRuntime;
+        this.seaTunnelServer = coordinatorHost;
         this.engineContext = engineContext;
         this.engineConfig = engineConfig;
-        this.resourceManagerFactory = resourceManagerFactory;
-        this.logger = nodeEngine.getLogger(getClass());
+        this.resourceManagerSupplier = resourceManagerSupplier;
+        this.logger = LoggerFactory.getLogger(getClass());
         this.executorService = createCoordinatorExecutor();
 
         int metricsFetchThreads =
@@ -289,7 +330,6 @@ public class CoordinatorService {
                                 .setDaemon(true)
                                 .build());
 
-        this.seaTunnelServer = seaTunnelServer;
         masterActiveListener = Executors.newSingleThreadScheduledExecutor();
         masterActiveListener.scheduleAtFixedRate(
                 this::checkNewActiveMaster, 0, 100, TimeUnit.MILLISECONDS);
@@ -343,11 +383,11 @@ public class CoordinatorService {
                             if (!isPendingJobSchedulerCurrent(scheduleEpoch)) {
                                 return;
                             }
-                            logger.severe("Error in pending job schedule thread", e);
+                            logger.error("Error in pending job schedule thread", e);
                             try {
                                 Thread.sleep(3000L);
                             } catch (InterruptedException ex) {
-                                logger.severe("Pending job schedule thread interrupted", ex);
+                                logger.error("Pending job schedule thread interrupted", ex);
                                 Thread.currentThread().interrupt();
                                 return;
                             }
@@ -415,7 +455,7 @@ public class CoordinatorService {
      * transferred), the job's {@link JobMaster} is interrupted, its entry is removed from the
      * pending queue, and the method returns without invoking {@code run()}. A new scheduler thread
      * started for the current epoch will pick up (or rebuild) the job from {@code
-     * runningJobInfoIMap} instead of re-running the poisoned instance.
+     * runningJobInfoStore} instead of re-running the poisoned instance.
      *
      * @throws InterruptedException if queue waiting or retry sleep is interrupted
      * @throws Throwable any unchecked failure from {@code preApplyResources}; the reservation is
@@ -425,23 +465,38 @@ public class CoordinatorService {
         PendingJobInfo pendingJobInfo = reservePendingJobInfo();
         if (Objects.isNull(pendingJobInfo)) {
             // This situation almost never happens because pendingJobSchedule is single-threaded
-            logger.warning("The peek job info is null");
+            logger.warn("The peek job info is null");
             Thread.sleep(3000);
             return;
         }
         Long jobId = pendingJobInfo.getJobId();
         final JobMaster jobMaster = pendingJobInfo.getJobMaster();
-        logger.fine(
+        logger.debug(
                 String.format(
                         "Start pending job schedule, pendingJob Size : %s",
                         pendingJobQueue.size()));
-        logger.fine(
+        logger.debug(
                 String.format(
                         "Start calculating whether pending task resources are enough: %s", jobId));
 
         boolean preApplyResources;
         schedulingJobMasters.add(jobMaster);
         try {
+            try {
+                prepareDedicatedWorkers(
+                        jobMaster,
+                        pendingJobInfo.getPendingSourceState() == PendingSourceState.RESTORE);
+            } catch (Exception prepareFailure) {
+                logger.error(
+                        String.format(
+                                "Preparing the dedicated workers of job %s failed: %s",
+                                jobId, ExceptionUtils.getMessage(prepareFailure)),
+                        prepareFailure);
+                closeDedicatedWorkers(jobId);
+                completeFailJob(jobMaster, prepareFailure);
+                pendingJobQueue.remove(pendingJobInfo);
+                return;
+            }
             preApplyResources = jobMaster.preApplyResources();
         } catch (Throwable e) {
             releasePendingJobInfo(pendingJobInfo);
@@ -455,7 +510,7 @@ public class CoordinatorService {
                 // Drop the poisoned PendingJobInfo from the queue: its JobMaster has been
                 // interrupted (which permanently completes jobMasterCompleteFuture exceptionally),
                 // so the next-epoch scheduler must not re-dispatch it. Restore on the next
-                // activation will rebuild a fresh PendingJobInfo from runningJobInfoIMap.
+                // activation will rebuild a fresh PendingJobInfo from runningJobInfoStore.
                 pendingJobQueue.remove(pendingJobInfo);
                 return;
             }
@@ -466,7 +521,7 @@ public class CoordinatorService {
                                     pendingJobInfo, Collections.emptyMap(), getResourceManager());
                     pendingJobInfo.recordSnapshot(diagnostic);
                 } catch (Exception e) {
-                    logger.warning(
+                    logger.warn(
                             String.format(
                                     "Collect pending diagnostic for job %s failed: %s",
                                     jobId, ExceptionUtils.getMessage(e)));
@@ -479,10 +534,11 @@ public class CoordinatorService {
                     try {
                         Thread.sleep(3000);
                     } catch (InterruptedException e) {
-                        logger.severe(ExceptionUtils.getMessage(e));
+                        logger.error(ExceptionUtils.getMessage(e));
                     }
                     return;
                 } else {
+                    closeDedicatedWorkers(jobId);
                     completeFailJob(jobMaster);
                     pendingJobQueue.remove(pendingJobInfo);
                     return;
@@ -499,7 +555,7 @@ public class CoordinatorService {
                     () -> {
                         try {
                             String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
-                            JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+                            JobStatus jobStatus = (JobStatus) runningJobStateStore.get(jobId);
                             if (pendingSourceState == PendingSourceState.RESTORE
                                     && !jobStatus.isEndState()) {
                                 jobMaster
@@ -516,10 +572,61 @@ public class CoordinatorService {
                             if (jobMasterCompletedSuccessfully(jobMaster, pendingSourceState)) {
                                 runningJobMasterMap.remove(jobId);
                             }
+                            // Only a terminal job may reclaim its workers: a coordinator that
+                            // merely lost ownership must leave them for its successor to take
+                            // over.
+                            if (jobMaster.getPhysicalPlan().getJobStatus().isEndState()) {
+                                closeDedicatedWorkers(jobId);
+                            }
                         }
                     });
         } finally {
             releasePendingJobInfo(pendingJobInfo);
+        }
+    }
+
+    /**
+     * Prepares the dedicated workers of a job before its first slot request.
+     *
+     * <p>The job enters the pending queue only after its plan is resolved, so preparation reads the
+     * plan persisted with the job. A recovered job claims the children the previous coordinator
+     * launched instead of launching another set, and the call returns after every expected worker
+     * registered, so the following pre-apply sees the full capacity rather than a partial group.
+     *
+     * @param jobMaster job entering execution
+     * @param restore whether this job is being recovered after a coordinator change
+     * @throws Exception when no host can place the workers, a worker fails, or registration times
+     *     out; the caller fails the job
+     */
+    private void prepareDedicatedWorkers(JobMaster jobMaster, boolean restore) throws Exception {
+        if (engineConfig.getWorkerMode() != WorkerMode.DEDICATED) {
+            return;
+        }
+        ResourceManager resourceManager = getResourceManager();
+        if (!(resourceManager instanceof QuorumResourceManager)) {
+            throw new IllegalStateException(
+                    "worker-mode=dedicated requires the quorum control plane, but the resource "
+                            + "manager is "
+                            + resourceManager.getClass().getName());
+        }
+        ResolvedWorkerPlan plan = jobMaster.getResolvedWorkerPlan();
+        if (plan == null) {
+            throw new IllegalStateException(
+                    "Job "
+                            + jobMaster.getJobImmutableInformation().getJobId()
+                            + " has no resolved dedicated-worker plan");
+        }
+        QuorumResourceManager manager = (QuorumResourceManager) resourceManager;
+        DedicatedWorkerResources<ResourceID> resources =
+                manager.prepareDedicatedJob(
+                        jobMaster.getJobImmutableInformation().getJobId(), plan, null, restore);
+        resources.awaitWorkerRegistration();
+    }
+
+    private void closeDedicatedWorkers(long jobId) {
+        ResourceManager resourceManager = getResourceManager();
+        if (resourceManager instanceof QuorumResourceManager) {
+            ((QuorumResourceManager) resourceManager).closeDedicatedJob(jobId);
         }
     }
 
@@ -529,22 +636,26 @@ public class CoordinatorService {
      * <p>This path is used when the scheduling strategy does not permit waiting for resources. At
      * this point no task has been deployed to workers, so the coordinator only needs to mark the
      * physical plan failed and complete the job future rather than execute full runtime teardown.
+     *
+     * @param jobMaster job that could not be scheduled
      */
     private void completeFailJob(JobMaster jobMaster) {
+        completeFailJob(jobMaster, new NoEnoughResourceException());
+    }
+
+    private void completeFailJob(JobMaster jobMaster, Throwable failure) {
         // If the pending queue is not enabled and resources are insufficient, stop the task from
         // running
-        JobResult jobResult =
-                new JobResult(
-                        JobStatus.FAILED,
-                        ExceptionUtils.getMessage(new NoEnoughResourceException()));
+        JobResult jobResult = new JobResult(JobStatus.FAILED, ExceptionUtils.getMessage(failure));
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.FAILED);
         jobMaster.getPhysicalPlan().completeJobEndFuture(jobResult);
         // wait job complete
         jobMaster.getJobMasterCompleteFuture().join();
         logger.info(
                 String.format(
-                        "The job %s is not running because the resources is not enough insufficient",
-                        jobMaster.getJobId()));
+                        "The job %s is not running: %s",
+                        jobMaster.getJobImmutableInformation().getJobId(),
+                        ExceptionUtils.getMessage(failure)));
     }
 
     private boolean jobMasterCompletedSuccessfully(JobMaster jobMaster, PendingSourceState state) {
@@ -562,49 +673,31 @@ public class CoordinatorService {
             int stainTraceFileMaxEventsPerFile,
             int stainTraceFileMaxSizeMb,
             int stainTraceFileFlushIntervalSeconds,
-            NodeEngineImpl nodeEngine) {
+            EventBufferFactory eventBufferFactory) {
         List<EventHandler> handlers =
                 EventProcessor.loadEventHandlers(Thread.currentThread().getContextClassLoader());
 
         if (reportHttpEndpoint != null) {
             String ringBufferName = "zeta-job-event";
             int maxBufferCapacity = 2000;
-            nodeEngine
-                    .getHazelcastInstance()
-                    .getConfig()
-                    .addRingBufferConfig(
-                            new Config()
-                                    .getRingbufferConfig(ringBufferName)
-                                    .setCapacity(maxBufferCapacity)
-                                    .setBackupCount(0)
-                                    .setAsyncBackupCount(1)
-                                    .setTimeToLiveSeconds(0));
-            Ringbuffer ringbuffer = nodeEngine.getHazelcastInstance().getRingbuffer(ringBufferName);
+            EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
+                    eventBufferFactory.create(ringBufferName, maxBufferCapacity);
             JobEventHttpReportHandler httpReportHandler =
                     new JobEventHttpReportHandler(
-                            reportHttpEndpoint, reportHttpHeaders, ringbuffer);
+                            reportHttpEndpoint, reportHttpHeaders, eventBuffer);
             handlers.add(httpReportHandler);
         }
 
         if (stainTraceFileBasePath != null && !stainTraceFileBasePath.isEmpty()) {
             String ringBufferName = "zeta-stain-trace-file-event";
             int maxBufferCapacity = 2000;
-            nodeEngine
-                    .getHazelcastInstance()
-                    .getConfig()
-                    .addRingBufferConfig(
-                            new Config()
-                                    .getRingbufferConfig(ringBufferName)
-                                    .setCapacity(maxBufferCapacity)
-                                    .setBackupCount(0)
-                                    .setAsyncBackupCount(1)
-                                    .setTimeToLiveSeconds(0));
-            Ringbuffer ringbuffer = nodeEngine.getHazelcastInstance().getRingbuffer(ringBufferName);
+            EventBuffer<org.apache.seatunnel.api.event.Event> eventBuffer =
+                    eventBufferFactory.create(ringBufferName, maxBufferCapacity);
             handlers.add(
                     new JobEventLocalFileHandler(
                             stainTraceFileBasePath,
                             java.time.Duration.ofSeconds(stainTraceFileFlushIntervalSeconds),
-                            ringbuffer,
+                            eventBuffer,
                             stainTraceFileMaxEventsPerFile,
                             (long) stainTraceFileMaxSizeMb * 1024 * 1024L));
             logger.info(
@@ -625,35 +718,31 @@ public class CoordinatorService {
 
     private void initCoordinatorService() {
         coordinatorServiceCleared.set(false);
-        runningJobInfoIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        runningJobStateIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-        runningJobStateTimestampsIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
-        ownedSlotProfilesIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
-        pendingPipelineCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
-        pendingJobCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        runningJobInfoStore = engineContext.getStateStores().jobInfoStateStore();
+        runningJobStateStore = engineContext.getStateStores().jobStateStore();
+        runningJobStateTimestampsIMap = engineContext.getStateStores().stateTimestampStateStore();
+        ownedSlotProfilesStore = engineContext.getStateStores().slotProfileStateStore();
+        pendingPipelineCleanupIMap = engineContext.getStateStores().pipelineCleanupStateStore();
+        pendingJobCleanupIMap = engineContext.getStateStores().jobCleanupStateStore();
         // Never reuse the previous history view: teardown removes its listener registrations,
         // while requests already holding that view may still finish their reads.
         jobHistoryService =
                 new JobHistoryService(
-                        nodeEngine,
-                        runningJobStateIMap,
+                        coordinatorRuntime,
+                        runningJobStateStore,
                         logger,
                         pendingJobQueue.getJobIdMap(),
                         runningJobMasterMap,
-                        nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE),
-                        nodeEngine
-                                .getHazelcastInstance()
-                                .getMap(Constant.IMAP_FINISHED_JOB_METRICS),
-                        nodeEngine
-                                .getHazelcastInstance()
-                                .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO),
+                        engineContext.getStateStores().finishedJobStateStore(),
+                        engineContext.getStateStores().finishedJobMetricsStore(),
+                        engineContext.getStateStores().finishedJobDAGInfoStore(),
                         engineConfig.getHistoryJobExpireMinutes());
+        // A server that never ran init (local simulation and test doubles) has no buffer factory;
+        // job events are diagnostics, so an in-memory buffer is the safe fallback.
+        EventBufferFactory eventBufferFactory = seaTunnelServer.getEventBufferFactory();
+        if (eventBufferFactory == null) {
+            eventBufferFactory = new InMemoryEventBufferFactory();
+        }
         eventProcessor =
                 createJobEventProcessor(
                         engineConfig.getEventReportHttpApi(),
@@ -662,13 +751,13 @@ public class CoordinatorService {
                         engineConfig.getStainTraceFileMaxEventsPerFile(),
                         engineConfig.getStainTraceFileMaxSizeMb(),
                         engineConfig.getStainTraceFileFlushIntervalSeconds(),
-                        nodeEngine);
+                        eventBufferFactory);
 
-        // If the user has configured the connector package service, create it  on the master node.
+        // If the user has configured the connector package service, create it on the master node.
         ConnectorJarStorageConfig connectorJarStorageConfig =
                 engineConfig.getConnectorJarStorageConfig();
         if (connectorJarStorageConfig.getEnable()) {
-            connectorPackageService = new ConnectorPackageService(seaTunnelServer);
+            connectorPackageService = new ConnectorPackageService(engineConfig, coordinatorRuntime);
         }
 
         reschedulePendingJobCleanup();
@@ -691,7 +780,7 @@ public class CoordinatorService {
         if (!isActive) {
             return;
         }
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 this.pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null || pendingCleanupIMap.isEmpty()) {
             return;
@@ -703,12 +792,12 @@ public class CoordinatorService {
                 processPendingPipelineCleanup(entry.getKey(), entry.getValue());
             }
         } catch (HazelcastInstanceNotActiveException e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Skip pending pipeline cleanup: hazelcast not active: %s",
                             ExceptionUtils.getMessage(e)));
         } catch (Throwable t) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Unexpected exception in pending pipeline cleanup: %s",
                             ExceptionUtils.getMessage(t)),
@@ -722,7 +811,7 @@ public class CoordinatorService {
         if (pipelineLocation == null || record == null) {
             return;
         }
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null) {
             return;
@@ -767,24 +856,23 @@ public class CoordinatorService {
                         continue;
                     }
                     Address workerAddress = taskGroup.getValue();
-                    if (workerAddress == null
-                            || nodeEngine.getClusterService().getMember(workerAddress) == null) {
+                    if (workerAddress == null || !coordinatorRuntime.isMember(workerAddress)) {
                         continue;
                     }
                     try {
-                        NodeEngineUtil.sendOperationToMemberNode(
-                                        nodeEngine,
-                                        new CleanTaskGroupContextOperation(taskGroupLocation),
-                                        workerAddress)
+                        coordinatorRuntime
+                                .callWorker(
+                                        workerAddress,
+                                        new CleanTaskGroupContextOperation(taskGroupLocation))
                                 .get();
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
                     } catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "%s clean TaskGroupContext failed: %s",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)));
                     } catch (Exception e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "%s clean TaskGroupContext failed: %s",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)),
@@ -812,7 +900,7 @@ public class CoordinatorService {
         try {
             pendingPipelineCleanupIMap.remove(pipelineLocation, record);
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Remove pending pipeline cleanup record failed: %s",
                             ExceptionUtils.getMessage(e)),
@@ -834,7 +922,7 @@ public class CoordinatorService {
 
     private PipelineStatus getPipelineStatusFromIMap(PipelineLocation pipelineLocation) {
         Object state =
-                runningJobStateIMap != null ? runningJobStateIMap.get(pipelineLocation) : null;
+                runningJobStateStore != null ? runningJobStateStore.get(pipelineLocation) : null;
         return state instanceof PipelineStatus ? (PipelineStatus) state : null;
     }
 
@@ -878,7 +966,7 @@ public class CoordinatorService {
                     try {
                         processPendingJobCleanup(jobId, pendingJobCleanupIMap.get(jobId));
                     } catch (Exception e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "Delayed job cleanup failed for job %s: %s",
                                         jobId, ExceptionUtils.getMessage(e)),
@@ -904,7 +992,7 @@ public class CoordinatorService {
             return;
         }
 
-        JobInfo currentJobInfo = runningJobInfoIMap.get(jobId);
+        JobInfo currentJobInfo = runningJobInfoStore.get(jobId);
         if (currentJobInfo == null) {
             cleanupPendingJobStateMaps(record);
             removePendingJobCleanupRecord(jobId, record);
@@ -915,8 +1003,8 @@ public class CoordinatorService {
             return;
         }
 
-        if (!runningJobInfoIMap.remove(jobId, currentJobInfo)) {
-            JobInfo latestJobInfo = runningJobInfoIMap.get(jobId);
+        if (!runningJobInfoStore.remove(jobId, currentJobInfo)) {
+            JobInfo latestJobInfo = runningJobInfoStore.get(jobId);
             if (latestJobInfo == null) {
                 cleanupPendingJobStateMaps(record);
                 removePendingJobCleanupRecord(jobId, record);
@@ -936,7 +1024,7 @@ public class CoordinatorService {
         try {
             pendingJobCleanupIMap.remove(jobId, record);
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Remove pending job cleanup record failed for job %s: %s",
                             jobId, ExceptionUtils.getMessage(e)),
@@ -955,7 +1043,7 @@ public class CoordinatorService {
     }
 
     private boolean isCleanupOwnedByCurrentJob(long jobId, JobCleanupRecord record) {
-        return isCleanupOwnedByCurrentJob(runningJobInfoIMap.get(jobId), jobId, record);
+        return isCleanupOwnedByCurrentJob(runningJobInfoStore.get(jobId), jobId, record);
     }
 
     private boolean isCleanupOwnedByCurrentJob(
@@ -968,20 +1056,27 @@ public class CoordinatorService {
                 record.getOwnerInitializationTimestamp())) {
             return false;
         }
-        Object jobState = runningJobStateIMap.get(jobId);
+        Object jobState = runningJobStateStore.get(jobId);
         return jobState instanceof JobStatus && ((JobStatus) jobState).isEndState();
     }
 
     private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
+        removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
     }
 
-    private void removeKeys(IMap<Object, ?> map, Set<Object> keys) {
-        if (map == null || keys == null || keys.isEmpty()) {
+    private void removeKeys(JobStateStore store, Set<Object> keys) {
+        if (store == null || keys == null || keys.isEmpty()) {
             return;
         }
-        keys.forEach(map::remove);
+        keys.forEach(store::remove);
+    }
+
+    private void removeKeys(StateTimestampStateStore store, Set<Object> keys) {
+        if (store == null || keys == null || keys.isEmpty()) {
+            return;
+        }
+        keys.forEach(store::remove);
     }
 
     private boolean cleanupPipelineMetrics(PipelineLocation pipelineLocation) {
@@ -989,7 +1084,7 @@ public class CoordinatorService {
             seaTunnelServer.removeMetrics(pipelineLocation);
             return true;
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "Failed to remove metrics context for pipeline %s: %s",
                             pipelineLocation, ExceptionUtils.getMessage(e)),
@@ -1012,7 +1107,7 @@ public class CoordinatorService {
             needRestoreFromMasterNodeSwitchJobs =
                     RetryUtils.retryWithException(
                             () ->
-                                    runningJobInfoIMap.entrySet().stream()
+                                    runningJobInfoStore.entrySet().stream()
                                             .filter(
                                                     entry ->
                                                             !runningJobMasterMap.containsKey(
@@ -1041,14 +1136,14 @@ public class CoordinatorService {
             try {
                 jobState =
                         RetryUtils.retryWithException(
-                                () -> runningJobStateIMap.get(entry.getKey()),
+                                () -> runningJobStateStore.get(entry.getKey()),
                                 new RetryUtils.RetryMaterial(
                                         Constant.OPERATION_RETRY_TIME,
                                         true,
                                         ExceptionUtil::isOperationNeedRetryException,
                                         Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "Failed to read job state for job %s during zombie pre-filter,"
                                         + " skipping: %s",
@@ -1069,7 +1164,7 @@ public class CoordinatorService {
                 logger.info("Waiting for worker registered");
                 Thread.sleep(1000);
             } catch (InterruptedException e) {
-                logger.severe(ExceptionUtils.getMessage(e));
+                logger.error(ExceptionUtils.getMessage(e));
                 throw new SeaTunnelEngineException("wait worker register error", e);
             }
         }
@@ -1092,7 +1187,9 @@ public class CoordinatorService {
                                                                     entry.getValue());
                                                         }
                                                     } catch (Exception e) {
-                                                        logger.severe(e);
+                                                        logger.error(
+                                                                "Failed to restore a job from an active master switch",
+                                                                e);
                                                     }
                                                     logger.info(
                                                             String.format(
@@ -1107,7 +1204,7 @@ public class CoordinatorService {
                     CompletableFuture.allOf(collect.toArray(new CompletableFuture[0]));
             voidCompletableFuture.get();
         } catch (Exception e) {
-            logger.severe(ExceptionUtils.getMessage(e));
+            logger.error(ExceptionUtils.getMessage(e));
             throw new SeaTunnelEngineException(e);
         }
     }
@@ -1128,7 +1225,7 @@ public class CoordinatorService {
         try {
             jobState =
                     RetryUtils.retryWithException(
-                            () -> runningJobStateIMap.get(jobId),
+                            () -> runningJobStateStore.get(jobId),
                             new RetryUtils.RetryMaterial(
                                     Constant.OPERATION_RETRY_TIME,
                                     true,
@@ -1139,7 +1236,7 @@ public class CoordinatorService {
                     String.format("Job id %s restore failed, can not get job state", jobId), e);
         }
         if (jobState == null) {
-            runningJobInfoIMap.remove(jobId);
+            runningJobInfoStore.remove(jobId);
             return;
         }
         if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
@@ -1156,15 +1253,14 @@ public class CoordinatorService {
         JobMaster jobMaster =
                 new JobMaster(
                         jobId,
-                        jobInfo.getJobImmutableInformation(),
-                        nodeEngine,
+                        jobInfo.getJobImmutableInformation().toByteArray(),
+                        coordinatorRuntime,
                         MDCTracer.tracing(jobId, executorService),
                         getResourceManager(),
                         getJobHistoryService(),
-                        runningJobStateIMap,
+                        runningJobStateStore,
                         runningJobStateTimestampsIMap,
-                        ownedSlotProfilesIMap,
-                        runningJobInfoIMap,
+                        ownedSlotProfilesStore,
                         engineConfig,
                         seaTunnelServer);
 
@@ -1173,6 +1269,7 @@ public class CoordinatorService {
         } catch (Exception e) {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
+        persistResolvedWorkerPlan(jobId, jobInfo, jobMaster);
 
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
@@ -1193,14 +1290,14 @@ public class CoordinatorService {
         cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
         cleanupPendingJobStateMaps(createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
-        runningJobInfoIMap.remove(jobId);
+        runningJobInfoStore.remove(jobId);
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
+        removeKeys(runningJobStateStore, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
         removePendingJobCleanupRecord(jobId, record);
-        runningJobInfoIMap.remove(jobId);
+        runningJobInfoStore.remove(jobId);
     }
 
     /**
@@ -1215,7 +1312,7 @@ public class CoordinatorService {
      */
     @VisibleForTesting
     void cleanupPendingPipelineCleanupForRestore(long jobId) {
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null || pendingCleanupIMap.isEmpty()) {
             return;
@@ -1288,12 +1385,12 @@ public class CoordinatorService {
             }
         } catch (Exception e) {
             isActive = false;
-            logger.severe("check new active master error, will retry later.", e);
+            logger.error("check new active master error, will retry later.", e);
             seaTunnelServer.stopRealtimeMetricsService();
             try {
                 clearCoordinatorService();
             } catch (Exception ex) {
-                logger.warning("clear coordinator service failed.", ex);
+                logger.warn("clear coordinator service failed.", ex);
             }
         }
     }
@@ -1324,9 +1421,9 @@ public class CoordinatorService {
         runningJobMasterMap.values().forEach(JobMaster::interrupt);
         // Interrupt and discard every JobMaster currently sitting in pendingJobQueue. This is
         // intentionally unconditional (not gated on isWaitStrategy): every entry in
-        // pendingJobQueue corresponds to a JobInfo already persisted in runningJobInfoIMap, so
+        // pendingJobQueue corresponds to a JobInfo already persisted in runningJobInfoStore, so
         // clearCoordinatorService can safely drop the local queue copy. Restore on the next
-        // activation will rebuild PendingJobInfo entries from runningJobInfoIMap via
+        // activation will rebuild PendingJobInfo entries from runningJobInfoStore via
         // restoreAllRunningJobFromMasterNodeSwitch, producing a single fresh JobMaster per job
         // id. Leaving the stale PendingJobInfo in the queue (the pre-fix behavior for
         // REJECT strategy) caused an interrupted JobMaster's permanently-poisoned
@@ -1347,7 +1444,7 @@ public class CoordinatorService {
         try {
             boolean terminated = executorService.awaitTermination(20, TimeUnit.SECONDS);
             if (!terminated) {
-                logger.warning(
+                logger.warn(
                         "Coordinator service executorService did not terminate within 20 seconds.");
             }
         } catch (InterruptedException e) {
@@ -1375,7 +1472,7 @@ public class CoordinatorService {
         } catch (Exception e) {
             // Continue the shutdown: the event processor and the remaining cleanup must still
             // run even when a resource manager refuses to close.
-            logger.warning("close resource manager error: " + e);
+            logger.warn("close resource manager error: " + e);
         }
 
         try {
@@ -1394,8 +1491,7 @@ public class CoordinatorService {
         if (resourceManager == null) {
             synchronized (this) {
                 if (resourceManager == null) {
-                    ResourceManager manager =
-                            resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
+                    ResourceManager manager = resourceManagerSupplier.get();
                     manager.init();
                     resourceManager = manager;
                 }
@@ -1417,16 +1513,55 @@ public class CoordinatorService {
         return resourceManager;
     }
 
-    /** call by client to submit job */
+    /**
+     * Submits a job whose description is still an opaque payload of the control plane.
+     *
+     * <p>The bytes are decoded with the codec of the active control plane, so the same entry point
+     * serves a Hazelcast member and a quorum controller.
+     *
+     * @param jobId job id
+     * @param jobImmutableInformation job description bytes
+     * @param isStartWithSavePoint whether the job restores from a savepoint
+     * @return completion of the submission
+     */
+    /**
+     * Allocates the identity of the next job on this control plane.
+     *
+     * <p>On the quorum control plane the id comes from a block committed to the metadata log before
+     * it is handed out, so a coordinator switch never reissues an id. On the Hazelcast control
+     * plane clients allocate their own ids from the shared FlakeId generator and do not call this.
+     *
+     * @return fresh job id
+     */
+    public long getNewJobId() {
+        return coordinatorRuntime.idGenerator().newId();
+    }
+
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
+        return submitJob(
+                jobId,
+                jobImmutableInformation == null ? null : jobImmutableInformation.toByteArray(),
+                isStartWithSavePoint);
+    }
+
+    /**
+     * Submits a job described by another control plane's payload bytes.
+     *
+     * @param jobId job id
+     * @param jobImmutableInformation job description bytes
+     * @param isStartWithSavePoint whether the job restores from a savepoint
+     * @return completion of the submission
+     */
+    public PassiveCompletableFuture<Void> submitJob(
+            long jobId, byte[] jobImmutableInformation, boolean isStartWithSavePoint) {
         CompletableFuture<Void> jobSubmitFuture = new CompletableFuture<>();
 
         // Check if the current jobID is already running. If so, complete the submission
         // successfully.
         // This avoids potential issues like redundant job restores or other anomalies.
         if (getJobMaster(jobId) != null) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "The job %s is currently running; no need to submit again.", jobId));
             jobSubmitFuture.complete(null);
@@ -1466,14 +1601,13 @@ public class CoordinatorService {
                                 new JobMaster(
                                         jobId,
                                         jobImmutableInformation,
-                                        this.nodeEngine,
+                                        coordinatorRuntime,
                                         mdcExecutorService,
                                         getResourceManager(),
                                         getJobHistoryService(),
-                                        runningJobStateIMap,
+                                        runningJobStateStore,
                                         runningJobStateTimestampsIMap,
-                                        ownedSlotProfilesIMap,
-                                        runningJobInfoIMap,
+                                        ownedSlotProfilesStore,
                                         engineConfig,
                                         seaTunnelServer);
                         if (!isStartWithSavePoint
@@ -1486,9 +1620,13 @@ public class CoordinatorService {
                         }
                         long initializationTimestamp = System.currentTimeMillis();
                         submittedJobInfo =
-                                new JobInfo(initializationTimestamp, jobImmutableInformation);
-                        runningJobInfoIMap.put(jobId, submittedJobInfo);
+                                new JobInfo(
+                                        initializationTimestamp,
+                                        new HeapData(jobImmutableInformation));
+                        runningJobInfoStore.put(jobId, submittedJobInfo);
                         jobMaster.init(initializationTimestamp, false);
+                        submittedJobInfo =
+                                persistResolvedWorkerPlan(jobId, submittedJobInfo, jobMaster);
                         // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
                         // calling the getJobMaster method does not return NULL when the
                         // jobSubmitFuture is still running.
@@ -1499,7 +1637,7 @@ public class CoordinatorService {
                         jobSubmitFuture.complete(null);
                     } catch (Throwable e) {
                         String errorMsg = ExceptionUtils.getMessage(e);
-                        logger.severe(String.format("submit job %s error %s ", jobId, errorMsg));
+                        logger.error(String.format("submit job %s error %s ", jobId, errorMsg));
                         jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
                     }
                     if (!jobSubmitFuture.isCompletedExceptionally()) {
@@ -1511,7 +1649,7 @@ public class CoordinatorService {
                                         jobMaster.getJobImmutableInformation().getJobName()));
                     } else {
                         if (submittedJobInfo != null) {
-                            runningJobInfoIMap.remove(jobId, submittedJobInfo);
+                            runningJobInfoStore.remove(jobId, submittedJobInfo);
                         }
                         runningJobMasterMap.remove(jobId);
                         pendingJobQueue.removeById(jobId);
@@ -1526,9 +1664,38 @@ public class CoordinatorService {
                 jobImmutableInformation, destinationJobId, this::resolveSourceJobStatusForRestore);
     }
 
+    /**
+     * Writes the resolved dedicated-worker plan back into the job record.
+     *
+     * <p>The plan is resolved from the scheduling coordinator's configuration, so it must be stored
+     * before the job runs; a later coordinator then reads it instead of resolving a different
+     * specification from its own defaults. Shared-mode jobs keep their record untouched.
+     *
+     * @param jobId job being persisted
+     * @param jobInfo current record
+     * @param jobMaster initialized job master
+     * @return the record now stored, or the passed record when no plan was resolved
+     */
+    private JobInfo persistResolvedWorkerPlan(long jobId, JobInfo jobInfo, JobMaster jobMaster) {
+        if (jobMaster.getResolvedWorkerPlan() == null) {
+            return jobInfo;
+        }
+        byte[] payload =
+                coordinatorRuntime
+                        .taskPayloadSerializer()
+                        .serialize(jobMaster.getJobImmutableInformation());
+        JobInfo updated = new JobInfo(jobInfo.getInitializationTimestamp(), new HeapData(payload));
+        runningJobInfoStore.put(jobId, updated);
+        return updated;
+    }
+
     private JobImmutableInformation deserializeJobImmutableInformation(
-            Data jobImmutableInformation) {
-        return nodeEngine.getSerializationService().toObject(jobImmutableInformation);
+            byte[] jobImmutableInformation) {
+        if (jobImmutableInformation == null) {
+            return null;
+        }
+        return (JobImmutableInformation)
+                coordinatorRuntime.taskPayloadSerializer().deserialize(jobImmutableInformation);
     }
 
     private JobStatus resolveSourceJobStatusForRestore(long sourceJobId) {
@@ -1540,7 +1707,7 @@ public class CoordinatorService {
             JobStatus runningStatus = runningSourceJobMaster.getJobStatus();
             return runningStatus == null ? JobStatus.RUNNING : runningStatus;
         }
-        Object state = runningJobStateIMap.get(sourceJobId);
+        Object state = runningJobStateStore.get(sourceJobId);
         return state instanceof JobStatus ? (JobStatus) state : null;
     }
 
@@ -1550,7 +1717,7 @@ public class CoordinatorService {
             SavePointFailedException exception =
                     new SavePointFailedException(
                             "The job with id '" + jobId + "' not running, save point failed");
-            logger.warning(exception);
+            logger.warn(exception.getMessage(), exception);
             voidCompletableFuture.completeExceptionally(exception);
         } else {
             voidCompletableFuture =
@@ -1567,7 +1734,7 @@ public class CoordinatorService {
                                         try {
                                             waitForJobComplete(jobId).get();
                                         } catch (Throwable e) {
-                                            logger.warning(
+                                            logger.warn(
                                                     String.format(
                                                             "The job with id '%s' waiting state complete failed",
                                                             jobId));
@@ -1618,7 +1785,7 @@ public class CoordinatorService {
             // Cancel pending tasks
             if (isPendingJob) {
                 pendingJobQueue.removeById(jobId);
-                logger.fine(String.format("Cancel pending tasks : %s", jobId));
+                logger.debug(String.format("Cancel pending tasks : %s", jobId));
             }
             return new PassiveCompletableFuture<>(
                     CompletableFuture.supplyAsync(
@@ -1640,7 +1807,7 @@ public class CoordinatorService {
             boolean isPendingJob = pendingJobQueue.contains(jobId);
             if (isPendingJob) {
                 pendingJobQueue.removeById(jobId);
-                logger.fine(String.format("Stop pending tasks : %s", jobId));
+                logger.debug(String.format("Stop pending tasks : %s", jobId));
             }
             return new PassiveCompletableFuture<>(
                     CompletableFuture.supplyAsync(
@@ -1662,7 +1829,7 @@ public class CoordinatorService {
         }
         JobStatus jobStatus = runningJobMaster.getJobStatus();
         if (jobStatus == null) {
-            return resolveHistoryStatus(jobHistoryService.getFinishedJobStateImap().get(jobId));
+            return resolveHistoryStatus(jobHistoryService.getFinishedJobStateStore().get(jobId));
         }
         return jobStatus;
     }
@@ -1695,20 +1862,20 @@ public class CoordinatorService {
     public Map<Long, JobMetrics> getRunningJobMetrics() {
         final Set<Long> runningJobIds = runningJobMasterMap.keySet();
         Set<Address> addresses =
-                collectRunningWorkerAddresses(ownedSlotProfilesIMap, runningJobIds);
+                collectRunningWorkerAddresses(ownedSlotProfilesStore, runningJobIds);
 
         List<RawJobMetrics> metrics = new ArrayList<>();
 
         addresses.forEach(
                 address -> {
                     try {
-                        if (nodeEngine.getClusterService().getMember(address) != null) {
+                        if (coordinatorRuntime.isMember(address)) {
                             RawJobMetrics rawJobMetrics =
                                     (RawJobMetrics)
-                                            NodeEngineUtil.sendOperationToMemberNode(
-                                                            nodeEngine,
-                                                            new GetMetricsOperation(runningJobIds),
-                                                            address)
+                                            coordinatorRuntime
+                                                    .callWorker(
+                                                            address,
+                                                            new GetMetricsOperation(runningJobIds))
                                                     .get();
                             metrics.add(rawJobMetrics);
                         }
@@ -1716,7 +1883,7 @@ public class CoordinatorService {
                     // HazelcastInstanceNotActiveException. It means that the node is
                     // offline, so waiting for the taskGroup to restore can be successful
                     catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
+                        logger.warn(
                                 String.format(
                                         "get metrics with exception: %s.",
                                         ExceptionUtils.getMessage(e)));
@@ -1761,30 +1928,30 @@ public class CoordinatorService {
         }
 
         Set<Address> addresses =
-                collectRunningWorkerAddresses(ownedSlotProfilesIMap, runningJobIds);
+                collectRunningWorkerAddresses(ownedSlotProfilesStore, runningJobIds);
 
         List<RawJobMetrics> metrics = new ArrayList<>();
         for (Address address : addresses) {
             try {
-                if (nodeEngine.getClusterService().getMember(address) != null) {
+                if (coordinatorRuntime.isMember(address)) {
                     RawJobMetrics rawJobMetrics =
                             (RawJobMetrics)
-                                    NodeEngineUtil.sendOperationToMemberNode(
-                                                    nodeEngine,
+                                    coordinatorRuntime
+                                            .callWorker(
+                                                    address,
                                                     new GetMetricsOperation(
-                                                            runningJobIds, metricNamePrefixes),
-                                                    address)
+                                                            runningJobIds, metricNamePrefixes))
                                             .get(timeoutMs, TimeUnit.MILLISECONDS);
                     metrics.add(rawJobMetrics);
                 }
             } catch (TimeoutException e) {
-                logger.warning(String.format("get metrics timeout from worker %s", address));
+                logger.warn(String.format("get metrics timeout from worker %s", address));
             } catch (HazelcastInstanceNotActiveException e) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "get metrics with exception: %s.", ExceptionUtils.getMessage(e)));
             } catch (Exception e) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "get metrics from worker %s failed: %s",
                                 address, ExceptionUtils.getMessage(e)));
@@ -1821,7 +1988,7 @@ public class CoordinatorService {
         }
 
         Set<Address> addresses =
-                collectRunningWorkerAddresses(ownedSlotProfilesIMap, runningJobIds);
+                collectRunningWorkerAddresses(ownedSlotProfilesStore, runningJobIds);
         if (addresses.isEmpty()) {
             return Collections.emptyList();
         }
@@ -1868,29 +2035,49 @@ public class CoordinatorService {
     static Set<Address> collectRunningWorkerAddresses(
             Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles,
             Set<Long> runningJobIds) {
-        if (ownedSlotProfiles == null || runningJobIds == null || runningJobIds.isEmpty()) {
+        if (ownedSlotProfiles == null) {
+            return Collections.emptySet();
+        }
+        return collectRunningWorkerAddresses(ownedSlotProfiles.entrySet(), runningJobIds);
+    }
+
+    static Set<Address> collectRunningWorkerAddresses(
+            SlotProfileStateStore ownedSlotProfiles, Set<Long> runningJobIds) {
+        if (ownedSlotProfiles == null) {
+            return Collections.emptySet();
+        }
+        return collectRunningWorkerAddresses(ownedSlotProfiles.entrySet(), runningJobIds);
+    }
+
+    private static Set<Address> collectRunningWorkerAddresses(
+            Iterable<? extends Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>>>
+                    ownedSlotProfiles,
+            Set<Long> runningJobIds) {
+        if (runningJobIds == null || runningJobIds.isEmpty()) {
             return Collections.emptySet();
         }
 
         Set<Address> addresses = new HashSet<>();
         // Realtime metrics polling can start before coordinator state is fully initialized.
-        ownedSlotProfiles.forEach(
-                (pipelineLocation, pipelineOwnedSlotProfiles) -> {
-                    if (pipelineLocation == null
-                            || pipelineOwnedSlotProfiles == null
-                            || !runningJobIds.contains(pipelineLocation.getJobId())) {
-                        return;
-                    }
-                    pipelineOwnedSlotProfiles
-                            .values()
-                            .forEach(
-                                    ownedSlotProfile -> {
-                                        if (ownedSlotProfile != null
-                                                && ownedSlotProfile.getWorker() != null) {
-                                            addresses.add(ownedSlotProfile.getWorker());
-                                        }
-                                    });
-                });
+        for (Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> entry :
+                ownedSlotProfiles) {
+            PipelineLocation pipelineLocation = entry.getKey();
+            Map<TaskGroupLocation, SlotProfile> pipelineOwnedSlotProfiles = entry.getValue();
+            if (pipelineLocation == null
+                    || pipelineOwnedSlotProfiles == null
+                    || !runningJobIds.contains(pipelineLocation.getJobId())) {
+                continue;
+            }
+            pipelineOwnedSlotProfiles
+                    .values()
+                    .forEach(
+                            ownedSlotProfile -> {
+                                if (ownedSlotProfile != null
+                                        && ownedSlotProfile.getWorker() != null) {
+                                    addresses.add(ownedSlotProfile.getWorker());
+                                }
+                            });
+        }
         return addresses;
     }
 
@@ -1900,27 +2087,27 @@ public class CoordinatorService {
             if (address == null) {
                 return null;
             }
-            if (nodeEngine.getClusterService().getMember(address) == null) {
+            if (!coordinatorRuntime.isMember(address)) {
                 return null;
             }
             return (RawJobMetrics)
-                    NodeEngineUtil.sendOperationToMemberNode(
-                                    nodeEngine,
-                                    new GetMetricsOperation(runningJobIds, metricNamePrefixes),
-                                    address)
+                    coordinatorRuntime
+                            .callWorker(
+                                    address,
+                                    new GetMetricsOperation(runningJobIds, metricNamePrefixes))
                             .get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            logger.warning(String.format("get metrics timeout from worker %s", address));
+            logger.warn(String.format("get metrics timeout from worker %s", address));
             return null;
         } catch (HazelcastInstanceNotActiveException e) {
-            logger.warning(
+            logger.warn(
                     String.format("get metrics with exception: %s.", ExceptionUtils.getMessage(e)));
             return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
         } catch (Exception e) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "get metrics from worker %s failed: %s",
                             address, ExceptionUtils.getMessage(e)));
@@ -1944,7 +2131,7 @@ public class CoordinatorService {
             return pendingJobInfo.getJobMaster().getJobDAGInfo();
         }
 
-        JobInfo runningJobInfo = runningJobInfoIMap.get(jobId);
+        JobInfo runningJobInfo = runningJobInfoStore.get(jobId);
         if (runningJobInfo != null) {
             return restoreJobDAGInfo(runningJobInfo);
         }
@@ -1962,7 +2149,7 @@ public class CoordinatorService {
         LogicalDag logicalDag =
                 DAGUtils.restoreLogicalDag(
                         jobImmutableInformation,
-                        nodeEngine.getSerializationService(),
+                        coordinatorRuntime.taskPayloadSerializer(),
                         classLoaderService);
         return DAGUtils.getJobDAGInfo(
                 logicalDag,
@@ -1970,13 +2157,16 @@ public class CoordinatorService {
                 engineConfig,
                 true,
                 new ExecutionAddress(
-                        nodeEngine.getMasterAddress().getHost(),
-                        nodeEngine.getMasterAddress().getPort()),
+                        coordinatorRuntime.localAddress().getHost(),
+                        coordinatorRuntime.localAddress().getPort()),
                 new HashSet<>());
     }
 
     private JobImmutableInformation restoreJobImmutableInformation(JobInfo jobInfo) {
-        return nodeEngine.getSerializationService().toObject(jobInfo.getJobImmutableInformation());
+        return (JobImmutableInformation)
+                coordinatorRuntime
+                        .taskPayloadSerializer()
+                        .deserialize(jobInfo.getJobImmutableInformation().toByteArray());
     }
 
     private void cleanupTerminalZombieCheckpointIfNecessary(
@@ -2034,7 +2224,7 @@ public class CoordinatorService {
         if (historyService.getJobDAGInfo(jobId) == null) {
             historyService.storeJobInfo(jobId, restoreJobDAGInfo(jobImmutableInformation));
         }
-        if (historyService.getFinishedJobStateImap().containsKey(jobId)) {
+        if (historyService.getFinishedJobStateStore().containsKey(jobId)) {
             return;
         }
         historyService.storeFinishedJobState(
@@ -2065,16 +2255,25 @@ public class CoordinatorService {
         return new JobCleanupRecord(
                 jobInfo.getInitializationTimestamp(),
                 finalStatus,
-                collectTerminalZombieKeys(runningJobStateIMap, jobId),
+                collectTerminalZombieKeys(runningJobStateStore, jobId),
                 collectTerminalZombieKeys(runningJobStateTimestampsIMap, jobId),
                 System.currentTimeMillis());
     }
 
-    private Set<Object> collectTerminalZombieKeys(IMap<Object, ?> sourceMap, long jobId) {
-        if (sourceMap == null) {
+    private Set<Object> collectTerminalZombieKeys(JobStateStore store, long jobId) {
+        if (store == null) {
             return Collections.emptySet();
         }
-        return sourceMap.keySet().stream()
+        return store.keys().stream()
+                .filter(key -> belongsToJob(key, jobId))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private Set<Object> collectTerminalZombieKeys(StateTimestampStateStore store, long jobId) {
+        if (store == null) {
+            return Collections.emptySet();
+        }
+        return store.keys().stream()
                 .filter(key -> belongsToJob(key, jobId))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
@@ -2398,13 +2597,13 @@ public class CoordinatorService {
         }
         try {
             if (!scheduler.awaitTermination(20, TimeUnit.SECONDS)) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "%s did not terminate within 20 seconds, forcing shutdown.",
                                 schedulerName));
                 scheduler.shutdownNow();
                 if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                    logger.warning(
+                    logger.warn(
                             String.format(
                                     "%s did not terminate after forced shutdown.", schedulerName));
                 }

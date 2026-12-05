@@ -17,13 +17,15 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.diagnostics.HealthMonitorLevel;
 import com.hazelcast.internal.memory.MemoryStats;
 import com.hazelcast.internal.metrics.DoubleGauge;
 import com.hazelcast.internal.metrics.LongGauge;
 import com.hazelcast.internal.metrics.MetricsRegistry;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.Getter;
 
@@ -40,7 +42,7 @@ public class SeaTunnelHealthMonitor {
     private static final double THRESHOLD_PERCENTAGE_INVOCATIONS = 70;
     private static final double THRESHOLD_INVOCATIONS = 1000;
 
-    private final ILogger logger;
+    private final Logger logger;
     private final Node node;
     private final HealthMonitorLevel monitorLevel;
     private final int thresholdMemoryPercentage;
@@ -51,7 +53,8 @@ public class SeaTunnelHealthMonitor {
 
     public SeaTunnelHealthMonitor(Node node) {
         this.node = node;
-        this.logger = node.getLogger(com.hazelcast.internal.diagnostics.HealthMonitor.class);
+        this.logger =
+                LoggerFactory.getLogger(com.hazelcast.internal.diagnostics.HealthMonitor.class);
         this.metricRegistry = node.nodeEngine.getMetricsRegistry();
         this.monitorLevel = getHealthMonitorLevel();
         this.thresholdMemoryPercentage =

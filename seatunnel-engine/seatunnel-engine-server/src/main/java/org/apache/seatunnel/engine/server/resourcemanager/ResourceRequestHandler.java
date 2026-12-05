@@ -30,9 +30,10 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.Address;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -49,12 +50,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
+import static org.apache.seatunnel.engine.server.utils.EngineLoggerUtils.withTryCatch;
 
 /** Handle each slot request from resource manager */
 public class ResourceRequestHandler {
 
-    private static final ILogger LOGGER = Logger.getLogger(ResourceRequestHandler.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(ResourceRequestHandler.class);
     private final CompletableFuture<List<SlotProfile>> completableFuture;
     /*
      * Cache the slot already request successes, and not request success or not request finished will be null.
@@ -107,7 +108,7 @@ public class ResourceRequestHandler {
     private CompletableFuture<SlotAndWorkerProfile> requestSlotWithRetry(
             List<Integer> requestIndexes, int retryTimes, Map<String, String> tags) {
         if (retryTimes <= 0) {
-            LOGGER.fine("can't apply resource request with retry times: " + MAX_RETRY_TIMES);
+            LOGGER.debug("can't apply resource request with retry times: " + MAX_RETRY_TIMES);
             return CompletableFuture.supplyAsync(
                     () -> {
                         throw new NoEnoughResourceException(
@@ -138,7 +139,7 @@ public class ResourceRequestHandler {
                                                                 tags)
                                                         .get();
                                             } catch (Exception e) {
-                                                LOGGER.warning(
+                                                LOGGER.warn(
                                                         "request slot with retry error: "
                                                                 + e.getMessage());
                                                 requestSlotWithRetryError = e;
@@ -160,7 +161,7 @@ public class ResourceRequestHandler {
                                                                     failedIndex,
                                                                     resourceProfile.get(
                                                                             failedIndex));
-                                                    LOGGER.warning(failureMessage);
+                                                    LOGGER.warn(failureMessage);
                                                     completeRequestWithException(
                                                             toExternalException(
                                                                     failureMessage,
@@ -206,7 +207,8 @@ public class ResourceRequestHandler {
             } else {
                 // Leave the original index unassigned so retry or dynamic-worker provisioning can
                 // handle it after all in-flight slot requests finish.
-                LOGGER.fine("pre check worker resource failed, can't apply resource request: " + r);
+                LOGGER.debug(
+                        "pre check worker resource failed, can't apply resource request: " + r);
             }
         }
         return allRequestFuture;
@@ -239,7 +241,7 @@ public class ResourceRequestHandler {
                 completableFuture.complete(value);
             }
         } else {
-            LOGGER.fine("no suitable slot found for resource: " + resourceProfile.get(index));
+            LOGGER.debug("no suitable slot found for resource: " + resourceProfile.get(index));
         }
     }
 
@@ -353,7 +355,7 @@ public class ResourceRequestHandler {
                                                 "Slot-%d@%s", slot.getSlotID(), slot.getWorker()))
                         .collect(Collectors.joining(", "));
 
-        LOGGER.warning(
+        LOGGER.warn(
                 String.format(
                         "Apply resource not success for job: %d, required: %d slots, applied: %d slots, "
                                 + "releasing slots: [%s], remaining: %d slots not assigned",
@@ -365,7 +367,7 @@ public class ResourceRequestHandler {
                         .collect(Collectors.toList());
         acquiredSlots.forEach(
                 profile ->
-                        LOGGER.fine(
+                        LOGGER.debug(
                                 String.format(
                                         "Releasing slot %d for job %d from worker %s",
                                         profile.getSlotID(), jobId, profile.getWorker())));
@@ -394,7 +396,7 @@ public class ResourceRequestHandler {
                     if (error == null) {
                         result.complete(null);
                     } else if (remainingAttempts > 1) {
-                        LOGGER.warning(
+                        LOGGER.warn(
                                 String.format(
                                         "Release slot %d for job %d failed, retrying (%d attempts left)",
                                         slotProfile.getSlotID(), jobId, remainingAttempts - 1),

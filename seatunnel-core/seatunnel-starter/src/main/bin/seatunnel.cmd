@@ -58,9 +58,16 @@ if defined JvmOption (
     set "JAVA_OPTS=!JAVA_OPTS! %JvmOption%"
 )
 
-set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.client.config=%HAZELCAST_CLIENT_CONFIG%"
 set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG%"
+set "BACKEND=raft"
+if exist "%SEATUNNEL_CONFIG%" (
+    findstr /R /C:^[ ]*backend:[ ]*hazelcast[ ]*$ "%SEATUNNEL_CONFIG%" >nul 2>&1
+    if not errorlevel 1 set "BACKEND=hazelcast"
+)
+if /I not "%BACKEND%"=="hazelcast" goto :seatunnel_quorum_config
+set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.client.config=%HAZELCAST_CLIENT_CONFIG%"
 set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.config=%HAZELCAST_CONFIG%"
+:seatunnel_quorum_config
 
 REM if you want to debug, please
 REM set "JAVA_OPTS=!JAVA_OPTS! -Xdebug -Xrunjdwp:transport=dt_socket,server=y,address=5000,suspend=n"

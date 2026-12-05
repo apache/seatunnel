@@ -17,12 +17,11 @@
 
 package org.apache.seatunnel.engine.client.job;
 
-import org.apache.seatunnel.engine.client.SeaTunnelHazelcastClient;
+import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.common.utils.MDUtil;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelUploadConnectorJarCodec;
 
 import java.io.IOException;
 import java.net.URL;
@@ -38,11 +37,11 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 
 public class ConnectorPackageClient {
 
-    private final SeaTunnelHazelcastClient hazelcastClient;
+    private final EngineClient engineClient;
 
-    public ConnectorPackageClient(SeaTunnelHazelcastClient hazelcastClient) {
-        checkNotNull(hazelcastClient);
-        this.hazelcastClient = hazelcastClient;
+    public ConnectorPackageClient(EngineClient engineClient) {
+        checkNotNull(engineClient);
+        this.engineClient = engineClient;
     }
 
     public Set<ConnectorJarIdentifier> uploadCommonPluginJars(
@@ -77,16 +76,7 @@ public class ConnectorPackageClient {
         ConnectorJar connectorJar =
                 ConnectorJar.createConnectorJar(
                         digest, ConnectorJarType.COMMON_PLUGIN_JAR, data, fileName);
-        return hazelcastClient
-                .getSerializationService()
-                .toObject(
-                        hazelcastClient.requestOnMasterAndDecodeResponse(
-                                SeaTunnelUploadConnectorJarCodec.encodeRequest(
-                                        jobId,
-                                        hazelcastClient
-                                                .getSerializationService()
-                                                .toData(connectorJar)),
-                                SeaTunnelUploadConnectorJarCodec::decodeResponse));
+        return engineClient.uploadConnectorJar(jobId, connectorJar);
     }
 
     public ConnectorJarIdentifier uploadConnectorPluginJar(long jobId, URL connectorPluginJarURL) {
@@ -102,16 +92,7 @@ public class ConnectorPackageClient {
         ConnectorJar connectorJar =
                 ConnectorJar.createConnectorJar(
                         digest, ConnectorJarType.CONNECTOR_PLUGIN_JAR, data, fileName);
-        return hazelcastClient
-                .getSerializationService()
-                .toObject(
-                        hazelcastClient.requestOnMasterAndDecodeResponse(
-                                SeaTunnelUploadConnectorJarCodec.encodeRequest(
-                                        jobId,
-                                        hazelcastClient
-                                                .getSerializationService()
-                                                .toData(connectorJar)),
-                                SeaTunnelUploadConnectorJarCodec::decodeResponse));
+        return engineClient.uploadConnectorJar(jobId, connectorJar);
     }
 
     private static byte[] readFileData(Path filePath) {

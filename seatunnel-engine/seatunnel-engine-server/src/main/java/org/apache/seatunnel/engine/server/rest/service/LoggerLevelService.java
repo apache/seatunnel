@@ -17,19 +17,19 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.log.LogLevels;
-import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import org.apache.logging.log4j.Level;
 
-import com.hazelcast.cluster.Member;
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -71,22 +71,36 @@ public class LoggerLevelService extends BaseService {
     private static final String NO_OVERRIDE = "NO_OVERRIDE";
     private static final int REQUEST_TIMEOUT_MS = 5000;
 
+    public LoggerLevelService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public LoggerLevelService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /** Every logger of the running configuration of this node. */
-    public JsonObject loggers() {
-        JsonArray loggers = new JsonArray();
+    public ObjectNode loggers() {
+        ArrayNode loggers = JsonUtils.createArrayNode();
         for (Map.Entry<String, Level> logger : LogLevels.loggers().entrySet()) {
             loggers.add(loggerJson(logger.getKey(), logger.getValue()));
         }
-        return new JsonObject().add(NODE, nodeId()).add(LOGGERS, loggers);
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put(NODE, nodeId());
+        result.set(LOGGERS, loggers);
+        return result;
     }
 
     /** One logger of this node, resolved through its closest configured ancestor. */
-    public JsonObject logger(String name) {
-        return loggerJson(name, LogLevels.effectiveLevel(name)).add(NODE, nodeId());
+    public ObjectNode logger(String name) {
+        ObjectNode logger = loggerJson(name, LogLevels.effectiveLevel(name));
+        logger.put(NODE, nodeId());
+        return logger;
     }
 
     /**
@@ -94,7 +108,7 @@ public class LoggerLevelService extends BaseService {
      * change itself; the rest of the answer is read afterwards, so a change another request makes
      * in between is already reflected in it.
      */
-    public JsonObject setLevel(String name, Level level, String client) {
+    public ObjectNode setLevel(String name, Level level, String client) {
         Level previousLevel = LogLevels.apply(name, level);
         log.info(
                 "Logger level changed: logger={}, {} -> {}, scope={}, client={}",
@@ -103,14 +117,15 @@ public class LoggerLevelService extends BaseService {
                 level,
                 SCOPE_NODE,
                 client);
-        return loggerJson(name, LogLevels.effectiveLevel(name))
-                .add(NODE, nodeId())
-                .add(PREVIOUS_LEVEL, previousLevel == null ? null : previousLevel.name())
-                .add(STATUS, SUCCESS);
+        ObjectNode result = loggerJson(name, LogLevels.effectiveLevel(name));
+        result.put(NODE, nodeId());
+        result.put(PREVIOUS_LEVEL, previousLevel == null ? null : previousLevel.name());
+        result.put(STATUS, SUCCESS);
+        return result;
     }
 
     /** Reverts one logger of this node to the level it had before the first override. */
-    public JsonObject resetLevel(String name, String client) {
+    public ObjectNode resetLevel(String name, String client) {
         LogLevels.Reverted reverted = LogLevels.reset(name);
         Level previousLevel = reverted.getPreviousLevel();
         if (reverted.isReverted()) {
@@ -122,19 +137,20 @@ public class LoggerLevelService extends BaseService {
                     SCOPE_NODE,
                     client);
         }
-        return loggerJson(name, reverted.getLevel())
-                .add(NODE, nodeId())
-                .add(PREVIOUS_LEVEL, previousLevel == null ? null : previousLevel.name())
-                .add(STATUS, reverted.isReverted() ? SUCCESS : NO_OVERRIDE);
+        ObjectNode result = loggerJson(name, reverted.getLevel());
+        result.put(NODE, nodeId());
+        result.put(PREVIOUS_LEVEL, previousLevel == null ? null : previousLevel.name());
+        result.put(STATUS, reverted.isReverted() ? SUCCESS : NO_OVERRIDE);
+        return result;
     }
 
     /** Every logger of every member of the cluster. */
-    public JsonObject clusterLoggers(String name) {
+    public ObjectNode clusterLoggers(String name) {
         return fanOut("GET", name, null);
     }
 
     /** Overrides the level of one logger on every member of the cluster. */
-    public JsonObject clusterSetLevel(String name, Level level, String client) {
+    public ObjectNode clusterSetLevel(String name, Level level, String client) {
         log.info(
                 "Logger level change requested for the whole cluster: logger={}, level={}, "
                         + "client={}",
@@ -145,7 +161,7 @@ public class LoggerLevelService extends BaseService {
     }
 
     /** Reverts one logger to its pre-override level on every member of the cluster. */
-    public JsonObject clusterResetLevel(String name, String client) {
+    public ObjectNode clusterResetLevel(String name, String client) {
         log.info(
                 "Logger level revert requested for the whole cluster: logger={}, client={}",
                 name,
@@ -158,25 +174,19 @@ public class LoggerLevelService extends BaseService {
      * independent of each other, so a member that cannot be reached does not undo the change on the
      * members that were already changed; the per member status makes that visible instead.
      */
-    private JsonObject fanOut(String method, String name, Level level) {
+    private ObjectNode fanOut(String method, String name, Level level) {
         HttpConfig httpConfig = httpConfig();
-        JsonArray nodes = new JsonArray();
+        ArrayNode nodes = JsonUtils.createArrayNode();
         int reached = 0;
         int failed = 0;
-        for (Member member : nodeEngine.getClusterService().getMembers()) {
-            String memberId = member.getAddress().getHost();
+        for (Address memberAddress : nodeContext.memberAddresses()) {
+            String memberId = memberAddress.getHost();
             try {
-                int httpPort =
-                        (int)
-                                NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
-                                                new GetNodeHttpPortOperation(),
-                                                member.getAddress())
-                                        .get();
-                memberId = member.getAddress().getHost() + ":" + httpPort;
+                int httpPort = nodeContext.nodeHttpPort(memberAddress);
+                memberId = memberAddress.getHost() + ":" + httpPort;
                 String url =
                         "http://"
-                                + member.getAddress().getHost()
+                                + memberAddress.getHost()
                                 + ":"
                                 + httpPort
                                 + httpConfig.getContextPath()
@@ -187,26 +197,29 @@ public class LoggerLevelService extends BaseService {
                 reached++;
             } catch (Throwable t) {
                 log.warn("Logger level request to member {} failed", memberId, t);
-                nodes.add(
-                        new JsonObject()
-                                .add(NODE, memberId)
-                                .add(STATUS, FAILURE)
-                                .add(ERROR, errorMessage(t)));
+                ObjectNode failure = JsonUtils.createObjectNode();
+                failure.put(NODE, memberId);
+                failure.put(STATUS, FAILURE);
+                failure.put(ERROR, errorMessage(t));
+                nodes.add(failure);
                 failed++;
             }
         }
         String status = failed == 0 ? SUCCESS : (reached == 0 ? FAILURE : PARTIAL_FAILURE);
-        JsonObject response = new JsonObject().add(SCOPE, SCOPE_CLUSTER).add(STATUS, status);
+        ObjectNode response = JsonUtils.createObjectNode();
+        response.put(SCOPE, SCOPE_CLUSTER);
+        response.put(STATUS, status);
         if (name != null) {
-            response.add(NAME, name);
+            response.put(NAME, name);
         }
         if (level != null) {
-            response.add(LEVEL, level.name());
+            response.put(LEVEL, level.name());
         }
-        return response.add(NODES, nodes);
+        response.set(NODES, nodes);
+        return response;
     }
 
-    private JsonObject request(String url, String method, HttpConfig httpConfig)
+    private ObjectNode request(String url, String method, HttpConfig httpConfig)
             throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         try {
@@ -229,39 +242,30 @@ public class LoggerLevelService extends BaseService {
                 throw new IOException(
                         "HTTP " + code + " from " + url + ": " + read(connection.getErrorStream()));
             }
-            return Json.parse(read(connection.getInputStream())).asObject();
+            return (ObjectNode) JsonUtils.stringToJsonNode(read(connection.getInputStream()));
         } finally {
             connection.disconnect();
         }
     }
 
-    private JsonObject loggerJson(String name, Level level) {
-        JsonObject logger =
-                new JsonObject()
-                        .add(NAME, name)
-                        .add(LEVEL, level == null ? null : level.name())
-                        .add(ORIGIN, LogLevels.origin(name));
+    private ObjectNode loggerJson(String name, Level level) {
+        ObjectNode logger = JsonUtils.createObjectNode();
+        logger.put(NAME, name);
+        logger.put(LEVEL, level == null ? null : level.name());
+        logger.put(ORIGIN, LogLevels.origin(name));
         Level fileLevel = LogLevels.levelBeforeOverride(name);
         if (fileLevel != null) {
-            logger.add(FILE_LEVEL, fileLevel.name());
+            logger.put(FILE_LEVEL, fileLevel.name());
         }
         return logger;
     }
 
     private HttpConfig httpConfig() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        if (seaTunnelServer == null) {
-            throw new IllegalStateException("SeaTunnel server is not available on this node.");
-        }
-        return seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
+        return nodeContext.seaTunnelConfig().getEngineConfig().getHttpConfig();
     }
 
     private String nodeId() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        if (seaTunnelServer == null) {
-            throw new IllegalStateException("SeaTunnel server is not available on this node.");
-        }
-        return nodeEngine.getThisAddress().getHost() + ":" + seaTunnelServer.getHttpPort();
+        return nodeContext.localAddress().getHost() + ":" + nodeContext.httpPort();
     }
 
     /**

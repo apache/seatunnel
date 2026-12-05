@@ -21,9 +21,12 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.Tuple2;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
@@ -37,6 +40,8 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionEdge;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlan;
 import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
@@ -53,6 +58,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
@@ -61,10 +67,6 @@ import org.apache.seatunnel.engine.server.task.TransformSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateBlockingQueue;
 import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDisruptor;
 
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
-import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.map.IMap;
-import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
 import java.io.IOException;
@@ -100,9 +102,9 @@ public class PhysicalPlanGenerator {
 
     private final ClassLoaderService classLoaderService;
 
-    private final NodeEngine nodeEngine;
+    private final CoordinatorRuntime coordinatorRuntime;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final EngineIdGenerator flakeIdGenerator;
 
     /** Save the enumerator task ID corresponding to source */
     private final Map<SourceAction<?, ?, ?>, TaskLocation> enumeratorTaskIDMap = new HashMap<>();
@@ -122,27 +124,31 @@ public class PhysicalPlanGenerator {
      */
     private final Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
-    private final IMap<Object, Object> runningJobStateTimestampsIMap;
+    private final StateTimestampStateStore runningJobStateTimestampsIMap;
 
     private final QueueType queueType;
+
+    /** Encodes task objects for the deployment message of the active control plane. */
+    private final TaskPayloadSerializer taskPayloadSerializer;
 
     private final ObservabilityConfig observabilityConfig;
 
     public PhysicalPlanGenerator(
             @NonNull ExecutionPlan executionPlan,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,
-            @NonNull FlakeIdGenerator flakeIdGenerator,
-            @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap,
-            @NonNull QueueType queueType) {
+            @NonNull EngineIdGenerator flakeIdGenerator,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
+            @NonNull QueueType queueType,
+            @NonNull TaskPayloadSerializer taskPayloadSerializer) {
         this.pipelines = executionPlan.getPipelines();
-        this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = coordinatorRuntime;
         this.jobImmutableInformation = jobImmutableInformation;
         this.initializationTimestamp = initializationTimestamp;
         this.executorService = executorService;
@@ -152,9 +158,10 @@ public class PhysicalPlanGenerator {
         this.pipelineTasks = new HashSet<>();
         this.startingTasks = new HashSet<>();
         this.subtaskActions = new HashMap<>();
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
         this.queueType = queueType;
+        this.taskPayloadSerializer = taskPayloadSerializer;
         this.observabilityConfig =
                 ObservabilityConfig.fromEnvOptions(
                         jobImmutableInformation.getJobConfig().getEnvOptions());
@@ -175,7 +182,7 @@ public class PhysicalPlanGenerator {
             PipelineLocation pipelineLocation =
                     new PipelineLocation(jobImmutableInformation.getJobId(), pipeline.getId());
             PipelineStatus pipelineStatus =
-                    (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
+                    (PipelineStatus) runningJobStateStore.get(pipelineLocation);
             if (jobImmutableInformation.isRestoreJob()
                     || !PipelineStatus.FINISHED.equals(pipelineStatus)) {
                 unclosedPipelines.add(pipeline);
@@ -228,7 +235,7 @@ public class PhysicalPlanGenerator {
                                             coordinatorVertexList,
                                             jobImmutableInformation,
                                             executorService,
-                                            runningJobStateIMap,
+                                            runningJobStateStore,
                                             runningJobStateTimestampsIMap,
                                             tagFilter);
                                 });
@@ -239,7 +246,7 @@ public class PhysicalPlanGenerator {
                         executorService,
                         jobImmutableInformation,
                         initializationTimestamp,
-                        runningJobStateIMap,
+                        runningJobStateStore,
                         runningJobStateTimestampsIMap);
         return Tuple2.tuple2(physicalPlan, checkpointPlans);
     }
@@ -324,9 +331,10 @@ public class PhysicalPlanGenerator {
                                                 sinkAction.getConnectorJarIdentifiers()),
                                         jobImmutableInformation,
                                         initializationTimestamp,
-                                        nodeEngine,
-                                        runningJobStateIMap,
-                                        runningJobStateTimestampsIMap);
+                                        coordinatorRuntime,
+                                        runningJobStateStore,
+                                        runningJobStateTimestampsIMap,
+                                        taskPayloadSerializer);
                             } else {
                                 return null;
                             }
@@ -377,9 +385,10 @@ public class PhysicalPlanGenerator {
                                     Collections.singletonList(t.getConnectorPluginJars()),
                                     jobImmutableInformation,
                                     initializationTimestamp,
-                                    nodeEngine,
-                                    runningJobStateIMap,
-                                    runningJobStateTimestampsIMap);
+                                    coordinatorRuntime,
+                                    runningJobStateStore,
+                                    runningJobStateTimestampsIMap,
+                                    taskPayloadSerializer);
                         })
                 .collect(Collectors.toList());
     }
@@ -508,9 +517,10 @@ public class PhysicalPlanGenerator {
                                                     jarIdentifiers,
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
-                                                    nodeEngine,
-                                                    runningJobStateIMap,
-                                                    runningJobStateTimestampsIMap));
+                                                    coordinatorRuntime,
+                                                    runningJobStateStore,
+                                                    runningJobStateTimestampsIMap,
+                                                    taskPayloadSerializer));
                                 } else {
                                     t.add(
                                             new PhysicalVertex(
@@ -530,9 +540,10 @@ public class PhysicalPlanGenerator {
                                                     jarIdentifiers,
                                                     jobImmutableInformation,
                                                     initializationTimestamp,
-                                                    nodeEngine,
-                                                    runningJobStateIMap,
-                                                    runningJobStateTimestampsIMap));
+                                                    coordinatorRuntime,
+                                                    runningJobStateStore,
+                                                    runningJobStateTimestampsIMap,
+                                                    taskPayloadSerializer));
                                 }
                             }
                             return t.stream();

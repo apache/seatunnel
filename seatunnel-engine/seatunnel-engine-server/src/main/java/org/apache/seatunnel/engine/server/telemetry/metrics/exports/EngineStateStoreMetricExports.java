@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 
@@ -36,19 +35,19 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
 
     private static final List<String> ENGINE_STATE_STORES =
             Arrays.asList(
-                    Constant.IMAP_RUNNING_JOB_INFO,
-                    Constant.IMAP_RUNNING_JOB_STATE,
-                    Constant.IMAP_STATE_TIMESTAMPS,
-                    Constant.IMAP_OWNED_SLOT_PROFILES,
+                    EngineStateStoreNames.RUNNING_JOB_INFO,
+                    EngineStateStoreNames.RUNNING_JOB_STATE,
+                    EngineStateStoreNames.STATE_TIMESTAMPS,
+                    EngineStateStoreNames.OWNED_SLOT_PROFILES,
                     EngineStateStoreNames.RUNNING_JOB_METRICS,
-                    Constant.IMAP_FINISHED_JOB_STATE,
-                    Constant.IMAP_FINISHED_JOB_METRICS,
-                    Constant.IMAP_FINISHED_JOB_VERTEX_INFO,
+                    EngineStateStoreNames.FINISHED_JOB_STATE,
+                    EngineStateStoreNames.FINISHED_JOB_METRICS,
+                    EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
                     EngineStateStoreNames.CHECKPOINT_MONITOR,
-                    Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS,
+                    EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS,
                     EngineStateStoreNames.CHECKPOINT_ID,
                     EngineStateStoreNames.ERROR_HANDLER_COUNTER,
-                    Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+                    EngineStateStoreNames.PENDING_PIPELINE_CLEANUP);
 
     public EngineStateStoreMetricExports(Node node) {
         super(node);
@@ -95,14 +94,14 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
             localHeapCostBytes.addMetric(localLabelValues, localMapStats.getHeapCost());
         } catch (HazelcastInstanceNotActiveException e) {
             getLogger(getClass())
-                    .fine(
+                    .debug(
                             String.format(
                                     "Skip state store metrics because Hazelcast is not active, store=%s, backend=%s",
                                     storeName, BACKEND),
                             e);
         } catch (Exception e) {
             getLogger(getClass())
-                    .warning(
+                    .warn(
                             String.format(
                                     "Failed to collect state store metrics, store=%s, backend=%s",
                                     storeName, BACKEND),

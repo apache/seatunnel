@@ -17,6 +17,24 @@
 
 seatunnel:
   engine:
+    # Defaults to the embedded quorum control plane. Set backend to hazelcast to keep the
+    # Hazelcast control plane, for example when upgrading an existing cluster or when running on
+    # Kubernetes. The single-node controller below is the distribution default; for a multi-node
+    # cluster list every controller and initialize each metadata directory first, see
+    # docs/en/engines/zeta/cluster-control-plane.md.
+    cluster:
+      backend: raft
+      name: seatunnel
+      node-id: "1"
+      controller:
+        voters: ["1@localhost:5803"]
+        metadata-dir: ./metadata
+        election-timeout: 5s
+        rpc-port: 5804
+      worker:
+        heartbeat-interval: 5s
+        lease-timeout: 60s
+        rpc-failure-threshold: 2
     classloader-cache-mode: true
     history-job-expire-minutes: 1440
     backup-count: 1

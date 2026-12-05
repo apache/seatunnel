@@ -66,6 +66,6 @@ public class SubmitJobOperation extends AbstractJobAsyncOperation {
         SeaTunnelServer seaTunnelServer = getService();
         return seaTunnelServer
                 .getCoordinatorService()
-                .submitJob(jobId, jobImmutableInformation, isStartWithSavePoint);
+                .submitJob(jobId, jobImmutableInformation.toByteArray(), isStartWithSavePoint);
     }
 }

@@ -27,6 +27,10 @@
 
     <modules>
         <module>seatunnel-engine-client</module>
+        <module>seatunnel-engine-cluster-api</module>
+        <module>seatunnel-engine-cluster-hazelcast</module>
+        <module>seatunnel-engine-cluster-raft</module>
+        <module>seatunnel-engine-rpc</module>
         <module>seatunnel-engine-common</module>
         <module>seatunnel-engine-server</module>
         <module>seatunnel-engine-core</module>

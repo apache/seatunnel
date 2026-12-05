@@ -20,10 +20,15 @@ package org.apache.seatunnel.engine.common.config.spec;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 
+import java.io.Serializable;
+
 /** Fixed worker resource envelope for an application. */
 @Getter
 @EqualsAndHashCode
-public final class WorkerSpecification {
+public final class WorkerSpecification implements Serializable {
+
+    private static final long serialVersionUID = 1L;
+
     /** Total container memory in MiB, including JVM overhead. */
     private final int memoryMb;
     /** Requested CPU core count. */

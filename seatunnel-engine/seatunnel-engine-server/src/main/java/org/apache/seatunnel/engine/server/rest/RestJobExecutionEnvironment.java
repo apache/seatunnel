@@ -23,7 +23,6 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
@@ -32,12 +31,10 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.operation.GetJobCheckpointOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.instance.impl.Node;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.net.URL;
 import java.util.ArrayList;
@@ -50,11 +47,11 @@ import java.util.Set;
 public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     private final Config seaTunnelJobConfig;
 
-    private final NodeEngineImpl nodeEngine;
+    private final RestNodeContext nodeContext;
 
     private final Long jobId;
 
-    private final SeaTunnelServer seaTunnelServer;
+    private final CoordinatorHost coordinatorHost;
 
     private final RestoreMode restoreMode;
 
@@ -69,9 +66,9 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             Long jobId) {
         this(
                 seaTunnelServer,
+                HazelcastRestNodeContext.of(node.getNodeEngine()),
                 jobConfig,
                 seaTunnelJobConfig,
-                node,
                 isStartWithSavePoint ? RestoreMode.SAVEPOINT : RestoreMode.NONE,
                 isStartWithSavePoint ? jobId : null,
                 jobId);
@@ -86,14 +83,39 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             Long restoreSourceJobId) {
         this(
                 seaTunnelServer,
+                HazelcastRestNodeContext.of(node.getNodeEngine()),
                 jobConfig,
                 seaTunnelJobConfig,
-                node,
                 restoreMode,
                 restoreSourceJobId,
                 null);
     }
 
+    public RestJobExecutionEnvironment(
+            CoordinatorHost coordinatorHost,
+            RestNodeContext nodeContext,
+            JobConfig jobConfig,
+            Config seaTunnelJobConfig,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            Long jobId) {
+        super(jobConfig, restoreMode);
+        this.coordinatorHost = coordinatorHost;
+        this.seaTunnelJobConfig = seaTunnelJobConfig;
+        this.nodeContext = nodeContext;
+        this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
+        this.restoreSourceJobId = restoreSourceJobId;
+        Long finalJobId = jobId;
+        if (this.restoreMode == RestoreMode.SAVEPOINT) {
+            finalJobId = restoreSourceJobId;
+        } else if (finalJobId == null) {
+            finalJobId = nodeContext.newJobId();
+        }
+        this.jobConfig.setJobContext(new JobContext(Objects.requireNonNull(finalJobId)));
+        this.jobId = Long.valueOf(this.jobConfig.getJobContext().getJobId());
+    }
+
+    /** Creates the environment on a Hazelcast member. */
     public RestJobExecutionEnvironment(
             SeaTunnelServer seaTunnelServer,
             JobConfig jobConfig,
@@ -102,24 +124,14 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             RestoreMode restoreMode,
             Long restoreSourceJobId,
             Long jobId) {
-        super(jobConfig, restoreMode);
-        this.seaTunnelServer = seaTunnelServer;
-        this.seaTunnelJobConfig = seaTunnelJobConfig;
-        this.nodeEngine = node.getNodeEngine();
-        this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
-        this.restoreSourceJobId = restoreSourceJobId;
-        Long finalJobId = jobId;
-        if (this.restoreMode == RestoreMode.SAVEPOINT) {
-            finalJobId = restoreSourceJobId;
-        } else if (finalJobId == null) {
-            finalJobId =
-                    nodeEngine
-                            .getHazelcastInstance()
-                            .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
-                            .newId();
-        }
-        this.jobConfig.setJobContext(new JobContext(Objects.requireNonNull(finalJobId)));
-        this.jobId = Long.valueOf(this.jobConfig.getJobContext().getJobId());
+        this(
+                seaTunnelServer,
+                HazelcastRestNodeContext.of(node.getNodeEngine()),
+                jobConfig,
+                seaTunnelJobConfig,
+                restoreMode,
+                restoreSourceJobId,
+                jobId);
     }
 
     public Long getJobId() {
@@ -130,7 +142,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     @Override
     public LogicalDag getLogicalDag() {
         ImmutablePair<List<Action>, Set<URL>> immutablePair =
-                getJobConfigParser().parse(seaTunnelServer.getClassLoaderService());
+                getJobConfigParser().parse(nodeContext.classLoaderService());
         actions.addAll(immutablePair.getLeft());
         jarUrls.addAll(commonPluginJars);
         jarUrls.addAll(immutablePair.getRight());
@@ -160,7 +172,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
             }
         }
         MetadataConfig metaDataConfig =
-                seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getMetadataConfig();
+                nodeContext.seaTunnelConfig().getEngineConfig().getMetadataConfig();
         return new MultipleTableJobConfigParser(
                 seaTunnelJobConfig,
                 idGenerator,
@@ -172,9 +184,11 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
     }
 
     private List<JobPipelineCheckpointData> loadPipelineCheckpointsFromMasterNode() {
-        if (seaTunnelServer.isMasterNode() && seaTunnelServer.getCheckpointService() != null) {
+        if (coordinatorHost != null
+                && coordinatorHost.isMasterNode()
+                && coordinatorHost.getCheckpointService() != null) {
             if (restoreMode.isRestore()) {
-                return seaTunnelServer
+                return coordinatorHost
                         .getCheckpointService()
                         .getLatestCheckpointData(String.valueOf(restoreSourceJobId), restoreMode);
             }
@@ -183,16 +197,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
         }
 
         try {
-            Object response =
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine,
-                                    new GetJobCheckpointOperation(restoreSourceJobId, restoreMode))
-                            .join();
-            if (response == null) {
-                return Collections.emptyList();
-            }
-            return (List<JobPipelineCheckpointData>)
-                    nodeEngine.getSerializationService().toObject(response);
+            return nodeContext.checkpointData(restoreSourceJobId, restoreMode);
         } catch (Exception e) {
             throw new IllegalStateException(
                     "Failed to get checkpoint data from master node, restoreSourceJobId="
@@ -207,7 +212,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
                 jobConfig.getName(),
                 restoreMode,
                 restoreSourceJobId,
-                nodeEngine.getSerializationService(),
+                nodeContext.taskPayloadSerializer(),
                 getLogicalDag(),
                 new ArrayList<>(jarUrls),
                 new ArrayList<>(connectorJarIdentifiers));

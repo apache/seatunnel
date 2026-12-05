@@ -17,12 +17,21 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.hazelcast.HazelcastJobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
@@ -30,9 +39,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.core.HazelcastInstance;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
@@ -48,7 +54,9 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,8 +67,8 @@ class JobInfoServiceNullSafetyTest {
 
     private JobInfoService jobInfoService;
     private NodeEngineImpl nodeEngine;
-    private HazelcastInstance hazelcastInstance;
     private InternalSerializationService serializationService;
+    private EngineStateStores stateStores;
 
     private IMap<Object, Object> runningJobInfoMap;
     private IMap<Object, Object> finishedJobStateMap;
@@ -68,9 +76,9 @@ class JobInfoServiceNullSafetyTest {
     private IMap<Object, Object> finishedJobVertexInfoMap;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
         nodeEngine = mock(NodeEngineImpl.class);
-        hazelcastInstance = mock(HazelcastInstance.class);
         serializationService =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
 
@@ -79,18 +87,26 @@ class JobInfoServiceNullSafetyTest {
         finishedJobMetricsMap = mock(IMap.class);
         finishedJobVertexInfoMap = mock(IMap.class);
 
-        when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
         when(nodeEngine.getSerializationService()).thenReturn(serializationService);
-        when(hazelcastInstance.getMap(Constant.IMAP_RUNNING_JOB_INFO))
-                .thenReturn(runningJobInfoMap);
-        when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_STATE))
-                .thenReturn(finishedJobStateMap);
-        when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_METRICS))
-                .thenReturn(finishedJobMetricsMap);
-        when(hazelcastInstance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO))
-                .thenReturn(finishedJobVertexInfoMap);
 
-        jobInfoService = new JobInfoService(nodeEngine);
+        stateStores = mock(EngineStateStores.class);
+        when(stateStores.jobInfoStateStore())
+                .thenReturn(new HazelcastJobInfoStateStore((IMap) runningJobInfoMap));
+        when(stateStores.jobStateStore()).thenReturn(mock(JobStateStore.class));
+        when(stateStores.finishedJobStateStore())
+                .thenReturn(new HazelcastFinishedJobStateStore((IMap) finishedJobStateMap));
+        when(stateStores.finishedJobMetricsStore())
+                .thenReturn(new HazelcastFinishedJobMetricsStore((IMap) finishedJobMetricsMap));
+        when(stateStores.finishedJobDAGInfoStore())
+                .thenReturn(new HazelcastFinishedJobDAGInfoStore((IMap) finishedJobVertexInfoMap));
+
+        jobInfoService = newService();
+    }
+
+    private JobInfoService newService() {
+        JobInfoService service = spy(new JobInfoService(nodeEngine));
+        doReturn(stateStores).when(service).stateStores();
+        return service;
     }
 
     @Test
@@ -147,9 +163,9 @@ class JobInfoServiceNullSafetyTest {
 
         Assertions.assertEquals(2, page.getData().size());
         Assertions.assertEquals(
-                "4", page.getData().get(0).asObject().getString(RestConstant.JOB_ID, null));
+                "4", ((ObjectNode) page.getData().get(0)).path(RestConstant.JOB_ID).asText(null));
         Assertions.assertEquals(
-                "3", page.getData().get(1).asObject().getString(RestConstant.JOB_ID, null));
+                "3", ((ObjectNode) page.getData().get(1)).path(RestConstant.JOB_ID).asText(null));
     }
 
     private JobHistoryService.JobState buildJobState(Long jobId, Long startTime, Long finishTime) {
@@ -172,10 +188,10 @@ class JobInfoServiceNullSafetyTest {
         when(finishedJobStateMap.get(jobId)).thenReturn(jobState);
         when(finishedJobMetricsMap.get(jobId)).thenReturn(null);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobId);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobId);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals(jobId.toString(), result.getString(RestConstant.JOB_ID, null));
+        Assertions.assertEquals(jobId.toString(), result.path(RestConstant.JOB_ID).asText(null));
         Assertions.assertNull(result.get(RestConstant.FOUND));
     }
 
@@ -187,7 +203,8 @@ class JobInfoServiceNullSafetyTest {
         when(jobMetrics.toJsonString()).thenReturn("{}");
 
         JobDAGInfo dagInfo = mock(JobDAGInfo.class);
-        JsonObject dagJson = new JsonObject().add("key", "value");
+        ObjectNode dagJson = JsonUtils.createObjectNode();
+        dagJson.put("key", "value");
         when(dagInfo.toJsonObject()).thenReturn(dagJson);
 
         when(runningJobInfoMap.get(jobId)).thenReturn(null);
@@ -195,10 +212,10 @@ class JobInfoServiceNullSafetyTest {
         when(finishedJobMetricsMap.get(jobId)).thenReturn(jobMetrics);
         when(finishedJobVertexInfoMap.get(jobId)).thenReturn(dagInfo);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobId);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobId);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals(jobId.toString(), result.getString(RestConstant.JOB_ID, null));
+        Assertions.assertEquals(jobId.toString(), result.path(RestConstant.JOB_ID).asText(null));
         Assertions.assertEquals(dagJson.toString(), result.get(RestConstant.JOB_DAG).toString());
         Assertions.assertNull(result.get(RestConstant.FOUND));
     }
@@ -209,11 +226,11 @@ class JobInfoServiceNullSafetyTest {
         when(finishedJobStateMap.get(jobId)).thenReturn(null);
         when(finishedJobMetricsMap.get(jobId)).thenReturn(null);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobId);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobId);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals(jobId.toString(), result.getString(RestConstant.JOB_ID, null));
-        Assertions.assertFalse(result.getBoolean(RestConstant.FOUND, true));
+        Assertions.assertEquals(jobId.toString(), result.path(RestConstant.JOB_ID).asText(null));
+        Assertions.assertFalse(result.path(RestConstant.FOUND).asBoolean(true));
         Assertions.assertNull(result.get(RestConstant.JOB_STATUS));
     }
 
@@ -224,19 +241,22 @@ class JobInfoServiceNullSafetyTest {
         // The full running payload depends on the coordinator and DAG subsystems; stub only the
         // conversion so the test can assert that the running branch adds no marker of its own.
         JobInfoService service =
-                new JobInfoService(nodeEngine) {
-                    @Override
-                    protected JsonObject convertToJson(JobInfo jobInfo, long id) {
-                        return new JsonObject()
-                                .add(RestConstant.JOB_ID, String.valueOf(id))
-                                .add(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
-                    }
-                };
+                spy(
+                        new JobInfoService(nodeEngine) {
+                            @Override
+                            protected ObjectNode convertToJson(JobInfo jobInfo, long id) {
+                                ObjectNode result = JsonUtils.createObjectNode();
+                                result.put(RestConstant.JOB_ID, String.valueOf(id));
+                                result.put(RestConstant.JOB_STATUS, JobStatus.RUNNING.name());
+                                return result;
+                            }
+                        });
+        doReturn(stateStores).when(service).stateStores();
 
-        JsonObject result = service.getJobInfoJson(jobId);
+        ObjectNode result = service.getJobInfoJson(jobId);
 
         Assertions.assertEquals(
-                JobStatus.RUNNING.name(), result.getString(RestConstant.JOB_STATUS, null));
+                JobStatus.RUNNING.name(), result.path(RestConstant.JOB_STATUS).asText(null));
         Assertions.assertNull(result.get(RestConstant.FOUND));
     }
 
@@ -255,14 +275,15 @@ class JobInfoServiceNullSafetyTest {
                 .thenThrow(new RuntimeException("dag unavailable"));
         when(finishedJobVertexInfoMap.get(jobWithFinishTime)).thenReturn(null);
 
-        JsonArray result = jobInfoService.getJobsByStateJson("");
+        ArrayNode result = jobInfoService.getJobsByStateJson("");
 
         Assertions.assertEquals(2, result.size());
         Assertions.assertEquals(
                 jobWithFinishTime.toString(),
-                result.get(0).asObject().getString(RestConstant.JOB_ID, null));
+                ((ObjectNode) result.get(0)).path(RestConstant.JOB_ID).asText(null));
         Assertions.assertEquals(
-                jobId.toString(), result.get(1).asObject().getString(RestConstant.JOB_ID, null));
+                jobId.toString(),
+                ((ObjectNode) result.get(1)).path(RestConstant.JOB_ID).asText(null));
     }
 
     private Object invokeDecodeJobBasicInfo(JobInfo jobInfo) throws Exception {

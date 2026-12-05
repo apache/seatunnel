@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventType;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBuffer;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
 import org.apache.logging.log4j.Level;
@@ -132,7 +133,9 @@ public class JobEventHttpReportHandlerTest {
             ringbuffer.add(new TestEvent(1));
             JobEventHttpReportHandler handler =
                     new JobEventHttpReportHandler(
-                            blockedServer.url("/api").toString(), Duration.ofDays(1), ringbuffer);
+                            blockedServer.url("/api").toString(),
+                            Duration.ofDays(1),
+                            new HazelcastEventBuffer<>(ringbuffer));
             OkHttpClient client =
                     (OkHttpClient) ReflectionUtils.getField(handler, "httpClient").get();
             boolean closed = false;
@@ -166,7 +169,7 @@ public class JobEventHttpReportHandlerTest {
                         mockWebServer.url("/api").toString(),
                         Collections.singletonMap(headerName, headerValue),
                         Duration.ofSeconds(1),
-                        ringbuffer);
+                        new HazelcastEventBuffer<>(ringbuffer));
         // Cursor initialization is intentionally asynchronous so handler construction cannot
         // block coordinator startup. Initialize it deterministically before filling the buffer.
         handler.report();
@@ -215,7 +218,9 @@ public class JobEventHttpReportHandlerTest {
         ringbuffer.add(new TestEvent(1));
         JobEventHttpReportHandler handler =
                 new JobEventHttpReportHandler(
-                        retryServer.url("/api").toString(), Duration.ofDays(1), ringbuffer);
+                        retryServer.url("/api").toString(),
+                        Duration.ofDays(1),
+                        new HazelcastEventBuffer<>(ringbuffer));
         try {
             handler.report();
             handler.report();
@@ -255,7 +260,7 @@ public class JobEventHttpReportHandlerTest {
                         redirectServer.url("/api").toString(),
                         Collections.singletonMap("Authorization", "Bearer test-token"),
                         Duration.ofDays(1),
-                        ringbuffer);
+                        new HazelcastEventBuffer<>(ringbuffer));
         try {
             handler.report();
 
@@ -297,7 +302,7 @@ public class JobEventHttpReportHandlerTest {
                                 new JobEventHttpReportHandler(
                                         mockWebServer.url("/api").toString(),
                                         Duration.ofSeconds(1),
-                                        ringbuffer));
+                                        new HazelcastEventBuffer<>(ringbuffer)));
         JobEventHttpReportHandler handler = null;
         try {
             handler = handlerFuture.get(5, TimeUnit.SECONDS);
@@ -330,7 +335,9 @@ public class JobEventHttpReportHandlerTest {
 
         JobEventHttpReportHandler handler =
                 new JobEventHttpReportHandler(
-                        mockWebServer.url("/api").toString(), Duration.ofDays(1), ringbuffer);
+                        mockWebServer.url("/api").toString(),
+                        Duration.ofDays(1),
+                        new HazelcastEventBuffer<>(ringbuffer));
         try {
             Assertions.assertTrue(firstReadCompleted.await(5, TimeUnit.SECONDS));
             verify(ringbuffer).readManyAsync(eq(5L), anyInt(), anyInt(), any());
@@ -366,7 +373,9 @@ public class JobEventHttpReportHandlerTest {
             Ringbuffer ringbuffer = localHazelcast.getRingbuffer(closeTestRingBufferName);
             handler =
                     new JobEventHttpReportHandler(
-                            closeServer.url("/api").toString(), Duration.ofDays(1), ringbuffer);
+                            closeServer.url("/api").toString(),
+                            Duration.ofDays(1),
+                            new HazelcastEventBuffer<>(ringbuffer));
             // Leave the event buffered until close, not delivered by the initial scheduler tick.
             stopScheduler(handler);
             handler.handle(new TestEvent(1));
@@ -408,7 +417,9 @@ public class JobEventHttpReportHandlerTest {
                 .thenReturn(CompletableFuture.completedFuture(emptyResultSet));
         JobEventHttpReportHandler handler =
                 new JobEventHttpReportHandler(
-                        mockWebServer.url("/api").toString(), Duration.ofDays(1), ringbuffer);
+                        mockWebServer.url("/api").toString(),
+                        Duration.ofDays(1),
+                        new HazelcastEventBuffer<>(ringbuffer));
         try {
             OkHttpClient client =
                     (OkHttpClient) ReflectionUtils.getField(handler, "httpClient").get();
@@ -452,7 +463,9 @@ public class JobEventHttpReportHandlerTest {
             closeServer.start();
             handler =
                     new JobEventHttpReportHandler(
-                            closeServer.url("/api").toString(), Duration.ofDays(1), ringbuffer);
+                            closeServer.url("/api").toString(),
+                            Duration.ofDays(1),
+                            new HazelcastEventBuffer<>(ringbuffer));
             stopScheduler(handler);
             handler.handle(new TestEvent(1));
             when(ringbuffer.headSequence()).thenThrow(failure);
@@ -468,12 +481,12 @@ public class JobEventHttpReportHandlerTest {
                                     event ->
                                             event.getMessage()
                                                     .getFormattedMessage()
-                                                    .contains("ringbuffer"))
+                                                    .contains("event buffer"))
                             .findFirst()
                             .orElseThrow(
                                     () ->
                                             new AssertionError(
-                                                    "Missing ringbuffer shutdown diagnostic"));
+                                                    "Missing event buffer shutdown diagnostic"));
             Assertions.assertEquals(expectedLevel, flushLog.getLevel());
             if (expectedLevel == Level.INFO) {
                 Assertions.assertNull(flushLog.getThrown());

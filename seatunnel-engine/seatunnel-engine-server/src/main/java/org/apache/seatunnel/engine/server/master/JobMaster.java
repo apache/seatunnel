@@ -38,16 +38,22 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.Tuple2;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
@@ -56,10 +62,9 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
-import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
@@ -67,6 +72,10 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -84,18 +93,17 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.Getter;
 import lombok.NonNull;
@@ -119,24 +127,25 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_MODE_FAILED;
 import static org.apache.seatunnel.common.constants.JobMode.BATCH;
+import static org.apache.seatunnel.engine.server.utils.EngineLoggerUtils.withTryCatch;
 
 public class JobMaster {
-    private static final ILogger LOGGER = Logger.getLogger(JobMaster.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(JobMaster.class);
 
     private final Object metricsLock = new Object();
 
     private PhysicalPlan physicalPlan;
 
-    private final Data jobImmutableInformationData;
+    private final byte[] jobImmutableInformationData;
 
-    private final NodeEngine nodeEngine;
+    /** Control-plane services the physical plan and checkpointing use. */
+    private final CoordinatorRuntime coordinatorRuntime;
 
     private final ExecutorService executorService;
 
-    private final FlakeIdGenerator flakeIdGenerator;
+    private final EngineIdGenerator flakeIdGenerator;
 
     private final ResourceManager resourceManager;
 
@@ -154,17 +163,17 @@ public class JobMaster {
 
     private volatile JobDAGInfo jobDAGInfo;
 
-    private SeaTunnelServer seaTunnelServer;
+    private CoordinatorHost seaTunnelServer;
 
     /**
      * we need store slot used by task in Hazelcast IMap and release or reuse it when a new master
      * node active.
      */
-    private final IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap;
+    private final SlotProfileStateStore ownedSlotProfilesStore;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
-    private final IMap<Object, Object> runningJobStateTimestampsIMap;
+    private final StateTimestampStateStore runningJobStateTimestampsIMap;
 
     // TODO add config to change value
     private boolean isPhysicalDAGInfo = true;
@@ -176,8 +185,6 @@ public class JobMaster {
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
     private final Map<Integer, List<SlotProfile>> releasedSlotWhenTaskGroupFinished;
-
-    private final IMap<Long, JobInfo> runningJobInfoIMap;
 
     @Getter private final Set<ExecutionAddress> historyExecutionAddress = new HashSet<>();
 
@@ -204,26 +211,48 @@ public class JobMaster {
             @NonNull ExecutorService executorService,
             @NonNull ResourceManager resourceManager,
             @NonNull JobHistoryService jobHistoryService,
-            @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap,
-            @NonNull IMap ownedSlotProfilesIMap,
-            @NonNull IMap<Long, JobInfo> runningJobInfoIMap,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
+            @NonNull SlotProfileStateStore ownedSlotProfilesStore,
             EngineConfig engineConfig,
-            SeaTunnelServer seaTunnelServer) {
+            CoordinatorHost seaTunnelServer) {
+        this(
+                jobId,
+                jobImmutableInformationData.toByteArray(),
+                new HazelcastCoordinatorRuntime(
+                        nodeEngine, seaTunnelServer.getTaskPayloadSerializer()),
+                executorService,
+                resourceManager,
+                jobHistoryService,
+                runningJobStateStore,
+                runningJobStateTimestampsIMap,
+                ownedSlotProfilesStore,
+                engineConfig,
+                seaTunnelServer);
+    }
+
+    public JobMaster(
+            @NonNull Long jobId,
+            @NonNull byte[] jobImmutableInformationData,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
+            @NonNull ExecutorService executorService,
+            @NonNull ResourceManager resourceManager,
+            @NonNull JobHistoryService jobHistoryService,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
+            @NonNull SlotProfileStateStore ownedSlotProfilesStore,
+            EngineConfig engineConfig,
+            CoordinatorHost seaTunnelServer) {
         this.jobId = jobId;
         this.jobImmutableInformationData = jobImmutableInformationData;
-        this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = coordinatorRuntime;
         this.executorService = executorService;
-        flakeIdGenerator =
-                this.nodeEngine
-                        .getHazelcastInstance()
-                        .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME);
-        this.ownedSlotProfilesIMap = ownedSlotProfilesIMap;
+        flakeIdGenerator = coordinatorRuntime.idGenerator();
+        this.ownedSlotProfilesStore = ownedSlotProfilesStore;
         this.resourceManager = resourceManager;
         this.jobHistoryService = jobHistoryService;
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
-        this.runningJobInfoIMap = runningJobInfoIMap;
         this.engineConfig = engineConfig;
         this.seaTunnelServer = seaTunnelServer;
         this.releasedSlotWhenTaskGroupFinished = new ConcurrentHashMap<>();
@@ -233,7 +262,10 @@ public class JobMaster {
         this.initializationTimestamp = initializationTimestamp;
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
-                nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
+                (JobImmutableInformation)
+                        coordinatorRuntime
+                                .taskPayloadSerializer()
+                                .deserialize(jobImmutableInformationData);
         jobCheckpointConfig =
                 createJobCheckpointConfig(
                         engineConfig.getCheckpointConfig(), jobImmutableInformation.getJobConfig());
@@ -262,7 +294,7 @@ public class JobMaster {
         logicalDag =
                 DAGUtils.restoreLogicalDag(
                         jobImmutableInformation,
-                        nodeEngine.getSerializationService(),
+                        coordinatorRuntime.taskPayloadSerializer(),
                         logicalVertexClassLoaders);
 
         Map<Long, ClassLoader> logicalVertexIdClassLoaderMap = new HashMap<>();
@@ -271,6 +303,26 @@ public class JobMaster {
             logicalVertexIdClassLoaderMap.put(id, logicalVertexClassLoaders.get(i++));
         }
         try {
+            final Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> planTuple =
+                    PlanUtils.fromLogicalDAG(
+                            logicalDag,
+                            coordinatorRuntime,
+                            jobImmutableInformation,
+                            initializationTimestamp,
+                            executorService,
+                            seaTunnelServer.getClassLoaderService(),
+                            flakeIdGenerator,
+                            runningJobStateStore,
+                            runningJobStateTimestampsIMap,
+                            engineConfig.getQueueType(),
+                            engineConfig,
+                            coordinatorRuntime.taskPayloadSerializer());
+            this.physicalPlan = planTuple.f0();
+            this.physicalPlan.setJobMaster(this);
+            this.checkpointPlanMap = planTuple.f1();
+            // Resolve the dedicated-worker plan before running the save mode: a job that exceeds a
+            // cluster limit must be rejected before it can modify a target table.
+            resolveDedicatedWorkerPlan();
             if (!restart
                     && !logicalDag.isStartWithSavePoint()
                     && ReadonlyConfig.fromMap(logicalDag.getJobConfig().getEnvOptions())
@@ -292,22 +344,6 @@ public class JobMaster {
                 Thread.currentThread().setContextClassLoader(appClassLoader);
             }
 
-            final Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> planTuple =
-                    PlanUtils.fromLogicalDAG(
-                            logicalDag,
-                            nodeEngine,
-                            jobImmutableInformation,
-                            initializationTimestamp,
-                            executorService,
-                            seaTunnelServer.getClassLoaderService(),
-                            flakeIdGenerator,
-                            runningJobStateIMap,
-                            runningJobStateTimestampsIMap,
-                            engineConfig.getQueueType(),
-                            engineConfig);
-            this.physicalPlan = planTuple.f0();
-            this.physicalPlan.setJobMaster(this);
-            this.checkpointPlanMap = planTuple.f1();
         } finally {
             // revert to app class loader, it may be changed by PlanUtils.fromLogicalDAG
             Thread.currentThread().setContextClassLoader(appClassLoader);
@@ -341,13 +377,13 @@ public class JobMaster {
                         jobImmutableInformation.getRestoreMode(),
                         jobImmutableInformation.getRestoreSourceJobId(),
                         restart,
-                        nodeEngine,
+                        coordinatorRuntime,
                         this,
                         checkpointPlanMap,
                         jobCheckpointConfig,
                         checkpointStorage,
                         executorService,
-                        runningJobStateIMap,
+                        runningJobStateStore,
                         seaTunnelServer.getEngineContext(),
                         seaTunnelServer.getCheckpointMonitorService());
     }
@@ -567,7 +603,7 @@ public class JobMaster {
                                                 return false;
                                             } catch (CompletionException e) {
                                                 long failed = failedCount.incrementAndGet();
-                                                LOGGER.warning(
+                                                LOGGER.warn(
                                                         String.format(
                                                                 "Pre resource application failed for job: %s, success: %d, failed: %d/%d, error: %s",
                                                                 jobImmutableInformation.getJobId(),
@@ -592,7 +628,7 @@ public class JobMaster {
                             new ExecutionAddress(worker.getHost(), worker.getPort()));
 
                 } catch (Exception e) {
-                    LOGGER.warning("history execution plan add worker failed", e);
+                    LOGGER.warn("history execution plan add worker failed", e);
                 }
             }
             if (isSubPlan) {
@@ -621,7 +657,7 @@ public class JobMaster {
                                                                     return value != null
                                                                             && value.join() != null;
                                                                 } catch (CompletionException e) {
-                                                                    LOGGER.warning(
+                                                                    LOGGER.warn(
                                                                             String.format(
                                                                                     "Filtering failed resource for job %s during release: %s",
                                                                                     jobImmutableInformation
@@ -650,7 +686,7 @@ public class JobMaster {
                                 ExceptionUtil::isOperationNeedRetryException,
                                 Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
-                LOGGER.warning(
+                LOGGER.warn(
                         String.format(
                                 "Pre resource application failed %s",
                                 ExceptionUtils.getMessage(e)));
@@ -727,7 +763,7 @@ public class JobMaster {
 
         preApplyResourceFutures.putAll(coordinatorFutures);
         preApplyResourceFutures.putAll(taskFutures);
-        LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());
+        LOGGER.debug("preApplyResourceFutures size: " + preApplyResourceFutures.size());
     }
 
     /**
@@ -757,7 +793,7 @@ public class JobMaster {
         try {
             physicalPlan.startJob();
         } catch (Throwable e) {
-            LOGGER.severe(
+            LOGGER.error(
                     String.format(
                             "Job %s (%s) run error with: %s",
                             physicalPlan.getJobImmutableInformation().getJobConfig().getName(),
@@ -814,7 +850,7 @@ public class JobMaster {
                                     entry.getValue().getPluginName(),
                                     error);
                     failedTables.add(failedTable);
-                    LOGGER.warning(
+                    LOGGER.warn(
                             "Skip failed sink table during cluster save mode: "
                                     + MultiTableFailureHelper.formatFailedTableLine(failedTable),
                             error);
@@ -900,13 +936,13 @@ public class JobMaster {
     private void scheduleRemoveJobStateMaps() {
         Long jobId = getJobImmutableInformation().getJobId();
         JobCleanupRecord cleanupRecord = createJobCleanupRecord();
-        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        CleanupStateStore<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                seaTunnelServer.getEngineContext().getStateStores().jobCleanupStateStore();
         pendingJobCleanupIMap.put(jobId, cleanupRecord);
 
         CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
         if (coordinatorService == null) {
-            LOGGER.warning(String.format("Skip delayed cleanup scheduling for job %s", jobId));
+            LOGGER.warn(String.format("Skip delayed cleanup scheduling for job %s", jobId));
             return;
         }
         coordinatorService.schedulePendingJobCleanup(jobId, cleanupRecord);
@@ -941,8 +977,8 @@ public class JobMaster {
                                     engineConfig,
                                     isPhysicalDAGInfo,
                                     new ExecutionAddress(
-                                            this.nodeEngine.getThisAddress().getHost(),
-                                            this.nodeEngine.getThisAddress().getPort()),
+                                            coordinatorRuntime.localAddress().getHost(),
+                                            coordinatorRuntime.localAddress().getPort()),
                                     historyExecutionAddress);
                     jobDAGInfo = local;
                 }
@@ -954,7 +990,7 @@ public class JobMaster {
     public void releaseTaskGroupResource(
             PipelineLocation pipelineLocation, TaskGroupLocation taskGroupLocation) {
         Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
+                ownedSlotProfilesStore.get(pipelineLocation);
         if (taskGroupLocationSlotProfileMap == null) {
             return;
         }
@@ -988,7 +1024,7 @@ public class JobMaster {
                             ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "release the task group resource failed %s, with exception: %s ",
                             taskGroupLocation, ExceptionUtils.getMessage(e)));
@@ -998,7 +1034,7 @@ public class JobMaster {
     public void releasePipelineResource(SubPlan subPlan) {
         try {
             Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                    ownedSlotProfilesIMap.get(subPlan.getPipelineLocation());
+                    ownedSlotProfilesStore.get(subPlan.getPipelineLocation());
             if (taskGroupLocationSlotProfileMap == null) {
                 return;
             }
@@ -1021,7 +1057,7 @@ public class JobMaster {
                                                 .filter(p -> !alreadyReleased.contains(p))
                                                 .collect(Collectors.toList()))
                                 .join();
-                        ownedSlotProfilesIMap.remove(subPlan.getPipelineLocation());
+                        ownedSlotProfilesStore.remove(subPlan.getPipelineLocation());
                         releasedSlotWhenTaskGroupFinished.remove(subPlan.getPipelineId());
                         return null;
                     },
@@ -1031,7 +1067,7 @@ public class JobMaster {
                             exception -> ExceptionUtil.isOperationNeedRetryException(exception),
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "release the pipeline %s resource failed, with exception: %s ",
                             subPlan.getPipelineFullName(), ExceptionUtils.getMessage(e)));
@@ -1056,7 +1092,7 @@ public class JobMaster {
                         taskGroupLocation.getJobId(), taskGroupLocation.getPipelineId());
 
         Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
+                ownedSlotProfilesStore.get(pipelineLocation);
 
         if (null != taskGroupLocationSlotProfileMap) {
             SlotProfile slotProfile = taskGroupLocationSlotProfileMap.get(taskGroupLocation);
@@ -1104,7 +1140,7 @@ public class JobMaster {
 
         Map<TaskGroupLocation, Address> taskGroupLocationSlotProfileMap = new HashMap<>();
 
-        ownedSlotProfilesIMap.forEach(
+        ownedSlotProfilesStore.forEach(
                 (pipelineLocation, map) -> {
                     if (pipelineLocation.getJobId()
                             == this.getJobImmutableInformation().getJobId()) {
@@ -1124,7 +1160,7 @@ public class JobMaster {
     public List<RawJobMetrics> getCurrJobMetrics(List<PipelineLocation> pipelineLocations) {
         Map<TaskGroupLocation, Address> taskGroupLocationSlotProfileMap = new HashMap<>();
 
-        ownedSlotProfilesIMap.forEach(
+        ownedSlotProfilesStore.forEach(
                 (pipelineLocation, map) -> {
                     if (pipelineLocations.contains(pipelineLocation)) {
                         map.forEach(
@@ -1154,14 +1190,14 @@ public class JobMaster {
         taskGroupLocationMap.forEach(
                 (address, taskGroupLocations) -> {
                     try {
-                        if (nodeEngine.getClusterService().getMember(address) != null) {
+                        if (coordinatorRuntime.isMember(address)) {
                             RawJobMetrics rawJobMetrics =
                                     (RawJobMetrics)
-                                            NodeEngineUtil.sendOperationToMemberNode(
-                                                            nodeEngine,
+                                            coordinatorRuntime
+                                                    .callWorker(
+                                                            address,
                                                             new GetTaskGroupMetricsOperation(
-                                                                    taskGroupLocations),
-                                                            address)
+                                                                    taskGroupLocations))
                                                     .get();
                             metrics.add(rawJobMetrics);
                         }
@@ -1169,7 +1205,7 @@ public class JobMaster {
                     // HazelcastInstanceNotActiveException. It means that the node is
                     // offline, so waiting for the taskGroup to restore can be successful
                     catch (HazelcastInstanceNotActiveException e) {
-                        LOGGER.warning(
+                        LOGGER.warn(
                                 String.format(
                                         "%s get current job metrics with exception: %s.",
                                         Arrays.toString(taskGroupLocations.toArray()),
@@ -1213,7 +1249,7 @@ public class JobMaster {
         }
 
         Map<TaskGroupLocation, SlotProfile> slotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
+                ownedSlotProfilesStore.get(pipelineLocation);
         Map<TaskGroupLocation, Address> taskGroups = new HashMap<>();
         if (slotProfileMap != null) {
             slotProfileMap.forEach(
@@ -1221,8 +1257,8 @@ public class JobMaster {
                             taskGroups.put(taskGroupLocation, slotProfile.getWorker()));
         }
 
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+        CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+                seaTunnelServer.getEngineContext().getStateStores().pipelineCleanupStateStore();
         long now = System.currentTimeMillis();
         PipelineCleanupRecord newRecord =
                 new PipelineCleanupRecord(
@@ -1289,7 +1325,7 @@ public class JobMaster {
         try {
             cleanTaskGroupContext(pipelineLocation);
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     "Failed to clean task-group contexts before restoring " + pipelineLocation, e);
         }
         removePipelineMetrics(pipelineLocation);
@@ -1303,26 +1339,25 @@ public class JobMaster {
         try {
             seaTunnelServer.removeMetrics(pipelineLocation);
         } catch (Exception e) {
-            LOGGER.severe(
+            LOGGER.error(
                     String.format("failed to remove metrics for pipeline %s", pipelineLocation), e);
         }
     }
 
     private void cleanTaskGroupContext(PipelineLocation pipelineLocation) {
         Map<TaskGroupLocation, SlotProfile> slotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
+                ownedSlotProfilesStore.get(pipelineLocation);
         if (slotProfileMap == null) {
             return;
         }
         slotProfileMap.forEach(
                 (taskGroupLocation, slotProfile) -> {
                     try {
-                        if (nodeEngine.getClusterService().getMember(slotProfile.getWorker())
-                                != null) {
-                            NodeEngineUtil.sendOperationToMemberNode(
-                                            nodeEngine,
-                                            new CleanTaskGroupContextOperation(taskGroupLocation),
-                                            slotProfile.getWorker())
+                        if (coordinatorRuntime.isMember(slotProfile.getWorker())) {
+                            coordinatorRuntime
+                                    .callWorker(
+                                            slotProfile.getWorker(),
+                                            new CleanTaskGroupContextOperation(taskGroupLocation))
                                     .get();
                         }
                     } catch (Exception e) {
@@ -1332,12 +1367,110 @@ public class JobMaster {
                         if (e instanceof InterruptedException) {
                             Thread.currentThread().interrupt();
                         }
-                        LOGGER.warning(
+                        LOGGER.warn(
                                 String.format(
                                         "%s clean TaskGroupContext with exception: %s.",
                                         taskGroupLocation, ExceptionUtils.getMessage(e)));
                     }
                 });
+    }
+
+    /**
+     * Resolves and stores the dedicated-worker plan of this job.
+     *
+     * <p>The plan is resolved once and then persisted with the job, so a coordinator change reads
+     * the same specification and count instead of recomputing them from another node's defaults. A
+     * plan already present is reused; the slot count of the current plan is only checked, never
+     * rewritten.
+     */
+    private void resolveDedicatedWorkerPlan() {
+        if (engineConfig.getWorkerMode() != WorkerMode.DEDICATED) {
+            return;
+        }
+        int requiredSlots = getRequiredSlotCount();
+        ResolvedWorkerPlan persisted = jobImmutableInformation.getResolvedWorkerPlan();
+        if (persisted != null) {
+            if (persisted.getRequiredSlots() != requiredSlots) {
+                LOGGER.warn(
+                        "Job {} resolved {} slot(s) when its dedicated-worker plan was stored but "
+                                + "the restored plan needs {}; keeping the persisted plan",
+                        jobImmutableInformation.getJobId(),
+                        persisted.getRequiredSlots(),
+                        requiredSlots);
+            }
+            return;
+        }
+        DedicatedWorkerConfig config = engineConfig.getDedicatedWorkerConfig();
+        ResolvedWorkerPlan plan =
+                config.resolve(requiredSlots, readWorkerSpecificationOverride(config));
+        jobImmutableInformation.setResolvedWorkerPlan(plan);
+        LOGGER.info(
+                "Job {} needs {} slot(s); resolved {} dedicated worker(s) with {} slot(s) and {} "
+                        + "MiB each",
+                jobImmutableInformation.getJobId(),
+                requiredSlots,
+                plan.getWorkerCount(),
+                plan.getWorkerSpecification().getSlots(),
+                plan.getWorkerSpecification().getMemoryMb());
+    }
+
+    private WorkerSpecification readWorkerSpecificationOverride(DedicatedWorkerConfig config) {
+        Map<String, Object> env = jobImmutableInformation.getJobConfig().getEnvOptions();
+        Integer memoryMb =
+                readPositiveInt(
+                        env, EnvCommonOptions.JOB_WORKER_MEMORY_MB.key(), "job.worker.memory-mb");
+        Integer cpuCores =
+                readPositiveInt(
+                        env, EnvCommonOptions.JOB_WORKER_CPU_CORES.key(), "job.worker.cpu-cores");
+        Integer slots =
+                readPositiveInt(env, EnvCommonOptions.JOB_WORKER_SLOTS.key(), "job.worker.slots");
+        if (memoryMb == null && cpuCores == null && slots == null) {
+            return null;
+        }
+        return new WorkerSpecification(
+                memoryMb == null ? config.getDefaultMemoryMb() : memoryMb,
+                cpuCores == null ? config.getDefaultCpuCores() : cpuCores,
+                slots == null ? config.getDefaultSlots() : slots);
+    }
+
+    private static Integer readPositiveInt(Map<String, Object> env, String key, String name) {
+        Object value = env == null ? null : env.get(key);
+        if (value == null) {
+            return null;
+        }
+        int parsed;
+        try {
+            parsed = Integer.parseInt(value.toString().trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    name + " must be an integer, but was '" + value + "'");
+        }
+        if (parsed <= 0) {
+            throw new IllegalArgumentException(name + " must be positive, but was " + parsed);
+        }
+        return parsed;
+    }
+
+    /**
+     * Counts the slots this job's task groups need.
+     *
+     * <p>Every physical and coordinator vertex reserves one slot, which is also the worker count
+     * formula's input in dedicated mode.
+     *
+     * @return slots the current physical plan needs
+     */
+    public int getRequiredSlotCount() {
+        int required = 0;
+        for (SubPlan subPlan : physicalPlan.getPipelineList()) {
+            required += subPlan.getPhysicalVertexList().size();
+            required += subPlan.getCoordinatorVertexList().size();
+        }
+        return required;
+    }
+
+    /** @return the resolved dedicated-worker plan, or null in shared mode */
+    public ResolvedWorkerPlan getResolvedWorkerPlan() {
+        return jobImmutableInformation.getResolvedWorkerPlan();
     }
 
     public PhysicalPlan getPhysicalPlan() {
@@ -1469,7 +1602,7 @@ public class JobMaster {
         } catch (Exception e) {
             // Inspect every pipeline future below so a fast failure does not short-circuit the
             // stop-with-savepoint decision while another pipeline is still completing.
-            LOGGER.fine(
+            LOGGER.debug(
                     "Savepoint aggregate future completed exceptionally; inspect every pipeline future before deciding stop-with-savepoint result",
                     e);
         }
@@ -1577,12 +1710,12 @@ public class JobMaster {
     public void setOwnedSlotProfiles(
             @NonNull PipelineLocation pipelineLocation,
             @NonNull Map<TaskGroupLocation, SlotProfile> pipelineOwnedSlotProfiles) {
-        ownedSlotProfilesIMap.put(pipelineLocation, pipelineOwnedSlotProfiles);
+        ownedSlotProfilesStore.put(pipelineLocation, pipelineOwnedSlotProfiles);
         try {
             RetryUtils.retryWithException(
                     () ->
                             pipelineOwnedSlotProfiles.equals(
-                                    ownedSlotProfilesIMap.get(pipelineLocation)),
+                                    ownedSlotProfilesStore.get(pipelineLocation)),
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
@@ -1596,7 +1729,7 @@ public class JobMaster {
 
     public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
         Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(
+                ownedSlotProfilesStore.get(
                         new PipelineLocation(
                                 taskGroupLocation.getJobId(), taskGroupLocation.getPipelineId()));
         if (taskGroupLocationSlotProfileMap == null) {
@@ -1628,7 +1761,7 @@ public class JobMaster {
     }
 
     @VisibleForTesting
-    public IMap<Object, Object> getRunningJobStateIMap() {
-        return runningJobStateIMap;
+    public JobStateStore getRunningJobStateStore() {
+        return runningJobStateStore;
     }
 }

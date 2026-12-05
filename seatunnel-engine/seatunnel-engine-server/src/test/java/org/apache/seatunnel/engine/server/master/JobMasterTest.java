@@ -36,6 +36,9 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.hazelcast.HazelcastSlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -272,7 +275,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         JobMaster jobMaster = newJobInstanceWithRunningState(jobId);
 
         jobMaster
-                .getRunningJobStateIMap()
+                .getRunningJobStateStore()
                 .put(new PipelineLocation(jobId, 1), PipelineStatus.FINISHED);
         Assertions.assertThrows(
                 UnknownPhysicalPlanException.class,
@@ -552,10 +555,9 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 jobMasterTestExecutor,
                 server.getCoordinatorService().getResourceManager(),
                 server.getCoordinatorService().getJobHistoryService(),
-                runningJobStateIMap,
-                runningJobStateTimestampsIMap,
-                ownedSlotProfilesIMap,
-                runningJobInfoIMap,
+                new HazelcastJobStateStore(runningJobStateIMap),
+                new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
+                new HazelcastSlotProfileStateStore(ownedSlotProfilesIMap),
                 ConfigProvider.locateAndGetSeaTunnelConfig().getEngineConfig(),
                 server);
     }

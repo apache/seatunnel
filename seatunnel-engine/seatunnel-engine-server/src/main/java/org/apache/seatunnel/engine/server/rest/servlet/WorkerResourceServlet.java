@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -32,12 +34,22 @@ public class WorkerResourceServlet extends BaseServlet {
 
     private final WorkerResourceService workerResourceService;
 
+    public WorkerResourceServlet(RestNodeContext nodeContext) {
+        this(nodeContext, new WorkerResourceService(nodeContext));
+    }
+
+    /** Creates the servlet on a Hazelcast member. */
     public WorkerResourceServlet(NodeEngineImpl nodeEngine) {
-        this(nodeEngine, new WorkerResourceService(nodeEngine));
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     WorkerResourceServlet(NodeEngineImpl nodeEngine, WorkerResourceService workerResourceService) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine), workerResourceService);
+    }
+
+    WorkerResourceServlet(
+            RestNodeContext nodeContext, WorkerResourceService workerResourceService) {
+        super(nodeContext);
         this.workerResourceService = workerResourceService;
     }
 

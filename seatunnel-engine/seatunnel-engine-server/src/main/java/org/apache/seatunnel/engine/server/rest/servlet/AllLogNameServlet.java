@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -34,9 +36,18 @@ public class AllLogNameServlet extends LogBaseServlet {
 
     private final LogService logService;
 
+    public AllLogNameServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.logService = new LogService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public AllLogNameServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.logService = new LogService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

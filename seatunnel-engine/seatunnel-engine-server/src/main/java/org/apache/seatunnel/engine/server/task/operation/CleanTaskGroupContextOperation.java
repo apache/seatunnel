@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -28,7 +31,7 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 
 public class CleanTaskGroupContextOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskGroupLocation taskGroupLocation;
 
@@ -40,10 +43,12 @@ public class CleanTaskGroupContextOperation extends TracingOperation
 
     @Override
     public void runInternal() {
-
-        // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        TaskRpc.decodeEmptyResponse(
+                service.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.CLEAN_TASK_GROUP_CONTEXT,
+                                TaskRpc.encodeTaskGroupRequest(taskGroupLocation)));
     }
 
     @Override
@@ -66,5 +71,21 @@ public class CleanTaskGroupContextOperation extends TracingOperation
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.CLEAN_TASK_GROUP_CONTEXT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeTaskGroupRequest(taskGroupLocation);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

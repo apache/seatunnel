@@ -16,6 +16,8 @@
 
 package org.apache.seatunnel.engine.common.config;
 
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+
 import org.w3c.dom.Node;
 
 import com.hazelcast.config.AbstractYamlConfigBuilder;
@@ -25,7 +27,6 @@ import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.yaml.YamlLoader;
 import com.hazelcast.internal.yaml.YamlMapping;
 import com.hazelcast.internal.yaml.YamlNode;
-import com.hazelcast.jet.impl.util.ExceptionUtil;
 import lombok.NonNull;
 
 import java.io.InputStream;
@@ -65,8 +66,10 @@ public class YamlSeaTunnelConfigBuilder extends AbstractYamlConfigBuilder {
     public SeaTunnelConfig build(SeaTunnelConfig config) {
         try {
             parseAndBuildConfig(config);
+        } catch (RuntimeException e) {
+            throw e;
         } catch (Exception e) {
-            throw ExceptionUtil.rethrow(e);
+            throw new SeaTunnelEngineException("Failed to build the SeaTunnel configuration", e);
         }
         config.setHazelcastConfig(ConfigProvider.locateAndGetMemberConfig(getProperties()));
         return config;

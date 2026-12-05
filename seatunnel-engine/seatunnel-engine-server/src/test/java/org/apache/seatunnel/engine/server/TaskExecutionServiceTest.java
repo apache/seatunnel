@@ -40,6 +40,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -351,8 +353,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         location,
                         "testClassloaderSplit",
                         Arrays.asList(
-                                nodeEngine.getSerializationService().toData(testTask1),
-                                nodeEngine.getSerializationService().toData(testTask2)),
+                                server.getTaskPayloadSerializer().serialize(testTask1),
+                                server.getTaskPayloadSerializer().serialize(testTask2)),
                         Arrays.asList(
                                 Collections.singleton(new URL(fakeFile)),
                                 Collections.singleton(new URL(consoleFile))),
@@ -414,8 +416,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         new TaskGroupLocation(testJobId, 1, 1),
                         "testDeployTaskReleasesClassLoadersWhenDeserializationFails",
                         Arrays.asList(
-                                nodeEngine.getSerializationService().toData(validTask),
-                                nodeEngine.getSerializationService().toData("not a task")),
+                                server.getTaskPayloadSerializer().serialize(validTask),
+                                server.getTaskPayloadSerializer().serialize("not a task")),
                         Arrays.asList(testJars, testJars),
                         Arrays.asList(emptySet(), emptySet()));
 
@@ -433,6 +435,24 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
         testJar.delete();
+    }
+
+    /** The injected reporter replaces the Hazelcast status path once the quorum plane is active. */
+    @Test
+    public void testCoordinatorReporterReplacesTheHazelcastStatusPath() {
+        TaskExecutionService service = server.getTaskExecutionService();
+        CoordinatorReporter reporter = Mockito.mock(CoordinatorReporter.class);
+        service.setCoordinatorReporter(reporter);
+        try {
+            TaskGroupLocation location = new TaskGroupLocation(jobId, pipeLineId, 42L);
+            TaskExecutionState state = new TaskExecutionState(location, FINISHED);
+
+            service.notifyTaskStatusToMaster(location, state);
+
+            Mockito.verify(reporter).reportTaskStatus(location, state);
+        } finally {
+            service.setCoordinatorReporter(null);
+        }
     }
 
     /**
@@ -463,7 +483,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         location,
                         "testDeployTaskHandlesFailureBeforeContextPublication",
                         Collections.singletonList(
-                                nodeEngine.getSerializationService().toData(task)),
+                                server.getTaskPayloadSerializer().serialize(task)),
                         Collections.singletonList(testJars),
                         Collections.singletonList(emptySet()));
 
@@ -666,6 +686,42 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
      * {@link TaskDeployState#success()} without interrupting the running task, allowing the master
      * to reconnect normally.
      */
+    /**
+     * The reconciliation call a new coordinator uses after a master switch goes through the engine
+     * RPC registry, so it reports a task group the worker still runs and no group it does not know.
+     */
+    @Test
+    public void testTaskGroupExecutingRpcFollowsDeployedContext() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupLocation running =
+                new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId());
+        TaskGroupDefaultImpl taskGroup =
+                new TaskGroupDefaultImpl(
+                        running, "ts", Lists.newArrayList(new BlockTask(), new BlockTask()));
+
+        CompletableFuture<TaskExecutionState> result =
+                deployLocalTask(taskExecutionService, taskGroup);
+        try {
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertTrue(taskGroupIsExecuting(running)));
+            Assertions.assertFalse(
+                    taskGroupIsExecuting(
+                            new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId())));
+        } finally {
+            taskExecutionService.cancelTaskGroup(running);
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertEquals(CANCELED, result.get().getExecutionState()));
+        }
+    }
+
+    private boolean taskGroupIsExecuting(TaskGroupLocation location) {
+        return TaskRpc.decodeBooleanResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.TASK_GROUP_EXECUTING,
+                                TaskRpc.encodeTaskGroupExecutingRequest(location)));
+    }
+
     @Test
     public void testDeployTaskIdempotentWhenAlreadyRunning() {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
@@ -685,8 +741,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         location,
                         "idempotency-test",
                         Arrays.asList(
-                                nodeEngine.getSerializationService().toData(testTask1),
-                                nodeEngine.getSerializationService().toData(testTask2)),
+                                server.getTaskPayloadSerializer().serialize(testTask1),
+                                server.getTaskPayloadSerializer().serialize(testTask2)),
                         Arrays.asList(emptySet(), emptySet()),
                         Arrays.asList(emptySet(), emptySet()));
 

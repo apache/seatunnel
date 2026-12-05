@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.task.operation;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -27,6 +28,7 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -42,9 +44,14 @@ public class ReportMetricsOperation extends TracingOperation implements Identifi
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer seaTunnelServer = getService();
-        if (localMap != null) {
-            seaTunnelServer.updateMetrics(localMap);
-        }
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
+                localMap == null ? Collections.emptyMap() : localMap;
+        CoordinatorRpc.decodeEmptyResponse(
+                seaTunnelServer
+                        .getRpcDispatcher()
+                        .invoke(
+                                CoordinatorRpc.REPORT_METRICS,
+                                CoordinatorRpc.encodeMetricsSnapshotRequest(snapshot)));
     }
 
     @Override

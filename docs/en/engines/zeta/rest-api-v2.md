@@ -9,6 +9,15 @@ engine. It is not available when a job runs on the Flink or Spark engine; use th
 and monitor jobs in that case.
 :::
 
+:::tip
+REST v2 is available on both Zeta control planes. On the quorum plane a request that needs the
+coordinator may be sent to any controller: a follower proxies it to the leader's REST port. The
+endpoints that read node-local state (logs, thread dumps, logger levels, local metrics) are
+answered by the node that receives the request. REST v1, worker tags and the cluster-wide health
+metrics fan-out are not available on the quorum plane; see
+[Cluster Control Plane](cluster-control-plane.md).
+:::
+
 ## Overview
 
 The v2 API and the Web UI are both served by the embedded Jetty server. Jetty starts only when
@@ -416,7 +425,9 @@ None.
 
 #### Parameters
 
-None.
+| Query parameter | Required | Default | Description |
+|-----------------|----------|---------|-------------|
+| `full`          | no       | `false` | When set to `true`, the endpoint returns the same full job list as `/running-jobs` (including DAG and metrics) instead of the lightweight summary. |
 
 #### Responses
 
@@ -433,6 +444,7 @@ None.
 
 **Notes:**
 - This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus` and `createTime` per job and skips DAG and metrics decoding.
+- Append `?full=true` to bypass the summary form and get the complete `/running-jobs` response.
 
 </details>
 
@@ -908,7 +920,12 @@ starting beyond the end of the result set also returns `400`, while a page start
       ],
       "pipelineEdges": {}
     },
-    "metrics": ""
+    "pluginJarsUrls": [
+    ],
+    "metrics": {
+      "SourceReceivedCount": "",
+      "SinkWriteCount": ""
+    }
   }
 ]
 ```

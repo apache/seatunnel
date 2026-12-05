@@ -25,8 +25,8 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDagGenerator;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.net.MalformedURLException;
@@ -40,7 +40,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 public abstract class AbstractJobEnvironment {
-    protected static ILogger LOGGER = null;
+    protected static Logger LOGGER = null;
 
     protected final boolean isStartWithSavePoint;
 
@@ -63,7 +63,7 @@ public abstract class AbstractJobEnvironment {
     }
 
     public AbstractJobEnvironment(JobConfig jobConfig, RestoreMode restoreMode) {
-        LOGGER = Logger.getLogger(getClass().getName());
+        LOGGER = LoggerFactory.getLogger(getClass().getName());
         this.jobConfig = jobConfig;
         this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
         this.isStartWithSavePoint = this.restoreMode == RestoreMode.SAVEPOINT;
@@ -85,7 +85,7 @@ public abstract class AbstractJobEnvironment {
                                     })
                             .collect(Collectors.toList()));
         } catch (Exception e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format("Can't search plugin jars in %s.", Common.pluginRootDir()), e);
         }
         return Collections.emptySet();
@@ -117,7 +117,7 @@ public abstract class AbstractJobEnvironment {
                             try {
                                 return Optional.of(storageFile.toURI().toURL());
                             } catch (MalformedURLException e) {
-                                LOGGER.warning(
+                                LOGGER.warn(
                                         String.format("Cannot get plugin URL: {%s}", storageFile));
                                 return Optional.empty();
                             }

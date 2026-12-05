@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.engine.server.trace;
 
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -27,8 +27,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
-
-import com.hazelcast.map.IMap;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,7 +38,7 @@ public final class TaskMappingBuilder {
     private TaskMappingBuilder() {}
 
     /** Collects task metadata from the current physical plan and slot ownership maps. */
-    public static Map<String, Object> build(SeaTunnelServer server, long jobId) {
+    public static Map<String, Object> build(EngineRpcTarget server, long jobId) {
         Map<String, Object> root = new HashMap<>();
         root.put("jobId", String.valueOf(jobId));
         root.put("generatedAt", System.currentTimeMillis());
@@ -58,14 +56,12 @@ public final class TaskMappingBuilder {
             return root;
         }
 
-        IMap ownedSlotProfilesIMap =
-                server.getNodeEngine()
-                        .getHazelcastInstance()
-                        .getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        SlotProfileStateStore ownedSlotProfilesStore =
+                server.getEngineContext().getStateStores().slotProfileStateStore();
 
         for (SubPlan subPlan : plan.getPipelineList()) {
-            appendVertices(items, ownedSlotProfilesIMap, subPlan.getPhysicalVertexList());
-            appendVertices(items, ownedSlotProfilesIMap, subPlan.getCoordinatorVertexList());
+            appendVertices(items, ownedSlotProfilesStore, subPlan.getPhysicalVertexList());
+            appendVertices(items, ownedSlotProfilesStore, subPlan.getCoordinatorVertexList());
         }
         return root;
     }
@@ -75,12 +71,12 @@ public final class TaskMappingBuilder {
      */
     private static void appendVertices(
             List<Map<String, Object>> items,
-            IMap ownedSlotProfilesIMap,
+            SlotProfileStateStore ownedSlotProfilesStore,
             List<PhysicalVertex> vertices) {
         for (PhysicalVertex v : vertices) {
             TaskGroup taskGroup = v.getTaskGroup();
             TaskGroupLocation location = taskGroup.getTaskGroupLocation();
-            SlotProfile slotProfile = getSlotProfile(ownedSlotProfilesIMap, location);
+            SlotProfile slotProfile = getSlotProfile(ownedSlotProfilesStore, location);
             String worker = slotProfile == null ? null : slotProfile.getWorker().toString();
             String taskGroupName = null;
             try {
@@ -108,8 +104,8 @@ public final class TaskMappingBuilder {
     }
 
     private static SlotProfile getSlotProfile(
-            IMap ownedSlotProfilesIMap, TaskGroupLocation location) {
-        Object map = ownedSlotProfilesIMap.get(location.getPipelineLocation());
+            SlotProfileStateStore ownedSlotProfilesStore, TaskGroupLocation location) {
+        Object map = ownedSlotProfilesStore.get(location.getPipelineLocation());
         if (!(map instanceof Map)) {
             return null;
         }

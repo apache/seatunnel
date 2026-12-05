@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.checkpoint.operation;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
@@ -42,10 +43,12 @@ public class CheckpointErrorReportOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService()
-                .getJobMaster(taskLocation.getJobId())
-                .getCheckpointManager()
-                .reportCheckpointErrorFromTask(taskLocation, errorMsg);
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.CHECKPOINT_ERROR_REPORT,
+                                CheckpointRpc.encodeCheckpointErrorRequest(
+                                        taskLocation, errorMsg)));
     }
 
     @Override
