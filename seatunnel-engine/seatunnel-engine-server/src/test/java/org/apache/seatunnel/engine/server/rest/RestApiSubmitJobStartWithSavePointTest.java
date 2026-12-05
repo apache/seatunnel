@@ -28,10 +28,13 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.parse.JobConfigParser;
@@ -185,7 +188,7 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         workerServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        new HazelcastRestJobGateway(workerInstance.node.nodeEngine),
+                        workerInstance.node,
                         true,
                         jobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
@@ -211,8 +214,9 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         masterServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        new HazelcastRestJobGateway(masterInstance.node.nodeEngine),
-                        true,
+                        masterInstance.node,
+                        RestoreMode.SAVEPOINT,
+                        jobId,
                         jobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
         Assertions.assertEquals(jobId, jobImmutableInformation.getJobId());
@@ -267,7 +271,7 @@ public class RestApiSubmitJobStartWithSavePointTest {
                         workerServer,
                         jobConfig,
                         seaTunnelJobConfig,
-                        new HazelcastRestJobGateway(workerInstance.node.nodeEngine),
+                        workerInstance.node,
                         RestoreMode.CHECKPOINT,
                         sourceJobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
@@ -288,23 +292,26 @@ public class RestApiSubmitJobStartWithSavePointTest {
         long sourceJobId = System.currentTimeMillis();
         storeFakeSourceCheckpoint(sourceJobId, 1L, CheckpointType.CHECKPOINT_TYPE);
 
-        JobConfig jobConfig = new JobConfig();
-        jobConfig.setName(TEST_JOB_NAME);
-        org.apache.seatunnel.shade.com.typesafe.config.Config seaTunnelJobConfig =
-                buildSeaTunnelJobConfigFromJsonRequest();
-
-        RestJobExecutionEnvironment restJobExecutionEnvironment =
-                new RestJobExecutionEnvironment(
+        JobSettings settings = new JobSettings();
+        settings.setName(TEST_JOB_NAME);
+        HazelcastRestJobGateway jobs = new HazelcastRestJobGateway(workerInstance.node.nodeEngine);
+        JobDeployment job =
+                RestJobSubmission.buildDeployment(
                         workerServer,
-                        jobConfig,
-                        seaTunnelJobConfig,
-                        new HazelcastRestJobGateway(workerInstance.node.nodeEngine),
+                        settings,
+                        buildSeaTunnelJobConfigFromJsonRequest(),
+                        jobs,
                         RestoreMode.CHECKPOINT,
-                        sourceJobId);
-        JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
-        Assertions.assertNotEquals(sourceJobId, jobImmutableInformation.getJobId());
-        Assertions.assertEquals(RestoreMode.CHECKPOINT, jobImmutableInformation.getRestoreMode());
-        Assertions.assertEquals(sourceJobId, jobImmutableInformation.getRestoreSourceJobId());
+                        sourceJobId,
+                        null);
+        Assertions.assertNotEquals(sourceJobId, job.getJobId());
+        Assertions.assertEquals(sourceJobId, job.getRestoreSourceJobId());
+        Assertions.assertEquals(RestoreMode.CHECKPOINT, job.getRestoreMode());
+        Assertions.assertFalse(job.isStartWithSavePoint());
+        LogicalDag descriptor =
+                jobs.payloadCodec().decode(job.getLogicalDagPayload(), LogicalDag.class, null);
+        Assertions.assertTrue(descriptor.isStartWithSavePoint());
+        Assertions.assertEquals(2, job.getLogicalVertexPayloads().size());
     }
 
     private int getHttpPort(SeaTunnelServer seaTunnelServer) throws Exception {

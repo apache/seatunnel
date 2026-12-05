@@ -25,7 +25,7 @@ import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
-import org.apache.seatunnel.engine.server.application.ApplicationJobRunner;
+import org.apache.seatunnel.engine.server.application.MemberApplicationRunner;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 import org.apache.seatunnel.resource.kubernetes.KubernetesResourceManagerDriver;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
@@ -187,7 +187,7 @@ public final class SeatunnelKubernetesApplicationCli {
         Thread shutdown = shutdownHook(stopped);
         try {
             Runtime.getRuntime().addShutdownHook(shutdown);
-            new ApplicationJobRunner(server, specification).run();
+            new MemberApplicationRunner(server, specification).run();
         } finally {
             removeShutdownHook(shutdown);
             closeDriverIfNeeded(server, driver);

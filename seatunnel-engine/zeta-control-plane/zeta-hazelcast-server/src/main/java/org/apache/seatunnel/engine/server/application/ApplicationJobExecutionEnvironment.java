@@ -18,30 +18,23 @@
 package org.apache.seatunnel.engine.server.application;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
-import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.AbstractJobEnvironment;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
-import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
-import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CancellationException;
 
 /** Builds and submits one job on the application master; the caller owns the cluster lifecycle. */
 public final class ApplicationJobExecutionEnvironment extends AbstractJobEnvironment {
@@ -50,6 +43,16 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
     private final long jobId;
     private final Long restoreSourceJobId;
     private boolean executed;
+
+    /** Constructor retained for clients compiled against the 3.1 member API. */
+    public ApplicationJobExecutionEnvironment(
+            JobConfig jobConfig,
+            Config seaTunnelJobConfig,
+            SeaTunnelServer server,
+            long jobId,
+            Long restoreSourceJobId) {
+        this(jobConfig, seaTunnelJobConfig, (EngineMember) server, jobId, restoreSourceJobId);
+    }
 
     public ApplicationJobExecutionEnvironment(
             JobConfig jobConfig,
@@ -97,16 +100,7 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
     /** Builds the DAG using the application distribution's local connector and plugin jars. */
     @Override
     public LogicalDag getLogicalDag() {
-        ImmutablePair<List<Action>, Set<URL>> parsed =
-                getJobConfigParser().parse(server.getClassLoaderService());
-        actions.addAll(parsed.getLeft());
-        jarUrls.addAll(commonPluginJars);
-        jarUrls.addAll(parsed.getRight());
-        actions.forEach(
-                action ->
-                        addCommonPluginJarsToAction(
-                                action, new HashSet<>(commonPluginJars), Collections.emptySet()));
-        return getLogicalDagGenerator().generate();
+        return parseLocalLogicalDag(server.getClassLoaderService());
     }
 
     /**
@@ -122,36 +116,19 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
         }
         executed = true;
         LogicalDag dag = getLogicalDag();
-        if (cancellation.isDone()) {
-            throw new CancellationException("Application stopped before job submission");
-        }
-        DeploymentPayloadCodec codec = server.getMemberBindings().payloadCodec();
-        JobDeployment job =
-                new JobDeployment(
-                        jobId,
-                        jobConfig.getName(),
-                        restoreMode,
-                        restoreSourceJobId,
-                        dag,
-                        new ArrayList<>(jarUrls),
-                        new ArrayList<>(connectorJarIdentifiers), codec);
-        JobDispatcher coordinator = server.getCoordinatorService();
-        CompletableFuture<Void> submitted =
-                coordinator.submitDeployment(jobId, codec.encode(job), job.isStartWithSavePoint());
-        CompletableFuture<JobResult> result =
-                new CompletableFuture<>(
-                        submitted.thenCompose(ignored -> coordinator.waitForJobComplete(jobId)));
-        // Cancellation must follow submission acknowledgement: cancelJob is a no-op before the
-        // coordinator registers the job. The returned result still tracks native job termination.
-        cancellation
-                .thenCompose(ignored -> submitted)
-                .thenCompose(ignored -> coordinator.cancelJob(jobId))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) {
-                                result.completeExceptionally(failure);
-                            }
-                        });
-        return result;
+        return ApplicationJobSubmission.submit(
+                server,
+                jobId,
+                cancellation,
+                codec ->
+                        new JobDeployment(
+                                jobId,
+                                jobConfig.getName(),
+                                restoreMode,
+                                restoreSourceJobId,
+                                dag,
+                                new ArrayList<>(jarUrls),
+                                new ArrayList<>(connectorJarIdentifiers),
+                                codec));
     }
 }

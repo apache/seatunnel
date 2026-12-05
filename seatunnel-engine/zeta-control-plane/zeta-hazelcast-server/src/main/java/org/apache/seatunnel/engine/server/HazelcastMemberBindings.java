@@ -25,9 +25,11 @@ import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
@@ -139,6 +141,11 @@ public final class HazelcastMemberBindings implements MemberBindings {
                         metrics,
                         plans,
                         retention);
+    }
+
+    @Override
+    public RuntimeException jobDefinitionFailure(InvalidJobDefinitionException failure) {
+        return new JobDefineCheckException(failure.getMessage(), failure.getCause());
     }
 
     @Override

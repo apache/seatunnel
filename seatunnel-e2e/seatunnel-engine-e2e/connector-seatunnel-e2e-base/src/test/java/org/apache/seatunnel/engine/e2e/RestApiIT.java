@@ -1712,6 +1712,14 @@ public class RestApiIT {
                         () ->
                                 Assertions.assertEquals(
                                         JobStatus.FINISHED.name(), rpc.getJobStatus(id)));
+
+        given().get(buildHttpBaseUrl(httpPort(node2)) + RestConstant.REST_URL_JOB_INFO + "/" + id)
+                .then()
+                .statusCode(200)
+                .body("jobDag.vertexInfoMap", hasSize(2))
+                .body("jobDag.pipelineEdges['1']", hasSize(1))
+                .body("jobDag.pipelineEdges['1'][0].inputVertexId", equalTo("1"))
+                .body("jobDag.pipelineEdges['1'][0].targetVertexId", equalTo("2"));
     }
 
     @Test

@@ -19,13 +19,18 @@ package org.apache.seatunnel.engine.server.serializable;
 
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.core.dag.actions.AbstractAction;
+import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphEdge;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphGenerator;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraphVertex;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.dag.logical.LogicalDagGenerator;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
@@ -52,7 +57,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -167,6 +174,58 @@ class DeploymentPayloadCompatibilityTest {
             assertEquals(14L, restored.getEdges().iterator().next().getTargetVertexId());
         } finally {
             service.dispose();
+        }
+    }
+
+    @Test
+    void memberGraphMatchesTheReleasedDagAndVertexPayloads() throws Exception {
+        Action source = new TestAction(1, "source", new URL("file:/source.jar"));
+        Action first = new TestAction(2, "first", new URL("file:/first.jar"));
+        Action second = new TestAction(3, "second", new URL("file:/second.jar"));
+        source.setParallelism(2);
+        first.addUpstream(source);
+        second.addUpstream(source);
+        List<Action> roots = List.of(second, first);
+        IdGenerator ids = new IdGenerator();
+        LogicalDag legacy = new LogicalDagGenerator(roots, new JobConfig(), ids, true).generate();
+        JobGraph<?, ?> graph = JobGraphGenerator.generate(roots, new JobSettings(), ids, true);
+        assertEquals(JobGraph.class, graph.getClass());
+        assertEquals(List.of(1L, 3L, 2L), List.copyOf(graph.getLogicalVertexMap().keySet()));
+
+        InternalSerializationService service =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        try {
+            HazelcastDeploymentPayloadCodec codec = new HazelcastDeploymentPayloadCodec(service);
+            JobDeployment job =
+                    new JobDeployment(
+                            42L,
+                            "test",
+                            RestoreMode.CHECKPOINT,
+                            7L,
+                            graph,
+                            List.of(),
+                            List.of(),
+                            codec);
+            assertArrayEquals(service.toData(legacy).toByteArray(), job.getLogicalDagPayload());
+            int index = 0;
+            for (LogicalVertex vertex : legacy.getLogicalVertexMap().values()) {
+                assertArrayEquals(
+                        service.toData(vertex).toByteArray(),
+                        job.getLogicalVertexPayloads().get(index));
+                assertEquals(
+                        vertex.getAction().getJarUrls(), job.getLogicalVertexJarsList().get(index));
+                index++;
+            }
+        } finally {
+            service.dispose();
+        }
+    }
+
+    private static final class TestAction extends AbstractAction {
+        private static final long serialVersionUID = 1L;
+
+        private TestAction(long id, String name, URL jar) {
+            super(id, name, Set.of(jar), Set.of());
         }
     }
 

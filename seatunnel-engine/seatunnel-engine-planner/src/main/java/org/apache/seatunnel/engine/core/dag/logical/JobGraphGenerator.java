@@ -70,6 +70,27 @@ public abstract class JobGraphGenerator<V extends JobGraphVertex, E extends JobG
         }
     }
 
+    /** Generates planner vertices and edges in upstream-first order. */
+    public static JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> generate(
+            List<Action> actions,
+            JobSettings jobConfig,
+            IdGenerator idGenerator,
+            boolean isStartWithSavePoint) {
+        JobGraphGenerator<JobGraphVertex, JobGraphEdge<JobGraphVertex>> generator =
+                new JobGraphGenerator<>(actions, jobConfig, idGenerator, isStartWithSavePoint) {
+                    @Override
+                    protected JobGraphVertex vertex(long id, Action action) {
+                        return new JobGraphVertex(id, action, action.getParallelism());
+                    }
+
+                    @Override
+                    protected JobGraphEdge<JobGraphVertex> edge(long inputId, long targetId) {
+                        return new JobGraphEdge<>(inputId, targetId);
+                    }
+                };
+        return generator.populate(new JobGraph<>(jobConfig, idGenerator));
+    }
+
     protected <G extends JobGraph<V, E>> G populate(G graph) {
         actions.forEach(this::createLogicalVertex);
         Set<E> logicalEdges = createLogicalEdges();

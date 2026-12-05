@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
@@ -151,6 +152,11 @@ public interface MemberBindings {
      */
     EngineStateStores stateStores(
             int metricsPartitionCount, Supplier<CheckpointOverviewStateStore> coordinatorOverview);
+
+    /** Maps a planner validation failure to the exception contract exposed by this member. */
+    default RuntimeException jobDefinitionFailure(InvalidJobDefinitionException failure) {
+        return failure;
+    }
 
     /** Returns the deployment payload codec attached to this member's serialization service. */
     DeploymentPayloadCodec payloadCodec();

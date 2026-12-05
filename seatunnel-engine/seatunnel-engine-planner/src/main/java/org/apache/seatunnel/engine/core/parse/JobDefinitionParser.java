@@ -69,6 +69,8 @@ import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.dag.actions.SinkConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.actions.TransformAction;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraphGenerator;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
@@ -210,6 +212,22 @@ public class JobDefinitionParser {
         this.pipelineCheckpoints = pipelineCheckpoints;
         this.metaDataConfig = metaDataConfig;
         ConfigValidator.of(this.envOptions).validate(new EnvOptionRule().optionRule());
+    }
+
+    /** Plans a local submission, retaining each vertex's connector jars and the shared env.jars. */
+    public JobPlan parseJobGraph(ClassLoaderService classLoaderService) {
+        ImmutablePair<List<Action>, Set<URL>> parsed = parse(classLoaderService);
+        JobGraph<?, ?> graph =
+                JobGraphGenerator.generate(
+                        parsed.getLeft(), jobConfig, idGenerator, isStartWithSavePoint);
+        Set<URL> sharedJars = new HashSet<>(commonPluginJars);
+        graph.getLogicalVertexMap()
+                .values()
+                .forEach(vertex -> vertex.getAction().getJarUrls().addAll(sharedJars));
+        Set<URL> pluginJars = new HashSet<>();
+        pluginJars.addAll(commonPluginJars);
+        pluginJars.addAll(parsed.getRight());
+        return new JobPlan(graph, pluginJars);
     }
 
     public ImmutablePair<List<Action>, Set<URL>> parse(ClassLoaderService classLoaderService) {

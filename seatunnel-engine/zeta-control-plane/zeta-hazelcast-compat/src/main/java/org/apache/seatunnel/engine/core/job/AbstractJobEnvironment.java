@@ -17,12 +17,15 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.common.config.Common;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
+
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDagGenerator;
+import org.apache.seatunnel.engine.core.parse.JobPluginClasspathHelper;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 
 import com.hazelcast.logging.ILogger;
@@ -72,23 +75,7 @@ public abstract class AbstractJobEnvironment {
     }
 
     protected Set<URL> searchPluginJars() {
-        try {
-            return new HashSet<>(
-                    Common.getPluginsJarDependenciesWithoutConnectorDependency().stream()
-                            .map(
-                                    p -> {
-                                        try {
-                                            return p.toUri().toURL();
-                                        } catch (MalformedURLException e) {
-                                            throw new RuntimeException(e);
-                                        }
-                                    })
-                            .collect(Collectors.toList()));
-        } catch (Exception e) {
-            LOGGER.warning(
-                    String.format("Can't search plugin jars in %s.", Common.pluginRootDir()), e);
-        }
-        return Collections.emptySet();
+        return JobPluginClasspathHelper.installedPluginJars();
     }
 
     public static void addCommonPluginJarsToAction(
@@ -130,6 +117,18 @@ public abstract class AbstractJobEnvironment {
                             }
                         });
         return jarUrls;
+    }
+
+    /** Materializes the full DAG for callers of the 3.1 member planning API. */
+    protected LogicalDag parseLocalLogicalDag(ClassLoaderService classLoaders) {
+        ImmutablePair<List<Action>, Set<URL>> parsed = getJobConfigParser().parse(classLoaders);
+        actions.addAll(parsed.getLeft());
+        jarUrls.addAll(commonPluginJars);
+        jarUrls.addAll(parsed.getRight());
+        Set<URL> sharedJars = new HashSet<>(commonPluginJars);
+        actions.forEach(
+                action -> addCommonPluginJarsToAction(action, sharedJars, Collections.emptySet()));
+        return getLogicalDagGenerator().generate();
     }
 
     protected abstract MultipleTableJobConfigParser getJobConfigParser();

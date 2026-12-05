@@ -30,18 +30,38 @@ import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscov
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSourcePluginDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelTransformPluginDiscovery;
 
+import lombok.extern.slf4j.Slf4j;
+
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+@Slf4j
 public final class JobPluginClasspathHelper {
 
     private JobPluginClasspathHelper() {}
+
+    /** Common installation jars shared by every action of a locally planned job. */
+    public static Set<URL> installedPluginJars() {
+        try {
+            List<URL> urls = new ArrayList<>();
+            for (Path path : Common.getPluginsJarDependenciesWithoutConnectorDependency()) {
+                urls.add(path.toUri().toURL());
+            }
+            return new HashSet<>(urls);
+        } catch (Exception e) {
+            log.warn("Can't search plugin jars in {}.", Common.pluginRootDir(), e);
+            return Collections.emptySet();
+        }
+    }
 
     /**
      * Third-party JAR URLs declared in {@code env} ({@link EnvCommonOptions#JARS}), same as {@link

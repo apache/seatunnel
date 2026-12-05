@@ -37,7 +37,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
@@ -53,7 +53,7 @@ import org.apache.seatunnel.engine.server.dag.JobGraphs;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.rest.RestJobExecutionEnvironment;
+import org.apache.seatunnel.engine.server.rest.RestJobSubmission;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import lombok.extern.slf4j.Slf4j;
@@ -1234,7 +1234,7 @@ public abstract class BaseService {
         ReadonlyConfig envOptions = ReadonlyConfig.fromConfig(config.getConfig("env"));
         String jobName = envOptions.get(EnvCommonOptions.JOB_NAME);
 
-        JobConfig jobConfig = new JobConfig();
+        JobSettings jobConfig = new JobSettings();
         jobConfig.setName(
                 StringUtils.isEmpty(requestParams.get(RestConstant.JOB_NAME))
                         ? jobName
@@ -1256,8 +1256,8 @@ public abstract class BaseService {
                         "restoreSourceJobId is required when restoreMode=" + restoreMode);
             }
         }
-        RestJobExecutionEnvironment restJobExecutionEnvironment =
-                new RestJobExecutionEnvironment(
+        JobDeployment deployment =
+                RestJobSubmission.buildDeployment(
                         seaTunnelServer,
                         jobConfig,
                         config,
@@ -1265,7 +1265,6 @@ public abstract class BaseService {
                         restoreMode,
                         restoreSourceJobId,
                         finalJobId);
-        JobDeployment deployment = restJobExecutionEnvironment.buildDeployment();
         long jobId = deployment.getJobId();
         jobs.submit(deployment, seaTunnelServer);
 

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.application;
 
+import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -106,6 +107,18 @@ class ApplicationLifecycleTest {
 
     private static final String JOB =
             readJobConfig("/application_lifecycle_batch_fake_to_console.conf");
+
+    @Test
+    void retainsPublishedApplicationConstructorDescriptors() throws NoSuchMethodException {
+        ApplicationJobExecutionEnvironment.class.getConstructor(
+                JobConfig.class,
+                Config.class,
+                SeaTunnelServer.class,
+                long.class,
+                Long.class);
+        ApplicationJobRunner.class.getConstructor(
+                SeaTunnelServer.class, ApplicationSpecification.class);
+    }
 
     @Test
     void executionTracksNativeCompletionWithoutOwningResources() throws Exception {

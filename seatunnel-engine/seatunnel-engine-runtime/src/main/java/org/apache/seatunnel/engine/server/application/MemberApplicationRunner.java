@@ -24,7 +24,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
-import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -44,13 +44,13 @@ import java.util.concurrent.TimeoutException;
 
 /** Runs one application job on an existing master, independently of the resource platform. */
 @Slf4j
-public final class ApplicationJobRunner {
+public final class MemberApplicationRunner {
 
     private final EngineMember server;
     private final ApplicationSpecification specification;
 
     /** Uses an existing master and its localized, resolved application specification. */
-    public ApplicationJobRunner(EngineMember server, ApplicationSpecification specification) {
+    public MemberApplicationRunner(EngineMember server, ApplicationSpecification specification) {
         this.server = server;
         this.specification = specification;
     }
@@ -76,7 +76,7 @@ public final class ApplicationJobRunner {
         JobResult result = null;
         Throwable failure = null;
         try {
-            JobConfig jobConfig = new JobConfig();
+            JobSettings jobConfig = new JobSettings();
             jobConfig.setName(specification.getName());
             // Resolve remaining placeholders against this Pod's environment, including values
             // injected from Kubernetes.
@@ -89,13 +89,13 @@ public final class ApplicationJobRunner {
                                     .resolve());
             resources.awaitWorkerRegistration();
             execution =
-                    new ApplicationJobExecutionEnvironment(
-                                    jobConfig,
-                                    job,
-                                    server,
-                                    specification.getJobId(),
-                                    specification.getRestoreJobId())
-                            .execute(cancellation);
+                    ApplicationJobSubmission.execute(
+                            server,
+                            jobConfig,
+                            job,
+                            specification.getJobId(),
+                            specification.getRestoreJobId(),
+                            cancellation);
             result =
                     (JobResult)
                             CompletableFuture.anyOf(execution, resources.getFailureFuture()).get();
