@@ -116,6 +116,20 @@ public interface CheckpointStorage {
     void deleteCheckpoint(String jobId, String pipelineId, String checkpointId)
             throws CheckpointStorageException;
 
+    /**
+     * Delete the checkpoint data of the given checkpoint ids.
+     *
+     * <p>The call may only return normally when every requested file is absent afterwards. An
+     * implementation that cannot delete one of the requested files has to throw instead of logging
+     * and returning, so the caller can keep that id and retry it in the next cycle. A requested
+     * file that is already absent counts as deleted, so a retry after a partially successful cycle
+     * stays idempotent.
+     *
+     * @param jobId job id
+     * @param pipelineId pipeline id
+     * @param checkpointIdList the checkpoint ids to delete
+     * @throws CheckpointStorageException if one of the requested files could not be deleted
+     */
     void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException;
 }

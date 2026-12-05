@@ -43,6 +43,17 @@ seatunnel:
 
 Notice: namespace must end with "/".
 
+#### How `localfile` publishes a checkpoint
+
+`localfile` writes a checkpoint into a temporary file next to the checkpoint name and publishes it
+with an exclusive hard link, so a reader only ever sees a complete checkpoint and two writers
+cannot replace each other's completed checkpoint. A namespace that cannot create hard links (for
+example vfat/exFAT, or some SMB and FUSE mounts) does not fail: the storage logs a warning once and
+falls back to an atomic move that is fenced inside the writing process. On such a namespace two
+writers of *different* processes can still replace each other's checkpoint name, which is the
+behaviour `localfile` had before the temporary file was introduced; use a namespace that supports
+hard links, or the `hdfs` plugin, when that guarantee matters.
+
 #### Credentials from environment variables
 
 Object storage credentials can be supplied by the cloud SDK from environment variables. Set
