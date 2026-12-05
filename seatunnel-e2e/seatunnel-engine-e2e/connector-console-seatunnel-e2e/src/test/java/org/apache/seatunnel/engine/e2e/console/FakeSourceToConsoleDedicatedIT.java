@@ -50,8 +50,11 @@ import static org.apache.seatunnel.e2e.common.util.ContainerUtil.copyConnectorJa
 public class FakeSourceToConsoleDedicatedIT extends SeaTunnelEngineContainer {
 
     private static final String JOB_ID = "424242424242";
+    private static final String TOO_LARGE_JOB_ID = "424242424243";
     private static final String JOB_CONFIG =
             SEATUNNEL_HOME + "config/stream_fake_to_console_dedicated.conf";
+    private static final String TOO_LARGE_JOB_CONFIG =
+            SEATUNNEL_HOME + "config/stream_fake_to_console_too_large.conf";
     private static final String DEDICATED_LOG_ROOT = SEATUNNEL_HOME + "logs/dedicated-worker";
     private static final String SERVER_MAIN =
             "org.apache.seatunnel.core.starter.seatunnel.SeaTunnelServer";
@@ -85,6 +88,15 @@ public class FakeSourceToConsoleDedicatedIT extends SeaTunnelEngineContainer {
                                         + "/connector-console-seatunnel-e2e/src/test/resources/"
                                         + "stream_fake_to_console_dedicated.conf")),
                 Paths.get(SEATUNNEL_HOME, "config", "stream_fake_to_console_dedicated.conf")
+                        .toString());
+        container.withCopyFileToContainer(
+                MountableFile.forHostPath(
+                        Paths.get(
+                                PROJECT_ROOT_PATH,
+                                "seatunnel-e2e/seatunnel-engine-e2e"
+                                        + "/connector-console-seatunnel-e2e/src/test/resources/"
+                                        + "stream_fake_to_console_too_large.conf")),
+                Paths.get(SEATUNNEL_HOME, "config", "stream_fake_to_console_too_large.conf")
                         .toString());
         super.executeExtraCommands(container);
     }
@@ -173,6 +185,52 @@ public class FakeSourceToConsoleDedicatedIT extends SeaTunnelEngineContainer {
                         });
     }
 
+    @Test
+    public void testJobThatCannotFitAnyHostFailsWithoutLaunchingWorkers() throws Exception {
+        int serverProcessesBefore = seaTunnelServerProcesses();
+        copyConnectorJarToContainer(
+                server,
+                "/stream_fake_to_console_too_large.conf",
+                getConnectorModulePath(),
+                getConnectorNamePrefix(),
+                getConnectorType(),
+                SEATUNNEL_HOME);
+
+        Container.ExecResult submit =
+                executeBaseCommand(
+                        new String[] {
+                            "--config",
+                            TOO_LARGE_JOB_CONFIG,
+                            "--async",
+                            "--set-job-id",
+                            TOO_LARGE_JOB_ID
+                        });
+        Assertions.assertEquals(0, submit.getExitCode(), submit.getStderr());
+
+        Awaitility.await()
+                .atMost(120, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            String status = getJobStatus(TOO_LARGE_JOB_ID);
+                            if ("RUNNING".equals(status)) {
+                                throw new AssertionError(
+                                        "A job larger than every host must not run\n"
+                                                + tail(server.getLogs(), 20_000));
+                            }
+                            Assertions.assertEquals("FAILED", status, "Unexpected job status");
+                        });
+
+        Assertions.assertEquals(
+                serverProcessesBefore,
+                seaTunnelServerProcesses(),
+                "A rejected job must not leave a child process behind");
+        Assertions.assertEquals(
+                0,
+                dedicatedLogDirectories(TOO_LARGE_JOB_ID),
+                "A rejected job must not leave a log directory behind");
+    }
+
     private void awaitJobStatus(String expected) {
         Awaitility.await()
                 .atMost(120, TimeUnit.SECONDS)
@@ -247,6 +305,10 @@ public class FakeSourceToConsoleDedicatedIT extends SeaTunnelEngineContainer {
     }
 
     private int dedicatedLogDirectories() throws IOException, InterruptedException {
+        return dedicatedLogDirectories(JOB_ID);
+    }
+
+    private int dedicatedLogDirectories(String jobId) throws IOException, InterruptedException {
         Container.ExecResult result =
                 server.execInContainer(
                         "sh",
@@ -254,7 +316,7 @@ public class FakeSourceToConsoleDedicatedIT extends SeaTunnelEngineContainer {
                         "find "
                                 + DEDICATED_LOG_ROOT
                                 + "/"
-                                + JOB_ID
+                                + jobId
                                 + " -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l");
         Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
         return Integer.parseInt(result.getStdout().trim());
