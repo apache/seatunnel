@@ -63,25 +63,50 @@ public final class NebulaGraphSinkOptions {
                     .noDefaultValue()
                     .withDescription("Input field used as the NebulaGraph vertex ID.");
 
+    public static final Option<String> EDGE_TYPE =
+            Options.key("edge_type")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Existing NebulaGraph edge type to insert into.");
+
+    public static final Option<String> SRC_VID_FIELD =
+            Options.key("src_vid_field")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Input field used as the source vertex ID of an edge.");
+
+    public static final Option<String> DST_VID_FIELD =
+            Options.key("dst_vid_field")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription("Input field used as the destination vertex ID of an edge.");
+
+    public static final Option<String> RANK_FIELD =
+            Options.key("rank_field")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Input field supplying an integral edge rank. Defaults to rank 0 when omitted.");
+
     public static final Option<List<String>> WRITE_FIELDS =
             Options.key("write_fields")
                     .listType()
                     .noDefaultValue()
                     .withDescription(
-                            "Input fields written as tag properties. By default all fields except vid_field are written.");
+                            "Input fields written as properties. Defaults to all fields except configured vertex IDs and rank.");
 
     public static final Option<NebulaGraphWriteMode> WRITE_MODE =
             Options.key("write_mode")
                     .enumType(NebulaGraphWriteMode.class)
                     .defaultValue(NebulaGraphWriteMode.INSERT)
                     .withDescription(
-                            "Vertex write mode. INSERT uses INSERT VERTEX IF NOT EXISTS; UPDATE only changes an existing vertex.");
+                            "INSERT writes vertices if absent or replaces edges with the same key. UPDATE changes an existing vertex.");
 
     public static final Option<Integer> BATCH_SIZE =
             Options.key("batch_size")
                     .intType()
                     .defaultValue(500)
-                    .withDescription("Number of vertices buffered in each nGQL request.");
+                    .withDescription("Number of rows buffered in each nGQL request.");
 
     public static final Option<Integer> TIMEOUT_MILLIS =
             Options.key("timeout_millis")

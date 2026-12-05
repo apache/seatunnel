@@ -12,9 +12,9 @@ import ChangeLog from '../changelog/connector-nebulagraph.md';
 
 ## Description
 
-The NebulaGraph sink writes SeaTunnel rows as vertices under one existing tag. This first connector scope supports NebulaGraph 3.5 or later because it uses parameterized DML, which was introduced in NebulaGraph 3.5.
+The NebulaGraph sink writes SeaTunnel rows to one existing vertex tag or edge type. It uses parameterized DML, available in NebulaGraph 3.5 and later.
 
-The target space and tag must exist before the job starts. Source reads, edge writes, schema creation, and delete handling are not included in this version.
+Create the target space and tag or edge type before the job starts.
 
 ## Key Features
 
@@ -31,11 +31,15 @@ The target space and tag must exist before the job starts. Source reads, edge wr
 | username | string | yes | - | NebulaGraph username. |
 | password | string | yes | - | NebulaGraph password. |
 | space | string | yes | - | Existing NebulaGraph space. |
-| tag | string | yes | - | Existing vertex tag. |
-| vid_field | string | yes | - | Input field used as the vertex ID. |
-| write_fields | list | no | all fields except `vid_field` | Input fields written as tag properties. |
-| write_mode | enum | no | `INSERT` | `INSERT` or `UPDATE`. |
-| batch_size | int | no | 500 | Number of vertices in each nGQL request. |
+| tag | string | for vertices | - | Existing vertex tag. Set either `tag` or `edge_type`. |
+| vid_field | string | for vertices | - | Input field used as the vertex ID. |
+| edge_type | string | for edges | - | Existing edge type. Requires a `BATCH` job. |
+| src_vid_field | string | for edges | - | Input field used as the source vertex ID. |
+| dst_vid_field | string | for edges | - | Input field used as the destination vertex ID. |
+| rank_field | string | no | - | For edges, the input field used as the rank. If omitted, the rank is `0`. |
+| write_fields | list | no | all fields except the configured IDs and rank | Input fields written as tag or edge properties. |
+| write_mode | enum | no | `INSERT` | Vertices support `INSERT` and `UPDATE`. Edges support `INSERT`. |
+| batch_size | int | no | 500 | Number of rows in each nGQL request. |
 | timeout_millis | int | no | 30000 | Connection, socket, and session wait timeout in milliseconds. |
 | max_retries | int | no | 0 | Retries after the initial write attempt. |
 | retry_interval_millis | int | no | 1000 | Delay between retries in milliseconds. |
@@ -43,7 +47,8 @@ The target space and tag must exist before the job starts. Source reads, edge wr
 
 ### write_mode [enum]
 
-- `INSERT` accepts only `INSERT` rows and sends `INSERT VERTEX IF NOT EXISTS`. A replay does not overwrite an existing vertex.
+- For vertices, `INSERT` accepts only `INSERT` rows and sends `INSERT VERTEX IF NOT EXISTS`. A replay does not overwrite an existing vertex.
+- For edges, `INSERT` accepts only `INSERT` rows and sends `INSERT EDGE`. Writing the same source ID, destination ID, edge type, and rank again replaces that edge's properties. Reversed endpoints or a different rank identify separate edges.
 - `UPDATE` accepts `INSERT` and `UPDATE_AFTER` rows, ignores `UPDATE_BEFORE`, and sends `UPDATE VERTEX`. The vertex must already exist.
 
 `DELETE` rows are rejected in both modes.
@@ -54,7 +59,7 @@ Sink plugin common parameters, see [Sink Common Options](../common-options/sink-
 
 ## Supported Types
 
-The vertex ID may be a `STRING`, `TINYINT`, `SMALLINT`, `INT`, or `BIGINT`. It must not be null.
+Vertex IDs and edge endpoints may be `STRING`, `TINYINT`, `SMALLINT`, `INT`, or `BIGINT` and must match the space's vertex ID type. An edge rank may be `TINYINT`, `SMALLINT`, `INT`, or `BIGINT`. Configured ID and rank fields must be non-null. NebulaGraph's rank parser rejects the minimum `BIGINT` value, `-9223372036854775808`.
 
 | SeaTunnel property type | NebulaGraph parameter value |
 |-------------------------|-----------------------------|
@@ -73,8 +78,8 @@ Other property types are rejected during sink initialization.
 
 - The sink provides at-least-once delivery. It flushes on `batch_size`, checkpoint preparation, and writer close.
 - `max_retries` defaults to `0` because retrying a request after an ambiguous network failure can repeat a write. Enable retries only when the selected write mode is safe for the job.
-- Each sink block writes vertices to one tag. Use separate sink blocks for different tags.
-- Space, tag, and property names must use letters, digits, or underscores and must not start with a digit.
+- Each sink block writes to one tag or edge type. Use separate sink blocks for multiple targets.
+- Space, tag, edge type, and property names must use letters, digits, or underscores and must not start with a digit.
 - The connector uses the default NebulaGraph Thrift socket transport. TLS and HTTP/2 transport options are not exposed in this version.
 
 ## Task Example
@@ -118,6 +123,24 @@ sink {
     vid_field = "id"
     write_fields = ["name", "age"]
     write_mode = "INSERT"
+  }
+}
+```
+
+To write edges in the same space, run `CREATE EDGE IF NOT EXISTS follows(strength int);` after `USE examples;`. Keep the job in `BATCH` mode and use a source with `source_id`, `destination_id`, `edge_rank`, and `strength` fields.
+
+```hocon
+sink {
+  NebulaGraph {
+    hosts = ["localhost:9669"]
+    username = "root"
+    password = "nebula"
+    space = "examples"
+    edge_type = "follows"
+    src_vid_field = "source_id"
+    dst_vid_field = "destination_id"
+    rank_field = "edge_rank"
+    write_fields = ["strength"]
   }
 }
 ```
