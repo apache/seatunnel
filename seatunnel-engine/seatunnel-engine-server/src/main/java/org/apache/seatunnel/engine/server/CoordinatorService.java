@@ -230,6 +230,7 @@ public class CoordinatorService {
 
     private ExecutorService executorService;
     private final ExecutorService metricsFetchExecutor;
+    private final ExecutorService metricsStatsRefreshExecutor;
 
     private final SeaTunnelServer seaTunnelServer;
 
@@ -286,6 +287,15 @@ public class CoordinatorService {
                         metricsFetchThreads,
                         new ThreadFactoryBuilder()
                                 .setNameFormat("seatunnel-metrics-fetch-%d")
+                                .setDaemon(true)
+                                .build());
+        // Dedicated single-thread executor for the post-activation stats refresh, so a slow
+        // value-carrying scan never competes with the budgeted realtime metrics-fetch workload
+        // (which matters on single-core nodes where metricsFetchExecutor has only one thread).
+        this.metricsStatsRefreshExecutor =
+                Executors.newSingleThreadExecutor(
+                        new ThreadFactoryBuilder()
+                                .setNameFormat("seatunnel-metrics-stats-refresh-%d")
                                 .setDaemon(true)
                                 .build());
 
@@ -1279,6 +1289,25 @@ public class CoordinatorService {
                 isActive = true;
                 startPendingJobScheduleThread();
                 seaTunnelServer.startRealtimeMetricsService(this);
+                // Refresh the observability counters after activation, off the coordinator
+                // monitor: neither a failing nor a slow metrics-map scan may block or veto
+                // master promotion, step-down or shutdown. Counters self-correct on the next
+                // per-pipeline mutation.
+                try {
+                    metricsStatsRefreshExecutor.submit(
+                            () -> {
+                                try {
+                                    seaTunnelServer.refreshRunningJobMetricsStats();
+                                } catch (Exception e) {
+                                    logger.warning(
+                                            "Failed to refresh running job metrics stats after master activation; "
+                                                    + "counters may be stale until the next metrics mutation.",
+                                            e);
+                                }
+                            });
+                } catch (Exception e) {
+                    logger.warning("Failed to submit running job metrics stats refresh.", e);
+                }
             } else if (isActive && !this.seaTunnelServer.isMasterNode()) {
                 isActive = false;
                 logger.info(
@@ -2134,6 +2163,9 @@ public class CoordinatorService {
         }
         if (metricsFetchExecutor != null) {
             metricsFetchExecutor.shutdownNow();
+        }
+        if (metricsStatsRefreshExecutor != null) {
+            metricsStatsRefreshExecutor.shutdownNow();
         }
         if (pipelineCleanupScheduler != null) {
             pipelineCleanupScheduler.shutdown();
