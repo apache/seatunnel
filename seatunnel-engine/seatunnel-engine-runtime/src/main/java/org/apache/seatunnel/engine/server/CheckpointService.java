@@ -49,8 +49,8 @@ import java.util.stream.Collectors;
  * <p>The service provides the APIs to get the latest checkpoint data of a job.
  */
 public class CheckpointService {
-    @Getter private CheckpointStorage checkpointStorage;
-    private Serializer serializer = new ProtoStuffSerializer();
+    @Getter private final CheckpointStorage checkpointStorage;
+    private final Serializer serializer = new ProtoStuffSerializer();
 
     @SneakyThrows
     public CheckpointService(CheckpointConfig config) {
@@ -60,6 +60,10 @@ public class CheckpointService {
                                 CheckpointStorageFactory.class,
                                 config.getStorage().getStorage())
                         .create(config.getStorage().getStoragePluginConfig());
+    }
+
+    CheckpointService(CheckpointStorage checkpointStorage) {
+        this.checkpointStorage = checkpointStorage;
     }
 
     @SneakyThrows
@@ -109,6 +113,10 @@ public class CheckpointService {
      *   <li>sort the final result by pipeline id
      * </ul>
      */
+    CheckpointService(CheckpointStorage checkpointStorage) {
+        this.checkpointStorage = checkpointStorage;
+    }
+
     @SneakyThrows
     public List<CompletedCheckpoint> getLatestCheckpointsForRestore(
             String jobId, RestoreMode restoreMode) {

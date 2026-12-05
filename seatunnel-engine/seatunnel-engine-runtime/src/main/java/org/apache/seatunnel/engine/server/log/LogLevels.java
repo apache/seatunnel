@@ -160,9 +160,10 @@ public final class LogLevels {
      */
     public static Map<String, Level> loggers() {
         Map<String, Level> loggers = new LinkedHashMap<>();
-        configuration()
-                .getLoggers()
-                .forEach((name, config) -> loggers.put(endpointName(name), config.getLevel()));
+        Configuration config = configuration();
+        config.getLoggers()
+                .forEach((name, logger) -> loggers.put(endpointName(name), logger.getLevel()));
+        loggers.putIfAbsent(LoggerConfig.ROOT, config.getRootLogger().getLevel());
         return loggers;
     }
 
@@ -232,7 +233,11 @@ public final class LogLevels {
         }
 
         private static OriginalState of(String logger) {
-            LoggerConfig config = configuration().getLoggers().get(configurationName(logger));
+            Configuration configuration = configuration();
+            LoggerConfig config =
+                    LoggerConfig.ROOT.equals(logger)
+                            ? configuration.getRootLogger()
+                            : configuration.getLoggers().get(configurationName(logger));
             return config == null
                     ? new OriginalState(false, null)
                     : new OriginalState(true, config.getLevel());

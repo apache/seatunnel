@@ -242,4 +242,4 @@ seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/transform/sqlengine/z
 seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/transform/sqlengine/zeta/ZetaSQLType.java                                        from https://github.com/JSQLParser/JSqlParser
 seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/transform/sqlengine/zeta/ZetaSQLFilter.java                                      from https://github.com/JSQLParser/JSqlParser
 seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/transform/sqlengine/zeta/ZetaSQLFunction.java                                    from https://github.com/JSQLParser/JSqlParser
-seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/LiteNodeDropOutTcpIpJoiner.java                   from https://github.com/hazelcast/hazelcast
+seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-backends/seatunnel-engine-cluster-hazelcast/src/main/java/org/apache/seatunnel/engine/server/joiner/LiteNodeDropOutTcpIpJoiner.java    from https://github.com/hazelcast/hazelcast

@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
-import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -30,7 +29,6 @@ import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -39,7 +37,6 @@ class CheckpointServiceTest {
 
     @Test
     void checkpointRestoreShouldSelectLatestCandidateAcrossCheckpointTypes() throws Exception {
-        CheckpointService checkpointService = new CheckpointService(new CheckpointConfig());
         CheckpointStorage checkpointStorage =
                 stubCheckpointStorage(
                         Arrays.asList(
@@ -52,7 +49,7 @@ class CheckpointServiceTest {
                                                 1,
                                                 Long.MAX_VALUE,
                                                 CheckpointType.COMPLETED_POINT_TYPE))));
-        setField(checkpointService, "checkpointStorage", checkpointStorage);
+        CheckpointService checkpointService = new CheckpointService(checkpointStorage);
 
         List<JobPipelineCheckpointData> pipelineCheckpoints =
                 checkpointService.getLatestCheckpointData("job-1", RestoreMode.CHECKPOINT);
@@ -66,14 +63,13 @@ class CheckpointServiceTest {
 
     @Test
     void checkpointRestoreShouldIgnoreSavepointType() throws Exception {
-        CheckpointService checkpointService = new CheckpointService(new CheckpointConfig());
         CheckpointStorage checkpointStorage =
                 stubCheckpointStorage(
                         Collections.singletonList(
                                 toPipelineState(
                                         completedCheckpoint(
                                                 "job-2", 1, 11L, CheckpointType.SAVEPOINT_TYPE))));
-        setField(checkpointService, "checkpointStorage", checkpointStorage);
+        CheckpointService checkpointService = new CheckpointService(checkpointStorage);
 
         List<JobPipelineCheckpointData> pipelineCheckpoints =
                 checkpointService.getLatestCheckpointData("job-2", RestoreMode.CHECKPOINT);
@@ -102,12 +98,6 @@ class CheckpointServiceTest {
                 .checkpointId(checkpoint.getCheckpointId())
                 .states(new ProtoStuffSerializer().serialize(checkpoint))
                 .build();
-    }
-
-    private static void setField(Object target, String fieldName, Object value) throws Exception {
-        Field field = CheckpointService.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(target, value);
     }
 
     private static CheckpointStorage stubCheckpointStorage(List<PipelineState> pipelineStates) {
