@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.client;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.config.BackendOptions;
 
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -42,20 +43,31 @@ public interface EngineClientProvider {
     }
 
     static EngineClientProvider select(String backend) {
+        EngineClientProvider direct = find(backend);
+        if (direct != null) {
+            return direct;
+        }
+        String transport =
+                BackendOptions.resolve(BackendOptions.Role.CLUSTER, backend).memberTransport();
+        EngineClientProvider selected = find(transport);
+        if (selected == null) {
+            throw new IllegalArgumentException("No client provider installed for " + backend);
+        }
+        return selected;
+    }
+
+    private static EngineClientProvider find(String transport) {
         EngineClientProvider selected = null;
         for (EngineClientProvider provider :
                 ServiceLoader.load(
                         EngineClientProvider.class, EngineClientProvider.class.getClassLoader())) {
-            if (provider.identifier().equals(backend)) {
+            if (provider.identifier().equals(transport)) {
                 if (selected != null) {
                     throw new IllegalArgumentException(
-                            "Multiple client providers registered for " + backend);
+                            "Multiple client providers registered for " + transport);
                 }
                 selected = provider;
             }
-        }
-        if (selected == null) {
-            throw new IllegalArgumentException("No client provider installed for " + backend);
         }
         return selected;
     }

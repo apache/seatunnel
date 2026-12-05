@@ -45,6 +45,11 @@ public interface BackendOptions {
      */
     boolean supports(Role role);
 
+    /** Identifies the member and RPC transport used by this cluster backend. */
+    default String memberTransport() {
+        return identifier();
+    }
+
     /**
      * @param role service with an omitted backend name
      * @return true if this provider is the distribution default for that service
@@ -60,7 +65,15 @@ public interface BackendOptions {
      * @param role the selected service
      * @throws IllegalArgumentException if the service's required options are invalid
      */
-    default void validate(EngineConfig configuration, Role role) {}
+    default void validate(EngineConfig configuration, Role role) {
+        if (role == Role.CLUSTER && !configuration.getClusterBackendOptions().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Unsupported cluster options for "
+                            + identifier()
+                            + ": "
+                            + configuration.getClusterBackendOptions().keySet());
+        }
+    }
 
     /**
      * Resolves the configured name for one service. When a name is omitted, exactly one installed

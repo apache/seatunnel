@@ -37,9 +37,7 @@ seatunnel:
 `store.backend` defaults to `hazelcast`. Choosing `rocksdb` requires a writable local directory.
 A new coordinator term starts a fresh monitoring view. Historical monitoring entries from an
 earlier term may be unavailable after a master change. Checkpoint payloads, savepoints and
-job recovery metadata continue using their configured storage. The Raft, ZooKeeper and Kubernetes
-coordination modules are reserved for future implementations. This release accepts only
-`hazelcast` for `cluster.backend`.
+job recovery metadata continue using their configured storage. The Raft and ZooKeeper coordination modules are reserved for future implementations.
 
 To store only the latest per-task metrics reports in RocksDB, set
 `store.task-metrics-backend: rocksdb` and `store.rocksdb-dir`. The default is `hazelcast`.
@@ -59,6 +57,23 @@ The distribution installs these providers in `lib/`. Maven users can keep the 3.
 | `seatunnel-engine-store-hazelcast-imap-file` | File persistence and WAL replay for Hazelcast IMap. The released `IMapStorageFactory` identifier is `hdfs`. |
 | `seatunnel-engine-store-checkpoint-local-file` and `seatunnel-engine-store-checkpoint-hdfs` | Checkpoint and savepoint files selected by `localfile` or `hdfs` |
 | `seatunnel-engine-store-rocksdb` | Optional local monitoring summaries and task metrics |
+
+## Coordinator election
+
+Existing clusters use Hazelcast election when `seatunnel.engine.cluster.backend` is omitted or set to `hazelcast`. The 3.1.0 server and client configuration files can be used as published. To enable Kubernetes Lease election, upgrade all members, then start every member with the following setting.
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: kubernetes
+```
+
+Master-capable members compete for a single `coordination.k8s.io/v1` Lease. Workers read the elected RPC endpoint from that Lease. Member discovery, RPC transport, state storage and checkpoint storage continue to use their configured implementations. External clients only need their usual SeaTunnel connection.
+
+Grant the master ServiceAccount `get`, `create` and `update` on `leases` in API group `coordination.k8s.io` in the election namespace. A worker-only ServiceAccount needs `get`. The default namespace comes from the mounted ServiceAccount, falling back to `default`. The default Lease name is derived from the cluster name. Clusters sharing a namespace must use distinct Lease names.
+
+You can override `namespace` and `lease-name` under `seatunnel.engine.cluster.kubernetes`. Members outside Kubernetes can also set `kubeconfig` there. Keep the namespace, Lease name and backend selection consistent across members. To switch election backends, stop the cluster before restarting with the new selection.
 
 ## 1. Checkpoint Storage
 

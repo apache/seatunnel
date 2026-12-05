@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.server.CoordinatorService;
@@ -39,7 +41,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.impl.MemberImpl;
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.Node;
@@ -60,6 +61,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     private Node mockNode;
     private SeaTunnelServer mockServer;
+    private ZetaClusterBackend cluster;
     private CoordinatorService mockCoordinatorService;
     private ClusterServiceImpl mockClusterService;
     private ILogger mockLogger;
@@ -68,6 +70,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     void setUp() throws UnknownHostException, NoSuchFieldException, IllegalAccessException {
         mockNode = Mockito.mock(Node.class);
         mockServer = Mockito.mock(SeaTunnelServer.class);
+        cluster = Mockito.mock(ZetaClusterBackend.class);
+        Mockito.when(mockServer.getClusterBackend()).thenReturn(cluster);
         mockCoordinatorService = Mockito.mock(CoordinatorService.class);
         mockClusterService = Mockito.mock(ClusterServiceImpl.class);
         mockLogger = Mockito.mock(ILogger.class);
@@ -110,7 +114,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobMetricExportsReturnsEmptyWhenCoordinatorNotReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
         JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
@@ -125,7 +129,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobMetricExportsReturnsEmptyWhenCoordinatorBecomesUnavailable() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineRetryableException("coordinator is starting"));
@@ -140,7 +144,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobMetricExportsReturnsEmptyWhenNodeLosesMasterRole() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineException("This is not a master node now."));
@@ -155,7 +159,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobMetricExportsReturnsMetricsWhenCoordinatorReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         Mockito.when(mockCoordinatorService.getJobCountMetrics())
                 .thenReturn(new JobCounter(0, 0, 0, 1, 0, 0, 0, 0, 0));
@@ -170,7 +174,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobMetricExportsReturnsEmptyWhenNotMaster() {
-        Mockito.when(mockNode.isMaster()).thenReturn(false);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(false);
 
         JobMetricExports exports = new JobMetricExports(new HazelcastEngineMetricContext(mockNode));
         List<Collector.MetricFamilySamples> result = exports.collect();
@@ -181,7 +185,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobThreadPoolStatusExportsReturnsEmptyWhenCoordinatorNotReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
         JobThreadPoolStatusExports exports =
@@ -197,7 +201,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobThreadPoolStatusExportsReturnsMetricsWhenCoordinatorReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         ThreadPoolStatus status = new ThreadPoolStatus(1, 2, 10, 3, 100L, 110L, 0L, 0L);
         Mockito.when(mockServer.getThreadPoolStatusMetrics()).thenReturn(status);
@@ -213,7 +217,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testJobThreadPoolStatusExportsReturnsEmptyWhenNotMaster() {
-        Mockito.when(mockNode.isMaster()).thenReturn(false);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(false);
 
         JobThreadPoolStatusExports exports =
                 new JobThreadPoolStatusExports(new HazelcastEngineMetricContext(mockNode));
@@ -297,7 +301,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testRequestSlotOperationExportsReturnsEmptyWhenNotMaster() {
-        Mockito.when(mockNode.isMaster()).thenReturn(false);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(false);
 
         RequestSlotOperationExports exports =
                 new RequestSlotOperationExports(new HazelcastEngineMetricContext(mockNode));
@@ -309,7 +313,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testRequestSlotOperationExportsReturnsEmptyWhenCoordinatorNotReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(false);
 
         RequestSlotOperationExports exports =
@@ -325,7 +329,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testRequestSlotOperationExportsReturnsEmptyWhenCoordinatorBecomesUnavailable() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineRetryableException("coordinator is starting"));
@@ -341,7 +345,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testRequestSlotOperationExportsReturnsEmptyWhenNodeLosesMasterRole() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         Mockito.when(mockServer.getCoordinatorService())
                 .thenThrow(new SeaTunnelEngineException("This is not a master node now."));
@@ -357,7 +361,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testRequestSlotOperationExportsDoesNotInitializeResourceManager() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
 
         RequestSlotOperationExports exports =
@@ -373,7 +377,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testRequestSlotOperationExportsReturnsMetricsWhenCoordinatorReady() {
-        Mockito.when(mockNode.isMaster()).thenReturn(true);
+        Mockito.when(mockServer.isMasterNode()).thenReturn(true);
         Mockito.when(mockServer.isCoordinatorActive()).thenReturn(true);
         ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
         Mockito.when(mockCoordinatorService.getInitializedResourceManager())
@@ -427,7 +431,7 @@ public class TelemetryCollectorCoordinatorGuardTest {
 
     @Test
     void testClusterMetricExportsSkipsClusterInfoWhenMasterAddressNull() {
-        Mockito.when(mockClusterService.getMasterAddress()).thenReturn(null);
+        Mockito.when(cluster.coordinatorEndpoint()).thenReturn(null);
 
         List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
 
@@ -439,8 +443,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     @Test
     void testClusterMetricExportsIncludesClusterInfoWhenMasterAddressAvailable()
             throws UnknownHostException {
-        Mockito.when(mockClusterService.getMasterAddress())
-                .thenReturn(new Address("127.0.0.1", 5801));
+        Mockito.when(cluster.coordinatorEndpoint())
+                .thenReturn(new MemberEndpoint("127.0.0.1", 5801));
 
         List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
 
@@ -461,10 +465,8 @@ public class TelemetryCollectorCoordinatorGuardTest {
     @Test
     void testClusterMetricExportsSkipsClusterInfoAndLogsWarningWhenMasterAddressUnresolvable()
             throws UnknownHostException {
-        Address mockAddress = Mockito.mock(Address.class);
-        Mockito.when(mockAddress.getInetAddress()).thenThrow(new UnknownHostException("mock"));
-        Mockito.when(mockAddress.getPort()).thenReturn(5801);
-        Mockito.when(mockClusterService.getMasterAddress()).thenReturn(mockAddress);
+        Mockito.when(cluster.coordinatorEndpoint())
+                .thenReturn(new MemberEndpoint("unresolvable.invalid", 5801));
 
         List<Collector.MetricFamilySamples> result = new ClusterMetricExports(mockNode).collect();
 

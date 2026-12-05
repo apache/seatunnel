@@ -109,7 +109,7 @@ public final class HazelcastWorkerTaskGateway
     public CompletionStage<Object> closeIdleReader(long jobId, TaskLocation task) {
         return HazelcastTaskCommands.send(
                 nodeEngine,
-                nodeEngine.getMasterAddress(),
+                NodeEngineUtil.requireCoordinator(nodeEngine),
                 false,
                 Command.CLOSE_IDLE_READER,
                 task,
@@ -121,7 +121,7 @@ public final class HazelcastWorkerTaskGateway
     public CompletionStage<Object> notifyLastCheckpoint(long jobId, TaskLocation task) {
         return HazelcastTaskCommands.send(
                 nodeEngine,
-                nodeEngine.getMasterAddress(),
+                NodeEngineUtil.requireCoordinator(nodeEngine),
                 false,
                 Command.READY_TO_CLOSE,
                 task,

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.cluster.CoordinatorElection;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
@@ -161,7 +162,21 @@ public final class HazelcastMemberBindings implements MemberBindings {
 
     @Override
     public ZetaClusterBackend clusterBackend() {
-        return new HazelcastClusterBackend(nodeEngine, Constant.SEATUNNEL_ID_GENERATOR_NAME);
+        EngineConfig settings = server.getSeaTunnelConfig().getEngineConfig();
+        String backend = settings.getClusterBackend();
+        CoordinatorElection election = null;
+        if (!HazelcastClusterBackend.IDENTIFIER.equals(backend)) {
+            election =
+                    CoordinatorElection.provider(backend)
+                            .start(
+                                    nodeEngine.getConfig().getClusterName(),
+                                    HazelcastMemberEndpoints.toEndpoint(
+                                            nodeEngine.getThisAddress()),
+                                    settings.getClusterRole() != EngineConfig.ClusterRole.WORKER,
+                                    settings.getClusterBackendOptions());
+        }
+        return new HazelcastClusterBackend(
+                nodeEngine, Constant.SEATUNNEL_ID_GENERATOR_NAME, election);
     }
 
     @Override

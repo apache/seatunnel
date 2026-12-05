@@ -25,6 +25,18 @@ import java.util.Map;
 
 /** Publishes the member's task-group wire capability separately from user-defined slot tags. */
 public final class MemberRpcCapabilities {
+    private static final String EXTERNAL_ELECTION =
+            "org.apache.seatunnel.internal.external-election";
+
+    /** Old clients can keep using the transport coordinator to enter the cluster. */
+    public static void advertiseExternalElection(Config config) {
+        config.getMemberAttributeConfig().setAttribute(EXTERNAL_ELECTION, "1");
+    }
+
+    public static boolean usesExternalElection(Member member) {
+        return member != null && "1".equals(member.getAttribute(EXTERNAL_ELECTION));
+    }
+
     private static final String TASK_GROUP_V1 = "org.apache.seatunnel.internal.rpc.task-group.v1";
 
     private static final String TASK_COMMAND_V1 =
@@ -65,6 +77,7 @@ public final class MemberRpcCapabilities {
      */
     public static Map<String, String> slotTags(Map<String, String> attributes) {
         Map<String, String> tags = new HashMap<>(attributes);
+        tags.remove(EXTERNAL_ELECTION);
         tags.remove(TASK_GROUP_V1);
         tags.remove(TASK_COMMAND_V1);
         return tags;
@@ -72,6 +85,9 @@ public final class MemberRpcCapabilities {
 
     static Map<String, String> replaceTags(Member member, Map<String, String> tags) {
         Map<String, String> replacement = slotTags(tags);
+        if (usesExternalElection(member)) {
+            replacement.put(EXTERNAL_ELECTION, "1");
+        }
         if (supportsTaskGroupV1(member)) {
             replacement.put(TASK_GROUP_V1, "1");
         }

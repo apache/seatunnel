@@ -317,3 +317,19 @@ methods:
           nullable: false
           since: 2.0
           doc: ''
+
+  - id: 16
+    name: getCoordinatorMember
+    since: 2.0
+    doc: 'Returns the observed coordinator member UUID for membership inspection.'
+    request:
+      retryable: true
+      partitionIdentifier: -1
+      params: []
+    response:
+      params:
+        - name: response
+          type: String
+          nullable: false
+          since: 2.0
+          doc: 'An empty string means there is currently no known coordinator.'

@@ -50,7 +50,8 @@ public final class HazelcastEngineMetricContext implements EngineMetricContext {
 
     @Override
     public boolean isMaster() {
-        return node.isMaster();
+        SeaTunnelServer member = server();
+        return member != null && member.getClusterBackend() != null && member.isMasterNode();
     }
 
     @Override

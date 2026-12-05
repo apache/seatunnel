@@ -25,10 +25,133 @@
     <name>SeaTunnel : Engine : Kubernetes Cluster Backend</name>
     <dependencies>
         <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-cluster-api</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-config</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>io.kubernetes</groupId>
             <artifactId>client-java</artifactId>
             <version>19.0.1</version>
             <optional>true</optional>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <configuration>
+                    <artifactSet>
+                        <excludes>
+                            <exclude>org.slf4j:*</exclude>
+                            <exclude>ch.qos.logback:*</exclude>
+                            <exclude>log4j:*</exclude>
+                            <exclude>org.apache.logging.log4j:*</exclude>
+                            <exclude>commons-logging:*</exclude>
+                        </excludes>
+                    </artifactSet>
+                    <filters>
+                        <filter>
+                            <artifact>*:*</artifact>
+                            <excludes>
+                                <!-- Keep the signature excludes inherited from the root POM. -->
+                                <exclude>META-INF/*.SF</exclude>
+                                <exclude>META-INF/*.DSA</exclude>
+                                <exclude>META-INF/*.RSA</exclude>
+                                <!-- Multi-release copies are not relocated, and the jar is not marked
+                                     Multi-Release, so the JVM ignores them anyway. -->
+                                <exclude>META-INF/versions/**</exclude>
+                                <!-- Kotlin module metadata still names the unrelocated packages. -->
+                                <exclude>META-INF/*.kotlin_module</exclude>
+                                <!-- Bundled protobuf descriptors name the unrelocated package. -->
+                                <exclude>google/protobuf/*.proto</exclude>
+                            </excludes>
+                        </filter>
+                    </filters>
+                    <relocations>
+                        <relocation>
+                            <pattern>io.kubernetes</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.io.kubernetes</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>okhttp3</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.okhttp3</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>okio</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.okio</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>com.google.gson</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.com.google.gson</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.yaml</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.org.yaml</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>com.fasterxml.jackson</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.com.fasterxml.jackson</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>com.google.protobuf</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.com.google.protobuf</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>com.google.common</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.com.google.common</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>io.gsonfire</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.io.gsonfire</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>io.prometheus</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.io.prometheus</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>io.swagger</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.io.swagger</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.apache.commons</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.org.apache.commons</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.jose4j</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.org.jose4j</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.bouncycastle</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.org.bouncycastle</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>kotlin</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.kotlin</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.intellij</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.org.intellij</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.jetbrains</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.org.jetbrains</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>javax.annotation</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.kubernetes.javax.annotation</shadedPattern>
+                        </relocation>
+                    </relocations>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

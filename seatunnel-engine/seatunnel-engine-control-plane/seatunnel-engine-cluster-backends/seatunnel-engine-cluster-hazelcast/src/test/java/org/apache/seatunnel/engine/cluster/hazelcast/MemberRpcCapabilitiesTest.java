@@ -37,6 +37,7 @@ class MemberRpcCapabilitiesTest {
         Config config = new Config();
         config.getMemberAttributeConfig().setAttribute("rack", "west");
         MemberRpcCapabilities.advertise(config);
+        MemberRpcCapabilities.advertiseExternalElection(config);
         Map<String, String> attributes = config.getMemberAttributeConfig().getAttributes();
         Member member = mock(Member.class);
         when(member.getAttribute(anyString()))
@@ -45,10 +46,12 @@ class MemberRpcCapabilitiesTest {
         Map<String, String> updated =
                 MemberRpcCapabilities.replaceTags(member, Map.of("rack", "east"));
         assertEquals("east", updated.get("rack"));
+        assertTrue(MemberRpcCapabilities.usesExternalElection(member));
         assertTrue(MemberRpcCapabilities.supportsTaskGroupV1(member));
         assertTrue(MemberRpcCapabilities.supportsTaskCommandV1(member));
         assertEquals(attributes.keySet(), updated.keySet());
         Member legacy = mock(Member.class);
+        assertFalse(MemberRpcCapabilities.usesExternalElection(legacy));
         assertFalse(MemberRpcCapabilities.supportsTaskGroupV1(legacy));
         assertFalse(MemberRpcCapabilities.supportsTaskCommandV1(legacy));
         assertEquals(Map.of("rack", "west"), MemberRpcCapabilities.replaceTags(legacy, attributes));

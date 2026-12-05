@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.metrics.ZetaMetricsCollector;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.logging.ILogger;
@@ -53,7 +54,7 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
         Address callerAddress = getCallerAddress();
 
         NodeEngineImpl nodeEngine = (NodeEngineImpl) getNodeEngine();
-        Address masterAddress = getNodeEngine().getMasterAddress();
+        Address masterAddress = NodeEngineUtil.requireCoordinator(getNodeEngine());
         if (!callerAddress.equals(masterAddress)) {
             throw new IllegalStateException(
                     "Caller "

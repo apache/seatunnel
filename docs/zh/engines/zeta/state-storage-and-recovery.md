@@ -34,8 +34,7 @@ seatunnel:
 
 `store.backend` 默认值为 `hazelcast`。选择 `rocksdb` 时须提供可写的本地目录。Coordinator
 每次接管时开始记录新的监控视图；切换 Master 后，上一任期的监控历史可能无法查询。checkpoint
-快照、savepoint 和作业恢复元数据继续使用原有存储。Raft、ZooKeeper、Kubernetes 协调模块预留给后续实现，
-本版 `cluster.backend` 支持 `hazelcast`。
+快照、savepoint 和作业恢复元数据继续使用原有存储。Raft 和 ZooKeeper 协调模块预留给后续实现。
 
 要让 RocksDB 只保存各任务最近一次上报的指标，可设置 `store.task-metrics-backend: rocksdb` 和
 `store.rocksdb-dir`。默认使用 `hazelcast`。此选项与选择检查点监控存储的 `store.backend` 独立。
@@ -53,6 +52,23 @@ Worker 重启任务时从当前 Coordinator 读取快照。Coordinator 切换后
 | `seatunnel-engine-store-hazelcast-imap-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
 | `seatunnel-engine-store-checkpoint-local-file` 和 `seatunnel-engine-store-checkpoint-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
 | `seatunnel-engine-store-rocksdb` | 可选的本地监控摘要和 Task 指标 |
+
+## Coordinator 选主
+
+现有集群省略 `seatunnel.engine.cluster.backend` 或显式配置为 `hazelcast` 时，继续使用 Hazelcast 选主。3.1.0 的服务端和客户端配置文件可以原样使用。启用 Kubernetes Lease 选主时，先升级所有成员，再让所有成员使用下面的配置启动。
+
+```yaml
+seatunnel:
+  engine:
+    cluster:
+      backend: kubernetes
+```
+
+具备 Master 角色的成员竞争同一个 `coordination.k8s.io/v1` Lease。Worker 从 Lease 读取当选 Coordinator 的 RPC 地址。成员发现、RPC 传输、状态存储和 Checkpoint 存储沿用各自的配置。外部客户端使用原有的 SeaTunnel 连接方式。
+
+在选主所在的命名空间，为 Master 的 ServiceAccount 授予 API 组 `coordination.k8s.io`、资源 `leases` 的 `get`、`create`、`update` 权限。仅运行 Worker 的 ServiceAccount 只需要 `get`。默认从 Pod 挂载的 ServiceAccount 读取命名空间，未挂载时使用 `default`。Lease 名称由集群名派生。同一命名空间内的不同集群须使用不同的 Lease 名称。
+
+需要自定义时，可在 `seatunnel.engine.cluster.kubernetes` 下配置 `namespace` 和 `lease-name`。集群外运行的成员也可在这里配置 `kubeconfig`。所有成员须使用相同的选主后端、命名空间及 Lease 名称。切换选主后端时，先停止集群，再用新配置启动。
 
 ## 1. Checkpoint 存储
 

@@ -29,6 +29,7 @@
             <scope>provided</scope>
             <includes>
                 <include>org.apache.seatunnel:seatunnel-engine-cluster-hazelcast:jar</include>
+                <include>org.apache.seatunnel:seatunnel-engine-cluster-kubernetes:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-hazelcast:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-store-rocksdb:jar</include>
                 <include>org.apache.seatunnel:seatunnel-engine-hazelcast-compat:jar</include>

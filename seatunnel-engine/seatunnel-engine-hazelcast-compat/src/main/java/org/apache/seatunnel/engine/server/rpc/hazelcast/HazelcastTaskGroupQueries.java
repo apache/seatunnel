@@ -80,7 +80,7 @@ public final class HazelcastTaskGroupQueries {
             throws ExecutionException, InterruptedException {
         return invoke(
                 engine,
-                engine.getMasterAddress(),
+                NodeEngineUtil.requireCoordinator(engine),
                 task.getTaskGroupLocation(),
                 TaskGroupProtocol.Query.GET_ADDRESS,
                 () -> new GetTaskGroupAddressOperation(task),

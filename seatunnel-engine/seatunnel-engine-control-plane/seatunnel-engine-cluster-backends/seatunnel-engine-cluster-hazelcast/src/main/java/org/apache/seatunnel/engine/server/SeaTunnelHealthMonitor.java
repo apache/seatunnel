@@ -28,6 +28,7 @@ import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.Getter;
 
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 
 import static com.hazelcast.internal.diagnostics.HealthMonitorLevel.valueOf;
 import static com.hazelcast.spi.properties.ClusterProperty.HEALTH_MONITORING_THRESHOLD_CPU_PERCENTAGE;
@@ -42,6 +43,7 @@ public class SeaTunnelHealthMonitor {
 
     private final ILogger logger;
     private final Node node;
+    private final BooleanSupplier coordinator;
     private final HealthMonitorLevel monitorLevel;
     private final int thresholdMemoryPercentage;
     private final int thresholdCPUPercentage;
@@ -50,6 +52,11 @@ public class SeaTunnelHealthMonitor {
     @Getter private final SeaTunnelHealthMetrics healthMetrics;
 
     public SeaTunnelHealthMonitor(Node node) {
+        this(node, node::isMaster);
+    }
+
+    public SeaTunnelHealthMonitor(Node node, BooleanSupplier coordinator) {
+        this.coordinator = coordinator;
         this.node = node;
         this.logger = node.getLogger(com.hazelcast.internal.diagnostics.HealthMonitor.class);
         this.metricRegistry = node.nodeEngine.getMetricsRegistry();
@@ -230,7 +237,7 @@ public class SeaTunnelHealthMonitor {
         }
 
         private void isMasterFlag() {
-            sb.append("isMaster=").append(node.isMaster()).append(", ");
+            sb.append("isMaster=").append(coordinator.getAsBoolean()).append(", ");
         }
 
         private void renderConnection() {

@@ -92,6 +92,14 @@ public class EngineConfig {
             ServerConfigOptions.MasterServerConfigOptions.STATE_CLEANUP_DELAY_MILLIS.defaultValue();
 
     private String clusterBackend = ServerConfigOptions.CLUSTER_BACKEND.defaultValue();
+    private Map<String, String> clusterBackendOptions = Collections.emptyMap();
+
+    /** The configured coordination backend can reuse an existing member transport. */
+    public String memberTransport() {
+        return BackendOptions.resolve(BackendOptions.Role.CLUSTER, clusterBackend)
+                .memberTransport();
+    }
+
     private String storeBackend = ServerConfigOptions.STORE_BACKEND.defaultValue();
     private String taskMetricsBackend = ServerConfigOptions.TASK_METRICS_BACKEND.defaultValue();
     private String rocksdbDir;

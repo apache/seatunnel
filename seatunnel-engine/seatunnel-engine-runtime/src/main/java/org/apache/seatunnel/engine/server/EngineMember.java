@@ -94,7 +94,7 @@ public class EngineMember {
 
     @Getter private SeaTunnelEngineContext engineContext;
     @Getter private MemberBindings memberBindings;
-    @Getter private ZetaClusterBackend clusterBackend;
+    @Getter private volatile ZetaClusterBackend clusterBackend;
 
     private volatile WorkerSlots slotService;
     @Getter private WorkerTaskExecutor taskExecutionService;
@@ -167,8 +167,17 @@ public class EngineMember {
     public void startMember() {
         EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
         engineConfig.validateBackends();
-        this.memberBindings = MemberBindings.open(engineConfig.getClusterBackend(), this);
+        this.memberBindings = MemberBindings.open(engineConfig.memberTransport(), this);
         this.clusterBackend = memberBindings.clusterBackend();
+        try {
+            startServices(engineConfig);
+        } catch (RuntimeException | Error failure) {
+            clusterBackend.close();
+            throw failure;
+        }
+    }
+
+    private void startServices(EngineConfig engineConfig) {
         BaseService.retainRunningJobDagJsonCache();
         if (!memberBindings.distributedStoreBackend().equals(engineConfig.getStoreBackend())) {
             localCheckpointOverviewProvider =
@@ -371,7 +380,16 @@ public class EngineMember {
     /** Stops the services started by this member and releases their local resources. */
     public void shutdown(boolean terminate) {
         isRunning = false;
+        try {
+            stopServices();
+        } finally {
+            if (clusterBackend != null) {
+                clusterBackend.close();
+            }
+        }
+    }
 
+    private void stopServices() {
         if (jettyService != null) {
             jettyService.shutdownJettyServer();
         }

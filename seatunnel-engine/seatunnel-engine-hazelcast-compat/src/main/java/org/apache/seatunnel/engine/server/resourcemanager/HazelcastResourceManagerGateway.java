@@ -68,6 +68,12 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
                 });
     }
 
+    @Override
+    public MemberEndpoint coordinatorEndpoint() {
+        Address address = NodeEngineUtil.coordinatorAddress(node);
+        return address == null ? null : endpoint(address);
+    }
+
     static ResourceManagerGateway forNode(NodeEngine node) {
         return new HazelcastResourceManagerGateway(node);
     }

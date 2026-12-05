@@ -491,7 +491,7 @@ to this connector as well. Its license is retained in the connector JAR.
 
 Kubernetes application resource manager
 
-The seatunnel-resource-manager-kubernetes module bundles the following dependencies.
+The seatunnel-resource-manager-kubernetes and seatunnel-engine-cluster-kubernetes modules bundle the following dependencies.
 Apache-2.0 components use the Apache License text at the beginning of this file.
 
      (Apache-2.0) io.kubernetes:client-java:19.0.1 - https://github.com/kubernetes-client/java

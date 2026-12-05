@@ -84,11 +84,15 @@ public class SeaTunnelServerStarter {
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         seaTunnelConfig.getEngineConfig().validateBackends();
         if (!HazelcastClusterBackend.IDENTIFIER.equals(
-                seaTunnelConfig.getEngineConfig().getClusterBackend())) {
+                seaTunnelConfig.getEngineConfig().memberTransport())) {
             throw new IllegalArgumentException(
                     "The legacy member factory requires the hazelcast cluster backend");
         }
         MemberRpcCapabilities.advertise(seaTunnelConfig.getHazelcastConfig());
+        if (!HazelcastClusterBackend.IDENTIFIER.equals(
+                seaTunnelConfig.getEngineConfig().getClusterBackend())) {
+            MemberRpcCapabilities.advertiseExternalElection(seaTunnelConfig.getHazelcastConfig());
+        }
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 

@@ -17,9 +17,14 @@
 
 package org.apache.seatunnel.engine.server.utils;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.server.EngineMember;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.spi.exception.RetryableHazelcastException;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -29,17 +34,30 @@ public class NodeEngineUtil {
 
     private NodeEngineUtil() {}
 
+    /**
+     * Reads the selected engine election once. Startup and leadership handoff may have no owner.
+     */
+    public static Address coordinatorAddress(NodeEngine node) {
+        EngineMember member = node.getService(EngineMember.SERVICE_NAME);
+        ZetaClusterBackend cluster = member == null ? null : member.getClusterBackend();
+        MemberEndpoint endpoint = cluster == null ? null : cluster.coordinatorEndpoint();
+        return endpoint == null ? null : HazelcastMemberEndpoints.toAddress(endpoint);
+    }
+
+    /**
+     * Returns the engine coordinator for this invocation or requests the normal transport retry.
+     */
+    public static Address requireCoordinator(NodeEngine node) {
+        Address address = coordinatorAddress(node);
+        if (address == null) {
+            throw new RetryableHazelcastException("SeaTunnel coordinator not yet known");
+        }
+        return address;
+    }
+
     public static <E> InvocationFuture<E> sendOperationToMasterNode(
             NodeEngine nodeEngine, Operation operation) {
-        InvocationBuilder invocationBuilder =
-                nodeEngine
-                        .getOperationService()
-                        .createInvocationBuilder(
-                                Constant.SEATUNNEL_SERVICE_NAME,
-                                operation,
-                                nodeEngine.getMasterAddress())
-                        .setAsync();
-        return invocationBuilder.invoke();
+        return sendOperationToMemberNode(nodeEngine, operation, requireCoordinator(nodeEngine));
     }
 
     public static <E> InvocationFuture<E> sendOperationToMemberNode(

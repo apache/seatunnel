@@ -117,7 +117,7 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
 
     @Override
     public ExecutionAddress coordinatorAddress() {
-        Address address = nodeEngine.getMasterAddress();
+        Address address = NodeEngineUtil.requireCoordinator(nodeEngine);
         return new ExecutionAddress(address.getHost(), address.getPort());
     }
 

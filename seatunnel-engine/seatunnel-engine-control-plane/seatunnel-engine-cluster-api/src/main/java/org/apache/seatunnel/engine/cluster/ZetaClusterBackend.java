@@ -30,7 +30,14 @@ import java.util.function.Consumer;
  * guarantees delivery. The launcher owns the underlying node and supplies these services after
  * initialization.
  */
-public interface ZetaClusterBackend extends ClusterMembership {
+public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElection {
+    /**
+     * Native cluster views are owned by the launcher. Independently started elections override
+     * this.
+     */
+    @Override
+    default void close() {}
+
     /**
      * Creates the failure sent to workers while the elected coordinator is still starting. Its
      * transport may retry the invocation according to the backend's normal retry budget.

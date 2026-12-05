@@ -50,7 +50,12 @@ public final class EngineYaml {
      * Returns the configured cluster provider without loading member files or starting a member.
      */
     public static String clusterBackend() {
-        return clusterProvider().identifier();
+        try (InputStream input = locate()) {
+            return selected(input.readAllBytes()).identifier();
+        } catch (IOException failure) {
+            throw new IllegalArgumentException(
+                    "Could not read the SeaTunnel engine configuration", failure);
+        }
     }
 
     public static ClusterConfigurationProvider clusterProvider() {
@@ -63,15 +68,23 @@ public final class EngineYaml {
     }
 
     private static ClusterConfigurationProvider provider(byte[] yaml) throws IOException {
-        String name = engine(yaml).path("cluster").path("backend").asText(null);
+        BackendOptions selected = selected(yaml);
         BackendOptions options =
-                BackendOptions.resolve(
-                        BackendOptions.Role.CLUSTER, name == null ? null : resolve(name).trim());
+                selected.memberTransport().equals(selected.identifier())
+                        ? selected
+                        : BackendOptions.resolve(
+                                BackendOptions.Role.CLUSTER, selected.memberTransport());
         if (!(options instanceof ClusterConfigurationProvider)) {
             throw new IllegalArgumentException(
                     "No member configuration provider installed for " + options.identifier());
         }
         return (ClusterConfigurationProvider) options;
+    }
+
+    private static BackendOptions selected(byte[] yaml) throws IOException {
+        String name = engine(yaml).path("cluster").path("backend").asText(null);
+        return BackendOptions.resolve(
+                BackendOptions.Role.CLUSTER, name == null ? null : resolve(name).trim());
     }
 
     static EngineConfig read(byte[] yaml) {

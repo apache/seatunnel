@@ -18,6 +18,7 @@ package org.apache.seatunnel.engine.server.protocol.task;
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.client.impl.protocol.ClientMessage;
 import com.hazelcast.client.impl.protocol.task.AbstractInvocationMessageTask;
@@ -89,7 +90,7 @@ abstract class AbstractSeaTunnelMessageTask<P, R> extends AbstractInvocationMess
 
     @Override
     protected InvocationBuilder getInvocationBuilder(Operation operation) {
-        Address masterAddress = nodeEngine.getMasterAddress();
+        Address masterAddress = NodeEngineUtil.coordinatorAddress(nodeEngine);
         if (masterAddress == null) {
             throw new RetryableHazelcastException("master not yet known");
         }

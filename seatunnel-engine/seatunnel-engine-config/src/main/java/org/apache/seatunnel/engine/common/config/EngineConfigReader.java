@@ -163,13 +163,27 @@ final class EngineConfigReader {
     }
 
     private static void parseClusterBackend(Setting section, EngineConfig engineConfig) {
+        Setting backend = section.child(ServerConfigOptions.CLUSTER_BACKEND.key());
+        if (backend != null) {
+            engineConfig.setClusterBackend(backend.text().trim());
+        }
         for (Setting field : section.children()) {
-            String name = field.key();
-            if (!ServerConfigOptions.CLUSTER_BACKEND.key().equals(name)) {
-                throw new IllegalArgumentException(
-                        "Unknown seatunnel.engine.cluster option: " + name);
+            if (ServerConfigOptions.CLUSTER_BACKEND.key().equals(field.key())) {
+                continue;
             }
-            engineConfig.setClusterBackend(field.text().trim());
+            if (!field.key().equals(engineConfig.getClusterBackend()) || !field.value.isObject()) {
+                throw new IllegalArgumentException(
+                        "Unknown seatunnel.engine.cluster option: " + field.key());
+            }
+            Map<String, String> options = new LinkedHashMap<>();
+            for (Setting option : field.children()) {
+                if (!option.value.isValueNode() || option.value.isNull()) {
+                    throw new IllegalArgumentException(
+                            "Expected a scalar cluster option: " + option.key());
+                }
+                options.put(option.key(), option.text());
+            }
+            engineConfig.setClusterBackendOptions(options);
         }
     }
 

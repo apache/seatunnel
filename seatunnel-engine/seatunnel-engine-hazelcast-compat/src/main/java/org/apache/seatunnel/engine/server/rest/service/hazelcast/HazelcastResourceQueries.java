@@ -72,13 +72,16 @@ public class HazelcastResourceQueries implements WorkerResourceService, PendingJ
         if (seaTunnelServer == null) {
             // Master election may not be finished yet (e.g. right after local engine startup).
             // Avoid sending operation to a null master address which will trigger NPE.
-            if (nodeEngine.getMasterAddress() == null) {
+            Address coordinator = NodeEngineUtil.coordinatorAddress(nodeEngine);
+            if (coordinator == null) {
                 overviewInfo = new OverviewInfo();
             } else {
                 overviewInfo =
                         (OverviewInfo)
-                                NodeEngineUtil.sendOperationToMasterNode(
-                                                nodeEngine, new GetOverviewOperation(tags))
+                                NodeEngineUtil.sendOperationToMemberNode(
+                                                nodeEngine,
+                                                new GetOverviewOperation(tags),
+                                                coordinator)
                                         .join();
             }
         } else {
@@ -95,7 +98,7 @@ public class HazelcastResourceQueries implements WorkerResourceService, PendingJ
         if (seaTunnelServer != null) {
             return GetWorkerResourcesOperation.getWorkerResourceSnapshot(seaTunnelServer);
         }
-        Address masterAddress = nodeEngine.getMasterAddress();
+        Address masterAddress = NodeEngineUtil.coordinatorAddress(nodeEngine);
         if (masterAddress == null) {
             return unavailableSnapshot();
         }

@@ -1922,14 +1922,18 @@ public class JobDispatcher {
                         jobImmutableInformation,
                         seaTunnelServer.getMemberBindings().payloadCodec(),
                         classLoaderService);
+        MemberEndpoint coordinator = seaTunnelServer.getClusterBackend().coordinatorEndpoint();
+        if (coordinator == null) {
+            throw seaTunnelServer
+                    .getClusterBackend()
+                    .coordinatorUnavailable("No active SeaTunnel coordinator");
+        }
         return JobGraphs.getJobDAGInfo(
                 logicalDag,
                 jobImmutableInformation,
                 engineConfig,
                 true,
-                new ExecutionAddress(
-                        seaTunnelServer.getClusterBackend().coordinatorEndpoint().getHost(),
-                        seaTunnelServer.getClusterBackend().coordinatorEndpoint().getPort()),
+                new ExecutionAddress(coordinator.getHost(), coordinator.getPort()),
                 new HashSet<>());
     }
 

@@ -42,7 +42,7 @@ public final class ZetaMemberLauncher {
             ResourceManagerDeployment resourceManagerFactory) {
         EngineConfig engine = configuration.getEngineConfig();
         engine.validateBackends();
-        String selected = engine.getClusterBackend();
+        String selected = engine.memberTransport();
         MemberProvider provider = null;
         for (MemberProvider candidate :
                 ServiceLoader.load(MemberProvider.class, MemberProvider.class.getClassLoader())) {

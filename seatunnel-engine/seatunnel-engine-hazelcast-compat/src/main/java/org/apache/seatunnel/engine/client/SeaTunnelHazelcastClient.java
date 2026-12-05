@@ -76,6 +76,10 @@ public class SeaTunnelHazelcastClient {
         return hazelcastClient.getLoggingService().getLogger(clazz);
     }
 
+    /**
+     * Released clients enter through the Hazelcast master. The server resolves the elected
+     * SeaTunnel coordinator for each client operation, including after a Lease handoff.
+     */
     public <S> S requestOnMasterAndDecodeResponse(
             @NonNull ClientMessage request, @NonNull Function<ClientMessage, Object> decoder) {
         UUID masterUuid = hazelcastClient.getClientClusterService().getMasterMember().getUuid();

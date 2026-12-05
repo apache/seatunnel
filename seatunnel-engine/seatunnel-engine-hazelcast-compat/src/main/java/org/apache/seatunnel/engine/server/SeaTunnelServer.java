@@ -91,7 +91,12 @@ public class SeaTunnelServer extends EngineMember
     @Override
     public void init(NodeEngine engine, Properties properties) {
         nodeEngine = (NodeEngineImpl) engine;
-        seaTunnelHealthMonitor = new SeaTunnelHealthMonitor(nodeEngine.getNode());
+        seaTunnelHealthMonitor =
+                new SeaTunnelHealthMonitor(
+                        nodeEngine.getNode(),
+                        () ->
+                                getClusterBackend() != null
+                                        && getClusterBackend().isLocalCoordinator());
         startMember();
     }
 

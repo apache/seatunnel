@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
@@ -42,8 +44,7 @@ class WorkerResourceServiceTest {
 
     @Test
     void shouldReturnUnavailableSnapshotBeforeMasterElectionCompletes() {
-        NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
-        when(nodeEngine.getMasterAddress()).thenReturn(null);
+        NodeEngineImpl nodeEngine = nodeWithCoordinator(null);
         WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, null);
 
         WorkerResourceSnapshot snapshot = service.getWorkerResources();
@@ -57,8 +58,7 @@ class WorkerResourceServiceTest {
     @Test
     void shouldReturnUnavailableSnapshotWhenMasterLeavesDuringForwarding()
             throws UnknownHostException {
-        NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
-        when(nodeEngine.getMasterAddress()).thenReturn(new Address("localhost", 5801));
+        NodeEngineImpl nodeEngine = nodeWithCoordinator(new MemberEndpoint("localhost", 5801));
         RuntimeException failure =
                 new CompletionException(new TargetNotMemberException("master left"));
         WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, failure);
@@ -71,8 +71,7 @@ class WorkerResourceServiceTest {
 
     @Test
     void shouldPropagateUnrelatedForwardingFailure() throws UnknownHostException {
-        NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
-        when(nodeEngine.getMasterAddress()).thenReturn(new Address("localhost", 5801));
+        NodeEngineImpl nodeEngine = nodeWithCoordinator(new MemberEndpoint("localhost", 5801));
         RuntimeException failure = new IllegalStateException("unexpected failure");
         WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, failure);
 
@@ -81,8 +80,7 @@ class WorkerResourceServiceTest {
 
     @Test
     void shouldReturnUnavailableSnapshotWhenTargetLosesMastership() throws UnknownHostException {
-        NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
-        when(nodeEngine.getMasterAddress()).thenReturn(new Address("localhost", 5801));
+        NodeEngineImpl nodeEngine = nodeWithCoordinator(new MemberEndpoint("localhost", 5801));
         RuntimeException failure =
                 new CompletionException(
                         new SeaTunnelEngineException("This is not a master node now."));
@@ -92,6 +90,16 @@ class WorkerResourceServiceTest {
 
         assertFalse(snapshot.isAvailable());
         assertTrue(snapshot.getWorkers().isEmpty());
+    }
+
+    private static NodeEngineImpl nodeWithCoordinator(MemberEndpoint coordinator) {
+        NodeEngineImpl node = mock(NodeEngineImpl.class);
+        SeaTunnelServer server = mock(SeaTunnelServer.class);
+        ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
+        when(node.getService(SeaTunnelServer.SERVICE_NAME)).thenReturn(server);
+        when(server.getClusterBackend()).thenReturn(cluster);
+        when(cluster.coordinatorEndpoint()).thenReturn(coordinator);
+        return node;
     }
 
     private static class TestWorkerResourceService extends HazelcastResourceQueries {

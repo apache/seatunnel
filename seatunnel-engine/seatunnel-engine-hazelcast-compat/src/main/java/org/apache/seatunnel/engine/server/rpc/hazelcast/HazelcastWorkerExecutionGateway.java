@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.instance.impl.NodeState;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
@@ -96,7 +97,9 @@ public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGat
     private InternalCompletableFuture<?> send(Operation operation) {
         return node.getOperationService()
                 .createInvocationBuilder(
-                        EngineMember.SERVICE_NAME, operation, node.getMasterAddress())
+                        EngineMember.SERVICE_NAME,
+                        operation,
+                        NodeEngineUtil.requireCoordinator(node))
                 .invoke();
     }
 }
