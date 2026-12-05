@@ -34,6 +34,8 @@ import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseTableConfig;
@@ -44,6 +46,7 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseUtil;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.TypeConvertUtil;
 
 import com.clickhouse.client.ClickHouseColumn;
+import com.clickhouse.client.ClickHouseDataType;
 import com.clickhouse.client.ClickHouseException;
 import com.clickhouse.client.ClickHouseNode;
 import com.clickhouse.client.ClickHouseResponse;
@@ -54,6 +57,7 @@ import java.io.Serializable;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -69,6 +73,7 @@ import static org.apache.seatunnel.connectors.seatunnel.clickhouse.config.Clickh
 import static org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSourceOptions.CLICKHOUSE_FILTER_QUERY;
 import static org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSourceOptions.CLICKHOUSE_PARTITION_LIST;
 import static org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSourceOptions.CLICKHOUSE_SPLIT_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSourceOptions.READ_TIMESTAMP_TZ;
 import static org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSourceOptions.SQL;
 
 @Slf4j
@@ -150,13 +155,27 @@ public class ClickhouseSourceFactory implements TableSourceFactory {
                         });
 
                 List<ClickHouseColumn> columns = response.getColumns();
+                Map<String, Integer> timestampTzScales =
+                        clickhouseSourceConfig.isReadTimestampTz()
+                                ? new LinkedHashMap<>()
+                                : Collections.emptyMap();
 
                 columns.forEach(
                         column -> {
+                            SeaTunnelDataType<?> type;
+                            if (clickhouseSourceConfig.isReadTimestampTz()
+                                    && !column.isArray()
+                                    && column.getDataType() == ClickHouseDataType.DateTime64
+                                    && column.getTimeZone() != null) {
+                                timestampTzScales.put(column.getColumnName(), column.getScale());
+                                type = LocalTimeType.OFFSET_DATE_TIME_TYPE;
+                            } else {
+                                type = TypeConvertUtil.convert(column);
+                            }
                             PhysicalColumn physicalColumn =
                                     PhysicalColumn.of(
                                             column.getColumnName(),
-                                            TypeConvertUtil.convert(column),
+                                            type,
                                             (long) column.getEstimatedLength(),
                                             column.getScale(),
                                             column.isNullable(),
@@ -203,6 +222,7 @@ public class ClickhouseSourceFactory implements TableSourceFactory {
                                 .isSqlStrategyRead(tableConfig.isSqlStrategyRead())
                                 .isComplexSql(isComplexSql)
                                 .catalogTable(catalogTable)
+                                .timestampTzScales(timestampTzScales)
                                 .build();
 
                 clickhouseSourceTables.put(tablePath, clickhouseSourceTable);
@@ -250,6 +270,7 @@ public class ClickhouseSourceFactory implements TableSourceFactory {
                         CLICKHOUSE_SPLIT_SIZE,
                         CLICKHOUSE_PARTITION_LIST,
                         CLICKHOUSE_BATCH_SIZE,
+                        READ_TIMESTAMP_TZ,
                         CLICKHOUSE_FILTER_QUERY)
                 .build();
     }
