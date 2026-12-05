@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.common.config;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
@@ -25,7 +26,12 @@ import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ClusterConfigurationValidatorTest {
+
+    @TempDir Path tempDir;
 
     @Test
     void sharedModeIsAcceptedByHazelcastControlPlane() {
@@ -189,6 +197,169 @@ class ClusterConfigurationValidatorTest {
                         () -> ClusterConfigurationValidator.validate(config));
 
         assertTrue(failure.getMessage().contains("election-timeout"));
+    }
+
+    @Test
+    void legacyTcpIpJoinIsRejectedWhenTheBackendIsImplicit() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: CLUSTER\n");
+        writeFile(
+                "hazelcast.yaml",
+                "hazelcast:\n"
+                        + "  network:\n"
+                        + "    join:\n"
+                        + "      tcp-ip:\n"
+                        + "        enabled: true\n"
+                        + "        member-list:\n"
+                        + "          - host1\n"
+                        + "          - host2\n");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                                        configFile, new EngineConfig()));
+
+        assertTrue(failure.getMessage().contains("hazelcast.yaml"));
+        assertTrue(failure.getMessage().contains("tcp-ip members [host1, host2]"));
+        assertTrue(failure.getMessage().contains("cluster.backend: hazelcast"));
+        assertTrue(failure.getMessage().contains("seatunnel-config-convert.sh"));
+    }
+
+    @Test
+    void packagedDefaultJoinIsAcceptedWhenTheBackendIsImplicit() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: CLUSTER\n");
+        writeFile("hazelcast.yaml", tcpIpJoin("localhost"));
+        writeFile("hazelcast-master.yaml", tcpIpJoin("localhost:5801", "localhost:5802"));
+        writeFile("hazelcast-worker.yaml", tcpIpJoin("localhost:5801", "localhost:5802"));
+
+        assertDoesNotThrow(
+                () ->
+                        ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                                configFile, new EngineConfig()));
+    }
+
+    @Test
+    void explicitHazelcastBackendSkipsTheLegacyJoinCheck() throws IOException {
+        Path configFile =
+                writeFile(
+                        "seatunnel.yaml",
+                        "seatunnel:\n  engine:\n    cluster:\n      backend: hazelcast\n");
+        writeFile("hazelcast.yaml", tcpIpJoin("host1"));
+
+        assertDoesNotThrow(
+                () ->
+                        ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                                configFile, new EngineConfig()));
+    }
+
+    @Test
+    void multicastJoinIsRejectedWhenTheBackendIsImplicit() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: CLUSTER\n");
+        writeFile(
+                "hazelcast.yaml",
+                "hazelcast:\n"
+                        + "  network:\n"
+                        + "    join:\n"
+                        + "      multicast:\n"
+                        + "        enabled: true\n");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                                        configFile, new EngineConfig()));
+
+        assertTrue(failure.getMessage().contains("multicast"));
+    }
+
+    @Test
+    void kubernetesDiscoveryIsRejectedWhenTheBackendIsImplicit() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: CLUSTER\n");
+        writeFile(
+                "hazelcast.yaml",
+                "hazelcast:\n"
+                        + "  network:\n"
+                        + "    join:\n"
+                        + "      kubernetes:\n"
+                        + "        enabled: true\n");
+
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                                        configFile, new EngineConfig()));
+
+        assertTrue(failure.getMessage().contains("kubernetes discovery"));
+    }
+
+    @Test
+    void legacyJoinIsIgnoredInLocalMode() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: LOCAL\n");
+        writeFile("hazelcast.yaml", tcpIpJoin("host1"));
+        EngineConfig config = new EngineConfig();
+        config.setMode(ExecutionMode.LOCAL);
+
+        assertDoesNotThrow(() -> ClusterUpgradeGuard.rejectLegacyHazelcastJoin(configFile, config));
+    }
+
+    @Test
+    void clientConfigIsNotTreatedAsAMemberConfig() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: CLUSTER\n");
+        writeFile(
+                "hazelcast-client.yaml",
+                "hazelcast-client:\n"
+                        + "  network:\n"
+                        + "    cluster-members:\n"
+                        + "      - host1:5801\n");
+
+        assertDoesNotThrow(
+                () ->
+                        ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                                configFile, new EngineConfig()));
+    }
+
+    @Test
+    void configProviderRejectsALegacyJoinNextToTheSelectedConfigFile() throws IOException {
+        Path configFile = writeFile("seatunnel.yaml", "seatunnel:\n  engine:\n    mode: CLUSTER\n");
+        writeFile("hazelcast.yaml", tcpIpJoin("host1"));
+        String previous = System.getProperty(Constant.SYSPROP_SEATUNNEL_CONFIG);
+        System.setProperty(Constant.SYSPROP_SEATUNNEL_CONFIG, configFile.toString());
+        try {
+            IllegalStateException failure =
+                    assertThrows(
+                            IllegalStateException.class,
+                            ConfigProvider::locateAndGetSeaTunnelConfig);
+            assertTrue(failure.getMessage().contains("cluster.backend: hazelcast"));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(Constant.SYSPROP_SEATUNNEL_CONFIG);
+            } else {
+                System.setProperty(Constant.SYSPROP_SEATUNNEL_CONFIG, previous);
+            }
+        }
+    }
+
+    private Path writeFile(String name, String content) throws IOException {
+        Path file = tempDir.resolve(name);
+        Files.write(file, content.getBytes(StandardCharsets.UTF_8));
+        return file;
+    }
+
+    private static String tcpIpJoin(String... members) {
+        StringBuilder yaml =
+                new StringBuilder("hazelcast:\n")
+                        .append("  network:\n")
+                        .append("    join:\n")
+                        .append("      tcp-ip:\n")
+                        .append("        enabled: true\n")
+                        .append("        member-list:\n");
+        for (String member : members) {
+            yaml.append("          - ").append(member).append('\n');
+        }
+        return yaml.toString();
     }
 
     private static EngineConfig raftConfig(String nodeId, String... voters) {

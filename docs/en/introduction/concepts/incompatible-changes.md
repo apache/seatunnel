@@ -15,7 +15,10 @@ You need to check this document before you upgrade to related version.
   `seatunnel.sh` only pass `-Dhazelcast.config` when the configuration selects the Hazelcast
   backend. An existing cluster that does not declare `backend` and has no `controller.voters`
   fails startup with a message naming both migration paths instead of silently becoming several
-  single-node quorum clusters.
+  single-node quorum clusters. The startup check also reads the `hazelcast*.yaml` files next to
+  `seatunnel.yaml`: if `backend` is not declared and a member file still configures tcp-ip members
+  other than the packaged defaults, multicast or Kubernetes discovery, startup is refused with the
+  same two migration paths.
 - **Impact**: A deployment that relied on the old default and has no `cluster` section no longer
   starts. Local mode (`-m local`) still uses its in-process Hazelcast member. REST v2 is now also
   served by quorum controllers; REST v1, worker tags and the cluster-wide health metrics fan-out

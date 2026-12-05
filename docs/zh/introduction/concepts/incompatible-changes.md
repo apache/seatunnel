@@ -12,6 +12,9 @@
   Kubernetes 发行配置显式设置 `backend: hazelcast`。`seatunnel-cluster.sh` 与 `seatunnel.sh`
   只在选择 Hazelcast 后端时传递 `-Dhazelcast.config`。已有集群如果既没有声明 `backend`，也没有
   `controller.voters`，启动会明确报错并给出两条迁移路径，而不会静默拆成多个单节点仲裁集群。
+  启动检查还会读取 `seatunnel.yaml` 同目录下的 `hazelcast*.yaml`：如果未声明 `backend`，且成员
+  配置仍使用非发行包默认值的 tcp-ip 成员列表、组播或 Kubernetes 发现，启动同样会被拒绝并提示这
+  两条迁移路径。
 - **影响**：依赖旧默认值、配置中没有 `cluster` 段的部署将无法启动。本地模式（`-m local`）仍使用
   进程内的 Hazelcast 成员。REST v2 现在也由仲裁控制器提供；REST v1、Worker 标签和集群级健康指标
   聚合仍只在 Hazelcast 控制面上提供。
