@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.e2e;
 
-import org.apache.seatunnel.engine.server.master.JobHistory;
-
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -36,7 +34,7 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 
 import org.awaitility.Awaitility;
@@ -213,7 +211,7 @@ public class CloseFailureTerminalStateIT {
                     .untilAsserted(
                             () -> {
                                 JobHistory.JobState historyState =
-                    jobHistoryService.getJobDetailState(jobId);
+                                        jobHistoryService.getJobDetailState(jobId);
                                 Assertions.assertNotNull(
                                         historyState,
                                         "The finished-job history must keep the close-failed job");

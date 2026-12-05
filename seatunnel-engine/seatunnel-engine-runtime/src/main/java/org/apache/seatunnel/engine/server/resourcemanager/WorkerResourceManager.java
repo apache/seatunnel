@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocatio
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
-
 import java.util.List;
 import java.util.Map;
 
@@ -48,7 +47,8 @@ public interface WorkerResourceManager {
      *
      * <p>The coordinator calls this once before publishing the manager to scheduling callers. The
      * current implementation waits for synchronization RPCs; completion does not prevent later
-     * membership or registerWorker changes. Initialization failures propagate as runtime exceptions.
+     * membership or registerWorker changes. Initialization failures propagate as runtime
+     * exceptions.
      */
     void init();
 

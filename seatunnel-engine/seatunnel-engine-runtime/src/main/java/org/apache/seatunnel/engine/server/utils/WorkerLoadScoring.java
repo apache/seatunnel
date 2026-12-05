@@ -17,17 +17,16 @@
 
 package org.apache.seatunnel.engine.server.utils;
 
-import java.util.function.Function;
 import org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue;
 
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 
-
 import java.util.LinkedList;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /** Scores available worker capacity using load history and previously allocated slots. */
 public class WorkerLoadScoring<K> {

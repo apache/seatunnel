@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 
@@ -29,16 +27,23 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /** SlotRatioAllocation is a strategy that selects the worker with the lowest slot usage rate. */
 public class SlotRatioAllocation<K> implements WorkerSelection {
     private final Function<WorkerResources, K> workerKey;
-    @Override public void resetAssignments() { workerAssignedSlots = new ConcurrentHashMap<>(); }
 
+    @Override
+    public void resetAssignments() {
+        workerAssignedSlots = new ConcurrentHashMap<>();
+    }
 
     @Getter @Setter private Map<K, SlotAssignedProfile> workerAssignedSlots;
 
-    public SlotRatioAllocation(Function<WorkerResources, K> workerKey) { this.workerKey = workerKey; }
+    public SlotRatioAllocation(Function<WorkerResources, K> workerKey) {
+        this.workerKey = workerKey;
+    }
 
     @Override
     public Optional<WorkerResources> choose(List<WorkerResources> availableWorkers) {

@@ -54,8 +54,7 @@ public class MetricsServlet extends BaseServlet {
             throw new IllegalArgumentException("Unsupported metrics format");
         }
         try (StringWriter stringWriter = new StringWriter()) {
-            TextFormat.writeFormat(
-                    contentType, stringWriter, metricSamples.get());
+            TextFormat.writeFormat(contentType, stringWriter, metricSamples.get());
             write(resp, stringWriter.toString());
         }
     }

@@ -57,7 +57,8 @@ public class CheckpointMonitorService implements CheckpointReader {
     }
 
     /** Pins this monitor to its coordinator term's store, including during teardown. */
-    public CheckpointMonitorService(CheckpointOverviewStateStore overviewStore, int maxHistorySize) {
+    public CheckpointMonitorService(
+            CheckpointOverviewStateStore overviewStore, int maxHistorySize) {
         this.engineContext = null;
         this.overviewMap = Objects.requireNonNull(overviewStore, "overviewStore");
         this.maxHistorySize = maxHistorySize;

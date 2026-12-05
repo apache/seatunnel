@@ -34,8 +34,8 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
-import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.awaitility.Awaitility;
@@ -59,10 +59,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * href="https://github.com/apache/seatunnel/pull/11489">#11489</a> ("[Fix][Zeta] Fix
  * stop-with-savepoint hang in DOING_SAVEPOINT"). Before that fix, {@code JobMaster#savePoint()}
  * moved the job into {@link JobStatus#DOING_SAVEPOINT} and then, if every pipeline's {@link
- * PipelineCheckpointCoordinator#startSavepoint()} rejected the request's precondition (not all tasks ready,
- * or the coordinator mid-shutdown), never left that state: nothing rolled the job back to {@link
- * JobStatus#RUNNING} or drove it to a terminal state, so it hung in {@code DOING_SAVEPOINT}
- * forever. The fix classifies these precondition rejections in {@code
+ * PipelineCheckpointCoordinator#startSavepoint()} rejected the request's precondition (not all
+ * tasks ready, or the coordinator mid-shutdown), never left that state: nothing rolled the job back
+ * to {@link JobStatus#RUNNING} or drove it to a terminal state, so it hung in {@code
+ * DOING_SAVEPOINT} forever. The fix classifies these precondition rejections in {@code
  * JobMaster#waitSavepointCompleted}/{@code isSavepointStartPreconditionFailure} and, when every
  * pipeline failed for a precondition reason, restores the job to RUNNING via {@code
  * JobMaster#restoreRunningAfterSavepointStartFailure()}; any other failure instead drives the job
@@ -72,11 +72,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>The fix's own accompanying tests ({@code JobMasterTest}, {@code SavePointBusySourceTest}) are
  * unit-level: they invoke the classification methods directly via reflection against fabricated,
  * already-failed {@code CompletableFuture}s, never submitting a real job or driving a real {@link
- * PipelineCheckpointCoordinator} through its actual precondition check. {@code SavepointRestoreIT} and
- * {@code CheckpointRestoreWithStopIT} in this package only exercise the happy path (savepoint
+ * PipelineCheckpointCoordinator} through its actual precondition check. {@code SavepointRestoreIT}
+ * and {@code CheckpointRestoreWithStopIT} in this package only exercise the happy path (savepoint
  * succeeds, then restore from it). None of the existing coverage proves that a real,
- * client-triggered savepoint request landing on a real {@link PipelineCheckpointCoordinator} while it
- * genuinely rejects the not-ready precondition actually recovers instead of hanging.
+ * client-triggered savepoint request landing on a real {@link PipelineCheckpointCoordinator} while
+ * it genuinely rejects the not-ready precondition actually recovers instead of hanging.
  *
  * <p>This test closes that gap by racing a real {@code SeaTunnelClient} savepoint request against
  * real task deployment on a real (split master/worker) cluster, using white-box polling of the
@@ -133,7 +133,8 @@ public class SavepointPreconditionRecoveryIT {
             long jobId = clientJobProxy.getJobId();
 
             // Race the savepoint request against task deployment: spin-poll the master's
-            // in-process PipelineCheckpointCoordinator (the exact object startSavepoint() reads from)
+            // in-process PipelineCheckpointCoordinator (the exact object startSavepoint() reads
+            // from)
             // until it exists but has not yet observed every subtask report READY_START, then
             // fire the real client savepoint request in the very next statement so it arrives
             // on the master while the precondition is still false.
@@ -188,7 +189,8 @@ public class SavepointPreconditionRecoveryIT {
                                             "Job must keep producing data after recovering from"
                                                     + " the rejected savepoint"));
 
-            // Prove the PipelineCheckpointCoordinator itself recovered, not just the job status label: a
+            // Prove the PipelineCheckpointCoordinator itself recovered, not just the job status
+            // label: a
             // second savepoint request, issued long after isAllTaskReady has settled true, must
             // now succeed and drive the job through its normal savepoint-completed terminal
             // state.
@@ -247,27 +249,27 @@ public class SavepointPreconditionRecoveryIT {
     }
 
     /**
-     * Spin-polls the master's in-process {@link PipelineCheckpointCoordinator} for {@code pipelineId} of
-     * {@code jobId} until it exists but has not yet observed every subtask of the pipeline report
-     * READY_START.
+     * Spin-polls the master's in-process {@link PipelineCheckpointCoordinator} for {@code
+     * pipelineId} of {@code jobId} until it exists but has not yet observed every subtask of the
+     * pipeline report READY_START.
      *
-     * <p>{@link PipelineCheckpointCoordinator#startSavepoint()} rejects a savepoint request with {@link
-     * CheckpointCloseReason#TASK_NOT_ALL_READY_WHEN_SAVEPOINT} exactly while its private {@code
-     * isAllTaskReady} flag is still false. That flag only flips true once every subtask in the
-     * pipeline has been deployed to a worker, started, and reported back over the network -- a
-     * multi-step handshake that takes real wall-clock time. The {@link PipelineCheckpointCoordinator}
-     * instance itself, by contrast, is created synchronously inside {@code JobMaster#init()} before
-     * the job first enters the pending queue. The public {@code getJobMaster()} accessor therefore
-     * observes the coordinator before {@code CoordinatorService#savePoint(long)} can accept the
-     * request, because the latter only accepts entries in {@code runningJobMasterMap}. This helper
-     * intentionally waits for that same map before inspecting {@code isAllTaskReady}, so the next
-     * client request reaches the real precondition check rather than the unrelated "job not
-     * running" rejection. Spinning on the exact field the precondition check reads, once that
-     * shared gate is open, lands inside the not-ready window with a wide safety margin instead of
-     * guessing a sleep duration.
+     * <p>{@link PipelineCheckpointCoordinator#startSavepoint()} rejects a savepoint request with
+     * {@link CheckpointCloseReason#TASK_NOT_ALL_READY_WHEN_SAVEPOINT} exactly while its private
+     * {@code isAllTaskReady} flag is still false. That flag only flips true once every subtask in
+     * the pipeline has been deployed to a worker, started, and reported back over the network -- a
+     * multi-step handshake that takes real wall-clock time. The {@link
+     * PipelineCheckpointCoordinator} instance itself, by contrast, is created synchronously inside
+     * {@code JobMaster#init()} before the job first enters the pending queue. The public {@code
+     * getJobMaster()} accessor therefore observes the coordinator before {@code
+     * CoordinatorService#savePoint(long)} can accept the request, because the latter only accepts
+     * entries in {@code runningJobMasterMap}. This helper intentionally waits for that same map
+     * before inspecting {@code isAllTaskReady}, so the next client request reaches the real
+     * precondition check rather than the unrelated "job not running" rejection. Spinning on the
+     * exact field the precondition check reads, once that shared gate is open, lands inside the
+     * not-ready window with a wide safety margin instead of guessing a sleep duration.
      *
-     * @return the PipelineCheckpointCoordinator observed with isAllTaskReady still false, so the caller can
-     *     immediately fire a real savepoint request against it
+     * @return the PipelineCheckpointCoordinator observed with isAllTaskReady still false, so the
+     *     caller can immediately fire a real savepoint request against it
      */
     private static PipelineCheckpointCoordinator awaitCheckpointCoordinatorNotAllTaskReady(
             HazelcastInstanceImpl masterNode, long jobId, int pipelineId, long timeoutMillis) {
@@ -302,8 +304,8 @@ public class SavepointPreconditionRecoveryIT {
 
     /**
      * Reads the private {@code isAllTaskReady} flag via reflection -- the exact precondition {@link
-     * PipelineCheckpointCoordinator#startSavepoint()} checks -- since the class exposes no public accessor
-     * for it.
+     * PipelineCheckpointCoordinator#startSavepoint()} checks -- since the class exposes no public
+     * accessor for it.
      */
     private static boolean isAllTaskReady(PipelineCheckpointCoordinator coordinator) {
         Optional<Object> field = ReflectionUtils.getField(coordinator, "isAllTaskReady");

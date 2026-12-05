@@ -96,16 +96,14 @@ public abstract class AbstractTask implements Task {
         progress.start();
     }
 
-    @NonNull
-    @Override
+    @NonNull @Override
     public abstract ProgressState call() throws Exception;
 
     public TaskLocation getTaskLocation() {
         return this.taskLocation;
     }
 
-    @NonNull
-    @Override
+    @NonNull @Override
     public Long getTaskID() {
         return taskLocation.getTaskID();
     }

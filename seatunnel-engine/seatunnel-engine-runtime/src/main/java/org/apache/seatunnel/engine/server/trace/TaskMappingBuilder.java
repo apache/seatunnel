@@ -17,17 +17,17 @@
 
 package org.apache.seatunnel.engine.server.trace;
 
-import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.EngineMember;
-import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,8 +57,9 @@ public final class TaskMappingBuilder {
             return root;
         }
 
-        SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore =
-                server.getEngineContext().getStateStores().slotProfileStateStore();
+        SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+                ownedSlotProfilesStore =
+                        server.getEngineContext().getStateStores().slotProfileStateStore();
 
         for (SubPlan subPlan : plan.getPipelineList()) {
             appendVertices(items, ownedSlotProfilesStore, subPlan.getPhysicalVertexList());
@@ -72,13 +73,20 @@ public final class TaskMappingBuilder {
      */
     private static void appendVertices(
             List<Map<String, Object>> items,
-            SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore,
+            SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+                    ownedSlotProfilesStore,
             List<TaskGroupVertex> vertices) {
         for (TaskGroupVertex v : vertices) {
             TaskGroup taskGroup = v.getTaskGroup();
             TaskGroupLocation location = taskGroup.getTaskGroupLocation();
             SlotAllocation slotProfile = getSlotProfile(ownedSlotProfilesStore, location);
-            String worker = slotProfile == null ? null : "[" + slotProfile.workerEndpoint().getHost() + "]:" + slotProfile.workerEndpoint().getPort();
+            String worker =
+                    slotProfile == null
+                            ? null
+                            : "["
+                                    + slotProfile.workerEndpoint().getHost()
+                                    + "]:"
+                                    + slotProfile.workerEndpoint().getPort();
             String taskGroupName = null;
             try {
                 taskGroupName =
@@ -105,7 +113,9 @@ public final class TaskMappingBuilder {
     }
 
     private static SlotAllocation getSlotProfile(
-            SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore, TaskGroupLocation location) {
+            SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+                    ownedSlotProfilesStore,
+            TaskGroupLocation location) {
         Object map = ownedSlotProfilesStore.get(location.getPipelineLocation());
         if (!(map instanceof Map)) {
             return null;

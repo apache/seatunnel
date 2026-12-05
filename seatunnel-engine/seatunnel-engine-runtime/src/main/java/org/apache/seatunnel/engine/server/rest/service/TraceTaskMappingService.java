@@ -29,13 +29,16 @@ public class TraceTaskMappingService {
     private final Supplier<EngineMember> localCoordinator;
     private final LongFunction<String> remoteMapping;
 
-    public TraceTaskMappingService(Supplier<EngineMember> localCoordinator, LongFunction<String> remoteMapping) {
+    public TraceTaskMappingService(
+            Supplier<EngineMember> localCoordinator, LongFunction<String> remoteMapping) {
         this.localCoordinator = localCoordinator;
         this.remoteMapping = remoteMapping;
     }
 
     public String getJobTaskMappingJson(long jobId) {
         EngineMember coordinator = localCoordinator.get();
-        return coordinator == null ? remoteMapping.apply(jobId) : JsonUtils.toJsonString(TaskMappingBuilder.build(coordinator, jobId));
+        return coordinator == null
+                ? remoteMapping.apply(jobId)
+                : JsonUtils.toJsonString(TaskMappingBuilder.build(coordinator, jobId));
     }
 }

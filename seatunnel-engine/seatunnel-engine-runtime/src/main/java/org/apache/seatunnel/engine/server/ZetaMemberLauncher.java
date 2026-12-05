@@ -36,15 +36,20 @@ public final class ZetaMemberLauncher {
      * @return a handle that the caller closes to stop the member
      * @throws IllegalArgumentException if the selected provider is unavailable or ambiguous
      */
-    public static RunningSeaTunnelServer start(MemberConfiguration configuration, String instanceName, ResourceManagerDeployment resourceManagerFactory) {
+    public static RunningSeaTunnelServer start(
+            MemberConfiguration configuration,
+            String instanceName,
+            ResourceManagerDeployment resourceManagerFactory) {
         EngineConfig engine = configuration.getEngineConfig();
         engine.validateBackends();
         String selected = engine.getClusterBackend();
         MemberProvider provider = null;
-        for (MemberProvider candidate : ServiceLoader.load(MemberProvider.class, MemberProvider.class.getClassLoader())) {
+        for (MemberProvider candidate :
+                ServiceLoader.load(MemberProvider.class, MemberProvider.class.getClassLoader())) {
             if (candidate.identifier().equals(selected)) {
                 if (provider != null) {
-                    throw new IllegalArgumentException("Multiple member providers registered for " + selected);
+                    throw new IllegalArgumentException(
+                            "Multiple member providers registered for " + selected);
                 }
                 provider = candidate;
             }

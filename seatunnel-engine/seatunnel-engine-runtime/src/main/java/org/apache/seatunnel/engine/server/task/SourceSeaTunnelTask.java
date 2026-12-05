@@ -103,9 +103,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
                 sourceProducedType = sourceFlow.getAction().getSource().getProducedType();
             }
             EngineConfig engineConfig =
-                    getExecutionContext()
-                            .getTaskExecutionService()
-                            .getEngineConfig();
+                    getExecutionContext().getTaskExecutionService().getEngineConfig();
             this.collector =
                     new SeaTunnelSourceCollector<>(
                             checkpointLock,
@@ -155,8 +153,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
         ((SourceFlowLifeCycle<T, SplitT>) startFlowLifeCycle).collect();
     }
 
-    @NonNull
-    @Override
+    @NonNull @Override
     public ProgressState call() throws Exception {
         stateProcess();
         return progress.toState();

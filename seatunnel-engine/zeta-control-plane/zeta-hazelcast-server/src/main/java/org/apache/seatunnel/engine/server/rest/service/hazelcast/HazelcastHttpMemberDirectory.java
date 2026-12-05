@@ -51,14 +51,20 @@ public final class HazelcastHttpMemberDirectory implements HttpMemberDirectory {
     @Override
     public Iterable<ExecutionAddress> members() {
         return nodeEngine.getClusterService().getMembers().stream()
-                .map(member -> new ExecutionAddress(member.getAddress().getHost(), member.getAddress().getPort()))
+                .map(
+                        member ->
+                                new ExecutionAddress(
+                                        member.getAddress().getHost(),
+                                        member.getAddress().getPort()))
                 .collect(Collectors.toList());
     }
 
     @Override
     public int httpPort(ExecutionAddress member) throws InterruptedException, ExecutionException {
         Address address = Address.createUnresolvedAddress(member.getHostname(), member.getPort());
-        return NodeEngineUtil.<Integer>sendOperationToMemberNode(nodeEngine, new GetNodeHttpPortOperation(), address).get();
+        return NodeEngineUtil.<Integer>sendOperationToMemberNode(
+                        nodeEngine, new GetNodeHttpPortOperation(), address)
+                .get();
     }
 
     private SeaTunnelServer server() {

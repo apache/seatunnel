@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -37,17 +38,20 @@ import java.util.concurrent.Future;
 /** Invokes the worker operations and decodes the compressed format used by SeaTunnel 3.1.0. */
 public final class HazelcastWorkerMetricQueries implements WorkerMetricQueries {
     private final NodeEngineImpl nodeEngine;
+
     public HazelcastWorkerMetricQueries(NodeEngineImpl nodeEngine) {
         this.nodeEngine = nodeEngine;
     }
 
     @Override
-    public Future<RawJobMetrics> jobs(MemberEndpoint worker, Set<Long> jobIds, String[] metricPrefixes) {
+    public Future<RawJobMetrics> jobs(
+            MemberEndpoint worker, Set<Long> jobIds, String[] metricPrefixes) {
         return request(worker, new GetMetricsOperation(jobIds, metricPrefixes));
     }
 
     @Override
-    public Future<RawJobMetrics> taskGroups(MemberEndpoint worker, List<TaskGroupLocation> locations) {
+    public Future<RawJobMetrics> taskGroups(
+            MemberEndpoint worker, List<TaskGroupLocation> locations) {
         return request(worker, new GetTaskGroupMetricsOperation(locations));
     }
 

@@ -21,9 +21,9 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
+import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
-import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -120,7 +120,8 @@ public class CheckpointCoordinator extends PipelineCheckpointCoordinator {
     private CheckpointTaskGateway legacyGateway() {
         CheckpointTaskGateway gateway = workerGateway();
         return gateway instanceof HazelcastCheckpointTaskGateway
-                ? ((HazelcastCheckpointTaskGateway) gateway).legacyProtocol() : gateway;
+                ? ((HazelcastCheckpointTaskGateway) gateway).legacyProtocol()
+                : gateway;
     }
 
     private static InvocationFuture<?>[] legacyInvocations(CompletableFuture<?>[] calls) {

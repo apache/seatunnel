@@ -26,11 +26,11 @@ import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -40,31 +40,44 @@ public class DefaultSlotService extends WorkerSlotService implements SlotService
     private final NodeEngineImpl node;
     private final ResourceManagerGateway resources;
 
-    public DefaultSlotService(NodeEngineImpl node, TaskExecutionService tasks, SlotServiceConfig config) {
+    public DefaultSlotService(
+            NodeEngineImpl node, TaskExecutionService tasks, SlotServiceConfig config) {
         this(node, tasks, config, null);
     }
 
-    public DefaultSlotService(NodeEngineImpl node, WorkerTaskExecutor tasks, SlotServiceConfig config, ResourceManagerGateway resources) {
-        super("hz." + node.getHazelcastInstance().getName() + ".seaTunnel.slotService.thread", tasks, config);
+    public DefaultSlotService(
+            NodeEngineImpl node,
+            WorkerTaskExecutor tasks,
+            SlotServiceConfig config,
+            ResourceManagerGateway resources) {
+        super(
+                "hz." + node.getHazelcastInstance().getName() + ".seaTunnel.slotService.thread",
+                tasks,
+                config);
         this.node = node;
         this.resources = resources;
     }
 
-    @Override protected MemberEndpoint localEndpoint() {
+    @Override
+    protected MemberEndpoint localEndpoint() {
         return HazelcastMemberEndpoints.toEndpoint(node.getThisAddress());
     }
 
-    @Override protected SlotProfile newSlot(int slotId, ResourceProfile capacity, String sequence) {
+    @Override
+    protected SlotProfile newSlot(int slotId, ResourceProfile capacity, String sequence) {
         return new SlotProfile(node.getThisAddress(), slotId, capacity, sequence);
     }
 
-    @Override protected WorkerProfile newWorkerProfile() {
+    @Override
+    protected WorkerProfile newWorkerProfile() {
         WorkerProfile profile = new WorkerProfile(node.getThisAddress());
-        profile.setAttributes(MemberRpcCapabilities.slotTags(node.getLocalMember().getAttributes()));
+        profile.setAttributes(
+                MemberRpcCapabilities.slotTags(node.getLocalMember().getAttributes()));
         return profile;
     }
 
-    @Override protected void reportHeartbeat(WorkerResources worker) {
+    @Override
+    protected void reportHeartbeat(WorkerResources worker) {
         if (resources == null) {
             sendToMaster(new WorkerHeartbeatOperation(WorkerProfile.forWire(worker))).join();
         } else {

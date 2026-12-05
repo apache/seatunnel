@@ -18,43 +18,43 @@
 package org.apache.seatunnel.engine.server.rest.service.hazelcast;
 
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
+import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-
-import java.util.List;
-
-import java.util.Collections;
-
-import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.operation.CancelJobOperation;
-import org.apache.seatunnel.engine.server.operation.SavePointJobOperation;
-import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobCheckpointOperation;
-import org.apache.seatunnel.engine.server.operation.GetJobInfoOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobDiagnosticsOperation;
+import org.apache.seatunnel.engine.server.operation.GetJobInfoOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobMetricsOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
+import org.apache.seatunnel.engine.server.operation.SavePointJobOperation;
+import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
 import org.apache.seatunnel.engine.server.rest.service.JobHeader;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
+import java.util.Collections;
+import java.util.List;
+
 /** Uses the released member operations and payload layout for HTTP job requests. */
 public final class HazelcastRestJobGateway implements RestJobGateway {
     private final NodeEngineImpl nodeEngine;
+
     public HazelcastRestJobGateway(NodeEngineImpl nodeEngine) {
         this.nodeEngine = nodeEngine;
     }
@@ -123,60 +123,84 @@ public final class HazelcastRestJobGateway implements RestJobGateway {
 
     @Override
     public String metrics(long jobId) {
-        return NodeEngineUtil.<String>sendOperationToMasterNode(nodeEngine, new GetJobMetricsOperation(jobId)).join();
+        return NodeEngineUtil.<String>sendOperationToMasterNode(
+                        nodeEngine, new GetJobMetricsOperation(jobId))
+                .join();
     }
 
     @Override
     public JobStatus status(long jobId) {
-        return JobStatus.values()[NodeEngineUtil.<Integer>sendOperationToMasterNode(nodeEngine, new GetJobStatusOperation(jobId)).join()];
+        return JobStatus.values()[
+                NodeEngineUtil.<Integer>sendOperationToMasterNode(
+                                nodeEngine, new GetJobStatusOperation(jobId))
+                        .join()];
     }
 
     @Override
     public String diagnostics(long jobId) {
-        return NodeEngineUtil.<String>sendOperationToMasterNode(nodeEngine, new GetJobDiagnosticsOperation(jobId)).join();
+        return NodeEngineUtil.<String>sendOperationToMasterNode(
+                        nodeEngine, new GetJobDiagnosticsOperation(jobId))
+                .join();
     }
 
     @Override
     public JobDAGInfo dag(long jobId) {
-            Object response =
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine, new GetJobInfoOperation(jobId))
-                            .join();
-            if (response == null) {
-                return null;
-            }
-            if (response instanceof JobDAGInfo) {
-                return (JobDAGInfo) response;
-            }
-            if (response instanceof Data) {
-                return nodeEngine.getSerializationService().toObject((Data) response);
-            }
+        Object response =
+                NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new GetJobInfoOperation(jobId))
+                        .join();
+        if (response == null) {
             return null;
+        }
+        if (response instanceof JobDAGInfo) {
+            return (JobDAGInfo) response;
+        }
+        if (response instanceof Data) {
+            return nodeEngine.getSerializationService().toObject((Data) response);
+        }
+        return null;
     }
 
     @Override
     public List<JobPipelineCheckpointData> checkpoints(long jobId, RestoreMode mode) {
-        Object response = NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new GetJobCheckpointOperation(jobId, mode)).join();
-        return response == null ? Collections.emptyList() : nodeEngine.getSerializationService().toObject(response);
+        Object response =
+                NodeEngineUtil.sendOperationToMasterNode(
+                                nodeEngine, new GetJobCheckpointOperation(jobId, mode))
+                        .join();
+        return response == null
+                ? Collections.emptyList()
+                : nodeEngine.getSerializationService().toObject(response);
     }
 
     @Override
     public void cancel(long jobId, boolean force) {
-        NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new CancelJobOperation(jobId, force)).join();
+        NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new CancelJobOperation(jobId, force))
+                .join();
     }
 
     @Override
     public void savepoint(long jobId) {
-        NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new SavePointJobOperation(jobId)).join();
+        NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new SavePointJobOperation(jobId))
+                .join();
     }
 
     @Override
     public void submit(JobDeployment job, EngineMember localServer) {
-        Data data = nodeEngine.getSerializationService().toData(JobImmutableInformation.forWire(job));
+        Data data =
+                nodeEngine.getSerializationService().toData(JobImmutableInformation.forWire(job));
         if (localServer.isMasterNode()) {
-            localServer.getCoordinatorService().submitDeployment(job.getJobId(), HazelcastDeploymentPayloadCodec.bytes(data), job.isStartWithSavePoint()).join();
+            localServer
+                    .getCoordinatorService()
+                    .submitDeployment(
+                            job.getJobId(),
+                            HazelcastDeploymentPayloadCodec.bytes(data),
+                            job.isStartWithSavePoint())
+                    .join();
         } else {
-            NodeEngineUtil.sendOperationToMasterNode(nodeEngine, new SubmitJobOperation(job.getJobId(), data, job.isStartWithSavePoint())).join();
+            NodeEngineUtil.sendOperationToMasterNode(
+                            nodeEngine,
+                            new SubmitJobOperation(
+                                    job.getJobId(), data, job.isStartWithSavePoint()))
+                    .join();
         }
     }
 }

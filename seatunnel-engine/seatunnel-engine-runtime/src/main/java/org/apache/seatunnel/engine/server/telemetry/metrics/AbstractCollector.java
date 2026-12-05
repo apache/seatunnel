@@ -20,8 +20,8 @@ package org.apache.seatunnel.engine.server.telemetry.metrics;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

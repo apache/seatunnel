@@ -34,19 +34,28 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 public final class CheckpointDataSerializerHook implements DataSerializerHook {
 
-    public static final int CHECKPOINT_BARRIER_TRIGGER_OPERATOR = LegacyCheckpointTypeIds.CHECKPOINT_BARRIER_TRIGGER_OPERATOR;
-    public static final int CHECKPOINT_FINISHED_OPERATOR = LegacyCheckpointTypeIds.CHECKPOINT_FINISHED_OPERATOR;
+    public static final int CHECKPOINT_BARRIER_TRIGGER_OPERATOR =
+            LegacyCheckpointTypeIds.CHECKPOINT_BARRIER_TRIGGER_OPERATOR;
+    public static final int CHECKPOINT_FINISHED_OPERATOR =
+            LegacyCheckpointTypeIds.CHECKPOINT_FINISHED_OPERATOR;
     public static final int TASK_ACK_OPERATOR = LegacyCheckpointTypeIds.TASK_ACK_OPERATOR;
 
-    public static final int TASK_REPORT_STATUS_OPERATOR = LegacyCheckpointTypeIds.TASK_REPORT_STATUS_OPERATOR;
+    public static final int TASK_REPORT_STATUS_OPERATOR =
+            LegacyCheckpointTypeIds.TASK_REPORT_STATUS_OPERATOR;
 
-    public static final int NOTIFY_TASK_RESTORE_OPERATOR = LegacyCheckpointTypeIds.NOTIFY_TASK_RESTORE_OPERATOR;
-    public static final int NOTIFY_TASK_START_OPERATOR = LegacyCheckpointTypeIds.NOTIFY_TASK_START_OPERATOR;
-    public static final int CHECKPOINT_ERROR_REPORT_OPERATOR = LegacyCheckpointTypeIds.CHECKPOINT_ERROR_REPORT_OPERATOR;
-    public static final int TRIGGER_SCHEMA_CHANGE_BEFORE_CHECKPOINT_OPERATOR = LegacyCheckpointTypeIds.TRIGGER_SCHEMA_CHANGE_BEFORE_CHECKPOINT_OPERATOR;
-    public static final int TRIGGER_SCHEMA_CHANGE_AFTER_CHECKPOINT_OPERATOR = LegacyCheckpointTypeIds.TRIGGER_SCHEMA_CHANGE_AFTER_CHECKPOINT_OPERATOR;
+    public static final int NOTIFY_TASK_RESTORE_OPERATOR =
+            LegacyCheckpointTypeIds.NOTIFY_TASK_RESTORE_OPERATOR;
+    public static final int NOTIFY_TASK_START_OPERATOR =
+            LegacyCheckpointTypeIds.NOTIFY_TASK_START_OPERATOR;
+    public static final int CHECKPOINT_ERROR_REPORT_OPERATOR =
+            LegacyCheckpointTypeIds.CHECKPOINT_ERROR_REPORT_OPERATOR;
+    public static final int TRIGGER_SCHEMA_CHANGE_BEFORE_CHECKPOINT_OPERATOR =
+            LegacyCheckpointTypeIds.TRIGGER_SCHEMA_CHANGE_BEFORE_CHECKPOINT_OPERATOR;
+    public static final int TRIGGER_SCHEMA_CHANGE_AFTER_CHECKPOINT_OPERATOR =
+            LegacyCheckpointTypeIds.TRIGGER_SCHEMA_CHANGE_AFTER_CHECKPOINT_OPERATOR;
 
-    public static final int CHECKPOINT_END_OPERATOR = LegacyCheckpointTypeIds.CHECKPOINT_END_OPERATOR;
+    public static final int CHECKPOINT_END_OPERATOR =
+            LegacyCheckpointTypeIds.CHECKPOINT_END_OPERATOR;
 
     public static final int FACTORY_ID = LegacyCheckpointTypeIds.FACTORY_ID;
 

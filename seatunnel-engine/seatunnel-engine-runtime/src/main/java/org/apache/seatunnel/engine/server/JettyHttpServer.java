@@ -25,13 +25,13 @@ import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletContextHandle
 import org.apache.seatunnel.shade.org.eclipse.jetty.servlet.ServletHolder;
 import org.apache.seatunnel.shade.org.eclipse.jetty.util.ssl.SslContextFactory;
 
-import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.rpc.ZetaRpcClient;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.WebUiFragmentRedirectFilter;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
+import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.AllNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointHistoryServlet;
@@ -138,9 +138,7 @@ public class JettyHttpServer {
      */
     public int getHttpPort() {
         int boundPort = httpConnector == null ? -1 : httpConnector.getLocalPort();
-        return boundPort > 0
-                ? boundPort
-                : httpConfig.getPort();
+        return boundPort > 0 ? boundPort : httpConfig.getPort();
     }
 
     protected static void configureHttps(Server server, HttpConfig httpConfig) {
@@ -213,16 +211,20 @@ public class JettyHttpServer {
         context.addServlet(
                 new ServletHolder(new ZetaRpcServlet(jobInfoService)), ZetaRpcClient.PATH);
 
-        ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(services.getOverview()));
+        ServletHolder overviewHolder =
+                new ServletHolder(new OverviewServlet(services.getOverview()));
         ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(jobInfoService));
-        ServletHolder pendingJobsHolder = new ServletHolder(new PendingJobsServlet(services.getPendingJobs()));
-        ServletHolder finishedJobsHolder = new ServletHolder(new FinishedJobsServlet(jobInfoService));
+        ServletHolder pendingJobsHolder =
+                new ServletHolder(new PendingJobsServlet(services.getPendingJobs()));
+        ServletHolder finishedJobsHolder =
+                new ServletHolder(new FinishedJobsServlet(jobInfoService));
         ServletHolder systemMonitoringHolder =
                 new ServletHolder(new SystemMonitoringServlet(services.getSystemMonitoring()));
         ServletHolder workerResourceHolder =
                 new ServletHolder(new WorkerResourceServlet(services.getWorkerResource()));
         ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(jobInfoService));
-        ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(services.getThreadDump()));
+        ServletHolder threadDumpHolder =
+                new ServletHolder(new ThreadDumpServlet(services.getThreadDump()));
 
         ServletHolder submitJobHolder = new ServletHolder(new SubmitJobServlet(jobInfoService));
         ServletHolder submitJobByUploadFileHolder =
@@ -231,8 +233,10 @@ public class JettyHttpServer {
         ServletHolder submitJobsHolder = new ServletHolder(new SubmitJobsServlet(jobInfoService));
         ServletHolder stopJobHolder = new ServletHolder(new StopJobServlet(jobInfoService));
         ServletHolder stopJobsHolder = new ServletHolder(new StopJobsServlet(jobInfoService));
-        ServletHolder encryptConfigHolder = new ServletHolder(new EncryptConfigServlet(services.getEncryptConfig()));
-        ServletHolder updateTagsHandler = new ServletHolder(new UpdateTagsServlet(services.getUpdateTags()));
+        ServletHolder encryptConfigHolder =
+                new ServletHolder(new EncryptConfigServlet(services.getEncryptConfig()));
+        ServletHolder updateTagsHandler =
+                new ServletHolder(new UpdateTagsServlet(services.getUpdateTags()));
 
         ServletHolder runningThreadsHolder =
                 new ServletHolder(new RunningThreadsServlet(services.getRunningThread()));
@@ -241,17 +245,25 @@ public class JettyHttpServer {
                 new ServletHolder(new AllNodeLogServlet(services.getLog(), httpConfig));
         ServletHolder currentNodeLogServlet =
                 new ServletHolder(new CurrentNodeLogServlet(services.getLog(), httpConfig));
-        ServletHolder allLogNameServlet = new ServletHolder(new AllLogNameServlet(services.getLog(), httpConfig));
-        ServletHolder loggersServlet = new ServletHolder(new LoggersServlet(services.getLoggerLevel()));
+        ServletHolder allLogNameServlet =
+                new ServletHolder(new AllLogNameServlet(services.getLog(), httpConfig));
+        ServletHolder loggersServlet =
+                new ServletHolder(new LoggersServlet(services.getLoggerLevel()));
 
-        ServletHolder metricsServlet = new ServletHolder(new MetricsServlet(services.getMetricSamples()));
+        ServletHolder metricsServlet =
+                new ServletHolder(new MetricsServlet(services.getMetricSamples()));
         ServletHolder realtimeMetricsServlet =
-                new ServletHolder(new RealtimeMetricsServlet(services.getMasterNode(), services.getRealtimeMetrics()));
-        ServletHolder optionRulesHolder = new ServletHolder(new OptionRulesServlet(services.getOptionRules()));
+                new ServletHolder(
+                        new RealtimeMetricsServlet(
+                                services.getMasterNode(), services.getRealtimeMetrics()));
+        ServletHolder optionRulesHolder =
+                new ServletHolder(new OptionRulesServlet(services.getOptionRules()));
         ServletHolder checkpointOverviewHolder =
-                new ServletHolder(new CheckpointOverviewServlet(services.getCheckpointMonitorRest()));
+                new ServletHolder(
+                        new CheckpointOverviewServlet(services.getCheckpointMonitorRest()));
         ServletHolder checkpointHistoryHolder =
-                new ServletHolder(new CheckpointHistoryServlet(services.getCheckpointMonitorRest()));
+                new ServletHolder(
+                        new CheckpointHistoryServlet(services.getCheckpointMonitorRest()));
 
         context.addServlet(overviewHolder, convertUrlToPath(REST_URL_OVERVIEW));
         context.addServlet(runningJobsHolder, convertUrlToPath(REST_URL_RUNNING_JOBS));

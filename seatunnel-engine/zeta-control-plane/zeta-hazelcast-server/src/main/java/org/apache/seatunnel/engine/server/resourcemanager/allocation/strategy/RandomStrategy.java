@@ -16,12 +16,14 @@
  */
 
 package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
+
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
-import java.util.List;
-import java.util.Optional;
+
 /** The 3.1 random selection API. */
 public class RandomStrategy extends RandomWorkerSelection implements SlotAllocationStrategy {
-    @Override public java.util.Optional<WorkerProfile> selectWorker(java.util.List<WorkerProfile> candidates) {
+    @Override
+    public java.util.Optional<WorkerProfile> selectWorker(
+            java.util.List<WorkerProfile> candidates) {
         return choose(new java.util.ArrayList<>(candidates)).map(WorkerProfile::forWire);
     }
 }

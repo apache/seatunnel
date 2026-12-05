@@ -17,9 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
-import org.apache.seatunnel.shade.org.eclipse.jetty.server.Connector;
-import org.apache.seatunnel.shade.org.eclipse.jetty.server.ServerConnector;
-
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;

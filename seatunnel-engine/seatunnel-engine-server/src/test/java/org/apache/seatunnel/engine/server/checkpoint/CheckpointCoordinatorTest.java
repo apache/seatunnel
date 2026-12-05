@@ -1298,7 +1298,8 @@ public class CheckpointCoordinatorTest
             CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
 
-            // startPipelineTasks() must return a non-null empty array so allOf(...).join() succeeds.
+            // startPipelineTasks() must return a non-null empty array so allOf(...).join()
+            // succeeds.
             Mockito.doReturn(new InvocationFuture[0]).when(spy).startPipelineTasks();
 
             // Simulate notifyCompleted failure.

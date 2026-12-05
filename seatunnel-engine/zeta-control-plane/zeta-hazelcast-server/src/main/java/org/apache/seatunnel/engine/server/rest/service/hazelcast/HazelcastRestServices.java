@@ -17,30 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest.service.hazelcast;
 
-import lombok.extern.slf4j.Slf4j;
-
-import java.util.LinkedHashMap;
-
-import java.util.concurrent.Future;
-
-import com.hazelcast.cluster.Address;
-
-import com.hazelcast.cluster.Member;
-
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
-
-import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
-
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-
 import org.apache.seatunnel.engine.common.Constant;
-
-import java.util.Map;
-
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.MemberServices;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.EngineMember;
-import org.apache.seatunnel.engine.server.rest.service.RestServices;
+import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
@@ -48,12 +30,21 @@ import org.apache.seatunnel.engine.server.rest.service.LogService;
 import org.apache.seatunnel.engine.server.rest.service.LoggerLevelService;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
 import org.apache.seatunnel.engine.server.rest.service.OverviewService;
+import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.service.RunningThreadService;
 import org.apache.seatunnel.engine.server.rest.service.SystemMonitoringService;
 import org.apache.seatunnel.engine.server.rest.service.ThreadDumpService;
 import org.apache.seatunnel.engine.server.rest.service.UpdateTagsService;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.Future;
 
 /** Connects the legacy cluster services to the HTTP API during Hazelcast bootstrap. */
 @Slf4j
@@ -92,17 +83,26 @@ public final class HazelcastRestServices {
     }
 
     public static SystemMonitoringService systemMonitoring(NodeEngineImpl nodeEngine) {
-        return new SystemMonitoringService(() -> requestHealthMetrics(nodeEngine), () ->
-                findServer(nodeEngine, false).getSeaTunnelConfig().getEngineConfig().getHealthMetricsTimeoutSeconds());
+        return new SystemMonitoringService(
+                () -> requestHealthMetrics(nodeEngine),
+                () ->
+                        findServer(nodeEngine, false)
+                                .getSeaTunnelConfig()
+                                .getEngineConfig()
+                                .getHealthMetricsTimeoutSeconds());
     }
 
-    private static Map<ExecutionAddress, Future<String>> requestHealthMetrics(NodeEngineImpl nodeEngine) {
+    private static Map<ExecutionAddress, Future<String>> requestHealthMetrics(
+            NodeEngineImpl nodeEngine) {
         Map<ExecutionAddress, Future<String>> requests = new LinkedHashMap<>();
         for (Member member : nodeEngine.getHazelcastInstance().getCluster().getMembers()) {
             Address address = member.getAddress();
             ExecutionAddress endpoint = new ExecutionAddress(address.getHost(), address.getPort());
             try {
-                requests.put(endpoint, NodeEngineUtil.sendOperationToMemberNode(nodeEngine, new GetClusterHealthMetricsOperation(), address));
+                requests.put(
+                        endpoint,
+                        NodeEngineUtil.sendOperationToMemberNode(
+                                nodeEngine, new GetClusterHealthMetricsOperation(), address));
             } catch (Exception e) {
                 log.error("Failed to send cluster health metrics request to {}", address, e);
                 requests.put(endpoint, null);
@@ -117,8 +117,11 @@ public final class HazelcastRestServices {
         HazelcastCheckpointReader remoteCheckpoints = new HazelcastCheckpointReader(nodeEngine);
         HazelcastHttpMemberDirectory httpMembers = new HazelcastHttpMemberDirectory(nodeEngine);
         return new RestServices(
-                new CheckpointMonitorRestService(() -> server.usesLocalCheckpointOverview() && !server.isMasterNode()
-                        ? remoteCheckpoints : server.getCheckpointMonitorService()),
+                new CheckpointMonitorRestService(
+                        () ->
+                                server.usesLocalCheckpointOverview() && !server.isMasterNode()
+                                        ? remoteCheckpoints
+                                        : server.getCheckpointMonitorService()),
                 new EncryptConfigService(),
                 new JobInfoService(new HazelcastRestJobGateway(nodeEngine)),
                 new LogService(httpMembers),

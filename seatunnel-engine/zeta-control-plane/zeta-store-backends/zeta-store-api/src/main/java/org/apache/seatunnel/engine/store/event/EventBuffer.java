@@ -20,9 +20,9 @@ package org.apache.seatunnel.engine.store.event;
 /**
  * A bounded, sequence-addressed buffer of job events.
  *
- * <p>Each consumer owns its cursor. Reading leaves events available to other consumers.
- * Once a batch has been delivered, advance the cursor by {@link EventBufferBatch#readCount()}.
- * The producer can overwrite old events while a consumer is reading or delivering a batch.
+ * <p>Each consumer owns its cursor. Reading leaves events available to other consumers. Once a
+ * batch has been delivered, advance the cursor by {@link EventBufferBatch#readCount()}. The
+ * producer can overwrite old events while a consumer is reading or delivering a batch.
  *
  * @param <T> event type
  */
@@ -46,8 +46,8 @@ public interface EventBuffer<T> {
     long tailSequence();
 
     /**
-     * Schedules an append. A full buffer overwrites its oldest event. Returning from this call
-     * does not acknowledge that a remote member has stored the event.
+     * Schedules an append. A full buffer overwrites its oldest event. Returning from this call does
+     * not acknowledge that a remote member has stored the event.
      *
      * @param event event to append
      */
@@ -58,8 +58,8 @@ public interface EventBuffer<T> {
      * zero, the method can return an empty batch when the consumer has caught up. A positive
      * minimum may block until enough events are available.
      *
-     * <p>If the producer overwrites the requested sequence before the read completes, the
-     * consumer must obtain a fresh {@link #headSequence()} before resuming.
+     * <p>If the producer overwrites the requested sequence before the read completes, the consumer
+     * must obtain a fresh {@link #headSequence()} before resuming.
      *
      * @param startSequence sequence of the first event to read
      * @param minCount minimum number of events to wait for

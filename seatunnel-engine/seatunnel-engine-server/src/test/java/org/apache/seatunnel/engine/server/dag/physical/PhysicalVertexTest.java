@@ -23,8 +23,6 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.flow.PhysicalExecutionFlow;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -32,6 +30,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;

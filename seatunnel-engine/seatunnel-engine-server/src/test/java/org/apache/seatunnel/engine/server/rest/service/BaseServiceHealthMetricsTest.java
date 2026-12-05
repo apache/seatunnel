@@ -20,22 +20,22 @@ package org.apache.seatunnel.engine.server.rest.service;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Future;
-
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Verifies the member-collection contract of {@link
- * SystemMonitoringService#getSystemMonitoringInformationJsonValues()}: all members share one deadline, and
- * members whose metrics are not collected are still reported with their address and an error marker
- * instead of an anonymous empty object.
+ * SystemMonitoringService#getSystemMonitoringInformationJsonValues()}: all members share one
+ * deadline, and members whose metrics are not collected are still reported with their address and
+ * an error marker instead of an anonymous empty object.
  */
 public class BaseServiceHealthMetricsTest {
 
@@ -63,7 +63,9 @@ public class BaseServiceHealthMetricsTest {
         Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
         futures.put(address(5801), future(null));
 
-        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
+        ArrayNode values =
+                new SystemMonitoringService(() -> futures, () -> 1)
+                        .getSystemMonitoringInformationJsonValues();
 
         Assertions.assertEquals(1, values.size());
         assertTimeoutEntry((ObjectNode) values.get(0), "127.0.0.1", 5801);
@@ -80,7 +82,9 @@ public class BaseServiceHealthMetricsTest {
                 future("isMaster=true, host=127.0.0.1, port=5804, heap.memory.used=135.7M"));
 
         long startNanos = System.nanoTime();
-        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
+        ArrayNode values =
+                new SystemMonitoringService(() -> futures, () -> 1)
+                        .getSystemMonitoringInformationJsonValues();
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
         Assertions.assertEquals(4, values.size());
@@ -105,7 +109,9 @@ public class BaseServiceHealthMetricsTest {
 
         Thread.currentThread().interrupt();
         try {
-            ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
+            ArrayNode values =
+                    new SystemMonitoringService(() -> futures, () -> 1)
+                            .getSystemMonitoringInformationJsonValues();
             Assertions.assertEquals(0, values.size());
             Assertions.assertTrue(hanging.isDone() && hanging.isCancelled());
         } finally {
@@ -121,7 +127,9 @@ public class BaseServiceHealthMetricsTest {
         failed.completeExceptionally(new RuntimeException("boom"));
         futures.put(address(5801), failed);
 
-        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
+        ArrayNode values =
+                new SystemMonitoringService(() -> futures, () -> 1)
+                        .getSystemMonitoringInformationJsonValues();
 
         Assertions.assertEquals(1, values.size());
         ObjectNode entry = (ObjectNode) values.get(0);
@@ -135,7 +143,9 @@ public class BaseServiceHealthMetricsTest {
         Map<ExecutionAddress, Future<String>> futures = new LinkedHashMap<>();
         futures.put(address(5801), null);
 
-        ArrayNode values = new SystemMonitoringService(() -> futures, () -> 1).getSystemMonitoringInformationJsonValues();
+        ArrayNode values =
+                new SystemMonitoringService(() -> futures, () -> 1)
+                        .getSystemMonitoringInformationJsonValues();
 
         Assertions.assertEquals(1, values.size());
         ObjectNode entry = (ObjectNode) values.get(0);

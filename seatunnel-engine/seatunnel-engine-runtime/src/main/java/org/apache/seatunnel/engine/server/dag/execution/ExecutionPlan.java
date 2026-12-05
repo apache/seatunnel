@@ -30,8 +30,7 @@ public class ExecutionPlan {
     private final JobDeployment jobImmutableInformation;
 
     public ExecutionPlan(
-            @NonNull List<Pipeline> pipelines,
-            @NonNull JobDeployment jobImmutableInformation) {
+            @NonNull List<Pipeline> pipelines, @NonNull JobDeployment jobImmutableInformation) {
         this.pipelines = pipelines;
         this.jobImmutableInformation = jobImmutableInformation;
     }

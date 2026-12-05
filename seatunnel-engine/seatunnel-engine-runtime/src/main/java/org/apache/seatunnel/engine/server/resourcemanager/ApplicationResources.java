@@ -23,12 +23,16 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 /** The driver-owned external workers and terminal application status observed by the job runner. */
 public interface ApplicationResources extends AutoCloseable {
     /** Shuts down the resource manager and releases the driver. */
-    @Override void close();
+    @Override
+    void close();
     /** Returns the platform application identifier. */
     String getApplicationId();
     /** Completes exceptionally on the first worker or allocation failure. */
     CompletableFuture<Void> getFailureFuture();
-    /** Waits for platform allocation and engine registration through the configured startup deadline. */
+    /**
+     * Waits for platform allocation and engine registration through the configured startup
+     * deadline.
+     */
     void awaitWorkerRegistration() throws Exception;
     /** Releases allocated processes and awaits outstanding platform cleanup. */
     void stopApplicationWorkers() throws Exception;

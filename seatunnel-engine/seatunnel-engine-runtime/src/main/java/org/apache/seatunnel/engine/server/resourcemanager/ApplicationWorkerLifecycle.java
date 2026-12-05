@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
-import java.util.function.IntSupplier;
-import java.util.function.Supplier;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
@@ -42,6 +40,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 /** Starts, observes and releases application workers through their platform driver. */
 @Slf4j

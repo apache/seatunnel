@@ -82,7 +82,9 @@ public class HttpConfig implements Serializable {
     private int uploadMaxFileSizeMb =
             ServerConfigOptions.MasterServerConfigOptions.UPLOAD_MAX_FILE_SIZE_MB.defaultValue();
 
-    /** The maximum total size in MB of a multipart request. A value {@code <= 0} means unlimited. */
+    /**
+     * The maximum total size in MB of a multipart request. A value {@code <= 0} means unlimited.
+     */
     private int uploadMaxRequestSizeMb =
             ServerConfigOptions.MasterServerConfigOptions.UPLOAD_MAX_REQUEST_SIZE_MB.defaultValue();
 
@@ -102,7 +104,8 @@ public class HttpConfig implements Serializable {
     }
 
     public void setPort(int port) {
-        checkArgument(port > 0, ServerConfigOptions.MasterServerConfigOptions.HTTP + " must be > 0");
+        checkArgument(
+                port > 0, ServerConfigOptions.MasterServerConfigOptions.HTTP + " must be > 0");
         this.port = port;
     }
 }

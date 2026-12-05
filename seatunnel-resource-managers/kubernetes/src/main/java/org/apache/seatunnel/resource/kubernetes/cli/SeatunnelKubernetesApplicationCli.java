@@ -22,8 +22,8 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
-import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.application.MemberApplicationRunner;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
@@ -159,7 +159,8 @@ public final class SeatunnelKubernetesApplicationCli {
             return ZetaMemberLauncher.start(
                     engineConfiguration,
                     null,
-                    new ResourceManagerDeployment(DeployType.KUBERNETES, id, specification, driver));
+                    new ResourceManagerDeployment(
+                            DeployType.KUBERNETES, id, specification, driver));
         } catch (Exception failure) {
             try {
                 driver.close();

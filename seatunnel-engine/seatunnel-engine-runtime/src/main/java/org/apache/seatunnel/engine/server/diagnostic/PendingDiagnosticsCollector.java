@@ -21,8 +21,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
@@ -280,8 +280,7 @@ public final class PendingDiagnosticsCollector {
             return snapshot;
         }
         try {
-            Map<MemberEndpoint, WorkerResources> registerWorker =
-                    resourceManager.snapshotWorkers();
+            Map<MemberEndpoint, WorkerResources> registerWorker = resourceManager.snapshotWorkers();
             if (registerWorker == null) {
                 return snapshot;
             }

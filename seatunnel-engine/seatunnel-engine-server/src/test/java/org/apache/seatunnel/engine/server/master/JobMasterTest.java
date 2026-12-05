@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.master;
 
-import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
@@ -35,25 +33,27 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
-import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
+import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.UnknownPhysicalPlanException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.task.CoordinatorTask;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -152,7 +152,8 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                         () ->
                                 // Why equals CANCELED or FAILED? because handleCheckpointError
                                 // should call by PipelineCheckpointCoordinator,
-                                // before do this, PipelineCheckpointCoordinator should be failed. Anyway,
+                                // before do this, PipelineCheckpointCoordinator should be failed.
+                                // Anyway,
                                 // use handleCheckpointError not good to test checkpoint timeout.
                                 Assertions.assertTrue(
                                         jobMasterCompleteFuture.isDone()
@@ -560,7 +561,9 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 server.getCoordinatorService().getJobHistoryService(),
                 new HazelcastJobStateStore(runningJobStateIMap),
                 new HazelcastStateTimestampStateStore(runningJobStateTimestampsIMap),
-                new HazelcastSlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>(ownedSlotProfilesIMap, HazelcastEngineStateStores::wireSlots),
+                new HazelcastSlotProfileStateStore<
+                        PipelineLocation, TaskGroupLocation, SlotAllocation>(
+                        ownedSlotProfilesIMap, HazelcastEngineStateStores::wireSlots),
                 new HazelcastJobInfoStateStore<>(runningJobInfoIMap),
                 ConfigProvider.locateAndGetSeaTunnelConfig().getEngineConfig(),
                 server);

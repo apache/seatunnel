@@ -32,14 +32,9 @@ public class SeaTunnelMetricsContext extends AbstractMetricsContext {
                 (name, metric) -> {
                     if (metric instanceof Counter) {
                         collector.collect(
-                                name,
-                                metric.unit().name(),
-                                ((Counter) metric).getCount());
+                                name, metric.unit().name(), ((Counter) metric).getCount());
                     } else if (metric instanceof Meter) {
-                        collector.collect(
-                                name,
-                                metric.unit().name(),
-                                ((Meter) metric).getRate());
+                        collector.collect(name, metric.unit().name(), ((Meter) metric).getRate());
                     } else {
                         throw new SeaTunnelException(
                                 "The value of Metric does not support "
@@ -48,5 +43,4 @@ public class SeaTunnelMetricsContext extends AbstractMetricsContext {
                     }
                 });
     }
-
 }

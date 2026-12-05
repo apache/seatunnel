@@ -17,14 +17,6 @@
 
 package org.apache.seatunnel.engine.server.master;
 
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.ClusterFailures;
-import org.apache.seatunnel.engine.store.JobStateStore;
-import org.apache.seatunnel.engine.store.StateTimestampStateStore;
-import org.apache.seatunnel.engine.store.SlotProfileStateStore;
-import org.apache.seatunnel.engine.server.common.statestore.StateStore;
-import org.apache.seatunnel.engine.store.CleanupStateStore;
-
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
@@ -46,6 +38,8 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.cluster.ClusterFailures;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobSettings;
@@ -64,19 +58,19 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
-import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
-import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
-import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.PipelineCheckpointCoordinator;
 import org.apache.seatunnel.engine.server.dag.JobGraphs;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlanBuilder;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineSlotAllocator;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -84,9 +78,13 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricAggregates;
-import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceScheduler;
 import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceScheduler;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 
 import lombok.Getter;
 import lombok.NonNull;
@@ -114,7 +112,8 @@ import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_
 import static org.apache.seatunnel.common.constants.JobMode.BATCH;
 
 public class JobController {
-    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(JobController.class);
+    private static final org.slf4j.Logger LOGGER =
+            org.slf4j.LoggerFactory.getLogger(JobController.class);
 
     private final Object metricsLock = new Object();
 
@@ -122,9 +121,7 @@ public class JobController {
 
     private final byte[] jobImmutableInformationData;
 
-
     private final ExecutorService executorService;
-
 
     private final WorkerResourceManager resourceManager;
 
@@ -145,7 +142,8 @@ public class JobController {
     private EngineMember seaTunnelServer;
 
     /** Tracks allocated slots so a new coordinator can release or reuse them after failover. */
-    private final SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore;
+    private final SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+            ownedSlotProfilesStore;
 
     private final JobStateStore runningJobStateStore;
 
@@ -161,7 +159,6 @@ public class JobController {
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
     private final Map<Integer, List<SlotAllocation>> releasedSlotWhenTaskGroupFinished;
-
 
     @Getter private final Set<ExecutionAddress> historyExecutionAddress = new HashSet<>();
 
@@ -189,7 +186,8 @@ public class JobController {
             @NonNull JobHistory jobHistoryService,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsStore,
-            @NonNull SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore,
+            @NonNull SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+                            ownedSlotProfilesStore,
             EngineConfig engineConfig,
             EngineMember seaTunnelServer) {
         this.jobId = jobId;
@@ -209,7 +207,10 @@ public class JobController {
         this.initializationTimestamp = initializationTimestamp;
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
-                seaTunnelServer.getMemberBindings().payloadCodec().decode(jobImmutableInformationData, JobDeployment.class, null);
+                seaTunnelServer
+                        .getMemberBindings()
+                        .payloadCodec()
+                        .decode(jobImmutableInformationData, JobDeployment.class, null);
         jobCheckpointConfig =
                 createJobCheckpointConfig(
                         engineConfig.getCheckpointConfig(), jobImmutableInformation.getJobConfig());
@@ -316,21 +317,26 @@ public class JobController {
     public void initCheckPointManager(boolean restart) {
         CheckpointStorage checkpointStorage = resolveCheckpointStorageOrFallback(restart);
         this.checkpointManager =
-                checkpointManagerFactory().create(
-                        jobImmutableInformation.getJobId(),
-                        jobImmutableInformation.isRestoreJob() || restart,
-                        jobImmutableInformation.getRestoreMode(),
-                        jobImmutableInformation.getRestoreSourceJobId(),
-                        restart,
-                        () -> seaTunnelServer.getMemberBindings().checkpointTasks(this::queryTaskGroupEndpoint),
-                        this,
-                        checkpointPlanMap,
-                        jobCheckpointConfig,
-                        checkpointStorage,
-                        executorService,
-                        seaTunnelServer.getEngineContext(),
-                        seaTunnelServer.getCheckpointMonitorService(),
-                        seaTunnelServer.getEngineContext().getStateStores()::checkpointControlStore);
+                checkpointManagerFactory()
+                        .create(
+                                jobImmutableInformation.getJobId(),
+                                jobImmutableInformation.isRestoreJob() || restart,
+                                jobImmutableInformation.getRestoreMode(),
+                                jobImmutableInformation.getRestoreSourceJobId(),
+                                restart,
+                                () ->
+                                        seaTunnelServer
+                                                .getMemberBindings()
+                                                .checkpointTasks(this::queryTaskGroupEndpoint),
+                                this,
+                                checkpointPlanMap,
+                                jobCheckpointConfig,
+                                checkpointStorage,
+                                executorService,
+                                seaTunnelServer.getEngineContext(),
+                                seaTunnelServer.getCheckpointMonitorService(),
+                                seaTunnelServer.getEngineContext().getStateStores()
+                                        ::checkpointControlStore);
     }
 
     private CheckpointStorage resolveCheckpointStorageOrFallback(boolean restart) {
@@ -353,7 +359,8 @@ public class JobController {
                     "Checkpoint is enabled and job starts with savepoint, but checkpoint storage is not available");
         }
 
-        // When checkpoint is disabled, JobCheckpointManager will not touch the storage. We still need
+        // When checkpoint is disabled, JobCheckpointManager will not touch the storage. We still
+        // need
         // a non-null placeholder to avoid NPEs during job initialization (especially in local
         // example runs where EngineMember components may initialize asynchronously).
         return new UnsupportedCheckpointStorage();
@@ -473,11 +480,11 @@ public class JobController {
         jobStatusFuture.whenComplete(
                 (v, t) -> {
                     try {
-                            JobController.this.errorMessage = v.getError();
-                            JobResult jobResult =
-                                    new JobResult(physicalPlan.getJobStatus(), v.getError());
-                            cleanJob();
-                            jobMasterCompleteFuture.complete(jobResult);
+                        JobController.this.errorMessage = v.getError();
+                        JobResult jobResult =
+                                new JobResult(physicalPlan.getJobStatus(), v.getError());
+                        cleanJob();
+                        jobMasterCompleteFuture.complete(jobResult);
                     } catch (Throwable callbackFailure) {
                         LOGGER.error("Failed to process job completion", callbackFailure);
                     }
@@ -659,7 +666,8 @@ public class JobController {
             Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> preApplyResourceFutures,
             Set<SlotAllocation> reusedSlotProfiles) {
 
-        Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> coordinatorFutures = new HashMap<>();
+        Map<TaskGroupLocation, CompletableFuture<SlotAllocation>> coordinatorFutures =
+                new HashMap<>();
         subPlan.getCoordinatorVertexList()
                 .forEach(
                         coordinator -> {
@@ -680,7 +688,8 @@ public class JobController {
         subPlan.getPhysicalVertexList()
                 .forEach(
                         task -> {
-                            SlotAllocation reusableSlot = getReusableSlot(task.getTaskGroupLocation());
+                            SlotAllocation reusableSlot =
+                                    getReusableSlot(task.getTaskGroupLocation());
                             taskFutures.put(
                                     task.getTaskGroupLocation(),
                                     reusableSlot == null
@@ -700,15 +709,16 @@ public class JobController {
     /**
      * Reuses an active slot retained by a Worker while the active master was unavailable.
      *
-     * <p>The slot-to-task mapping is recorded in the cluster store before task deployment. After a master
-     * failover, requesting those slots again cannot succeed with fixed slots because Workers still
-     * own them for this job. A slot is reused only after the current WorkerResourceManager confirms that
-     * the Worker still has the matching allocation sequence and that the slot's owner job ID still
-     * matches this job (see {@link WorkerResourceManager#isCurrentAllocation}).
+     * <p>The slot-to-task mapping is recorded in the cluster store before task deployment. After a
+     * master failover, requesting those slots again cannot succeed with fixed slots because Workers
+     * still own them for this job. A slot is reused only after the current WorkerResourceManager
+     * confirms that the Worker still has the matching allocation sequence and that the slot's owner
+     * job ID still matches this job (see {@link WorkerResourceManager#isCurrentAllocation}).
      *
      * @param taskGroupLocation task group whose previously persisted slot assignment is checked
-     * @return the persisted {@link SlotAllocation} if the Worker still actively holds it for this job,
-     *     or {@code null} if this is not a post-failover restore or the slot is no longer valid
+     * @return the persisted {@link SlotAllocation} if the Worker still actively holds it for this
+     *     job, or {@code null} if this is not a post-failover restore or the slot is no longer
+     *     valid
      */
     private SlotAllocation getReusableSlot(TaskGroupLocation taskGroupLocation) {
         if (!masterFailoverRestore) {
@@ -908,8 +918,14 @@ public class JobController {
                                     engineConfig,
                                     isPhysicalDAGInfo,
                                     new ExecutionAddress(
-                                            seaTunnelServer.getClusterBackend().localEndpoint().getHost(),
-                                            seaTunnelServer.getClusterBackend().localEndpoint().getPort()),
+                                            seaTunnelServer
+                                                    .getClusterBackend()
+                                                    .localEndpoint()
+                                                    .getHost(),
+                                            seaTunnelServer
+                                                    .getClusterBackend()
+                                                    .localEndpoint()
+                                                    .getPort()),
                                     historyExecutionAddress);
                     jobDAGInfo = local;
                 }
@@ -925,7 +941,8 @@ public class JobController {
         if (taskGroupLocationSlotProfileMap == null) {
             return;
         }
-        SlotAllocation taskGroupSlotProfile = taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+        SlotAllocation taskGroupSlotProfile =
+                taskGroupLocationSlotProfileMap.get(taskGroupLocation);
         if (taskGroupSlotProfile == null) {
             return;
         }
@@ -1015,7 +1032,6 @@ public class JobController {
     public void storeJobEndState() {
         jobHistoryService.storeFinishedJobState(this);
     }
-
 
     /**
      * Returns the coordinator's current worker assignment for a task group.
@@ -1119,8 +1135,8 @@ public class JobController {
         return fetchTaskMetrics(taskGroupLocationSlotProfileMap);
     }
 
-
-    protected List<RawJobMetrics> fetchTaskMetrics(Map<TaskGroupLocation, MemberEndpoint> taskGroupLocationSlotProfileMap) {
+    protected List<RawJobMetrics> fetchTaskMetrics(
+            Map<TaskGroupLocation, MemberEndpoint> taskGroupLocationSlotProfileMap) {
         Map<MemberEndpoint, List<TaskGroupLocation>> taskGroupLocationMap = new HashMap<>();
 
         for (Map.Entry<TaskGroupLocation, MemberEndpoint> entry :
@@ -1133,7 +1149,12 @@ public class JobController {
         taskGroupLocationMap.forEach(
                 (address, taskGroupLocations) -> {
                     try {
-                        RawJobMetrics raw = seaTunnelServer.getMemberBindings().workerMetrics().taskGroups(address, taskGroupLocations).get();
+                        RawJobMetrics raw =
+                                seaTunnelServer
+                                        .getMemberBindings()
+                                        .workerMetrics()
+                                        .taskGroups(address, taskGroupLocations)
+                                        .get();
                         if (raw != null) {
                             metrics.add(raw);
                         }
@@ -1141,8 +1162,11 @@ public class JobController {
                         if (!ClusterFailures.isMemberInactive(e)) {
                             throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
                         }
-                        LOGGER.warn(String.format("%s get current job metrics with exception: %s.",
-                                Arrays.toString(taskGroupLocations.toArray()), ExceptionUtils.getMessage(e)));
+                        LOGGER.warn(
+                                String.format(
+                                        "%s get current job metrics with exception: %s.",
+                                        Arrays.toString(taskGroupLocations.toArray()),
+                                        ExceptionUtils.getMessage(e)));
                     }
                 });
         return metrics;
@@ -1151,7 +1175,9 @@ public class JobController {
     public void savePipelineMetricsToHistory(PipelineLocation pipelineLocation) {
         List<RawJobMetrics> currJobMetrics =
                 this.getCurrJobMetrics(Collections.singletonList(pipelineLocation));
-        JobMetrics jobMetrics = JobMetricAggregates.toJobMetrics(currJobMetrics, seaTunnelServer.getMemberBindings().workerMetrics());
+        JobMetrics jobMetrics =
+                JobMetricAggregates.toJobMetrics(
+                        currJobMetrics, seaTunnelServer.getMemberBindings().workerMetrics());
         long jobId = this.getJobImmutableInformation().getJobId();
         synchronized (metricsLock) {
             jobHistoryService.storeFinishedPipelineMetrics(jobId, jobMetrics);
@@ -1288,7 +1314,9 @@ public class JobController {
                         if (seaTunnelServer
                                 .getClusterBackend()
                                 .containsMember(worker.getHost(), worker.getPort())) {
-                            seaTunnelServer.getMemberBindings().clearTaskGroup(worker, taskGroupLocation)
+                            seaTunnelServer
+                                    .getMemberBindings()
+                                    .clearTaskGroup(worker, taskGroupLocation)
                                     .get();
                         }
                     } catch (Exception e) {
@@ -1555,8 +1583,7 @@ public class JobController {
                             exception -> exception instanceof NullPointerException && isRunning,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
-            throw new SeaTunnelEngineException(
-                    "Cannot persist the slots owned by the pipeline", e);
+            throw new SeaTunnelEngineException("Cannot persist the slots owned by the pipeline", e);
         }
     }
 

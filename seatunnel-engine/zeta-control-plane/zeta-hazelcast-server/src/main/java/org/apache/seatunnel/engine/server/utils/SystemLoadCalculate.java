@@ -18,19 +18,51 @@
 package org.apache.seatunnel.engine.server.utils;
 
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+
 import com.hazelcast.cluster.Address;
 
 /** SeaTunnel 3.1 load calculator for caller-provided Hazelcast-address assignment maps. */
 public class SystemLoadCalculate extends WorkerLoadScoring<Address> {
-    public SystemLoadCalculate() { super(worker -> WorkerProfile.forWire(worker).getAddress()); }
-    public double calculate(org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue<org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo> history, WorkerProfile worker, java.util.Map<Address, org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile> slots) {
+    public SystemLoadCalculate() {
+        super(worker -> WorkerProfile.forWire(worker).getAddress());
+    }
+
+    public double calculate(
+            org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue<
+                            org.apache.seatunnel.engine.server.resourcemanager.resource
+                                    .SystemLoadInfo>
+                    history,
+            WorkerProfile worker,
+            java.util.Map<
+                            Address,
+                            org.apache.seatunnel.engine.server.resourcemanager.resource
+                                    .SlotAssignedProfile>
+                    slots) {
         return super.calculate(history, worker, slots);
     }
-    public double calculateComprehensiveResourceAvailability(double availability, WorkerProfile worker, java.util.Map<Address, org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile> slots) {
+
+    public double calculateComprehensiveResourceAvailability(
+            double availability,
+            WorkerProfile worker,
+            java.util.Map<
+                            Address,
+                            org.apache.seatunnel.engine.server.resourcemanager.resource
+                                    .SlotAssignedProfile>
+                    slots) {
         return super.calculateComprehensiveResourceAvailability(availability, worker, slots);
     }
-    public double balanceFactor(WorkerProfile worker, java.util.Map<Address, org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile> slots) {
+
+    public double balanceFactor(
+            WorkerProfile worker,
+            java.util.Map<
+                            Address,
+                            org.apache.seatunnel.engine.server.resourcemanager.resource
+                                    .SlotAssignedProfile>
+                    slots) {
         return super.balanceFactor(worker, slots);
     }
-    public double balanceFactor(WorkerProfile worker, Integer assigned) { return super.balanceFactor(worker, assigned); }
+
+    public double balanceFactor(WorkerProfile worker, Integer assigned) {
+        return super.balanceFactor(worker, assigned);
+    }
 }

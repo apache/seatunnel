@@ -74,20 +74,28 @@ public interface BackendOptions {
     static BackendOptions resolve(Role role, String name) {
         BackendOptions selected = null;
         List<String> available = new ArrayList<>();
-        for (BackendOptions options : ServiceLoader.load(BackendOptions.class, BackendOptions.class.getClassLoader())) {
+        for (BackendOptions options :
+                ServiceLoader.load(BackendOptions.class, BackendOptions.class.getClassLoader())) {
             if (!options.supports(role)) {
                 continue;
             }
             available.add(options.identifier());
             if (name == null ? options.isDefault(role) : options.identifier().equals(name)) {
                 if (selected != null) {
-                    throw new IllegalArgumentException("Multiple backends match " + role + " configuration: " + name);
+                    throw new IllegalArgumentException(
+                            "Multiple backends match " + role + " configuration: " + name);
                 }
                 selected = options;
             }
         }
         if (selected == null) {
-            throw new IllegalArgumentException("No " + role + " backend matches " + name + ". Installed backends: " + available);
+            throw new IllegalArgumentException(
+                    "No "
+                            + role
+                            + " backend matches "
+                            + name
+                            + ". Installed backends: "
+                            + available);
         }
         return selected;
     }

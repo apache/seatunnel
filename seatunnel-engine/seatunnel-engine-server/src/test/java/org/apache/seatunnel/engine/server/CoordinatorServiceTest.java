@@ -17,11 +17,10 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -40,15 +39,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.store.CleanupStateStore;
-import org.apache.seatunnel.engine.store.FinishedJobStore;
-import org.apache.seatunnel.engine.store.FinishedJobStateStore;
-import org.apache.seatunnel.engine.store.JobInfoStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
-import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
-import org.apache.seatunnel.engine.store.SlotProfileStateStore;
-import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -72,6 +63,14 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
+import org.apache.seatunnel.engine.store.CleanupStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStore;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobInfoStateStore;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
@@ -1089,7 +1088,8 @@ public class CoordinatorServiceTest {
         Set<Long> runningJobIds = Collections.singleton(1L);
         Assertions.assertTrue(
                 CoordinatorService.collectRunningWorkerAddresses(
-                                (Map<PipelineLocation, Map<TaskGroupLocation, SlotAllocation>>) null,
+                                (Map<PipelineLocation, Map<TaskGroupLocation, SlotAllocation>>)
+                                        null,
                                 runningJobIds)
                         .isEmpty());
 

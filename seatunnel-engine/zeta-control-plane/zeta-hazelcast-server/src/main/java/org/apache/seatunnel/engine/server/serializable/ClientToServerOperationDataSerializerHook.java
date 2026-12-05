@@ -47,35 +47,52 @@ import com.hazelcast.spi.annotation.PrivateApi;
  */
 @PrivateApi
 public final class ClientToServerOperationDataSerializerHook implements DataSerializerHook {
-    public static final int PRINT_MESSAGE_OPERATOR = LegacyClientToServerOperationTypeIds.PRINT_MESSAGE_OPERATOR;
+    public static final int PRINT_MESSAGE_OPERATOR =
+            LegacyClientToServerOperationTypeIds.PRINT_MESSAGE_OPERATOR;
     public static final int SUBMIT_OPERATOR = LegacyClientToServerOperationTypeIds.SUBMIT_OPERATOR;
 
-    public static final int WAIT_FORM_JOB_COMPLETE_OPERATOR = LegacyClientToServerOperationTypeIds.WAIT_FORM_JOB_COMPLETE_OPERATOR;
+    public static final int WAIT_FORM_JOB_COMPLETE_OPERATOR =
+            LegacyClientToServerOperationTypeIds.WAIT_FORM_JOB_COMPLETE_OPERATOR;
 
-    public static final int CANCEL_JOB_OPERATOR = LegacyClientToServerOperationTypeIds.CANCEL_JOB_OPERATOR;
+    public static final int CANCEL_JOB_OPERATOR =
+            LegacyClientToServerOperationTypeIds.CANCEL_JOB_OPERATOR;
 
-    public static final int GET_JOB_STATUS_OPERATOR = LegacyClientToServerOperationTypeIds.GET_JOB_STATUS_OPERATOR;
+    public static final int GET_JOB_STATUS_OPERATOR =
+            LegacyClientToServerOperationTypeIds.GET_JOB_STATUS_OPERATOR;
 
-    public static final int GET_JOB_METRICS_OPERATOR = LegacyClientToServerOperationTypeIds.GET_JOB_METRICS_OPERATOR;
+    public static final int GET_JOB_METRICS_OPERATOR =
+            LegacyClientToServerOperationTypeIds.GET_JOB_METRICS_OPERATOR;
 
-    public static final int GET_JOB_STATE_OPERATION = LegacyClientToServerOperationTypeIds.GET_JOB_STATE_OPERATION;
+    public static final int GET_JOB_STATE_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_JOB_STATE_OPERATION;
 
-    public static final int GET_JOB_INFO_OPERATION = LegacyClientToServerOperationTypeIds.GET_JOB_INFO_OPERATION;
+    public static final int GET_JOB_INFO_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_JOB_INFO_OPERATION;
 
-    public static final int SAVEPOINT_JOB_OPERATOR = LegacyClientToServerOperationTypeIds.SAVEPOINT_JOB_OPERATOR;
+    public static final int SAVEPOINT_JOB_OPERATOR =
+            LegacyClientToServerOperationTypeIds.SAVEPOINT_JOB_OPERATOR;
 
-    public static final int GET_CLUSTER_HEALTH_METRICS = LegacyClientToServerOperationTypeIds.GET_CLUSTER_HEALTH_METRICS;
+    public static final int GET_CLUSTER_HEALTH_METRICS =
+            LegacyClientToServerOperationTypeIds.GET_CLUSTER_HEALTH_METRICS;
 
-    public static final int GET_RUNNING_JOB_METRICS_OPERATOR = LegacyClientToServerOperationTypeIds.GET_RUNNING_JOB_METRICS_OPERATOR;
+    public static final int GET_RUNNING_JOB_METRICS_OPERATOR =
+            LegacyClientToServerOperationTypeIds.GET_RUNNING_JOB_METRICS_OPERATOR;
 
-    public static final int UPLOAD_CONNECTOR_JAR_OPERATION = LegacyClientToServerOperationTypeIds.UPLOAD_CONNECTOR_JAR_OPERATION;
+    public static final int UPLOAD_CONNECTOR_JAR_OPERATION =
+            LegacyClientToServerOperationTypeIds.UPLOAD_CONNECTOR_JAR_OPERATION;
 
-    public static final int GET_JOB_CHECKPOINT_OPERATION = LegacyClientToServerOperationTypeIds.GET_JOB_CHECKPOINT_OPERATION;
-    public static final int GET_CHECKPOINT_OVERVIEW_OPERATION = LegacyClientToServerOperationTypeIds.GET_CHECKPOINT_OVERVIEW_OPERATION;
-    public static final int GET_CHECKPOINT_HISTORY_OPERATION = LegacyClientToServerOperationTypeIds.GET_CHECKPOINT_HISTORY_OPERATION;
-    public static final int GET_NODE_HTTP_PORT_OPERATION = LegacyClientToServerOperationTypeIds.GET_NODE_HTTP_PORT_OPERATION;
-    public static final int GET_JOB_TASK_MAPPING_OPERATION = LegacyClientToServerOperationTypeIds.GET_JOB_TASK_MAPPING_OPERATION;
-    public static final int GET_JOB_DIAGNOSTICS_OPERATION = LegacyClientToServerOperationTypeIds.GET_JOB_DIAGNOSTICS_OPERATION;
+    public static final int GET_JOB_CHECKPOINT_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_JOB_CHECKPOINT_OPERATION;
+    public static final int GET_CHECKPOINT_OVERVIEW_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_CHECKPOINT_OVERVIEW_OPERATION;
+    public static final int GET_CHECKPOINT_HISTORY_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_CHECKPOINT_HISTORY_OPERATION;
+    public static final int GET_NODE_HTTP_PORT_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_NODE_HTTP_PORT_OPERATION;
+    public static final int GET_JOB_TASK_MAPPING_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_JOB_TASK_MAPPING_OPERATION;
+    public static final int GET_JOB_DIAGNOSTICS_OPERATION =
+            LegacyClientToServerOperationTypeIds.GET_JOB_DIAGNOSTICS_OPERATION;
 
     public static final int FACTORY_ID = LegacyClientToServerOperationTypeIds.FACTORY_ID;
 

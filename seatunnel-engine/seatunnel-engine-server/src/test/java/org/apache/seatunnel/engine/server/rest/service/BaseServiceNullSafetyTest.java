@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
-
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
@@ -26,6 +24,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;

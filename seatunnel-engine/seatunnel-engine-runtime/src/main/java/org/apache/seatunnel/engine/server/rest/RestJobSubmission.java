@@ -70,7 +70,9 @@ public final class RestJobSubmission {
                 : requestedJobId;
     }
 
-    /** Reads from the local coordinator when available, otherwise through the submission gateway. */
+    /**
+     * Reads from the local coordinator when available, otherwise through the submission gateway.
+     */
     public static List<JobPipelineCheckpointData> loadCheckpoints(
             EngineMember member, RestJobGateway jobs, RestoreMode mode, Long restoreSourceJobId) {
         if (member.isMasterNode() && member.getCheckpointService() != null) {

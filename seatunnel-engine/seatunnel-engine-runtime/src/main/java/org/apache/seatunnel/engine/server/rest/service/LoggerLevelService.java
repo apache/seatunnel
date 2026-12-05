@@ -17,13 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.server.log.LogLevels;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
@@ -173,8 +172,7 @@ public class LoggerLevelService {
         for (ExecutionAddress member : members.members()) {
             String memberId = member.getHostname();
             try {
-                int httpPort =
-                        members.httpPort(member);
+                int httpPort = members.httpPort(member);
                 memberId = member.getHostname() + ":" + httpPort;
                 String url =
                         "http://"

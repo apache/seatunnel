@@ -57,9 +57,15 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
 
     /** Creates the 3.1 record from the workers assigned to the pipeline. */
     public static PipelineCleanupRecord fromEndpoints(
-            PipelineLocation location, PipelineStatus status, boolean savepointEnd,
-            Map<TaskGroupLocation, MemberEndpoint> workers, Set<TaskGroupLocation> cleaned,
-            boolean metricsCleaned, long created, long lastAttempt, int attempts) {
+            PipelineLocation location,
+            PipelineStatus status,
+            boolean savepointEnd,
+            Map<TaskGroupLocation, MemberEndpoint> workers,
+            Set<TaskGroupLocation> cleaned,
+            boolean metricsCleaned,
+            long created,
+            long lastAttempt,
+            int attempts) {
         Map<TaskGroupLocation, Address> addresses = null;
         if (workers != null) {
             addresses = new HashMap<>();
@@ -67,16 +73,29 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
                 addresses.put(entry.getKey(), HazelcastMemberEndpoints.toAddress(entry.getValue()));
             }
         }
-        return new PipelineCleanupRecord(location, status, savepointEnd, addresses, cleaned,
-                metricsCleaned, created, lastAttempt, attempts);
+        return new PipelineCleanupRecord(
+                location,
+                status,
+                savepointEnd,
+                addresses,
+                cleaned,
+                metricsCleaned,
+                created,
+                lastAttempt,
+                attempts);
     }
 
     /** Returns a detached snapshot of worker endpoints recorded when cleanup was scheduled. */
     public Map<TaskGroupLocation, MemberEndpoint> taskEndpoints() {
         Map<TaskGroupLocation, MemberEndpoint> endpoints = new HashMap<>();
         if (taskGroups != null) {
-            taskGroups.forEach((task, worker) -> endpoints.put(task,
-                    worker == null ? null : HazelcastMemberEndpoints.toEndpoint(worker)));
+            taskGroups.forEach(
+                    (task, worker) ->
+                            endpoints.put(
+                                    task,
+                                    worker == null
+                                            ? null
+                                            : HazelcastMemberEndpoints.toEndpoint(worker)));
         }
         return endpoints;
     }

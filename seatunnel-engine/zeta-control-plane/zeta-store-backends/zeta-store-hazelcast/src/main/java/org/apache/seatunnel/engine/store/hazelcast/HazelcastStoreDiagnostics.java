@@ -17,12 +17,14 @@
 
 package org.apache.seatunnel.engine.store.hazelcast;
 
+import org.apache.seatunnel.engine.store.LocalStoreStatistics;
+
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.map.LocalMapStats;
+
 import java.util.Optional;
 import java.util.OptionalLong;
-import org.apache.seatunnel.engine.store.LocalStoreStatistics;
 
 /** Reads physical partition and heap measurements directly from the local Hazelcast member. */
 public final class HazelcastStoreDiagnostics {

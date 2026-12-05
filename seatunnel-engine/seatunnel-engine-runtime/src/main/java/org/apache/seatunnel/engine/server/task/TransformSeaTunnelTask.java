@@ -79,8 +79,7 @@ public class TransformSeaTunnelTask extends SeaTunnelTask {
         ((OneOutputFlowLifeCycle<Record<?>>) startFlowLifeCycle).collect(collector);
     }
 
-    @NonNull
-    @Override
+    @NonNull @Override
     public ProgressState call() throws Exception {
         stateProcess();
         return progress.toState();

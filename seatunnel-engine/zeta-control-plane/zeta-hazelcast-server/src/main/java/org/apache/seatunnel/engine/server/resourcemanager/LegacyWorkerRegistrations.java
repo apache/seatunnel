@@ -17,11 +17,13 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberMap;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberMap;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -43,7 +45,8 @@ public interface LegacyWorkerRegistrations<V> {
 
     /** Returns the live registry owned by a scheduler using engine endpoints. */
     default ConcurrentMap<MemberEndpoint, V> registeredWorkerEndpoints() {
-        throw new UnsupportedOperationException("This resource manager exposes only its 3.1 worker registry");
+        throw new UnsupportedOperationException(
+                "This resource manager exposes only its 3.1 worker registry");
     }
 
     /**
@@ -84,5 +87,4 @@ public interface LegacyWorkerRegistrations<V> {
     default void memberRemoved(MemberEndpoint endpoint) {
         getRegisterWorker().remove(HazelcastClusterMembership.address(endpoint));
     }
-
 }

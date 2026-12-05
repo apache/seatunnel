@@ -21,8 +21,8 @@ import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 /**
- * Starts an engine member for one installed cluster backend. The launcher discovers providers
- * using the engine class loader and selects one by its configured name before allocating a member.
+ * Starts an engine member for one installed cluster backend. The launcher discovers providers using
+ * the engine class loader and selects one by its configured name before allocating a member.
  * Providers must have a public, side-effect-free no-argument constructor.
  */
 public interface MemberProvider {
@@ -40,5 +40,7 @@ public interface MemberProvider {
      * @return a running member owned by the caller until it closes the handle
      */
     RunningSeaTunnelServer start(
-            MemberConfiguration configuration, String instanceName, ResourceManagerDeployment resourceManagerFactory);
+            MemberConfiguration configuration,
+            String instanceName,
+            ResourceManagerDeployment resourceManagerFactory);
 }

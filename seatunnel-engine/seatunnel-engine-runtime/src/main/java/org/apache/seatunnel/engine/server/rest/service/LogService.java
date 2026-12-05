@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
@@ -26,6 +24,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple3;
@@ -74,8 +73,7 @@ public class LogService extends BaseLogService {
             String host = member.getHostname();
             int nodeHttpPort;
             try {
-                nodeHttpPort =
-                        members.httpPort(member);
+                nodeHttpPort = members.httpPort(member);
             } catch (Exception e) {
                 log.warn("Failed to get HTTP port from member {}, skip.", member, e);
                 continue;

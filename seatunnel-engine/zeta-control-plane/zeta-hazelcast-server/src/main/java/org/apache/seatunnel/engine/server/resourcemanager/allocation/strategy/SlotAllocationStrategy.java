@@ -18,8 +18,8 @@
 package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
-
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
+
 import java.util.List;
 import java.util.Optional;
 
@@ -30,8 +30,13 @@ public interface SlotAllocationStrategy extends WorkerSelection {
     /** Records a worker observation when this strategy uses historical load. */
     default void recordLoad(WorkerProfile profile) {}
 
-    @Override default Optional<WorkerResources> choose(List<WorkerResources> candidates) {
-        return selectWorker(candidates.stream().map(WorkerProfile::forWire).collect(java.util.stream.Collectors.toList())).map(worker -> worker);
+    @Override
+    default Optional<WorkerResources> choose(List<WorkerResources> candidates) {
+        return selectWorker(
+                        candidates.stream()
+                                .map(WorkerProfile::forWire)
+                                .collect(java.util.stream.Collectors.toList()))
+                .map(worker -> worker);
     }
 
     Optional<WorkerProfile> selectWorker(List<WorkerProfile> availableWorkers);

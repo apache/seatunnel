@@ -17,12 +17,13 @@
 
 package org.apache.seatunnel.engine.server.common.statestore.checkpoint;
 
-import java.util.Optional;
-import java.util.function.Consumer;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.server.common.statestore.StateStore;
 import org.apache.seatunnel.engine.store.LocalStoreStatistics;
+
+import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Store for checkpoint monitoring overview state.
@@ -32,7 +33,9 @@ import org.apache.seatunnel.engine.store.LocalStoreStatistics;
  */
 public interface CheckpointOverviewStateStore
         extends StateStore<Long, CheckpointOverview>, AutoCloseable {
-    /** @return local physical measurements when the store supplies them, otherwise an empty optional */
+    /**
+     * @return local physical measurements when the store supplies them, otherwise an empty optional
+     */
     default Optional<LocalStoreStatistics> localStatistics() {
         return Optional.empty();
     }

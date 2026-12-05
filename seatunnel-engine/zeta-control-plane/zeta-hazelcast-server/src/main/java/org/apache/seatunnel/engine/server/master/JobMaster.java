@@ -17,38 +17,35 @@
 
 package org.apache.seatunnel.engine.server.master;
 
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
-import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
-import com.hazelcast.map.IMap;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
-import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.store.JobStateStore;
-import org.apache.seatunnel.engine.store.StateTimestampStateStore;
-import org.apache.seatunnel.engine.store.SlotProfileStateStore;
-import org.apache.seatunnel.engine.store.JobInfoStateStore;
-
-
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
+import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.JobCheckpointManager;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.hazelcast.HazelcastEngineStateStores;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
-import org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.SlotProfileStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastSlotProfileStateStore;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastStateTimestampStateStore;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
@@ -57,7 +54,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
-
 /** Job controller exposed to JVM callers compiled against the 3.1 engine server. */
 public class JobMaster extends JobController {
     @Override
@@ -65,9 +61,26 @@ public class JobMaster extends JobController {
         return SlotProfile.forWire(super.getOwnedSlotProfiles(task));
     }
 
-    public JobMaster(long jobId, byte[] deployment, ExecutorService executor, org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager resources, JobHistory history, EngineStateStores stores, EngineConfig config, EngineMember member) {
-        super(jobId, deployment, executor, resources, history, stores.jobStateStore(), stores.stateTimestampStateStore(),
-                stores.slotProfileStateStore(), config, member);
+    public JobMaster(
+            long jobId,
+            byte[] deployment,
+            ExecutorService executor,
+            org.apache.seatunnel.engine.server.resourcemanager.WorkerResourceManager resources,
+            JobHistory history,
+            EngineStateStores stores,
+            EngineConfig config,
+            EngineMember member) {
+        super(
+                jobId,
+                deployment,
+                executor,
+                resources,
+                history,
+                stores.jobStateStore(),
+                stores.stateTimestampStateStore(),
+                stores.slotProfileStateStore(),
+                config,
+                member);
     }
 
     public JobMaster(
@@ -79,21 +92,51 @@ public class JobMaster extends JobController {
             @NonNull JobHistory jobHistoryService,
             @NonNull JobStateStore runningJobStateStore,
             @NonNull StateTimestampStateStore runningJobStateTimestampsStore,
-            @NonNull SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation> ownedSlotProfilesStore,
+            @NonNull SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+                            ownedSlotProfilesStore,
             @NonNull JobInfoStateStore<JobInfo> runningJobInfoStore,
             EngineConfig engineConfig,
             EngineMember seaTunnelServer) {
-        super(jobId, HazelcastDeploymentPayloadCodec.bytes(jobImmutableInformationData), executorService, resourceManager, jobHistoryService, runningJobStateStore, runningJobStateTimestampsStore, ownedSlotProfilesStore, engineConfig, seaTunnelServer);
+        super(
+                jobId,
+                HazelcastDeploymentPayloadCodec.bytes(jobImmutableInformationData),
+                executorService,
+                resourceManager,
+                jobHistoryService,
+                runningJobStateStore,
+                runningJobStateTimestampsStore,
+                ownedSlotProfilesStore,
+                engineConfig,
+                seaTunnelServer);
     }
 
-
     @SuppressWarnings("unchecked")
-    public JobMaster(Long jobId, Data deployment, NodeEngine node, ExecutorService executor, ResourceManager resources,
-            JobHistoryService history, IMap states, IMap timestamps, IMap slots, IMap<Long, JobInfo> jobs,
-            EngineConfig config, SeaTunnelServer member) {
-        super(jobId, HazelcastDeploymentPayloadCodec.bytes(deployment), executor, resources, history,
-                new HazelcastJobStateStore(states), new HazelcastStateTimestampStateStore(timestamps),
-                new HazelcastSlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>(slots, HazelcastEngineStateStores::wireSlots), config, member);
+    public JobMaster(
+            Long jobId,
+            Data deployment,
+            NodeEngine node,
+            ExecutorService executor,
+            ResourceManager resources,
+            JobHistoryService history,
+            IMap states,
+            IMap timestamps,
+            IMap slots,
+            IMap<Long, JobInfo> jobs,
+            EngineConfig config,
+            SeaTunnelServer member) {
+        super(
+                jobId,
+                HazelcastDeploymentPayloadCodec.bytes(deployment),
+                executor,
+                resources,
+                history,
+                new HazelcastJobStateStore(states),
+                new HazelcastStateTimestampStateStore(timestamps),
+                new HazelcastSlotProfileStateStore<
+                        PipelineLocation, TaskGroupLocation, SlotAllocation>(
+                        slots, HazelcastEngineStateStores::wireSlots),
+                config,
+                member);
     }
 
     public Address queryTaskGroupAddress(TaskGroupLocation location) {
@@ -102,11 +145,12 @@ public class JobMaster extends JobController {
 
     public List<RawJobMetrics> getCurrJobMetrics(Map<TaskGroupLocation, Address> locations) {
         Map<TaskGroupLocation, MemberEndpoint> workers = new HashMap<>();
-        locations.forEach((task, worker) -> {
-            if (worker != null) {
-                workers.put(task, HazelcastMemberEndpoints.toEndpoint(worker));
-            }
-        });
+        locations.forEach(
+                (task, worker) -> {
+                    if (worker != null) {
+                        workers.put(task, HazelcastMemberEndpoints.toEndpoint(worker));
+                    }
+                });
         return fetchTaskMetrics(workers);
     }
 
@@ -124,5 +168,9 @@ public class JobMaster extends JobController {
     public JobImmutableInformation getJobImmutableInformation() {
         return JobImmutableInformation.forWire(super.getJobImmutableInformation());
     }
-    @Override public ResourceManager getResourceManager() { return (ResourceManager) super.getResourceManager(); }
+
+    @Override
+    public ResourceManager getResourceManager() {
+        return (ResourceManager) super.getResourceManager();
+    }
 }

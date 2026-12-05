@@ -57,8 +57,7 @@ public class HazelcastClusterMembership implements ClusterMembership {
 
     @Override
     public boolean containsMember(String host, int port) {
-        return node.getClusterService().getMember(address(new MemberEndpoint(host, port)))
-                != null;
+        return node.getClusterService().getMember(address(new MemberEndpoint(host, port))) != null;
     }
 
     /** Converts a legacy node address without performing hostname resolution. */

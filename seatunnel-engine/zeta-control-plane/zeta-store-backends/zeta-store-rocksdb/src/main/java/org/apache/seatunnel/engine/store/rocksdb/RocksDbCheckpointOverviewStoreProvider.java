@@ -17,10 +17,11 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
-import java.nio.file.Path;
-import java.util.UUID;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.store.CheckpointOverviewStoreProvider;
+
+import java.nio.file.Path;
+import java.util.UUID;
 
 /** Opens the RocksDB checkpoint-monitoring backend selected by the engine. */
 public final class RocksDbCheckpointOverviewStoreProvider

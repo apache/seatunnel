@@ -89,7 +89,8 @@ public final class HazelcastTaskGroupQueries {
                     return endpoint == null
                             ? null
                             : HazelcastMemberEndpoints.toAddress(
-                                    new MemberEndpoint(endpoint.getHostString(), endpoint.getPort()));
+                                    new MemberEndpoint(
+                                            endpoint.getHostString(), endpoint.getPort()));
                 });
     }
 

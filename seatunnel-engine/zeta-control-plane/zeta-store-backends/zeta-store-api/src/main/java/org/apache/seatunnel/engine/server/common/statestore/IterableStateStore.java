@@ -33,9 +33,9 @@ import java.util.Set;
 public interface IterableStateStore<K, V> extends StateStore<K, V> {
 
     /**
-     * Enumerates the records for a scan. Concurrent writers may update or remove a returned
-     * record before it is processed. A caller that acts on its contents must revalidate the
-     * key or use a conditional write. Enumeration supplies no transaction across keys or stores.
+     * Enumerates the records for a scan. Concurrent writers may update or remove a returned record
+     * before it is processed. A caller that acts on its contents must revalidate the key or use a
+     * conditional write. Enumeration supplies no transaction across keys or stores.
      *
      * @return entries available to this scan
      */

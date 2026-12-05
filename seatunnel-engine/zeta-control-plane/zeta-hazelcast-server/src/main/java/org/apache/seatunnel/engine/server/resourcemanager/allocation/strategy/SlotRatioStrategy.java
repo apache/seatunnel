@@ -18,12 +18,19 @@
 package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+
 import com.hazelcast.cluster.Address;
 
 /** SeaTunnel 3.1 strategy for caller-provided Hazelcast-address maps. */
-public class SlotRatioStrategy extends SlotRatioAllocation<Address> implements SlotAllocationStrategy {
-    public SlotRatioStrategy() { super(worker -> WorkerProfile.forWire(worker).getAddress()); }
-    @Override public java.util.Optional<WorkerProfile> selectWorker(java.util.List<WorkerProfile> candidates) {
+public class SlotRatioStrategy extends SlotRatioAllocation<Address>
+        implements SlotAllocationStrategy {
+    public SlotRatioStrategy() {
+        super(worker -> WorkerProfile.forWire(worker).getAddress());
+    }
+
+    @Override
+    public java.util.Optional<WorkerProfile> selectWorker(
+            java.util.List<WorkerProfile> candidates) {
         return choose(new java.util.ArrayList<>(candidates)).map(WorkerProfile::forWire);
     }
 }

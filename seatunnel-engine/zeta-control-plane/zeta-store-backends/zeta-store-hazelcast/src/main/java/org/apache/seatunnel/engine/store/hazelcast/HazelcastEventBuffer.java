@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.store.hazelcast;
 import org.apache.seatunnel.engine.store.event.EventBuffer;
 import org.apache.seatunnel.engine.store.event.EventBufferBatch;
 import org.apache.seatunnel.engine.store.event.EventBufferUnavailableException;
-
 import org.apache.seatunnel.engine.store.event.EventSequenceExpiredException;
 
 import com.hazelcast.config.Config;
@@ -117,7 +116,8 @@ public class HazelcastEventBuffer<T> implements EventBuffer<T> {
         }
     }
 
-    private static EventBufferUnavailableException unavailable(HazelcastInstanceNotActiveException e) {
+    private static EventBufferUnavailableException unavailable(
+            HazelcastInstanceNotActiveException e) {
         return new EventBufferUnavailableException(
                 "The Hazelcast control plane is not active, the event buffer is unavailable", e);
     }
@@ -137,7 +137,8 @@ public class HazelcastEventBuffer<T> implements EventBuffer<T> {
             return unavailable((HazelcastInstanceNotActiveException) cause);
         }
         if (cause instanceof StaleSequenceException) {
-            return new EventSequenceExpiredException(((StaleSequenceException) cause).getHeadSeq(), cause);
+            return new EventSequenceExpiredException(
+                    ((StaleSequenceException) cause).getHeadSeq(), cause);
         }
         return e;
     }

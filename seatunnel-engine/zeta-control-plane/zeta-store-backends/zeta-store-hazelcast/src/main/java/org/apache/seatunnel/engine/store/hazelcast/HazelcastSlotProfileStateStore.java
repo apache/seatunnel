@@ -38,13 +38,14 @@ public class HazelcastSlotProfileStateStore<P, T, S> implements SlotProfileState
 
     private final IMap<P, Map<T, S>> map;
 
-    private final UnaryOperator<Map<T,S>> wireSlots;
+    private final UnaryOperator<Map<T, S>> wireSlots;
 
     public HazelcastSlotProfileStateStore(IMap<P, Map<T, S>> map) {
         this(map, UnaryOperator.identity());
     }
 
-    public HazelcastSlotProfileStateStore(IMap<P, Map<T, S>> map, UnaryOperator<Map<T,S>> wireSlots) {
+    public HazelcastSlotProfileStateStore(
+            IMap<P, Map<T, S>> map, UnaryOperator<Map<T, S>> wireSlots) {
         this.wireSlots = Objects.requireNonNull(wireSlots, "wireSlots");
         this.map = Objects.requireNonNull(map, "map");
     }

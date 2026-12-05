@@ -75,7 +75,8 @@ public class LogBaseServlet extends BaseServlet {
             }
             String logContent =
                     LogContentReader.read(
-                            new File(canonicalFilePath).toPath(), httpConfig.getLogResponseMaxSizeBytes());
+                            new File(canonicalFilePath).toPath(),
+                            httpConfig.getLogResponseMaxSizeBytes());
             write(resp, logContent);
         } catch (IOException e) {
             resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);

@@ -19,10 +19,10 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
+import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.EngineMember;
@@ -33,17 +33,30 @@ import java.util.List;
 /** Access to jobs on behalf of an HTTP client connected to any cluster member. */
 public interface RestJobGateway {
     EngineMember localServer(boolean coordinatorOnly);
+
     EngineStateStores stateStores();
+
     DeploymentPayloadCodec payloadCodec();
+
     JobDeployment deployment(JobRegistration info);
+
     JobHeader header(JobRegistration info);
+
     ExecutionAddress coordinatorAddress();
+
     String metrics(long jobId);
+
     JobStatus status(long jobId);
+
     String diagnostics(long jobId);
+
     JobDAGInfo dag(long jobId);
+
     List<JobPipelineCheckpointData> checkpoints(long jobId, RestoreMode mode);
+
     void cancel(long jobId, boolean force);
+
     void savepoint(long jobId);
+
     void submit(JobDeployment job, EngineMember localServer);
 }

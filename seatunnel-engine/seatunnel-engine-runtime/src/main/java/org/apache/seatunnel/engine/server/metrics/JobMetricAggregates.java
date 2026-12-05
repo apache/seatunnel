@@ -34,10 +34,10 @@ import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 /** Aggregates the encoded samples returned by the selected worker metrics transport. */
 public final class JobMetricAggregates {
 
-
     private JobMetricAggregates() {}
 
-    public static JobMetrics toJobMetrics(List<RawJobMetrics> rawJobMetrics, MetricSample.Reader reader) {
+    public static JobMetrics toJobMetrics(
+            List<RawJobMetrics> rawJobMetrics, MetricSample.Reader reader) {
         JobMetricsConsumer consumer = new JobMetricsConsumer();
         for (RawJobMetrics metrics : rawJobMetrics) {
             if (metrics.getBlob() == null) {
@@ -49,7 +49,8 @@ public final class JobMetricAggregates {
         return JobMetrics.of(consumer.metrics);
     }
 
-    public static Map<Long, JobMetrics> toJobMetricsMap(List<RawJobMetrics> rawJobMetrics, MetricSample.Reader reader) {
+    public static Map<Long, JobMetrics> toJobMetricsMap(
+            List<RawJobMetrics> rawJobMetrics, MetricSample.Reader reader) {
         PerJobMetricsConsumer consumer = new PerJobMetricsConsumer();
         for (RawJobMetrics metrics : rawJobMetrics) {
             if (metrics.getBlob() == null) {

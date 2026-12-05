@@ -83,7 +83,8 @@ public class SeaTunnelServerStarter {
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         seaTunnelConfig.getEngineConfig().validateBackends();
         if (!"hazelcast".equals(seaTunnelConfig.getEngineConfig().getClusterBackend())) {
-            throw new IllegalArgumentException("The legacy member factory requires the hazelcast cluster backend");
+            throw new IllegalArgumentException(
+                    "The legacy member factory requires the hazelcast cluster backend");
         }
         MemberRpcCapabilities.advertise(seaTunnelConfig.getHazelcastConfig());
         // set the default async executor for Hazelcast InvocationFuture

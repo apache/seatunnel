@@ -39,8 +39,8 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
-import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -970,12 +970,12 @@ public class SplitClusterFaultToleranceIT {
      * from the running-job IMap and, for a persisted state of RUNNING or DEPLOYING, pings the
      * worker via {@code checkTaskGroupIsExecuting} to self-heal a state that no longer matches
      * reality. The restored state is then replayed per vertex through {@code
-     * TaskGroupVertex#restoreExecutionState()}, which calls {@code TaskGroupVertex#stateProcess()} —
-     * the vertex-level switch on {@link ExecutionState}, not the pipeline-level one in {@code
+     * TaskGroupVertex#restoreExecutionState()}, which calls {@code TaskGroupVertex#stateProcess()}
+     * — the vertex-level switch on {@link ExecutionState}, not the pipeline-level one in {@code
      * SubPlan}. For RUNNING, a confirmed-alive task is simply left as RUNNING and {@code
-     * TaskGroupVertex#stateProcess}'s {@code case RUNNING} does nothing, so no redeploy call is ever
-     * made. For DEPLOYING, that same confirmation still leaves the state as DEPLOYING (the check
-     * only ever downgrades to FAILING, it never upgrades to RUNNING), and {@code
+     * TaskGroupVertex#stateProcess}'s {@code case RUNNING} does nothing, so no redeploy call is
+     * ever made. For DEPLOYING, that same confirmation still leaves the state as DEPLOYING (the
+     * check only ever downgrades to FAILING, it never upgrades to RUNNING), and {@code
      * TaskGroupVertex#stateProcess}'s {@code case DEPLOYING} unconditionally calls {@code deploy()}
      * again — this is the exact pre-fix crash site. DEPLOYING only persists in the IMap for the
      * duration of one worker deploy RPC round trip (typically low single-digit milliseconds), so
@@ -999,12 +999,12 @@ public class SplitClusterFaultToleranceIT {
      * does not control. That asymmetry, not luck, is what makes the trigger reliable.
      *
      * <p>Observing DEPLOYING at kill time guarantees the persisted state driving restore is
-     * DEPLOYING, which is necessary to reach {@code TaskGroupVertex#stateProcess}'s redeploy branch,
-     * but it does not by itself guarantee the worker had already finished deploying that vertex —
-     * the other ingredient the pre-fix crash needs. Both sub-cases are legitimate outcomes of this
-     * trigger, and this test's assertions are written to hold cleanly on either one: if the worker
-     * had already succeeded, the fixed code makes the redeploy a no-op and that vertex needs no
-     * restore at all; if it had not, the same self-heal check correctly drives it to FAILING and
+     * DEPLOYING, which is necessary to reach {@code TaskGroupVertex#stateProcess}'s redeploy
+     * branch, but it does not by itself guarantee the worker had already finished deploying that
+     * vertex — the other ingredient the pre-fix crash needs. Both sub-cases are legitimate outcomes
+     * of this trigger, and this test's assertions are written to hold cleanly on either one: if the
+     * worker had already succeeded, the fixed code makes the redeploy a no-op and that vertex needs
+     * no restore at all; if it had not, the same self-heal check correctly drives it to FAILING and
      * the pipeline restores exactly once, which is ordinary, expected recovery rather than a
      * regression. What must never happen on either sub-case is a client-visible failure or more
      * than one pipeline restore for the whole scenario. A pre-fix run instead throws on the worker,

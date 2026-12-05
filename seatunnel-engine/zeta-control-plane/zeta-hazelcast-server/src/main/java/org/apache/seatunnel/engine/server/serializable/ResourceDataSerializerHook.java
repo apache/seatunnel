@@ -51,17 +51,20 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
 
     public static final int SLOT_AND_WORKER_PROFILE = LegacyResourceTypeIds.SLOT_AND_WORKER_PROFILE;
 
-    public static final int SYNC_SLOT_SERVICE_STATUS_TYPE = LegacyResourceTypeIds.SYNC_SLOT_SERVICE_STATUS_TYPE;
+    public static final int SYNC_SLOT_SERVICE_STATUS_TYPE =
+            LegacyResourceTypeIds.SYNC_SLOT_SERVICE_STATUS_TYPE;
 
     public static final int REQUEST_SLOT_INFO_TYPE = LegacyResourceTypeIds.REQUEST_SLOT_INFO_TYPE;
 
     public static final int GET_PENDING_JOBS_TYPE = LegacyResourceTypeIds.GET_PENDING_JOBS_TYPE;
 
-    public static final int PIPELINE_CLEANUP_RECORD_TYPE = LegacyResourceTypeIds.PIPELINE_CLEANUP_RECORD_TYPE;
+    public static final int PIPELINE_CLEANUP_RECORD_TYPE =
+            LegacyResourceTypeIds.PIPELINE_CLEANUP_RECORD_TYPE;
 
     public static final int JOB_CLEANUP_RECORD_TYPE = LegacyResourceTypeIds.JOB_CLEANUP_RECORD_TYPE;
 
-    public static final int GET_WORKER_RESOURCES_TYPE = LegacyResourceTypeIds.GET_WORKER_RESOURCES_TYPE;
+    public static final int GET_WORKER_RESOURCES_TYPE =
+            LegacyResourceTypeIds.GET_WORKER_RESOURCES_TYPE;
 
     public static final int FACTORY_ID = LegacyResourceTypeIds.FACTORY_ID;
 

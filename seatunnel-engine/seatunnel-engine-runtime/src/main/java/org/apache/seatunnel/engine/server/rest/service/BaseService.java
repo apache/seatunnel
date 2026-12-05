@@ -17,10 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.engine.core.job.JobDeployment;
-
-
-import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
@@ -41,24 +37,22 @@ import org.apache.seatunnel.engine.common.config.JobSettings;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
-import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.dag.JobGraphs;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.RestJobSubmission;
-import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -67,10 +61,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -321,7 +313,8 @@ public abstract class BaseService {
      *     trip when the request is not served by the master, so diagnostics are only collected for
      *     a request about one job.
      */
-    protected ObjectNode convertToJson(JobRegistration jobInfo, long jobId, boolean withDiagnostics) {
+    protected ObjectNode convertToJson(
+            JobRegistration jobInfo, long jobId, boolean withDiagnostics) {
 
         ObjectNode jobInfoJson = JsonUtils.createObjectNode();
         JobDeployment jobImmutableInformation = jobs.deployment(jobInfo);
@@ -333,9 +326,7 @@ public abstract class BaseService {
                         : seaTunnelServer.getClassLoaderService();
         JobGraph<?, ?> logicalDag =
                 JobGraphs.restoreLogicalDag(
-                        jobImmutableInformation,
-                        jobs.payloadCodec(),
-                        classLoaderService);
+                        jobImmutableInformation, jobs.payloadCodec(), classLoaderService);
 
         String jobMetrics;
         JobStatus jobStatus;
@@ -1179,9 +1170,7 @@ public abstract class BaseService {
         return members;
     }
 
-
-    protected void handleStopJob(
-            Map<String, Object> map, EngineMember seaTunnelServer) {
+    protected void handleStopJob(Map<String, Object> map, EngineMember seaTunnelServer) {
         boolean isStopWithSavePoint = false;
         if (map.get(RestConstant.JOB_ID) == null) {
             throw new IllegalArgumentException("jobId cannot be empty.");
@@ -1228,9 +1217,7 @@ public abstract class BaseService {
     }
 
     protected ObjectNode submitJobInternal(
-            Config config,
-            Map<String, String> requestParams,
-            EngineMember seaTunnelServer) {
+            Config config, Map<String, String> requestParams, EngineMember seaTunnelServer) {
         ReadonlyConfig envOptions = ReadonlyConfig.fromConfig(config.getConfig("env"));
         String jobName = envOptions.get(EnvCommonOptions.JOB_NAME);
 

@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 
 import org.junit.jupiter.api.Test;
 
-
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -64,8 +63,7 @@ class WorkerResourceServletTest {
         StringWriter output = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(output));
 
-        new WorkerResourceServlet(service)
-                .doGet(mock(HttpServletRequest.class), response);
+        new WorkerResourceServlet(service).doGet(mock(HttpServletRequest.class), response);
 
         assertEquals(
                 "{\"available\":false,\"collectedAt\":5678,\"workers\":[]}", output.toString());

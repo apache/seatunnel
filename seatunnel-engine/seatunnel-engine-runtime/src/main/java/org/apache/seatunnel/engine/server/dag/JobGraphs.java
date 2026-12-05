@@ -55,13 +55,13 @@ import java.util.stream.Collectors;
 public final class JobGraphs {
     private JobGraphs() {}
 
-
     /** Restores each vertex using the class loader for its own connector jars. */
     public static JobGraph<?, ?> restoreLogicalDag(
             JobDeployment jobImmutableInformation,
             List<ClassLoader> classLoaders,
             DeploymentPayloadCodec codec) {
-        JobGraph<?, ?> descriptor = codec.decode(jobImmutableInformation.getLogicalDagPayload(), JobGraph.class, null);
+        JobGraph<?, ?> descriptor =
+                codec.decode(jobImmutableInformation.getLogicalDagPayload(), JobGraph.class, null);
         JobGraph<JobGraphVertex, JobGraphEdge<JobGraphVertex>> dag =
                 new JobGraph<>(descriptor.getJobConfig(), descriptor.getIdGenerator());
         dag.setStartWithSavePoint(descriptor.isStartWithSavePoint());
@@ -70,7 +70,8 @@ public final class JobGraphs {
         }
         List<byte[]> vertices = jobImmutableInformation.getLogicalVertexPayloads();
         for (int i = 0; i < vertices.size(); i++) {
-            dag.addLogicalVertex(codec.decode(vertices.get(i), JobGraphVertex.class, classLoaders.get(i)));
+            dag.addLogicalVertex(
+                    codec.decode(vertices.get(i), JobGraphVertex.class, classLoaders.get(i)));
         }
         return dag;
     }

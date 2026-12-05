@@ -17,10 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -45,7 +46,8 @@ public class SystemMonitoringService {
     private final Supplier<Map<ExecutionAddress, Future<String>>> requests;
     private final IntSupplier timeoutSeconds;
 
-    public SystemMonitoringService(Supplier<Map<ExecutionAddress, Future<String>>> requests, IntSupplier timeoutSeconds) {
+    public SystemMonitoringService(
+            Supplier<Map<ExecutionAddress, Future<String>>> requests, IntSupplier timeoutSeconds) {
         this.requests = requests;
         this.timeoutSeconds = timeoutSeconds;
     }

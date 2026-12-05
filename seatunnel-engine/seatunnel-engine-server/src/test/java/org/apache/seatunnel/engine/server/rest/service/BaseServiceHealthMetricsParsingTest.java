@@ -19,11 +19,11 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
+import org.apache.seatunnel.engine.core.job.ExecutionAddress;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -53,7 +53,8 @@ public class BaseServiceHealthMetricsParsingTest {
     void testParseSystemMonitoringMetricsNullInput() throws Exception {
         ObjectNode parsed =
                 (ObjectNode)
-                        parseSystemMonitoringMetricsMethod.invoke(monitoringService, null, memberAddress);
+                        parseSystemMonitoringMetricsMethod.invoke(
+                                monitoringService, null, memberAddress);
         Assertions.assertEquals(0, parsed.size());
     }
 
@@ -96,7 +97,9 @@ public class BaseServiceHealthMetricsParsingTest {
 
     private static long setLastInvalidMetricsLogTimeMs(long value) {
         try {
-            Field field = SystemMonitoringService.class.getDeclaredField("LAST_INVALID_METRICS_LOG_TIME_MS");
+            Field field =
+                    SystemMonitoringService.class.getDeclaredField(
+                            "LAST_INVALID_METRICS_LOG_TIME_MS");
             field.setAccessible(true);
             AtomicLong lastInvalidMetricsLogTimeMs = (AtomicLong) field.get(null);
             return lastInvalidMetricsLogTimeMs.getAndSet(value);

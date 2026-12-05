@@ -31,8 +31,8 @@ import lombok.ToString;
 import java.util.Map;
 
 /**
- * A worker's advertised capacity and assigned and available slots.
- * The equality ranks retain the field order used by 3.1.0 worker keys.
+ * A worker's advertised capacity and assigned and available slots. The equality ranks retain the
+ * field order used by 3.1.0 worker keys.
  */
 @Getter
 @Setter
@@ -42,18 +42,25 @@ public class WorkerResources {
     @Getter(AccessLevel.NONE)
     @Setter(AccessLevel.PROTECTED)
     private MemberEndpoint endpoint;
+
     @EqualsAndHashCode.Include(rank = 6)
     protected ResourceProfile profile;
+
     @EqualsAndHashCode.Include(rank = 5)
     protected ResourceProfile unassignedResource;
+
     @EqualsAndHashCode.Include(rank = 8)
     protected boolean dynamicSlot;
+
     @EqualsAndHashCode.Include(rank = 4)
     protected SlotAllocation[] assignedSlots;
+
     @EqualsAndHashCode.Include(rank = 3)
     protected SlotAllocation[] unassignedSlots;
+
     @EqualsAndHashCode.Include(rank = 2)
     protected Map<String, String> attributes;
+
     @EqualsAndHashCode.Include(rank = 1)
     protected SystemLoadInfo systemLoadInfo;
 

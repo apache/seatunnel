@@ -21,8 +21,8 @@ package org.apache.seatunnel.engine.server.common.statestore;
  * Keyed storage used by the job, checkpoint and metrics stores.
  *
  * <p>An absent key reads as {@code null}. A caller that needs to establish a value once must use
- * {@link #putIfAbsent(Object, Object)} so competing writers agree on which value was installed.
- * A sequence of reads and writes does not establish a transaction across keys.
+ * {@link #putIfAbsent(Object, Object)} so competing writers agree on which value was installed. A
+ * sequence of reads and writes does not establish a transaction across keys.
  *
  * @param <K> key type
  * @param <V> value type

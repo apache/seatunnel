@@ -26,7 +26,6 @@ import org.apache.seatunnel.engine.server.rest.service.LoggerLevelService;
 
 import org.apache.logging.log4j.Level;
 
-
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 

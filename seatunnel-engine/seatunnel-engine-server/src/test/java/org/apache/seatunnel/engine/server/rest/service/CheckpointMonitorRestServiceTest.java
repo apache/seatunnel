@@ -25,7 +25,6 @@ import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointReader;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-
 import java.util.Optional;
 
 import static org.mockito.Mockito.mock;
@@ -51,7 +50,8 @@ public class CheckpointMonitorRestServiceTest {
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.of(overview));
 
         long before = System.currentTimeMillis();
-        ObjectNode result = new CheckpointMonitorRestService(() -> monitorService).getOverview(JOB_ID);
+        ObjectNode result =
+                new CheckpointMonitorRestService(() -> monitorService).getOverview(JOB_ID);
         long after = System.currentTimeMillis();
 
         long generatedAt = result.path("generatedAt").asLong(-1L);
@@ -73,7 +73,8 @@ public class CheckpointMonitorRestServiceTest {
         CheckpointReader monitorService = mock(CheckpointReader.class);
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.empty());
 
-        ObjectNode result = new CheckpointMonitorRestService(() -> monitorService).getOverview(JOB_ID);
+        ObjectNode result =
+                new CheckpointMonitorRestService(() -> monitorService).getOverview(JOB_ID);
 
         Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
         Assertions.assertNull(result.get("pipelines"));

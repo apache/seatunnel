@@ -39,8 +39,7 @@ public final class ExceptionUtil {
         HazelcastEngineFailures.registerClientExceptions(factory);
     }
 
-    @NonNull
-    public static RuntimeException rethrow(@NonNull final Throwable t) {
+    @NonNull public static RuntimeException rethrow(@NonNull final Throwable t) {
         if (t instanceof Error) {
             if (t instanceof OutOfMemoryError) {
                 HazelcastEngineFailures.onOutOfMemory((OutOfMemoryError) t);
@@ -51,8 +50,7 @@ public final class ExceptionUtil {
         }
     }
 
-    @NonNull
-    private static RuntimeException peeledAndUnchecked(@NonNull Throwable t) {
+    @NonNull private static RuntimeException peeledAndUnchecked(@NonNull Throwable t) {
         t = peel(t);
 
         if (t instanceof RuntimeException) {

@@ -18,9 +18,9 @@
 package org.apache.seatunnel.engine.server.event;
 
 import org.apache.seatunnel.api.event.StainTraceEvent;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastEventBuffer;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastEventBuffer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;

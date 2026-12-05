@@ -17,23 +17,43 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
-import com.hazelcast.cluster.Address;
 import org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
-import java.util.Map;
+
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+
+import com.hazelcast.cluster.Address;
+
+import java.util.Map;
 
 /** SeaTunnel 3.1 strategy for caller-provided Hazelcast-address maps. */
-public class SystemLoadStrategy extends LoadBasedSlotAllocation<Address> implements SlotAllocationStrategy {
-    public SystemLoadStrategy() { super(worker -> WorkerProfile.forWire(worker).getAddress()); }
-    public SystemLoadStrategy(Map<Address, EvictingQueue<SystemLoadInfo>> load) { super(worker -> WorkerProfile.forWire(worker).getAddress(), load); }
-    public void updateWorkerLoad(Address address, SystemLoadInfo load) { super.updateWorkerLoad(address, load); }
-    public boolean hasLoadInfo(Address address) { return super.hasLoadInfo(address); }
-    public Double calculateWeight(WorkerProfile worker, Map<Address, SlotAssignedProfile> assignments) {
+public class SystemLoadStrategy extends LoadBasedSlotAllocation<Address>
+        implements SlotAllocationStrategy {
+    public SystemLoadStrategy() {
+        super(worker -> WorkerProfile.forWire(worker).getAddress());
+    }
+
+    public SystemLoadStrategy(Map<Address, EvictingQueue<SystemLoadInfo>> load) {
+        super(worker -> WorkerProfile.forWire(worker).getAddress(), load);
+    }
+
+    public void updateWorkerLoad(Address address, SystemLoadInfo load) {
+        super.updateWorkerLoad(address, load);
+    }
+
+    public boolean hasLoadInfo(Address address) {
+        return super.hasLoadInfo(address);
+    }
+
+    public Double calculateWeight(
+            WorkerProfile worker, Map<Address, SlotAssignedProfile> assignments) {
         return super.calculateWeight(worker, assignments);
     }
-    @Override public java.util.Optional<WorkerProfile> selectWorker(java.util.List<WorkerProfile> candidates) {
+
+    @Override
+    public java.util.Optional<WorkerProfile> selectWorker(
+            java.util.List<WorkerProfile> candidates) {
         return choose(new java.util.ArrayList<>(candidates)).map(WorkerProfile::forWire);
     }
 }

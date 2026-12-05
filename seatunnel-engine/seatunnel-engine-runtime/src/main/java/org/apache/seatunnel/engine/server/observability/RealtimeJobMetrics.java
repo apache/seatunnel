@@ -22,11 +22,10 @@ import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
+import org.apache.seatunnel.engine.protocol.MetricSample;
 import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-
-import org.apache.seatunnel.engine.protocol.MetricSample;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -110,7 +109,9 @@ public class RealtimeJobMetrics {
     private final AtomicLong collectFailureCount = new AtomicLong(0);
 
     public RealtimeJobMetrics(
-            EngineStateStores stateStores, JobDispatcher coordinatorService, MetricSample.Reader sampleReader) {
+            EngineStateStores stateStores,
+            JobDispatcher coordinatorService,
+            MetricSample.Reader sampleReader) {
         this.stateStores = stateStores;
         this.sampleReader = sampleReader;
         this.coordinatorService = coordinatorService;
@@ -300,10 +301,7 @@ public class RealtimeJobMetrics {
         String jobName = String.valueOf(jobId);
         long createTime = System.currentTimeMillis();
         try {
-            JobRegistration runningJobInfo =
-                    stateStores
-                            .jobInfoStateStore()
-                            .get(jobId);
+            JobRegistration runningJobInfo = stateStores.jobInfoStateStore().get(jobId);
             if (runningJobInfo != null && runningJobInfo.getInitializationTimestamp() != null) {
                 createTime = runningJobInfo.getInitializationTimestamp();
             }
@@ -330,8 +328,7 @@ public class RealtimeJobMetrics {
 
     private Set<Long> getRunningJobIds() {
         try {
-            return stateStores.jobInfoStateStore().entrySet()
-                    .stream()
+            return stateStores.jobInfoStateStore().entrySet().stream()
                     .map(Map.Entry::getKey)
                     .collect(Collectors.toSet());
         } catch (Exception e) {

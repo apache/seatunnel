@@ -28,10 +28,10 @@ import java.io.File;
 import java.net.URL;
 import java.util.Collection;
 import java.util.Map;
-import java.util.function.Supplier;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 @Slf4j
 public class JobClassLoaderService implements ClassLoaderService {

@@ -17,47 +17,53 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberMap;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
+
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Map;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
+import java.util.stream.Collectors;
 
 /** SeaTunnel 3.1 worker registry and overridable operation sender for Hazelcast deployments. */
-public abstract class AbstractResourceManager extends WorkerResourceScheduler<WorkerProfile> implements ResourceManager {
-    public final ConcurrentMap<Address, WorkerProfile> registerWorker = new HazelcastMemberMap<>(workers);
+public abstract class AbstractResourceManager extends WorkerResourceScheduler<WorkerProfile>
+        implements ResourceManager {
+    public final ConcurrentMap<Address, WorkerProfile> registerWorker =
+            new HazelcastMemberMap<>(workers);
     protected final NodeEngine nodeEngine;
 
     public AbstractResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
         this(nodeEngine, engineConfig, new LegacySender());
     }
 
-    private AbstractResourceManager(NodeEngine nodeEngine, EngineConfig config, LegacySender sender) {
+    private AbstractResourceManager(
+            NodeEngine nodeEngine, EngineConfig config, LegacySender sender) {
         this(nodeEngine, config, new HazelcastResourceManagerGateway(nodeEngine, sender));
         sender.owner = this;
     }
 
-    protected AbstractResourceManager(NodeEngine nodeEngine, EngineConfig config, ResourceManagerGateway gateway) {
+    protected AbstractResourceManager(
+            NodeEngine nodeEngine, EngineConfig config, ResourceManagerGateway gateway) {
         super(config, gateway, createLegacyAllocationStrategy(config), WorkerProfile::forWire);
         this.nodeEngine = nodeEngine;
     }
@@ -126,7 +132,10 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
         return super.isCurrentAllocation(slot);
     }
 
-    @Override public void heartbeat(WorkerProfile worker) { super.registerWorker(worker); }
+    @Override
+    public void heartbeat(WorkerProfile worker) {
+        super.registerWorker(worker);
+    }
 
     @Override
     public void registerWorker(WorkerResources worker) {
@@ -168,11 +177,13 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
     }
 
     protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
-        return new CompletableFuture<>(NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
+        return new CompletableFuture<>(
+                NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
 
     private static final class LegacySender implements HazelcastResourceManagerGateway.Sender {
         private AbstractResourceManager owner;
+
         @Override
         public <E> CompletableFuture<E> send(Operation operation, Address address) {
             return owner.sendToMember(operation, address);

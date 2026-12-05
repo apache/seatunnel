@@ -25,7 +25,6 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Properties;
 
-
 @Slf4j
 public class EnvironmentUtil {
     private static final String VERSION_PROPERTIES = "zeta.version.properties";

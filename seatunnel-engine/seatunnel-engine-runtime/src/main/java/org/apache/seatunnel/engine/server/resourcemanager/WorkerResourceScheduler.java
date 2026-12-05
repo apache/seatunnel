@@ -21,10 +21,10 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomWorkerSelection;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.WorkerSelection;
-import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.LoadBasedSlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomWorkerSelection;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.WorkerSelection;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
@@ -47,7 +47,8 @@ import java.util.stream.Collectors;
 
 /** Worker registration, allocation and rollback for an engine coordinator. */
 @Slf4j
-public abstract class WorkerResourceScheduler<W extends WorkerResources> implements WorkerResourceManager {
+public abstract class WorkerResourceScheduler<W extends WorkerResources>
+        implements WorkerResourceManager {
 
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
 
@@ -71,8 +72,11 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
     private final AtomicLong requestSlotOperationLastInvocationLatencyMs = new AtomicLong();
     private final AtomicLong requestSlotOperationMaxInvocationLatencyMs = new AtomicLong();
 
-    protected WorkerResourceScheduler(EngineConfig engineConfig, ResourceManagerGateway gateway,
-            WorkerSelection strategy, java.util.function.Function<WorkerResources, W> registryValue) {
+    protected WorkerResourceScheduler(
+            EngineConfig engineConfig,
+            ResourceManagerGateway gateway,
+            WorkerSelection strategy,
+            java.util.function.Function<WorkerResources, W> registryValue) {
         this.registryValue = Objects.requireNonNull(registryValue, "registryValue");
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.engineConfig = engineConfig;
@@ -81,7 +85,10 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
         this.workerSelection = Objects.requireNonNull(strategy, "strategy");
     }
 
-    /** Creates the scheduling policy used for all allocation and registerWorker callbacks on this coordinator. */
+    /**
+     * Creates the scheduling policy used for all allocation and registerWorker callbacks on this
+     * coordinator.
+     */
     protected static WorkerSelection createDefaultAllocationStrategy(EngineConfig engineConfig) {
         switch (engineConfig.getSlotServiceConfig().getAllocateStrategy()) {
             case SYSTEM_LOAD:
@@ -109,7 +116,8 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
      * <p>This method does not request or create worker processes. Kubernetes resource managers
      * launch those processes through their platform drivers. Newly joined workers register later
      * through the normal worker registerWorker path; this startup synchronization only prevents an
-     * existing member from being absent from the master-side registry until its next registerWorker.
+     * existing member from being absent from the master-side registry until its next
+     * registerWorker.
      */
     protected void syncExistingWorkerProfiles() {
         log.info("Synchronizing existing worker profiles");
@@ -123,7 +131,9 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
                                                 .thenAccept(
                                                         p -> {
                                                             if (p != null) {
-                                                                workers.put(node, registryValue.apply(p));
+                                                                workers.put(
+                                                                        node,
+                                                                        registryValue.apply(p));
                                                                 log.info(
                                                                         "received new worker register: "
                                                                                 + p.endpoint());
@@ -174,7 +184,6 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
         workers.remove(endpoint);
     }
 
-
     @Override
     public Map<MemberEndpoint, WorkerResources> snapshotWorkers() {
         return new HashMap<>(workers);
@@ -190,8 +199,7 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
             log.error("No matched worker with tag filter {}.", tagFilter);
             throw new NoEnoughResourceException();
         }
-        return new SlotRequestBatch(
-                        jobId, resourceProfile, matchedWorker, this, workerSelection)
+        return new SlotRequestBatch(jobId, resourceProfile, matchedWorker, this, workerSelection)
                 .allocate(tagFilter);
     }
 
@@ -226,7 +234,6 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
     /** Adds deployment-specific cleanup to the common idempotent close lifecycle. */
     protected void closeResourceManager() throws Exception {}
 
-
     void recordRequestSlotOperationSuccess(long elapsedMillis) {
         updateRequestSlotOperationLatency(elapsedMillis);
         requestSlotOperationSuccessCount.incrementAndGet();
@@ -259,7 +266,8 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
     }
 
     @Override
-    public CompletableFuture<Void> releaseSlots(long jobId, List<? extends SlotAllocation> profiles) {
+    public CompletableFuture<Void> releaseSlots(
+            long jobId, List<? extends SlotAllocation> profiles) {
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         for (SlotAllocation profile : profiles) {
@@ -351,8 +359,7 @@ public abstract class WorkerResourceScheduler<W extends WorkerResources> impleme
         return filterWorkerByTag(tags).size();
     }
 
-    private ConcurrentMap<MemberEndpoint, W> filterWorkerByTag(
-            Map<String, String> tagFilter) {
+    private ConcurrentMap<MemberEndpoint, W> filterWorkerByTag(Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
             return workers;
         }

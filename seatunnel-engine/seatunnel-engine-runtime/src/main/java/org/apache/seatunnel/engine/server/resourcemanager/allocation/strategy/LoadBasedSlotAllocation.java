@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 
-import java.util.function.Function;
 import org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue;
 
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
@@ -33,17 +32,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /** LoadBasedSlotAllocation is a strategy that selects the worker with the lowest system load. */
 public class LoadBasedSlotAllocation<K> implements WorkerSelection {
     private final Function<WorkerResources, K> workerKey;
-    @Override public void resetAssignments() { workerAssignedSlots = new ConcurrentHashMap<>(); }
+
+    @Override
+    public void resetAssignments() {
+        workerAssignedSlots = new ConcurrentHashMap<>();
+    }
 
     private final Map<K, EvictingQueue<SystemLoadInfo>> workerLoadMap;
 
     @Getter @Setter private Map<K, SlotAssignedProfile> workerAssignedSlots;
 
-    public LoadBasedSlotAllocation(Function<WorkerResources, K> workerKey, Map<K, EvictingQueue<SystemLoadInfo>> workerLoadMap) {
+    public LoadBasedSlotAllocation(
+            Function<WorkerResources, K> workerKey,
+            Map<K, EvictingQueue<SystemLoadInfo>> workerLoadMap) {
         this.workerKey = workerKey;
         this.workerLoadMap = workerLoadMap;
     }
@@ -52,8 +58,11 @@ public class LoadBasedSlotAllocation<K> implements WorkerSelection {
         this(workerKey, new ConcurrentHashMap<>());
     }
 
-    @Override public void recordLoad(WorkerResources worker) {
-        if (worker.getSystemLoadInfo() != null) { updateWorkerLoad(workerKey.apply(worker), worker.getSystemLoadInfo()); }
+    @Override
+    public void recordLoad(WorkerResources worker) {
+        if (worker.getSystemLoadInfo() != null) {
+            updateWorkerLoad(workerKey.apply(worker), worker.getSystemLoadInfo());
+        }
     }
 
     public void updateWorkerLoad(K address, SystemLoadInfo systemLoadInfo) {
@@ -96,6 +105,8 @@ public class LoadBasedSlotAllocation<K> implements WorkerSelection {
             WorkerResources workerProfile, Map<K, SlotAssignedProfile> workerAssignedSlots) {
         WorkerLoadScoring<K> systemLoadCalculate = new WorkerLoadScoring<>(workerKey);
         return systemLoadCalculate.calculate(
-                workerLoadMap.get(workerKey.apply(workerProfile)), workerProfile, workerAssignedSlots);
+                workerLoadMap.get(workerKey.apply(workerProfile)),
+                workerProfile,
+                workerAssignedSlots);
     }
 }

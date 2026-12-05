@@ -17,10 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
@@ -29,9 +28,12 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointReader;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 public class CheckpointMonitorRestService {
     private final Supplier<CheckpointReader> reader;
@@ -56,7 +58,8 @@ public class CheckpointMonitorRestService {
         result.put("jobId", String.valueOf(jobId));
         result.put("generatedAt", System.currentTimeMillis());
         CheckpointReader monitor = reader.get();
-        Optional<CheckpointOverview> overview = monitor == null ? Optional.empty() : monitor.getOverview(jobId);
+        Optional<CheckpointOverview> overview =
+                monitor == null ? Optional.empty() : monitor.getOverview(jobId);
         overview.ifPresent(
                 snapshot -> {
                     result.put("updatedAt", snapshot.getUpdatedAt());
@@ -74,7 +77,10 @@ public class CheckpointMonitorRestService {
             long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
         ArrayNode result = JsonUtils.createArrayNode();
         CheckpointReader monitor = reader.get();
-        List<CheckpointHistoryEntry> entries = monitor == null ? Collections.emptyList() : monitor.getHistory(jobId, pipelineId, limit, status);
+        List<CheckpointHistoryEntry> entries =
+                monitor == null
+                        ? Collections.emptyList()
+                        : monitor.getHistory(jobId, pipelineId, limit, status);
         entries.forEach(
                 entry ->
                         result.add(

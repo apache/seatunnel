@@ -24,10 +24,10 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.EngineMember;
-import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobController;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -42,8 +42,9 @@ import java.util.List;
  * kept in {@link SubPlan}. Nothing here is recorded on the state transition path, so this is a pure
  * read.
  *
- * <p>The pipeline part is only available where the {@link JobController} lives, therefore this must be
- * called on the master node (REST callers on other members go through the coordinator diagnostics request).
+ * <p>The pipeline part is only available where the {@link JobController} lives, therefore this must
+ * be called on the master node (REST callers on other members go through the coordinator
+ * diagnostics request).
  */
 @Slf4j
 public final class JobRuntimeDiagnostics {
@@ -67,10 +68,10 @@ public final class JobRuntimeDiagnostics {
         root.put(JOB_ID, String.valueOf(jobId));
         root.put(GENERATED_AT, System.currentTimeMillis());
 
-        StateTimestampStateStore stateTimestamps = server.getEngineContext().getStateStores().stateTimestampStateStore();
+        StateTimestampStateStore stateTimestamps =
+                server.getEngineContext().getStateStores().stateTimestampStateStore();
         root.set(
-                STATE_TIMESTAMPS,
-                toTimestampsJson(stateTimestamps.get(jobId), JobStatus.values()));
+                STATE_TIMESTAMPS, toTimestampsJson(stateTimestamps.get(jobId), JobStatus.values()));
 
         ArrayNode pipelines = JsonUtils.createArrayNode();
         root.set(PIPELINES, pipelines);

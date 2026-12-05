@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.api.table.type.Record;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
@@ -41,7 +42,6 @@ import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.context.SourceReaderContext;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -226,8 +226,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         }
     }
 
-    private MemberEndpoint getEnumeratorTaskAddress() throws ExecutionException, InterruptedException {
-        return runningTask.getExecutionContext().taskGateway().assignedWorker(enumeratorTaskLocation);
+    private MemberEndpoint getEnumeratorTaskAddress()
+            throws ExecutionException, InterruptedException {
+        return runningTask
+                .getExecutionContext()
+                .taskGateway()
+                .assignedWorker(enumeratorTaskLocation);
     }
 
     @Override
@@ -344,8 +348,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     /**
      * Signals that this reader has no more data to produce.
      *
-     * <p>Sets the {@code prepareClose} flag to {@code true} and sends a an end-of-input notification to the remote enumerator, deregistering this reader from
-     * further split assignment.
+     * <p>Sets the {@code prepareClose} flag to {@code true} and sends a an end-of-input
+     * notification to the remote enumerator, deregistering this reader from further split
+     * assignment.
      *
      * @throws RuntimeException if the deregistration message fails to send
      */
@@ -355,9 +360,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             this.prepareClose = true;
             runningTask
                     .getExecutionContext()
-                    .taskGateway().readerFinished(
-                                    currentTaskLocation, enumeratorTaskLocation,
-                            enumeratorTaskAddress)
+                    .taskGateway()
+                    .readerFinished(
+                            currentTaskLocation, enumeratorTaskLocation, enumeratorTaskAddress)
                     .get();
         } catch (Exception e) {
             log.warn("source close failed", e);
@@ -368,8 +373,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     /**
      * Registers this reader with the remote split enumerator.
      *
-     * <p>Sends a a reader registration to the enumerator at the previously resolved
-     * address, informing it that this reader subtask is ready to receive splits.
+     * <p>Sends a a reader registration to the enumerator at the previously resolved address,
+     * informing it that this reader subtask is ready to receive splits.
      *
      * @throws RuntimeException if registration fails due to communication errors
      */
@@ -377,9 +382,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .taskGateway().registerReader(
-                                    currentTaskLocation, enumeratorTaskLocation,
-                            enumeratorTaskAddress)
+                    .taskGateway()
+                    .registerReader(
+                            currentTaskLocation, enumeratorTaskLocation, enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source register failed.", e);
@@ -421,9 +426,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     /**
      * Sends a split request to the remote split enumerator.
      *
-     * <p>Sends a a split request to the enumerator, requesting new splits to be
-     * assigned to this reader. The enumerator will respond asynchronously by calling {@link
-     * #receivedSplits(List)}.
+     * <p>Sends a a split request to the enumerator, requesting new splits to be assigned to this
+     * reader. The enumerator will respond asynchronously by calling {@link #receivedSplits(List)}.
      *
      * @throws RuntimeException if the split request fails due to communication errors
      */
@@ -431,8 +435,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .taskGateway().requestSplit(currentTaskLocation, enumeratorTaskLocation,
-                            enumeratorTaskAddress)
+                    .taskGateway()
+                    .requestSplit(
+                            currentTaskLocation, enumeratorTaskLocation, enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);
@@ -444,8 +449,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .taskGateway().sendReaderEvent(
-                                    enumeratorTaskLocation, currentTaskLocation, sourceEvent,
+                    .taskGateway()
+                    .sendReaderEvent(
+                            enumeratorTaskLocation,
+                            currentTaskLocation,
+                            sourceEvent,
                             enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
@@ -641,8 +649,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
-                    .taskGateway().restoreSplits(enumeratorTaskLocation, splits, indexID,
-                            enumeratorTaskAddress)
+                    .taskGateway()
+                    .restoreSplits(enumeratorTaskLocation, splits, indexID, enumeratorTaskAddress)
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);

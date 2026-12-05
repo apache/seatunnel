@@ -27,12 +27,18 @@ import java.util.Objects;
 
 /** Creates the standalone or application resource manager owned by one Engine coordinator. */
 public class ResourceManagerFactory extends ResourceManagerDeployment {
-    /** Adapts deployment settings while preserving custom factories supplied by 3.1 integrations. */
+    /**
+     * Adapts deployment settings while preserving custom factories supplied by 3.1 integrations.
+     */
     public static ResourceManagerFactory forDeployment(ResourceManagerDeployment deployment) {
         if (deployment instanceof ResourceManagerFactory) {
             return (ResourceManagerFactory) deployment;
         }
-        return new ResourceManagerFactory(deployment.getDeployType(), deployment.getApplicationId(), deployment.getSpecification(), deployment.getDriver());
+        return new ResourceManagerFactory(
+                deployment.getDeployType(),
+                deployment.getApplicationId(),
+                deployment.getSpecification(),
+                deployment.getDriver());
     }
 
     /** Creates a factory for the default standalone deployment. */
@@ -57,7 +63,8 @@ public class ResourceManagerFactory extends ResourceManagerDeployment {
 
     /** Creates an uninitialized manager once its node is available; the coordinator owns it. */
     public ResourceManager createResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
-        return createResourceManager(nodeEngine, engineConfig, HazelcastResourceManagerGateway.forNode(nodeEngine));
+        return createResourceManager(
+                nodeEngine, engineConfig, HazelcastResourceManagerGateway.forNode(nodeEngine));
     }
 
     /**
@@ -73,7 +80,8 @@ public class ResourceManagerFactory extends ResourceManagerDeployment {
         return createResourceManager(null, engineConfig, gateway);
     }
 
-    private ResourceManager createResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig, ResourceManagerGateway gateway) {
+    private ResourceManager createResourceManager(
+            NodeEngine nodeEngine, EngineConfig engineConfig, ResourceManagerGateway gateway) {
         Objects.requireNonNull(gateway, "gateway");
         DeployType deployType = getDeployType();
         String applicationId = getApplicationId();

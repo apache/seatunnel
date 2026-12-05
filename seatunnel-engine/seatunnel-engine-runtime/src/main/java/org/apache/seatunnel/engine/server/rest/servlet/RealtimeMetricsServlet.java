@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 
-
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -46,7 +45,8 @@ public class RealtimeMetricsServlet extends BaseServlet {
     private final BooleanSupplier masterNode;
     private final Supplier<RealtimeJobMetrics> realtimeMetrics;
 
-    public RealtimeMetricsServlet(BooleanSupplier masterNode, Supplier<RealtimeJobMetrics> realtimeMetrics) {
+    public RealtimeMetricsServlet(
+            BooleanSupplier masterNode, Supplier<RealtimeJobMetrics> realtimeMetrics) {
         this.masterNode = masterNode;
         this.realtimeMetrics = realtimeMetrics;
     }

@@ -36,7 +36,8 @@ public class SlotServiceConfig implements Serializable {
 
     public void setSlotNum(int slotNum) {
         checkArgument(
-                slotNum > 0, ServerConfigOptions.WorkerServerConfigOptions.SLOT_NUM + " must be > 0");
+                slotNum > 0,
+                ServerConfigOptions.WorkerServerConfigOptions.SLOT_NUM + " must be > 0");
         this.slotNum = slotNum;
     }
 }

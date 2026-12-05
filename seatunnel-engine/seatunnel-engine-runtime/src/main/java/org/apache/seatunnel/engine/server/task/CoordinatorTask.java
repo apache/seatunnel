@@ -40,5 +40,4 @@ public abstract class CoordinatorTask extends AbstractTask {
     public SeaTunnelMetricsContext getMetricsContext() {
         return metricsContext;
     }
-
 }

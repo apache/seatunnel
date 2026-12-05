@@ -22,8 +22,8 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventType;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
-import org.apache.seatunnel.engine.store.hazelcast.HazelcastEventBuffer;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.store.hazelcast.HazelcastEventBuffer;
 
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;

@@ -17,21 +17,23 @@
 
 package org.apache.seatunnel.engine.store.rocksdb;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
+import org.apache.seatunnel.engine.store.CheckpointOverviewStoreProvider;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.ServiceLoader;
 import java.util.UUID;
 import java.util.stream.IntStream;
-import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
-import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
-import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
-import org.apache.seatunnel.engine.store.CheckpointOverviewStoreProvider;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RocksDbCheckpointOverviewStoreTest {
     @TempDir Path directory;

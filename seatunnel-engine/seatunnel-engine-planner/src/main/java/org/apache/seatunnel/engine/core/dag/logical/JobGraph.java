@@ -77,8 +77,7 @@ public class JobGraph<V extends JobGraphVertex, E extends JobGraphEdge<V>> {
         isStartWithSavePoint = startWithSavePoint;
     }
 
-    @NonNull
-    public ObjectNode getLogicalDagAsJson() {
+    @NonNull public ObjectNode getLogicalDagAsJson() {
         ObjectNode logicalDag = JsonUtils.createObjectNode();
         ArrayNode vertices = JsonUtils.createArrayNode();
 

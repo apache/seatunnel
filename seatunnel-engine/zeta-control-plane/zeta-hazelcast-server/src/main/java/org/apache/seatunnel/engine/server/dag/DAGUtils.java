@@ -17,12 +17,12 @@
 
 package org.apache.seatunnel.engine.server.dag;
 
-import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
-import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -34,23 +34,41 @@ import java.util.Set;
 
 /** Compatibility entry points for clients compiled against the 3.1 DAG utilities. */
 public class DAGUtils {
-    public static LogicalDag restoreLogicalDag(JobImmutableInformation job, SerializationService service, List<ClassLoader> loaders) {
-        return asLegacyGraph(JobGraphs.restoreLogicalDag(job, loaders, new HazelcastDeploymentPayloadCodec(service)));
+    public static LogicalDag restoreLogicalDag(
+            JobImmutableInformation job, SerializationService service, List<ClassLoader> loaders) {
+        return asLegacyGraph(
+                JobGraphs.restoreLogicalDag(
+                        job, loaders, new HazelcastDeploymentPayloadCodec(service)));
     }
 
-    public static LogicalDag restoreLogicalDag(JobImmutableInformation job, SerializationService service, ClassLoaderService loaders) {
-        return asLegacyGraph(JobGraphs.restoreLogicalDag(job, new HazelcastDeploymentPayloadCodec(service), loaders));
+    public static LogicalDag restoreLogicalDag(
+            JobImmutableInformation job, SerializationService service, ClassLoaderService loaders) {
+        return asLegacyGraph(
+                JobGraphs.restoreLogicalDag(
+                        job, new HazelcastDeploymentPayloadCodec(service), loaders));
     }
 
-    public static JobDAGInfo getJobDAGInfo(LogicalDag dag, JobImmutableInformation job, EngineConfig config,
-            boolean physical, ExecutionAddress master, Set<ExecutionAddress> history) {
+    public static JobDAGInfo getJobDAGInfo(
+            LogicalDag dag,
+            JobImmutableInformation job,
+            EngineConfig config,
+            boolean physical,
+            ExecutionAddress master,
+            Set<ExecutionAddress> history) {
         return JobGraphs.getJobDAGInfo(dag, job, config, physical, master, history);
     }
 
     private static LogicalDag asLegacyGraph(JobGraph<?, ?> graph) {
         LogicalDag legacy = LogicalDag.forWire(graph);
-        graph.getLogicalVertexMap().values().forEach(vertex ->
-                legacy.addLogicalVertex(new LogicalVertex(vertex.getVertexId(), vertex.getAction(), vertex.getParallelism())));
+        graph.getLogicalVertexMap()
+                .values()
+                .forEach(
+                        vertex ->
+                                legacy.addLogicalVertex(
+                                        new LogicalVertex(
+                                                vertex.getVertexId(),
+                                                vertex.getAction(),
+                                                vertex.getParallelism())));
         return legacy;
     }
 }

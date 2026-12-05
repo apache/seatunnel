@@ -17,11 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
 
 import com.hazelcast.cluster.Address;

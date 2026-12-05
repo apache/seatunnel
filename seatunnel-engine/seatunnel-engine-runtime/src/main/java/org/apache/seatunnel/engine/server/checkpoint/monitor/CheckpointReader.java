@@ -28,5 +28,6 @@ import java.util.Optional;
 public interface CheckpointReader {
     Optional<CheckpointOverview> getOverview(long jobId);
 
-    List<CheckpointHistoryEntry> getHistory(long jobId, Integer pipelineId, int limit, CheckpointStatus status);
+    List<CheckpointHistoryEntry> getHistory(
+            long jobId, Integer pipelineId, int limit, CheckpointStatus status);
 }

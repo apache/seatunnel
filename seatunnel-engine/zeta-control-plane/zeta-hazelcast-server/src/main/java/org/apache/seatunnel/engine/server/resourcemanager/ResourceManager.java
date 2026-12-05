@@ -18,14 +18,13 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
-
 
 import java.util.List;
 import java.util.Map;
@@ -44,7 +43,8 @@ import java.util.Map;
  * closing this manager does not reclaim those platform resources. Future callbacks may run on
  * completion threads; callers must synchronize shared state and observe exceptional completion.
  */
-public interface ResourceManager extends WorkerResourceManager, LegacyWorkerRegistrations<WorkerProfile> {
+public interface ResourceManager
+        extends WorkerResourceManager, LegacyWorkerRegistrations<WorkerProfile> {
     /**
      * Initializes the registry by synchronizing worker profiles from current cluster members.
      *
@@ -185,25 +185,61 @@ public interface ResourceManager extends WorkerResourceManager, LegacyWorkerRegi
      *     these statistics do not represent platform container or pod allocation
      */
     RequestSlotOperationStats getRequestSlotOperationStats();
-    @Override default CompletableFuture<SlotAllocation> requestSlot(long job, ResourceProfile resource, Map<String,String> tags) {
+
+    @Override
+    default CompletableFuture<SlotAllocation> requestSlot(
+            long job, ResourceProfile resource, Map<String, String> tags) {
         return applyResource(job, resource, tags).thenApply(slot -> slot);
     }
-    @Override default CompletableFuture<List<SlotAllocation>> requestSlots(long job, List<ResourceProfile> resources, Map<String,String> tags) {
+
+    @Override
+    default CompletableFuture<List<SlotAllocation>> requestSlots(
+            long job, List<ResourceProfile> resources, Map<String, String> tags) {
         return applyResources(job, resources, tags).thenApply(java.util.ArrayList::new);
     }
-    @Override default CompletableFuture<Void> releaseSlot(long job, SlotAllocation slot) {
+
+    @Override
+    default CompletableFuture<Void> releaseSlot(long job, SlotAllocation slot) {
         return releaseResource(job, SlotProfile.forWire(slot));
     }
-    @Override default CompletableFuture<Void> releaseSlots(long job, List<? extends SlotAllocation> slots) {
-        return releaseResources(job, slots.stream().map(SlotProfile::forWire).collect(java.util.stream.Collectors.toList()));
+
+    @Override
+    default CompletableFuture<Void> releaseSlots(long job, List<? extends SlotAllocation> slots) {
+        return releaseResources(
+                job,
+                slots.stream()
+                        .map(SlotProfile::forWire)
+                        .collect(java.util.stream.Collectors.toList()));
     }
-    @Override default boolean isCurrentAllocation(SlotAllocation slot) { return slotActiveCheck(SlotProfile.forWire(slot)); }
-    @Override default void registerWorker(WorkerResources worker) { heartbeat(WorkerProfile.forWire(worker)); }
-    @Override default List<SlotAllocation> assignedSlots(Map<String,String> tags) { return new java.util.ArrayList<>(getAssignedSlots(tags)); }
-    @Override default List<SlotAllocation> unassignedSlots(Map<String,String> tags) { return new java.util.ArrayList<>(getUnassignedSlots(tags)); }
-    @Override default Map<MemberEndpoint,WorkerResources> snapshotWorkers() {
-        Map<MemberEndpoint,WorkerProfile> old = snapshotRegisteredWorkers();
+
+    @Override
+    default boolean isCurrentAllocation(SlotAllocation slot) {
+        return slotActiveCheck(SlotProfile.forWire(slot));
+    }
+
+    @Override
+    default void registerWorker(WorkerResources worker) {
+        heartbeat(WorkerProfile.forWire(worker));
+    }
+
+    @Override
+    default List<SlotAllocation> assignedSlots(Map<String, String> tags) {
+        return new java.util.ArrayList<>(getAssignedSlots(tags));
+    }
+
+    @Override
+    default List<SlotAllocation> unassignedSlots(Map<String, String> tags) {
+        return new java.util.ArrayList<>(getUnassignedSlots(tags));
+    }
+
+    @Override
+    default Map<MemberEndpoint, WorkerResources> snapshotWorkers() {
+        Map<MemberEndpoint, WorkerProfile> old = snapshotRegisteredWorkers();
         return old == null ? null : new java.util.HashMap<>(old);
     }
-    @Override default void memberRemoved(MemberEndpoint endpoint) { LegacyWorkerRegistrations.super.memberRemoved(endpoint); }
+
+    @Override
+    default void memberRemoved(MemberEndpoint endpoint) {
+        LegacyWorkerRegistrations.super.memberRemoved(endpoint);
+    }
 }

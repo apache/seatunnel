@@ -20,8 +20,8 @@ package org.apache.seatunnel.engine.store.event;
 /**
  * Creates the bounded event buffers used by job event handlers.
  *
- * <p>Buffer names identify independent event streams within a cluster. All writers and readers
- * for one name must agree on the element type and capacity.
+ * <p>Buffer names identify independent event streams within a cluster. All writers and readers for
+ * one name must agree on the element type and capacity.
  */
 public interface EventBufferFactory {
 

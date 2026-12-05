@@ -17,14 +17,13 @@
 
 package org.apache.seatunnel.engine.server.master;
 
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
-
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -70,7 +69,9 @@ class JobStateCleanupDelayTest extends AbstractSeaTunnelServerTest<JobStateClean
         Assertions.assertEquals(JobStatus.FINISHED, runningJobStateIMap.get(jobId));
         Assertions.assertNotNull(runningJobStateTimestampsIMap.get(jobId));
         Assertions.assertTrue(
-                new JobInfoService(new HazelcastRestJobGateway((NodeEngineImpl) nodeEngine)).getRunningJobsJson().isEmpty());
+                new JobInfoService(new HazelcastRestJobGateway((NodeEngineImpl) nodeEngine))
+                        .getRunningJobsJson()
+                        .isEmpty());
 
         Awaitility.await()
                 .atMost(10, TimeUnit.SECONDS)

@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.benchmark.storage.imap;
 
-import org.apache.seatunnel.engine.server.master.JobHistory;
-
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.benchmark.storage.SeaTunnelStorageEnvironmentContext;
 import org.apache.seatunnel.benchmark.storage.StorageLifecycleFixtureJob;
@@ -26,6 +24,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobHistory;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 
 import org.openjdk.jmh.annotations.Level;

@@ -32,14 +32,14 @@ import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.EngineMember;
-import org.apache.seatunnel.engine.store.FinishedJobStore;
-import org.apache.seatunnel.engine.store.FinishedJobStateStore;
-import org.apache.seatunnel.engine.store.JobInfoStateStore;
-import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
+import org.apache.seatunnel.engine.store.FinishedJobStateStore;
+import org.apache.seatunnel.engine.store.FinishedJobStore;
+import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobStateStore;
 
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
@@ -63,8 +63,7 @@ public class JobInfoService extends BaseService {
 
     private volatile JobInfoStateStore<JobRegistration> runningJobInfoStateStore;
     private volatile JobStateStore runningJobStateStore;
-    private final ConcurrentMap<Long, JobHeader> runningJobHeaderCache =
-            new ConcurrentHashMap<>();
+    private final ConcurrentMap<Long, JobHeader> runningJobHeaderCache = new ConcurrentHashMap<>();
 
     public JobInfoService(RestJobGateway jobs) {
         super(jobs);
@@ -143,7 +142,8 @@ public class JobInfoService extends BaseService {
 
     /** Finished jobs matching {@code state} (all of them when it is empty), newest first. */
     private List<JobState> matchingJobStates(String state) {
-        FinishedJobStateStore<JobState, JobStatus> finishedJob = stateStores().finishedJobStateStore();
+        FinishedJobStateStore<JobState, JobStatus> finishedJob =
+                stateStores().finishedJobStateStore();
 
         return finishedJob.values().stream()
                 .filter(java.util.Objects::nonNull)
@@ -251,8 +251,7 @@ public class JobInfoService extends BaseService {
 
             long decodeStartNs = System.nanoTime();
             JobHeader basicInfo =
-                    runningJobHeaderCache.computeIfAbsent(
-                            jobId, k -> jobs.header(jobInfo));
+                    runningJobHeaderCache.computeIfAbsent(jobId, k -> jobs.header(jobInfo));
             decodeTotalNs += (System.nanoTime() - decodeStartNs);
 
             String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.getJobName();
@@ -371,7 +370,8 @@ public class JobInfoService extends BaseService {
 
     public ArrayNode stopJobs(byte[] requestBody) {
         ArrayNode jsonResponse = JsonUtils.createArrayNode();
-        List<Map> jobList = JsonUtils.toList(RestUtil.parseRequestBody(requestBody).toString(), Map.class);
+        List<Map> jobList =
+                JsonUtils.toList(RestUtil.parseRequestBody(requestBody).toString(), Map.class);
 
         jobList.forEach(
                 job -> {
@@ -450,10 +450,7 @@ public class JobInfoService extends BaseService {
                             validateCheckpointRestoreRequest(requestParams);
                             EngineMember seaTunnelServer = getSeaTunnelServer(false);
                             Config decryptConfig = ConfigShadeUtils.decryptConfig(tuple._2);
-                            return submitJobInternal(
-                                    decryptConfig,
-                                    requestParams,
-                                    seaTunnelServer);
+                            return submitJobInternal(decryptConfig, requestParams, seaTunnelServer);
                         })
                 .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }

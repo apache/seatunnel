@@ -46,8 +46,8 @@ public interface CounterStateStore<K> {
     Long get(K key);
 
     /**
-     * Atomically increments an existing counter by one. An absent key stays absent.
-     * Each successful invocation advances the counter, including a retry after an uncertain outcome.
+     * Atomically increments an existing counter by one. An absent key stays absent. Each successful
+     * invocation advances the counter, including a retry after an uncertain outcome.
      *
      * @param key key to increment
      * @return updated value, or {@code null} if absent
@@ -55,8 +55,8 @@ public interface CounterStateStore<K> {
     Long incrementAndGet(K key);
 
     /**
-     * Atomically adds the delta to an existing counter. An absent key stays absent. Repeating
-     * a successful operation applies the delta again.
+     * Atomically adds the delta to an existing counter. An absent key stays absent. Repeating a
+     * successful operation applies the delta again.
      *
      * @param key key to update
      * @param delta value to add

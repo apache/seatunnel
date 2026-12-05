@@ -32,13 +32,13 @@ import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
-import org.apache.seatunnel.engine.store.JobStateStore;
-import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobController;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.store.JobStateStore;
+import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 
 import lombok.Data;
 import lombok.NonNull;
@@ -135,9 +135,9 @@ public class SubPlan {
      * Set as soon as cancellation of this pipeline is requested, before any blocking work in {@link
      * #cancelPipeline()}. While the pipeline state has not left {@code RUNNING} yet (the cancel
      * loop has not reached this pipeline, or {@code cancelPipeline()} is still cancelling the
-     * checkpoint coordinator), {@code JobDispatcher.makeTasksFailed()} may complete the
-     * remaining vertices as FAILED; this flag lets the failed-task callback and the end-state
-     * computation honor the in-flight cancel so the pipeline resolves to CANCELED (#12353).
+     * checkpoint coordinator), {@code JobDispatcher.makeTasksFailed()} may complete the remaining
+     * vertices as FAILED; this flag lets the failed-task callback and the end-state computation
+     * honor the in-flight cancel so the pipeline resolves to CANCELED (#12353).
      */
     private volatile boolean cancelRequested = false;
 

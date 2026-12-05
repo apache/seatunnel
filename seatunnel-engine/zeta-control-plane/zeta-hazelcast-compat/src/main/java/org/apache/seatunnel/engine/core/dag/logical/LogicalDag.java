@@ -18,9 +18,8 @@
 package org.apache.seatunnel.engine.core.dag.logical;
 
 import org.apache.seatunnel.engine.common.config.JobConfig;
-import org.apache.seatunnel.engine.compat.hazelcast.LegacyJobPayloads;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
-
+import org.apache.seatunnel.engine.compat.hazelcast.LegacyJobPayloads;
 import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;

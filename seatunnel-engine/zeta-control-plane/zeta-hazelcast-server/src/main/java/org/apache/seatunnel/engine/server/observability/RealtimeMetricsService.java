@@ -30,6 +30,9 @@ public class RealtimeMetricsService extends RealtimeJobMetrics {
     }
 
     public RealtimeMetricsService(SeaTunnelServer server, JobDispatcher coordinator) {
-        super(server.getEngineContext().getStateStores(), coordinator, server.getMemberBindings().workerMetrics());
+        super(
+                server.getEngineContext().getStateStores(),
+                coordinator,
+                server.getMemberBindings().workerMetrics());
     }
 }

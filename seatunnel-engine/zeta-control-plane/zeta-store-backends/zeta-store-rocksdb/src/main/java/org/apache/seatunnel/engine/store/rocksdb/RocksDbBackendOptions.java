@@ -36,7 +36,8 @@ public final class RocksDbBackendOptions implements BackendOptions {
     public void validate(EngineConfig configuration, Role role) {
         String directory = configuration.getRocksdbDir();
         if (directory == null || directory.trim().isEmpty()) {
-            throw new IllegalArgumentException("seatunnel.engine.store.rocksdb-dir is required for the rocksdb backend");
+            throw new IllegalArgumentException(
+                    "seatunnel.engine.store.rocksdb-dir is required for the rocksdb backend");
         }
     }
 }

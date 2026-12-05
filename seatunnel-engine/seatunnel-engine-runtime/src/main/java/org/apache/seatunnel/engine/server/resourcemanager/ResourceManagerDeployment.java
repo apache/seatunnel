@@ -20,8 +20,6 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 
-
-
 /** Carries worker deployment settings from the platform entry point to a member during startup. */
 public class ResourceManagerDeployment {
     private final DeployType deployType;
@@ -53,14 +51,22 @@ public class ResourceManagerDeployment {
     }
 
     /** Identifies the platform responsible for starting external workers. */
-    public DeployType getDeployType() { return deployType; }
+    public DeployType getDeployType() {
+        return deployType;
+    }
 
     /** Returns the application ID supplied by the entry point, or null in standalone mode. */
-    public String getApplicationId() { return applicationId; }
+    public String getApplicationId() {
+        return applicationId;
+    }
 
     /** Returns resource requirements supplied by the entry point, or null in standalone mode. */
-    public ApplicationSpecification getSpecification() { return specification; }
+    public ApplicationSpecification getSpecification() {
+        return specification;
+    }
 
     /** Returns the platform's worker driver, or null in standalone mode. */
-    public ResourceManagerDriver<?> getDriver() { return driver; }
+    public ResourceManagerDriver<?> getDriver() {
+        return driver;
+    }
 }

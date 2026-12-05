@@ -24,11 +24,11 @@ import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactor
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.StainTraceEvent;
+import org.apache.seatunnel.engine.server.trace.StainTracePayload;
+import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 import org.apache.seatunnel.engine.store.event.EventBuffer;
 import org.apache.seatunnel.engine.store.event.EventBufferBatch;
 import org.apache.seatunnel.engine.store.event.EventBufferUnavailableException;
-import org.apache.seatunnel.engine.server.trace.StainTracePayload;
-import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 
 import lombok.extern.slf4j.Slf4j;
 

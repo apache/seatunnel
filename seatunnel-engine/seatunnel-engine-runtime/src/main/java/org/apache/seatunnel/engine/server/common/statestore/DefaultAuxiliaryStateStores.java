@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
-import java.util.Objects;
-import java.util.function.Supplier;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
@@ -27,6 +25,9 @@ import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnaps
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
+
+import java.util.Objects;
+import java.util.function.Supplier;
 
 /** Default immutable implementation of {@link AuxiliaryStateStores}. */
 public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
@@ -104,7 +105,8 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     public CheckpointOverviewStateStore checkpointOverviewStateStore() {
         CheckpointOverviewStateStore current = checkpointOverviewStateStore.get();
         if (current == null) {
-            throw new IllegalStateException("Checkpoint monitoring belongs to the active coordinator");
+            throw new IllegalStateException(
+                    "Checkpoint monitoring belongs to the active coordinator");
         }
         return current;
     }

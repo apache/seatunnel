@@ -39,7 +39,8 @@ import java.util.concurrent.ExecutionException;
  */
 @Slf4j
 public class ApplicationResourceManager<WorkerType extends ResourceIDRetrievable>
-        extends AbstractResourceManager implements ResourceEventHandler<WorkerType>, ApplicationResources {
+        extends AbstractResourceManager
+        implements ResourceEventHandler<WorkerType>, ApplicationResources {
 
     private final ApplicationWorkerLifecycle<WorkerType> applicationWorkers;
 
@@ -49,7 +50,13 @@ public class ApplicationResourceManager<WorkerType extends ResourceIDRetrievable
             String applicationId,
             ApplicationSpecification specification,
             ResourceManagerDriver<WorkerType> driver) {
-        this(nodeEngine, engineConfig, HazelcastResourceManagerGateway.forNode(nodeEngine), applicationId, specification, driver);
+        this(
+                nodeEngine,
+                engineConfig,
+                HazelcastResourceManagerGateway.forNode(nodeEngine),
+                applicationId,
+                specification,
+                driver);
     }
 
     ApplicationResourceManager(
@@ -60,9 +67,14 @@ public class ApplicationResourceManager<WorkerType extends ResourceIDRetrievable
             ApplicationSpecification specification,
             ResourceManagerDriver<WorkerType> driver) {
         super(nodeEngine, engineConfig, gateway);
-        this.applicationWorkers = new ApplicationWorkerLifecycle<>(
-                this, () -> workerCount(Collections.emptyMap()), () -> this.gateway.localEndpoint().toString(),
-                applicationId, specification, driver);
+        this.applicationWorkers =
+                new ApplicationWorkerLifecycle<>(
+                        this,
+                        () -> workerCount(Collections.emptyMap()),
+                        () -> this.gateway.localEndpoint().toString(),
+                        applicationId,
+                        specification,
+                        driver);
     }
 
     /** Initializes this application's worker lifecycle; called once by the coordinator. */
@@ -85,15 +97,46 @@ public class ApplicationResourceManager<WorkerType extends ResourceIDRetrievable
         }
     }
 
+    public void applyWorker() {
+        applicationWorkers.applyWorker();
+    }
 
-    public void applyWorker() { applicationWorkers.applyWorker(); }
-    public String getApplicationId() { return applicationWorkers.getApplicationId(); }
-    public CompletableFuture<Void> getFailureFuture() { return applicationWorkers.getFailureFuture(); }
-    public void awaitWorkerRegistration() throws Exception { applicationWorkers.awaitWorkerRegistration(); }
-    public void checkFailure() throws ExecutionException { applicationWorkers.checkFailure(); }
-    public void stopApplicationWorkers() throws Exception { applicationWorkers.stopApplicationWorkers(); }
-    public void finish(ApplicationStatus status, String diagnostics) throws Exception { applicationWorkers.finish(status, diagnostics); }
-    @Override protected void closeResourceManager() throws Exception { applicationWorkers.close(); }
-    @Override public void onError(Throwable error) { applicationWorkers.onError(error); }
-    @Override public void onWorkerTerminated(WorkerType worker, String diagnostics) { applicationWorkers.onWorkerTerminated(worker, diagnostics); }
+    public String getApplicationId() {
+        return applicationWorkers.getApplicationId();
+    }
+
+    public CompletableFuture<Void> getFailureFuture() {
+        return applicationWorkers.getFailureFuture();
+    }
+
+    public void awaitWorkerRegistration() throws Exception {
+        applicationWorkers.awaitWorkerRegistration();
+    }
+
+    public void checkFailure() throws ExecutionException {
+        applicationWorkers.checkFailure();
+    }
+
+    public void stopApplicationWorkers() throws Exception {
+        applicationWorkers.stopApplicationWorkers();
+    }
+
+    public void finish(ApplicationStatus status, String diagnostics) throws Exception {
+        applicationWorkers.finish(status, diagnostics);
+    }
+
+    @Override
+    protected void closeResourceManager() throws Exception {
+        applicationWorkers.close();
+    }
+
+    @Override
+    public void onError(Throwable error) {
+        applicationWorkers.onError(error);
+    }
+
+    @Override
+    public void onWorkerTerminated(WorkerType worker, String diagnostics) {
+        applicationWorkers.onWorkerTerminated(worker, diagnostics);
+    }
 }

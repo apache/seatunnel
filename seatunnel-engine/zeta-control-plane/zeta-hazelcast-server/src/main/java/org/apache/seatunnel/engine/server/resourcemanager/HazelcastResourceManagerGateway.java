@@ -17,9 +17,6 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -27,8 +24,11 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotO
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.server.service.slot.SlotAllocationResult;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -56,12 +56,16 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
 
     /** @param node already-running member used for worker resource RPCs */
     public HazelcastResourceManagerGateway(NodeEngine node) {
-        this(node, new Sender() {
-            @Override
-            public <T> CompletableFuture<T> send(Operation operation, Address destination) {
-                return new CompletableFuture<>(NodeEngineUtil.sendOperationToMemberNode(node, operation, destination));
-            }
-        });
+        this(
+                node,
+                new Sender() {
+                    @Override
+                    public <T> CompletableFuture<T> send(Operation operation, Address destination) {
+                        return new CompletableFuture<>(
+                                NodeEngineUtil.sendOperationToMemberNode(
+                                        node, operation, destination));
+                    }
+                });
     }
 
     static ResourceManagerGateway forNode(NodeEngine node) {
@@ -70,14 +74,14 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
 
     @Override
     public CompletableFuture<Void> heartbeat(WorkerResources worker) {
-        return new CompletableFuture<>(NodeEngineUtil.sendOperationToMasterNode(node, new WorkerHeartbeatOperation(WorkerProfile.forWire(worker))));
+        return new CompletableFuture<>(
+                NodeEngineUtil.sendOperationToMasterNode(
+                        node, new WorkerHeartbeatOperation(WorkerProfile.forWire(worker))));
     }
 
     @Override
     public CompletableFuture<WorkerResources> syncWorker(MemberEndpoint endpoint) {
-        return sender.send(
-                new SyncWorkerProfileOperation(),
-                address(endpoint));
+        return sender.send(new SyncWorkerProfileOperation(), address(endpoint));
     }
 
     @Override
@@ -93,6 +97,8 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
 
     @Override
     public CompletableFuture<WorkerResources> releaseSlot(long jobId, SlotAllocation slot) {
-        return sender.send(new ReleaseSlotOperation(jobId, SlotProfile.forWire(slot)), address(slot.workerEndpoint()));
+        return sender.send(
+                new ReleaseSlotOperation(jobId, SlotProfile.forWire(slot)),
+                address(slot.workerEndpoint()));
     }
 }

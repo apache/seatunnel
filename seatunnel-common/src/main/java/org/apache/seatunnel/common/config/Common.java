@@ -156,8 +156,12 @@ public class Common {
         try (Stream<Path> stream = Files.walk(libRootDir, APP_LIB_DIR_DEPTH, FOLLOW_LINKS)) {
             return stream.filter(it -> !it.toFile().isDirectory())
                     .filter(it -> it.getFileName().toString().endsWith(".jar"))
-                    .filter(it -> !libRootDir.equals(it.getParent())
-                            || !it.getFileName().toString().startsWith("seatunnel-zeta-"))
+                    .filter(
+                            it ->
+                                    !libRootDir.equals(it.getParent())
+                                            || !it.getFileName()
+                                                    .toString()
+                                                    .startsWith("seatunnel-zeta-"))
                     .collect(Collectors.toList());
         } catch (IOException e) {
             throw new RuntimeException(e);

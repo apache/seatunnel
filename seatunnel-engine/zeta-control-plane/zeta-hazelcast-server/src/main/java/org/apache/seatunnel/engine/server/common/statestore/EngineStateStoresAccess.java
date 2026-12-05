@@ -25,8 +25,8 @@ import com.hazelcast.spi.impl.NodeEngine;
  * Resolves the engine state stores from a running node.
  *
  * <p>Components that only have a {@link NodeEngine} — task threads and worker-side services, for
- * example — need the stores the node's server was bootstrapped with. Looking up the node
- * service keeps a single bundle per node instead of constructing another one.
+ * example — need the stores the node's server was bootstrapped with. Looking up the node service
+ * keeps a single bundle per node instead of constructing another one.
  */
 public final class EngineStateStoresAccess {
     private EngineStateStoresAccess() {}

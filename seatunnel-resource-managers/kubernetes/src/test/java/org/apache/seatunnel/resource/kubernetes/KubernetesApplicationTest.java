@@ -113,8 +113,7 @@ class KubernetesApplicationTest {
     void startsWorkerWithoutCreatingKubernetesClient() throws Exception {
         SeaTunnelConfig config = new SeaTunnelConfig();
         try (MockedStatic<ConfigProvider> configurations = mockStatic(ConfigProvider.class);
-                MockedStatic<ZetaMemberLauncher> starter =
-                        mockStatic(ZetaMemberLauncher.class);
+                MockedStatic<ZetaMemberLauncher> starter = mockStatic(ZetaMemberLauncher.class);
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
             configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
@@ -166,8 +165,7 @@ class KubernetesApplicationTest {
     void workerExitsWhenMasterMemberLeaves() throws Exception {
         SeaTunnelConfig config = new SeaTunnelConfig();
         try (MockedStatic<ConfigProvider> configurations = mockStatic(ConfigProvider.class);
-                MockedStatic<ZetaMemberLauncher> starter =
-                        mockStatic(ZetaMemberLauncher.class);
+                MockedStatic<ZetaMemberLauncher> starter = mockStatic(ZetaMemberLauncher.class);
                 MockedStatic<KubernetesClientFactory> clients =
                         mockStatic(KubernetesClientFactory.class)) {
             configurations.when(ConfigProvider::locateAndGetSeaTunnelConfig).thenReturn(config);
@@ -195,8 +193,7 @@ class KubernetesApplicationTest {
 
     @Test
     void rejectsInvalidEntrypointArgumentsBeforeStartingResources() throws Exception {
-        try (MockedStatic<ZetaMemberLauncher> starter =
-                mockStatic(ZetaMemberLauncher.class)) {
+        try (MockedStatic<ZetaMemberLauncher> starter = mockStatic(ZetaMemberLauncher.class)) {
             assertThrows(
                     IllegalArgumentException.class,
                     () ->

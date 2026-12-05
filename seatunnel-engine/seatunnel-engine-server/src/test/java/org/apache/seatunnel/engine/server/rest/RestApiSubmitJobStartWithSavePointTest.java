@@ -17,11 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
-
-import org.apache.seatunnel.shade.org.eclipse.jetty.server.Connector;
-import org.apache.seatunnel.shade.org.eclipse.jetty.server.ServerConnector;
-
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
@@ -46,6 +41,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionState;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import org.awaitility.Awaitility;

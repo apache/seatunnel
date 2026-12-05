@@ -17,14 +17,12 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
-
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
-
 import org.apache.seatunnel.engine.server.log.Log4j2HttpPostCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 import org.apache.seatunnel.engine.server.rest.service.UpdateTagsService;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.internal.ascii.TextCommandService;
@@ -64,12 +62,19 @@ public class RestHttpPostCommandProcessor extends HttpCommandProcessor<HttpPostC
                 textCommandService,
                 textCommandService.getNode().getLogger(Log4j2HttpPostCommandProcessor.class));
         this.original = log4j2HttpPostCommandProcessor;
-        this.jobInfoService = new JobInfoService(new HazelcastRestJobGateway(this.textCommandService.getNode().getNodeEngine()));
-        this.encryptConfigService =
-                new EncryptConfigService();
+        this.jobInfoService =
+                new JobInfoService(
+                        new HazelcastRestJobGateway(
+                                this.textCommandService.getNode().getNodeEngine()));
+        this.encryptConfigService = new EncryptConfigService();
         this.updateTagsService =
-                new UpdateTagsService(tags -> HazelcastRestServices.findServer(
-                        this.textCommandService.getNode().getNodeEngine(), false).getClusterBackend().updateLocalTags(tags));
+                new UpdateTagsService(
+                        tags ->
+                                HazelcastRestServices.findServer(
+                                                this.textCommandService.getNode().getNodeEngine(),
+                                                false)
+                                        .getClusterBackend()
+                                        .updateLocalTags(tags));
     }
 
     @Override

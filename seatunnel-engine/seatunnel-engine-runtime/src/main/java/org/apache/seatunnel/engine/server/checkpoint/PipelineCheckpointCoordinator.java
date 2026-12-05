@@ -518,7 +518,8 @@ public class PipelineCheckpointCoordinator {
         return startPipelineTasks(workerGateway());
     }
 
-    protected java.util.concurrent.CompletableFuture<?>[] startPipelineTasks(CheckpointTaskGateway gateway) {
+    protected java.util.concurrent.CompletableFuture<?>[] startPipelineTasks(
+            CheckpointTaskGateway gateway) {
         return plan.getPipelineSubtasks().stream()
                 .map(gateway::start)
                 .toArray(java.util.concurrent.CompletableFuture[]::new);
@@ -683,9 +684,7 @@ public class PipelineCheckpointCoordinator {
     }
 
     protected void restoreCoordinator(boolean alreadyStarted) {
-        LOG.info(
-                "received restore CheckpointCoordinator with alreadyStarted: {}",
-                alreadyStarted);
+        LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
@@ -1197,11 +1196,13 @@ public class PipelineCheckpointCoordinator {
                                 entry -> new TaskStatistics(entry.getKey(), entry.getValue())));
     }
 
-    public java.util.concurrent.CompletableFuture<?>[] sendCheckpointBarriers(CheckpointBarrier checkpointBarrier) {
+    public java.util.concurrent.CompletableFuture<?>[] sendCheckpointBarriers(
+            CheckpointBarrier checkpointBarrier) {
         return sendCheckpointBarriers(workerGateway(), checkpointBarrier);
     }
 
-    protected java.util.concurrent.CompletableFuture<?>[] sendCheckpointBarriers(CheckpointTaskGateway gateway, CheckpointBarrier checkpointBarrier) {
+    protected java.util.concurrent.CompletableFuture<?>[] sendCheckpointBarriers(
+            CheckpointTaskGateway gateway, CheckpointBarrier checkpointBarrier) {
         return plan.getStartingSubtasks().stream()
                 .filter(
                         taskLocation ->
@@ -1471,11 +1472,13 @@ public class PipelineCheckpointCoordinator {
         }
     }
 
-    public java.util.concurrent.CompletableFuture<?>[] sendCheckpointCompletions(CompletedCheckpoint checkpoint) {
+    public java.util.concurrent.CompletableFuture<?>[] sendCheckpointCompletions(
+            CompletedCheckpoint checkpoint) {
         return sendCheckpointCompletions(workerGateway(), checkpoint);
     }
 
-    protected java.util.concurrent.CompletableFuture<?>[] sendCheckpointCompletions(CheckpointTaskGateway gateway, CompletedCheckpoint checkpoint) {
+    protected java.util.concurrent.CompletableFuture<?>[] sendCheckpointCompletions(
+            CheckpointTaskGateway gateway, CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeAfterCheckpoint()) {
             completeSchemaChangeAfterCheckpoint(checkpoint);
         }
@@ -1488,11 +1491,13 @@ public class PipelineCheckpointCoordinator {
                 .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
-    public java.util.concurrent.CompletableFuture<?>[] sendCheckpointEnds(CompletedCheckpoint checkpoint) {
+    public java.util.concurrent.CompletableFuture<?>[] sendCheckpointEnds(
+            CompletedCheckpoint checkpoint) {
         return sendCheckpointEnds(workerGateway(), checkpoint);
     }
 
-    protected java.util.concurrent.CompletableFuture<?>[] sendCheckpointEnds(CheckpointTaskGateway gateway, CompletedCheckpoint checkpoint) {
+    protected java.util.concurrent.CompletableFuture<?>[] sendCheckpointEnds(
+            CheckpointTaskGateway gateway, CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeCheckpoint()) {
             return plan.getPipelineSubtasks().stream()
                     .map(

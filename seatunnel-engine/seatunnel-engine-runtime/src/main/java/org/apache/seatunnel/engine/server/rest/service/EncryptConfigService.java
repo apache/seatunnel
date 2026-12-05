@@ -25,7 +25,6 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
-
 public class EncryptConfigService {
 
     public ObjectNode encryptConfig(byte[] requestBody) {

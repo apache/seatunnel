@@ -71,15 +71,23 @@ public class WorkerProfile extends WorkerResources implements IdentifiedDataSeri
         if (resources == null || resources instanceof WorkerProfile) {
             return (WorkerProfile) resources;
         }
-        WorkerProfile wire = new WorkerProfile(HazelcastClusterMembership.address(resources.endpoint()),
-                resources.getProfile(), resources.getUnassignedResource(), resources.isDynamicSlot(),
-                wireSlots(resources.getAssignedSlots()), wireSlots(resources.getUnassignedSlots()), resources.getAttributes());
+        WorkerProfile wire =
+                new WorkerProfile(
+                        HazelcastClusterMembership.address(resources.endpoint()),
+                        resources.getProfile(),
+                        resources.getUnassignedResource(),
+                        resources.isDynamicSlot(),
+                        wireSlots(resources.getAssignedSlots()),
+                        wireSlots(resources.getUnassignedSlots()),
+                        resources.getAttributes());
         wire.setSystemLoadInfo(resources.getSystemLoadInfo());
         return wire;
     }
 
     private static SlotProfile[] wireSlots(SlotAllocation[] slots) {
-        return slots == null ? null : Arrays.stream(slots).map(SlotProfile::forWire).toArray(SlotProfile[]::new);
+        return slots == null
+                ? null
+                : Arrays.stream(slots).map(SlotProfile::forWire).toArray(SlotProfile[]::new);
     }
 
     public Address getAddress() {
@@ -93,7 +101,9 @@ public class WorkerProfile extends WorkerResources implements IdentifiedDataSeri
 
     @Override
     public MemberEndpoint endpoint() {
-        return address == null || address.getHost() == null ? null : HazelcastClusterMembership.endpoint(address);
+        return address == null || address.getHost() == null
+                ? null
+                : HazelcastClusterMembership.endpoint(address);
     }
 
     @Override

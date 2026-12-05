@@ -17,16 +17,6 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
-
-import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
-
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
-
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastResourceQueries;
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastHttpMemberDirectory;
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
-
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
@@ -36,6 +26,7 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.MemberServices;
 import org.apache.seatunnel.engine.server.log.FormatType;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpGetCommandProcessor;
+import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
@@ -45,6 +36,11 @@ import org.apache.seatunnel.engine.server.rest.service.SystemMonitoringService;
 import org.apache.seatunnel.engine.server.rest.service.ThreadDumpService;
 import org.apache.seatunnel.engine.server.rest.service.TraceTaskMappingService;
 import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastHttpMemberDirectory;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastResourceQueries;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
+import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestServices;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.google.gson.Gson;
 import com.hazelcast.internal.ascii.TextCommandService;
@@ -124,7 +120,13 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
         this.threadDumpService = new ThreadDumpService();
         this.runningThreadService = new RunningThreadService();
         this.logService = new LogService(new HazelcastHttpMemberDirectory(nodeEngine));
-        this.traceTaskMappingService = new TraceTaskMappingService(() -> HazelcastRestServices.findServer(nodeEngine, true), jobId -> NodeEngineUtil.<String>sendOperationToMasterNode(nodeEngine, new GetJobTaskMappingOperation(jobId)).join());
+        this.traceTaskMappingService =
+                new TraceTaskMappingService(
+                        () -> HazelcastRestServices.findServer(nodeEngine, true),
+                        jobId ->
+                                NodeEngineUtil.<String>sendOperationToMasterNode(
+                                                nodeEngine, new GetJobTaskMappingOperation(jobId))
+                                        .join());
         this.optionRulesService = new OptionRulesService();
         this.workerResourceService = resources;
     }

@@ -85,12 +85,17 @@ public class SeaTunnelConfig implements MemberConfiguration {
         HazelcastMemberSettings.setMasterEndpoint(hazelcastConfig, port, publicAddress);
     }
 
-    /** Enables graceful process shutdown and automatic local port selection for an application worker. */
+    /**
+     * Enables graceful process shutdown and automatic local port selection for an application
+     * worker.
+     */
     public void configureApplicationWorkerProcess() {
         HazelcastMemberSettings.configureWorkerProcess(hazelcastConfig);
     }
 
-    /** Starts this member as a worker that cannot hold the coordinator role or store cluster data. */
+    /**
+     * Starts this member as a worker that cannot hold the coordinator role or store cluster data.
+     */
     public void configureWorkerRole() {
         engineConfig.setClusterRole(EngineConfig.ClusterRole.WORKER);
         hazelcastConfig.setLiteMember(true);

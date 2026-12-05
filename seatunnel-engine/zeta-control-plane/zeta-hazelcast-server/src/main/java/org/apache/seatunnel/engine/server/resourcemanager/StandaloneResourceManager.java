@@ -29,7 +29,8 @@ public class StandaloneResourceManager extends AbstractResourceManager {
         super(nodeEngine, engineConfig);
     }
 
-    StandaloneResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig, ResourceManagerGateway gateway) {
+    StandaloneResourceManager(
+            NodeEngine nodeEngine, EngineConfig engineConfig, ResourceManagerGateway gateway) {
         super(nodeEngine, engineConfig, gateway);
     }
 

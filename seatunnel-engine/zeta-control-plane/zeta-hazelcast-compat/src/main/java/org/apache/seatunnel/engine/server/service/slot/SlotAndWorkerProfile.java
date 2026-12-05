@@ -27,7 +27,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class SlotAndWorkerProfile extends SlotAllocationResult implements IdentifiedDataSerializable {
+public class SlotAndWorkerProfile extends SlotAllocationResult
+        implements IdentifiedDataSerializable {
 
     public SlotAndWorkerProfile() {}
 
@@ -40,7 +41,8 @@ public class SlotAndWorkerProfile extends SlotAllocationResult implements Identi
             return (SlotAndWorkerProfile) result;
         }
         return new SlotAndWorkerProfile(
-                WorkerProfile.forWire(result.getWorkerProfile()), SlotProfile.forWire(result.getSlotProfile()));
+                WorkerProfile.forWire(result.getWorkerProfile()),
+                SlotProfile.forWire(result.getSlotProfile()));
     }
 
     @Override

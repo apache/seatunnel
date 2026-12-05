@@ -39,7 +39,10 @@ public final class JobPlan {
 
     /** Encodes the descriptor and individual vertices with the selected member's codec. */
     public JobDeployment deployment(
-            String jobName, RestoreMode mode, Long restoreSourceJobId, DeploymentPayloadCodec codec) {
+            String jobName,
+            RestoreMode mode,
+            Long restoreSourceJobId,
+            DeploymentPayloadCodec codec) {
         JobSettings settings = graph.getJobConfig();
         return new JobDeployment(
                 Long.parseLong(settings.getJobContext().getJobId()),
