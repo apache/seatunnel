@@ -46,11 +46,9 @@ public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElecti
      * must resolve the published address only while the corresponding member is present.
      *
      * @param port the port on the advertised member host where the RPC listener is already bound
-     * @param certificateFingerprint lowercase hexadecimal SHA-256 digest of this member's TLS leaf
-     *     certificate, or null when the transport authenticates member addresses directly
      * @throws UnsupportedOperationException if the backend cannot publish a separate listener
      */
-    default void advertiseRpcListener(int port, String certificateFingerprint) {
+    default void advertiseRpcListener(int port) {
         throw new UnsupportedOperationException(
                 "This cluster backend cannot advertise RPC endpoints");
     }
@@ -64,19 +62,6 @@ public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElecti
      */
     default MemberEndpoint rpcEndpoint(MemberEndpoint member) {
         throw new IllegalStateException("No RPC endpoint registered for " + member);
-    }
-
-    /**
-     * Resolves the TLS identity used to authorize commands from this member. The same host and port
-     * may be reused by a later incarnation.
-     *
-     * @param member cluster endpoint of the member being authorized
-     * @return its unique published leaf fingerprint, or null for address-authenticated transports
-     * @throws IllegalStateException if a certificate-authenticated member has left or its
-     *     fingerprint cannot be uniquely associated with that member
-     */
-    default String rpcCertificateFingerprint(MemberEndpoint member) {
-        return null;
     }
 
     /**
