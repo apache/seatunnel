@@ -282,6 +282,30 @@ hazelcast:
 | Worker（分离） | 8–16 | 4–12（为连接器预留 2–4 核） |
 | Worker（分离） | 16–32 | 8–16（为连接器预留 4–8 核） |
 
+### 3.1 Worker 数据队列类型与任务线程共享
+
+`seatunnel.yaml` 中 `seatunnel.engine` 下的两个选项决定 worker 如何运行 pipeline 的任务。
+两者都在 worker 启动时读取，修改后需要重启才能生效：
+
+```yaml
+seatunnel:
+  engine:
+    # 任务组内部任务之间的数据缓存队列实现。
+    # BLOCKINGQUEUE（默认）或 DISRUPTOR
+    queue-type: blockingqueue
+    # 任务是否共享执行线程：
+    # ALL（总是共享）、OFF（不共享，默认）、PART（仅共享声明支持共享的任务）
+    task_execution_thread_share_mode: OFF
+```
+
+- `queue-type` 选择 worker 上同一个任务组内各任务之间中间数据队列的实现。`BLOCKINGQUEUE` 是默认值，
+  也是最保守的选择。`DISRUPTOR` 对小记录、高吞吐的 pipeline 可以降低队列开销，但相比连接器本身，
+  队列很少成为瓶颈——切换前请先实测。
+- `task_execution_thread_share_mode` 决定任务组内的任务是运行在一条共享线程（`ALL`）上，
+  还是各自使用独立线程（`OFF`）。`OFF` 为每个任务分配独立线程，是最安全的默认值；`ALL` 在
+  任务组多而小的 worker 上用隔离换取更少的线程数；`PART` 只对显式声明支持共享的任务生效
+  （`Task#isThreadsShare`），当前内置任务均未声明，因此 `PART` 目前与 `OFF` 行为一致。
+
 ### 4. 调优前需要收集的指标和日志
 
 在进行任何配置更改之前，请收集以下数据建立基线。
