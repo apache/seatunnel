@@ -58,6 +58,14 @@ public final class CoordinatorForwardingFilter implements Filter {
     private static final int CONNECT_TIMEOUT_MS = 5000;
     private static final int READ_TIMEOUT_MS = 30000;
 
+    /**
+     * Paths whose answer is the cluster-wide log listing.
+     *
+     * <p>Only the bare listing is forwarded: a request for one log file below {@code /logs} must
+     * still be read from the node the client called, because every node writes its own directory.
+     */
+    private static final List<String> COORDINATOR_EXACT_PATHS = Arrays.asList("/logs");
+
     /** Paths whose answer must come from the active coordinator. */
     private static final List<String> COORDINATOR_PATHS =
             Arrays.asList(
@@ -126,6 +134,9 @@ public final class CoordinatorForwardingFilter implements Filter {
     }
 
     private boolean requiresCoordinator(String path) {
+        if (COORDINATOR_EXACT_PATHS.contains(path)) {
+            return true;
+        }
         for (String prefix : COORDINATOR_PATHS) {
             if (path.equals(prefix) || path.startsWith(prefix + "/")) {
                 return true;

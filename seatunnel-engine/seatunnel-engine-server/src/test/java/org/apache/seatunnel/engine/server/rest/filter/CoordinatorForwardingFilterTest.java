@@ -74,6 +74,15 @@ class CoordinatorForwardingFilterTest {
                     exchange.getResponseBody().write(body);
                     exchange.close();
                 });
+        leader.createContext(
+                "/api/logs",
+                exchange -> {
+                    receivedPath.set(exchange.getRequestURI().getPath());
+                    byte[] body = "[]".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    exchange.close();
+                });
         leader.start();
         leaderPort = leader.getAddress().getPort();
     }
@@ -168,11 +177,27 @@ class CoordinatorForwardingFilterTest {
     }
 
     @Test
+    void forwardsTheClusterWideLogListingToTheLeader() throws Exception {
+        RestNodeContext context = quorumFollower(new Address("127.0.0.1", 6001));
+        HttpServletResponse response = servletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        new CoordinatorForwardingFilter(context, contextConfig())
+                .doFilter(coordinatorRequest("/api/logs", null), response, chain);
+
+        verify(chain, never())
+                .doFilter(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        verify(response).setStatus(200);
+        assertEquals("/api/logs", receivedPath.get());
+        assertEquals("[]", ((RecordingServletOutputStream) response.getOutputStream()).text());
+    }
+
+    @Test
     void answersNodeLocalPathsOnTheFollower() throws Exception {
         RestNodeContext context = quorumFollower(new Address("127.0.0.1", 6001));
 
         HttpServletRequest request = mock(HttpServletRequest.class);
-        when(request.getRequestURI()).thenReturn("/api/logs");
+        when(request.getRequestURI()).thenReturn("/api/logs/seatunnel.log");
         HttpServletResponse response = mock(HttpServletResponse.class);
         FilterChain chain = mock(FilterChain.class);
 
