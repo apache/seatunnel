@@ -25,11 +25,7 @@
     <packaging>pom</packaging>
     <name>SeaTunnel : Engine : Zeta Control Plane</name>
     <modules>
-        <module>seatunnel-engine-rpc</module>
-        <module>seatunnel-engine-config</module>
         <module>seatunnel-engine-cluster-api</module>
         <module>seatunnel-engine-cluster-backends</module>
-        <module>seatunnel-engine-store-backends</module>
-        <module>seatunnel-engine-hazelcast-compat</module>
     </modules>
 </project>

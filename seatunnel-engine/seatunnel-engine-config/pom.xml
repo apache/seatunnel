@@ -18,18 +18,36 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.apache.seatunnel</groupId>
-        <artifactId>seatunnel-engine-control-plane</artifactId>
+        <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
     </parent>
-    <artifactId>seatunnel-engine-store-backends</artifactId>
-    <packaging>pom</packaging>
-    <name>SeaTunnel : Engine : Store Backends</name>
-    <modules>
-        <module>seatunnel-engine-store-api</module>
-        <module>seatunnel-engine-store-hazelcast</module>
-        <module>seatunnel-engine-store-rocksdb</module>
-        <module>seatunnel-engine-store-hazelcast-imap-file</module>
-        <module>seatunnel-engine-store-checkpoint-local-file</module>
-        <module>seatunnel-engine-store-checkpoint-hdfs</module>
-    </modules>
+    <artifactId>seatunnel-engine-config</artifactId>
+    <name>SeaTunnel : Engine : Configuration</name>
+    <dependencies>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-shade-jackson-yaml</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-api</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>enforce-control-plane-boundaries</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>

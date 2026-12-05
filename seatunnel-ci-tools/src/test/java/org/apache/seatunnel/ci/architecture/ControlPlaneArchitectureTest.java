@@ -47,8 +47,8 @@ class ControlPlaneArchitectureTest {
         Path root = ReactorClasses.root();
         Path engine = root.resolve("seatunnel-engine");
         Path control = engine.resolve("seatunnel-engine-control-plane");
-        Path rpc = control.resolve("seatunnel-engine-rpc");
-        Path stores = control.resolve("seatunnel-engine-store-backends");
+        Path rpc = engine.resolve("seatunnel-engine-rpc");
+        Path stores = engine.resolve("seatunnel-engine-store-backends");
         Path storeApi = stores.resolve("seatunnel-engine-store-api");
         List<Path> publicApis =
                 Arrays.asList(
@@ -61,7 +61,7 @@ class ControlPlaneArchitectureTest {
                 backendModules(control.resolve("seatunnel-engine-cluster-backends"));
         implementations.addAll(backendModules(stores));
         implementations.remove(storeApi);
-        implementations.add(control.resolve("seatunnel-engine-hazelcast-compat"));
+        implementations.add(engine.resolve("seatunnel-engine-hazelcast-compat"));
         Set<String> backendTypes = declaredTypes(implementations);
         Path planner = engine.resolve("seatunnel-engine-planner");
         Path runtime = engine.resolve("seatunnel-engine-runtime");
@@ -95,7 +95,7 @@ class ControlPlaneArchitectureTest {
                                 engine.resolve("seatunnel-engine-base"),
                                 planner,
                                 runtime,
-                                control.resolve("seatunnel-engine-config"),
+                                engine.resolve("seatunnel-engine-config"),
                                 gateways))
                 .map(
                         module ->
@@ -114,7 +114,7 @@ class ControlPlaneArchitectureTest {
         Path classes =
                 ReactorClasses.root()
                         .resolve(
-                                "seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-hazelcast-compat/target/classes");
+                                "seatunnel-engine/seatunnel-engine-hazelcast-compat/target/classes");
         JavaClasses adapters = new ClassFileImporter().importPath(classes);
         String[] operations = {
             "org.apache.seatunnel.engine.server.metrics.JobMetricsUtil",
@@ -123,8 +123,12 @@ class ControlPlaneArchitectureTest {
         };
         for (String operation : operations) {
             noClasses()
-                    .that(JavaClass.Predicates.belongTo(DescribedPredicate.equalTo(adapters.get(operation))))
-                    .should().dependOnClassesThat().resideInAPackage("com.hazelcast.internal.metrics..")
+                    .that(
+                            JavaClass.Predicates.belongTo(
+                                    DescribedPredicate.equalTo(adapters.get(operation))))
+                    .should()
+                    .dependOnClassesThat()
+                    .resideInAPackage("com.hazelcast.internal.metrics..")
                     .check(adapters);
         }
     }

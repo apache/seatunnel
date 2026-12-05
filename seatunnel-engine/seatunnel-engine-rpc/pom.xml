@@ -18,36 +18,17 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.apache.seatunnel</groupId>
-        <artifactId>seatunnel-engine-control-plane</artifactId>
+        <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
     </parent>
-    <artifactId>seatunnel-engine-config</artifactId>
-    <name>SeaTunnel : Engine : Configuration</name>
-    <dependencies>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-shade-jackson-yaml</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-api</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-    </dependencies>
-    <build>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>enforce-control-plane-boundaries</id>
-                        <goals>
-                            <goal>enforce</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
-        </plugins>
-    </build>
+    <artifactId>seatunnel-engine-rpc</artifactId>
+    <packaging>pom</packaging>
+    <name>SeaTunnel : Engine : RPC :</name>
+    <modules>
+        <module>seatunnel-engine-protocol</module>
+        <module>seatunnel-engine-rpc-core</module>
+        <module>serializer-api</module>
+        <module>serializer-protobuf</module>
+        <module>serializer-java</module>
+    </modules>
 </project>

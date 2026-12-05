@@ -26,6 +26,10 @@
     <name>SeaTunnel : Engine :</name>
     <modules>
         <module>seatunnel-engine-control-plane</module>
+        <module>seatunnel-engine-config</module>
+        <module>seatunnel-engine-rpc</module>
+        <module>seatunnel-engine-store-backends</module>
+        <module>seatunnel-engine-hazelcast-compat</module>
         <module>seatunnel-engine-base</module>
         <module>seatunnel-engine-planner</module>
         <module>seatunnel-engine-runtime</module>
