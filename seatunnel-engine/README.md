@@ -36,6 +36,10 @@ The distribution starts the Hazelcast member backend with existing 3.1.0 configu
 
 A distribution can install a different member provider. Its cluster configuration declares the default member RPC transport and control-state store or requires an explicit selection. The engine defines the messages that pass between members. See [cluster backend and control state](../docs/en/engines/zeta/state-storage-and-recovery.md#cluster-backend-and-control-state).
 
+### Maven compatibility
+
+[seatunnel-engine-maven-compat](seatunnel-engine-maven-compat/pom.xml) publishes relocation POMs for renamed 3.1.0 artifacts. It also publishes the `imap-storage-plugins` and `checkpoint-storage-plugins` parent POMs used by external storage plugins.
+
 ### Quick Start
 
 [Quick Start](../docs/en/getting-started/locally/quick-start-seatunnel-engine.md)

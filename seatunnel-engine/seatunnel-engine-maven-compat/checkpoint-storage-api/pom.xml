@@ -20,31 +20,15 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../../seatunnel-engine/pom.xml</relativePath>
+        <relativePath>../../pom.xml</relativePath>
     </parent>
-    <artifactId>checkpoint-storage-plugins</artifactId>
+    <artifactId>checkpoint-storage-api</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Storage plugin compatibility parent : checkpoint-storage-plugins</name>
-    <!-- External plugins have their own project version. Publish the SeaTunnel versions
-         used by the storage API, including its inherited config-shade dependency. -->
-    <dependencyManagement>
-        <dependencies>
-            <dependency>
-                <groupId>org.apache.seatunnel</groupId>
-                <artifactId>seatunnel-config-shade</artifactId>
-                <version>${seatunnel.storage.plugin.version}</version>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
-    <dependencies>
-        <dependency>
+    <name>SeaTunnel : Maven relocation : checkpoint-storage-api</name>
+    <distributionManagement>
+        <relocation>
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-engine-store-api</artifactId>
-            <version>${seatunnel.storage.plugin.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-shade-commons-lang3</artifactId>
-        </dependency>
-    </dependencies>
+        </relocation>
+    </distributionManagement>
 </project>

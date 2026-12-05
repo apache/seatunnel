@@ -20,27 +20,15 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../../seatunnel-engine/pom.xml</relativePath>
+        <relativePath>../../pom.xml</relativePath>
     </parent>
-    <artifactId>imap-storage-plugins</artifactId>
+    <artifactId>seatunnel-engine-common</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Storage plugin compatibility parent : imap-storage-plugins</name>
-    <!-- External plugins have their own project version. Publish the SeaTunnel versions
-         used by the storage API, including its inherited config-shade dependency. -->
-    <dependencyManagement>
-        <dependencies>
-            <dependency>
-                <groupId>org.apache.seatunnel</groupId>
-                <artifactId>seatunnel-config-shade</artifactId>
-                <version>${seatunnel.storage.plugin.version}</version>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
-    <dependencies>
-        <dependency>
+    <name>SeaTunnel : Maven relocation : seatunnel-engine-common</name>
+    <distributionManagement>
+        <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-api</artifactId>
-            <version>${seatunnel.storage.plugin.version}</version>
-        </dependency>
-    </dependencies>
+            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+        </relocation>
+    </distributionManagement>
 </project>

@@ -37,7 +37,6 @@ on:
       - 'seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf'
       - 'seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/**'
       - 'tools/upgrade_compatibility/**'
-      - 'tools/maven-compatibility/**'
       - '.github/workflows/upgrade_compatibility.yml'
   workflow_dispatch:
     inputs:
