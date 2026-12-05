@@ -116,6 +116,26 @@ class CoordinatorRpcTest {
                 ClusterException.class, () -> CoordinatorRpc.decodeNodeHttpPortRequest(null));
     }
 
+    @Test
+    void everyRegisteredMethodRequiresTheCoordinator() {
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_STATUS));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.NODE_HTTP_PORT));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_DETAIL_STATUS));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_HISTORY));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.HEALTH_METRICS));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.PRINT_MESSAGE));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_TASK_MAPPING));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_DIAGNOSTICS));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_METRICS));
+        Assertions.assertTrue(
+                CoordinatorRpc.requiresCoordinator(CoordinatorRpc.RUNNING_JOB_METRICS));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.REPORT_JOB_EVENTS));
+        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.REPORT_METRICS));
+        Assertions.assertFalse(
+                CoordinatorRpc.requiresCoordinator(
+                        new org.apache.seatunnel.engine.cluster.rpc.RpcMethod("Task", "deploy")));
+    }
+
     private static byte[] frame(int magic, int version) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(buffer)) {

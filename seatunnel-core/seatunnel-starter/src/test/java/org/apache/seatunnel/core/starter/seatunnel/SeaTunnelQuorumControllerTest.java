@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
-import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.HandshakeResponse;
 import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
@@ -108,7 +107,8 @@ class SeaTunnelQuorumControllerTest {
         config.getEngineConfig().getClusterConfig().getController().setRpcPort(freePort());
 
         try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
-                GrpcRpcServer rpcServer = SeaTunnelQuorumController.startRpc(config, plane)) {
+                SeaTunnelQuorumController.ControllerRpc rpcServer =
+                        SeaTunnelQuorumController.startRpc(config, plane)) {
             await(plane.server()::isLeaderReady, 30_000, "ready leader");
             String clusterId =
                     MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow();
@@ -149,7 +149,8 @@ class SeaTunnelQuorumControllerTest {
         config.getEngineConfig().getClusterConfig().getController().setRpcPort(freePort());
 
         try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
-                GrpcRpcServer rpcServer = SeaTunnelQuorumController.startRpc(config, plane)) {
+                SeaTunnelQuorumController.ControllerRpc rpcServer =
+                        SeaTunnelQuorumController.startRpc(config, plane)) {
             await(plane.server()::isLeaderReady, 30_000, "ready leader");
             try (QuorumWorkerMembership worker =
                     QuorumWorkerMembership.start(config, "127.0.0.1:0")) {

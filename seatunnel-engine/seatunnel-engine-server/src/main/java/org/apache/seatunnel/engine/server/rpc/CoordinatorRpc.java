@@ -32,9 +32,12 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Wire format of the coordinator control surface.
@@ -88,10 +91,41 @@ public final class CoordinatorRpc {
     /** Reports the runtime metrics snapshots of tasks to the coordinator. */
     public static final RpcMethod REPORT_METRICS = new RpcMethod("Coordinator", "reportMetrics");
 
+    private static final Set<RpcMethod> COORDINATOR_METHODS =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList(
+                                    JOB_STATUS,
+                                    NODE_HTTP_PORT,
+                                    JOB_DETAIL_STATUS,
+                                    JOB_HISTORY,
+                                    HEALTH_METRICS,
+                                    PRINT_MESSAGE,
+                                    JOB_TASK_MAPPING,
+                                    JOB_DIAGNOSTICS,
+                                    JOB_METRICS,
+                                    RUNNING_JOB_METRICS,
+                                    REPORT_JOB_EVENTS,
+                                    REPORT_METRICS)));
+
     private static final int MAGIC = 0x53544331;
     private static final int FORMAT_VERSION = 1;
 
     private CoordinatorRpc() {}
+
+    /**
+     * Answers whether a method has to run on the node that owns job coordination.
+     *
+     * <p>The whole surface registered by {@link CoordinatorRpcService} belongs to that node: the
+     * read methods need its coordinator, and the report methods write into its memory. A transport
+     * uses this to redirect the call to the current leader instead of running it on a follower.
+     *
+     * @param method method to classify
+     * @return {@code true} when only the coordinator may run the method
+     */
+    public static boolean requiresCoordinator(RpcMethod method) {
+        return COORDINATOR_METHODS.contains(method);
+    }
 
     /**
      * Encodes a job status request.

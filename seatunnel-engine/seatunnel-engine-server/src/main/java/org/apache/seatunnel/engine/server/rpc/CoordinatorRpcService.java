@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.RpcRegistry;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.EngineRpcTarget;
@@ -137,7 +138,12 @@ public final class CoordinatorRpcService {
                 CoordinatorRpc.REPORT_JOB_EVENTS,
                 request -> {
                     List<Event> events = CoordinatorRpc.decodeJobEventsRequest(request);
-                    EventProcessor processor = server.getCoordinatorService().getEventProcessor();
+                    EventProcessor processor = server.getEventProcessor();
+                    if (processor == null) {
+                        throw new ClusterUnavailableException(
+                                "This node has no event processor; job events must be reported to "
+                                        + "the coordinator");
+                    }
                     for (Event event : events) {
                         processor.process(event);
                     }

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.metadata.MetadataProviderManager;
 import org.apache.seatunnel.engine.cluster.event.EventBufferFactory;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBufferFactory;
@@ -379,6 +380,11 @@ public class SeaTunnelServer
     public String printMessage(String message) {
         LOGGER.info(nodeEngine.getThisAddress() + ":" + message);
         return message;
+    }
+
+    @Override
+    public EventProcessor getEventProcessor() {
+        return getCoordinatorService().getEventProcessor();
     }
 
     public CoordinatorService getCoordinatorService() {

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.core.starter.seatunnel;
 
+import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
@@ -34,6 +35,8 @@ import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.NodeRole;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpcService;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
 import org.apache.seatunnel.engine.server.rpc.MembershipRpcService;
 
@@ -77,14 +80,14 @@ public class SeaTunnelQuorumController {
     private static void run() throws Exception {
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         RatisControlPlane plane = start(seaTunnelConfig);
-        GrpcRpcServer rpcServer = startRpc(seaTunnelConfig, plane);
+        ControllerRpc rpc = startRpc(seaTunnelConfig, plane);
 
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime()
                 .addShutdownHook(
                         new Thread(
                                 () -> {
-                                    rpcServer.close();
+                                    rpc.close();
                                     plane.close();
                                     stopped.countDown();
                                 },
@@ -202,15 +205,34 @@ public class SeaTunnelQuorumController {
      * Starts the engine RPC listener of one controller.
      *
      * <p>Raft replicates metadata between controllers on the voter port; this listener is the
-     * separate surface workers and clients call. Only the methods that require the coordinator are
-     * marked as such, so a follower answers them with a redirect to the leader instead of running
-     * the handler and failing its leadership check.
+     * separate surface workers and clients call. The membership methods and the whole coordinator
+     * surface are marked as requiring the coordinator, so a follower answers them with a redirect
+     * to the leader instead of running the handler against local memory.
+     *
+     * <p>The listener also hosts the controller's {@link QuorumControllerNode}: worker metric
+     * snapshots and job events reported to the leader land in it.
      *
      * @param seaTunnelConfig parsed engine configuration
      * @param plane controller that already owns the metadata log
-     * @return the started listener, owned by the caller
+     * @return the started listener and its node, owned by the caller
      */
-    static GrpcRpcServer startRpc(SeaTunnelConfig seaTunnelConfig, RatisControlPlane plane) {
+    static ControllerRpc startRpc(SeaTunnelConfig seaTunnelConfig, RatisControlPlane plane) {
+        return startRpc(seaTunnelConfig, plane, null);
+    }
+
+    /**
+     * Starts the listener with a caller-supplied event processor.
+     *
+     * @param seaTunnelConfig parsed engine configuration
+     * @param plane controller that already owns the metadata log
+     * @param eventProcessor processor for reported job events, or {@code null} to load the
+     *     process's handlers
+     * @return the started listener and its node, owned by the caller
+     */
+    static ControllerRpc startRpc(
+            SeaTunnelConfig seaTunnelConfig,
+            RatisControlPlane plane,
+            EventProcessor eventProcessor) {
         EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
         ClusterConfig clusterConfig = engineConfig.getClusterConfig();
         ControllerConfig controller = clusterConfig.getController();
@@ -228,29 +250,86 @@ public class SeaTunnelQuorumController {
         RatisCoordinatorDirectory directory =
                 new RatisCoordinatorDirectory(plane.server(), controller.getRpcPort());
         InMemoryRpcDispatcher dispatcher = new InMemoryRpcDispatcher();
+        QuorumControllerNode node =
+                eventProcessor == null
+                        ? QuorumControllerNode.create(seaTunnelConfig)
+                        : QuorumControllerNode.create(seaTunnelConfig, eventProcessor);
         MembershipRpcService.register(dispatcher, plane.coordinator());
+        CoordinatorRpcService.register(dispatcher, node);
 
-        GrpcRpcServer rpcServer =
-                GrpcRpcServer.builder()
-                        .setClusterId(clusterId)
-                        .setHost(self.getHost())
-                        .setPort(controller.getRpcPort())
-                        .setRole(NodeRole.CONTROLLER)
-                        .setWorkerMode(engineConfig.getWorkerMode().name().toLowerCase(Locale.ROOT))
-                        .setRegistry(dispatcher)
-                        .setCoordinatorDirectory(directory)
-                        .setRequiresCoordinator(
-                                method ->
-                                        method.equals(MembershipRpc.REGISTER_WORKER)
-                                                || method.equals(MembershipRpc.WORKER_HEARTBEAT))
-                        .setGeneration(directory::generation)
-                        .build();
+        GrpcRpcServer rpcServer;
+        try {
+            rpcServer =
+                    GrpcRpcServer.builder()
+                            .setClusterId(clusterId)
+                            .setHost(self.getHost())
+                            .setPort(controller.getRpcPort())
+                            .setRole(NodeRole.CONTROLLER)
+                            .setWorkerMode(
+                                    engineConfig.getWorkerMode().name().toLowerCase(Locale.ROOT))
+                            .setRegistry(dispatcher)
+                            .setCoordinatorDirectory(directory)
+                            .setRequiresCoordinator(
+                                    method ->
+                                            method.equals(MembershipRpc.REGISTER_WORKER)
+                                                    || method.equals(MembershipRpc.WORKER_HEARTBEAT)
+                                                    || CoordinatorRpc.requiresCoordinator(method))
+                            .setGeneration(directory::generation)
+                            .build();
+        } catch (RuntimeException e) {
+            node.close();
+            throw e;
+        }
         LOG.info(
                 "Quorum controller {} serves engine RPC on {}:{}",
                 clusterConfig.getNodeId(),
                 self.getHost(),
                 controller.getRpcPort());
-        return rpcServer;
+        return new ControllerRpc(rpcServer, node);
+    }
+
+    /**
+     * Engine RPC surface and node of one controller, closed together.
+     *
+     * <p>The listener and the node depend on each other: the listener dispatches into the node, and
+     * the node holds the state the listener's handlers write. Closing them in one place keeps a
+     * controller from leaving either behind.
+     */
+    static final class ControllerRpc implements AutoCloseable {
+
+        private final GrpcRpcServer server;
+        private final QuorumControllerNode node;
+
+        private ControllerRpc(GrpcRpcServer server, QuorumControllerNode node) {
+            this.server = server;
+            this.node = node;
+        }
+
+        /** @return the engine RPC listener */
+        public GrpcRpcServer getServer() {
+            return server;
+        }
+
+        /** @return the controller node the listener serves */
+        public QuorumControllerNode getNode() {
+            return node;
+        }
+
+        /** @return the port the engine RPC listener bound */
+        public int getPort() {
+            return server.getPort();
+        }
+
+        /** @return the advertised address of the engine RPC listener */
+        public String getAddress() {
+            return server.getAddress();
+        }
+
+        @Override
+        public void close() {
+            server.close();
+            node.close();
+        }
     }
 
     /**

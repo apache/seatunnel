@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.event.EventType;
 import org.apache.seatunnel.engine.cluster.exception.ClusterException;
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
@@ -77,7 +78,7 @@ class CoordinatorRpcServiceTest {
     @Test
     void jobEventsRoundTripAndReachTheEventProcessor() {
         EventProcessor processor = Mockito.mock(EventProcessor.class);
-        Mockito.when(coordinatorService.getEventProcessor()).thenReturn(processor);
+        Mockito.when(server.getEventProcessor()).thenReturn(processor);
         List<Event> events = Arrays.asList(new TestEvent(1L), new TestEvent(2L));
 
         List<Event> decoded =
@@ -93,6 +94,22 @@ class CoordinatorRpcServiceTest {
                         CoordinatorRpc.encodeJobEventsRequest(events)));
 
         Mockito.verify(processor, Mockito.times(2)).process(Mockito.any(Event.class));
+    }
+
+    @Test
+    void jobEventReportFailsWithoutAnEventProcessor() {
+        CoordinatorRpcService.register(dispatcher, server);
+
+        ClusterUnavailableException failure =
+                Assertions.assertThrows(
+                        ClusterUnavailableException.class,
+                        () ->
+                                dispatcher.invoke(
+                                        CoordinatorRpc.REPORT_JOB_EVENTS,
+                                        CoordinatorRpc.encodeJobEventsRequest(
+                                                Arrays.asList(new TestEvent(1L)))));
+
+        Assertions.assertTrue(failure.getMessage().contains("no event processor"));
     }
 
     @Test

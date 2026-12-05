@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.core.starter.seatunnel;
 
+import org.apache.seatunnel.api.event.Event;
+import org.apache.seatunnel.api.event.EventProcessor;
+import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -28,10 +31,12 @@ import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
-import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.HandshakeResponse;
 import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 
 import org.junit.jupiter.api.Assertions;
@@ -41,7 +46,11 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 class QuorumWorkerNodeTest {
@@ -56,7 +65,7 @@ class QuorumWorkerNodeTest {
                 controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
 
         try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
-                GrpcRpcServer controllerRpc =
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
                         SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
             await(plane.server()::isLeaderReady, 30_000, "ready leader");
 
@@ -97,6 +106,82 @@ class QuorumWorkerNodeTest {
     }
 
     @Test
+    void reportsFromAWorkerLandInTheControllerNode() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("reports");
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+
+        List<Event> reportedEvents = Collections.synchronizedList(new ArrayList<>());
+        EventProcessor eventProcessor =
+                new EventProcessor() {
+                    @Override
+                    public void process(Event event) {
+                        reportedEvents.add(event);
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(
+                                controllerConfig, plane, eventProcessor)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+
+            try (QuorumWorkerNode node = QuorumWorkerNode.start(workerConfig(controllerConfig))) {
+                Assertions.assertTrue(node.isRunning());
+
+                String clusterId =
+                        MetadataDirectoryFormat.readClusterId(metadataDirectory).orElseThrow();
+                try (GrpcRpcClient client =
+                        GrpcRpcClient.builder()
+                                .setClusterId(clusterId)
+                                .setCoordinatorDirectory(
+                                        new StaticCoordinatorDirectory(
+                                                true, controllerRpc.getAddress()))
+                                .build()) {
+                    TaskLocation location =
+                            new TaskLocation(new TaskGroupLocation(11L, 1, 2L), 0, 0);
+                    SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
+                    metrics.counter("records").inc(3);
+                    Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+                    snapshot.put(location, metrics);
+
+                    CoordinatorRpc.decodeEmptyResponse(
+                            client.call(
+                                    controllerRpc.getAddress(),
+                                    CoordinatorRpc.REPORT_METRICS,
+                                    0,
+                                    CoordinatorRpc.encodeMetricsSnapshotRequest(snapshot)));
+
+                    SeaTunnelMetricsContext stored =
+                            controllerRpc
+                                    .getNode()
+                                    .getEngineContext()
+                                    .getStateStores()
+                                    .metricsSnapshotStore()
+                                    .get(location);
+                    Assertions.assertNotNull(stored);
+                    Assertions.assertEquals(3L, stored.counter("records").getCount());
+
+                    CoordinatorRpc.decodeEmptyResponse(
+                            client.call(
+                                    controllerRpc.getAddress(),
+                                    CoordinatorRpc.REPORT_JOB_EVENTS,
+                                    0,
+                                    CoordinatorRpc.encodeJobEventsRequest(
+                                            Collections.singletonList(new ReaderOpenEvent()))));
+
+                    Assertions.assertEquals(1, reportedEvents.size());
+                    Assertions.assertTrue(reportedEvents.get(0) instanceof ReaderOpenEvent);
+                }
+            }
+        }
+    }
+
+    @Test
     void isolatesAndStopsWhenTheLeaseCannotBeRenewed() throws Exception {
         String raftAddress = "127.0.0.1:" + freePort();
         Path metadataDirectory = tempDir.resolve("isolation");
@@ -109,7 +194,7 @@ class QuorumWorkerNodeTest {
                 .setElectionTimeoutMillis(100L);
 
         RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
-        GrpcRpcServer controllerRpc = null;
+        SeaTunnelQuorumController.ControllerRpc controllerRpc = null;
         QuorumWorkerNode node = null;
         try {
             controllerRpc = SeaTunnelQuorumController.startRpc(controllerConfig, plane);

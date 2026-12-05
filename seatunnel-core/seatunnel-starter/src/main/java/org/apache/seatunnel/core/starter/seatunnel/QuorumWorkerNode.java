@@ -18,6 +18,7 @@
 package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.cluster.serialization.JavaTaskPayloadSerializer;
@@ -270,6 +271,12 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
                 "This is a quorum worker and has no coordinator service; call the controller "
                         + "that owns job "
                         + "coordination instead");
+    }
+
+    @Override
+    public EventProcessor getEventProcessor() {
+        // Events are forwarded to the coordinator, which owns the handler fan-out.
+        return null;
     }
 
     @Override

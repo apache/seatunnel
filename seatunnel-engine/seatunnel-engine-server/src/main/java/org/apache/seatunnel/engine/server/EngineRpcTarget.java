@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.annotation.Experimental;
+import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -50,6 +51,17 @@ public interface EngineRpcTarget {
 
     /** @return coordinator service, or {@code null} when this node is not a master */
     CoordinatorService getCoordinatorService();
+
+    /**
+     * Returns the processor that dispatches the job events workers report.
+     *
+     * <p>Reporting is a coordinator duty: a worker forwards its events to the coordinator instead
+     * of processing them itself, so only a node that owns a coordinator returns one here.
+     *
+     * @return event processor of this node's coordinator, or {@code null} when this node has no
+     *     coordinator
+     */
+    EventProcessor getEventProcessor();
 
     /** @return slot service, or {@code null} when this node is master only */
     SlotService getSlotService();
