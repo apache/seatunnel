@@ -730,9 +730,11 @@ class FacebookPagesIT extends TestSuiteBase {
         String id = saveBlocked(user, List.of(exchange(), pending));
         assertRows(user.name, List.of());
         ObjectNode restored = edge("post", null, row).put("credential", EXCHANGED);
-        program(user.name, List.of(exchange(), restored));
+        // Each peer script owns its request cursor and journal.
+        String restoredUser = user.name + "-restore";
+        program(restoredUser, List.of(exchange(), restored));
         success(engine.restoreJob(user, id));
-        consumed(user.name, 2);
+        consumed(restoredUser, 2);
         assertRows(user.name, List.of(expected("post", null, "42_1", row)));
         Settings discovered = new Settings("save-discovery");
         discovered.resources = "comment";
@@ -744,9 +746,10 @@ class FacebookPagesIT extends TestSuiteBase {
                                 edge("post_ids", null, row),
                                 edge("comment", "42_1", comment).put("mode", "partial")));
         assertRows(discovered.name, List.of());
-        program(discovered.name, List.of(edge("comment", "42_1", comment)));
+        String restoredDiscovery = discovered.name + "-restore";
+        program(restoredDiscovery, List.of(edge("comment", "42_1", comment)));
         success(engine.restoreJob(discovered, id));
-        consumed(discovered.name, 1);
+        consumed(restoredDiscovery, 1);
         assertRows(discovered.name, List.of(expected("comment", "42_1", "comment-1", comment)));
     }
 
@@ -763,9 +766,10 @@ class FacebookPagesIT extends TestSuiteBase {
                                 next(edge("post", null, a), "A"),
                                 blocked.deepCopy().put("mode", "partial")));
         assertRows(s.name, List.of(expected("post", null, "42_1", a)));
-        program(s.name, List.of(blocked));
+        String restoredCursor = s.name + "-restore";
+        program(restoredCursor, List.of(blocked));
         success(engine.restoreJob(s, id));
-        consumed(s.name, 1);
+        consumed(restoredCursor, 1);
         assertRows(
                 s.name,
                 List.of(expected("post", null, "42_1", a), expected("post", null, "42_2", b)));
@@ -780,9 +784,10 @@ class FacebookPagesIT extends TestSuiteBase {
         query(second).put("since", "1711843200").put("until", "1711929600");
         id = saveBlocked(w, List.of(first, second.deepCopy().put("mode", "partial")));
         assertRows(w.name, List.of(expectedWindow(w.start, "2024-03-31T00:00:00Z", m)));
-        program(w.name, List.of(second));
+        String restoredWindow = w.name + "-restore";
+        program(restoredWindow, List.of(second));
         success(engine.restoreJob(w, id));
-        consumed(w.name, 1);
+        consumed(restoredWindow, 1);
         assertRows(
                 w.name,
                 List.of(
@@ -816,7 +821,8 @@ class FacebookPagesIT extends TestSuiteBase {
         }
         consumed(s.name, 1);
         assertRows(s.name, List.of(expected("post", null, "42_1", row)));
-        program(s.name, List.of());
+        String restoredTerminal = s.name + "-restore";
+        program(restoredTerminal, List.of());
         Future<Container.ExecResult> restored = tasks.submit(() -> engine.restoreJob(s, id));
         try {
             long baseline = engine.completedAcrossPipelines(id);
@@ -831,7 +837,7 @@ class FacebookPagesIT extends TestSuiteBase {
                 restored.cancel(true);
             }
         }
-        consumed(s.name, 0);
+        consumed(restoredTerminal, 0);
         assertRows(s.name, List.of(expected("post", null, "42_1", row)));
     }
 
