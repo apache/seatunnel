@@ -24,15 +24,10 @@ import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.core.parse.JobConfigParser;
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
 
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.spi.impl.NodeEngineImpl;
-
-import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -41,23 +36,8 @@ import java.util.Map;
 
 public class BaseServiceTableMetricsTest {
 
-    private JobInfoService jobInfoService;
-    private Method getJobMetricsMethod;
-
-    @BeforeEach
-    void setUp() throws Exception {
-        NodeEngineImpl nodeEngine = org.mockito.Mockito.mock(NodeEngineImpl.class);
-
-        jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
-
-        getJobMetricsMethod =
-                JobRestService.class.getDeclaredMethod(
-                        "getJobMetrics", String.class, JobDAGInfo.class);
-        getJobMetricsMethod.setAccessible(true);
-    }
-
     @Test
-    public void testTableQPSMetricsAggregation() throws Exception {
+    public void testTableQPSMetricsAggregation() {
         String jobMetrics =
                 "{"
                         + "\"SourceReceivedCount#fake.table1\": [{\"value\": 100}],"
@@ -98,8 +78,7 @@ public class BaseServiceTableMetricsTest {
                         + "\"SinkCommittedBytesPerSeconds\": [{\"value\": 245.7}]"
                         + "}";
 
-        Map<String, Object> result =
-                (Map<String, Object>) getJobMetricsMethod.invoke(jobInfoService, jobMetrics, null);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, null);
 
         Map<String, Object> tableSourceQPS =
                 (Map<String, Object>) result.get("TableSourceReceivedQPS");
@@ -140,7 +119,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testTableCountMetricsAggregation() throws Exception {
+    public void testTableCountMetricsAggregation() {
         String jobMetrics =
                 "{"
                         + "\"SourceReceivedCount#fake.table1\": [{\"value\": 100}, {\"value\": 50}],"
@@ -154,8 +133,7 @@ public class BaseServiceTableMetricsTest {
                         + "\"SinkCommittedCount\": [{\"value\": 240}]"
                         + "}";
 
-        Map<String, Object> result =
-                (Map<String, Object>) getJobMetricsMethod.invoke(jobInfoService, jobMetrics, null);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, null);
 
         Map<String, Object> tableSourceCount =
                 (Map<String, Object>) result.get("TableSourceReceivedCount");
@@ -177,7 +155,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMixedMetricsWithMultipleWorkers() throws Exception {
+    public void testMixedMetricsWithMultipleWorkers() {
         String jobMetrics =
                 "{"
                         + "\"SourceReceivedQPS#fake.table1\": [{\"value\": 5.5}, {\"value\": 4.5}, {\"value\": 3.2}],"
@@ -188,8 +166,7 @@ public class BaseServiceTableMetricsTest {
                         + "\"SinkCommittedQPS\": [{\"value\": 24.5}]"
                         + "}";
 
-        Map<String, Object> result =
-                (Map<String, Object>) getJobMetricsMethod.invoke(jobInfoService, jobMetrics, null);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, null);
 
         Map<String, Object> tableSourceQPS =
                 (Map<String, Object>) result.get("TableSourceReceivedQPS");
@@ -205,7 +182,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMultipleSinksWithSameTableName() throws Exception {
+    public void testMultipleSinksWithSameTableName() {
         String jobMetrics =
                 "{"
                         + "\"SinkWriteCount#fake.user_table\": [{\"value\": 5}, {\"value\": 5}],"
@@ -218,9 +195,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> tableSinkCount =
                 (Map<String, Object>) result.get("TableSinkWriteCount");
@@ -257,7 +232,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMetricsWithArraySizeMismatch_NoTags_AssignByIndex() throws Exception {
+    public void testMetricsWithArraySizeMismatch_NoTags_AssignByIndex() {
         // 2 sinks configured, but only 1 metric entry provided and no tags to attribute reliably
         String jobMetrics =
                 "{"
@@ -267,9 +242,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> tableSinkCount =
                 (Map<String, Object>) result.get("TableSinkWriteCount");
@@ -281,7 +254,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMetricsWithArraySizeMismatch_UsesTagsForAttribution() throws Exception {
+    public void testMetricsWithArraySizeMismatch_UsesTagsForAttribution() {
         // 2 sinks configured, but only Sink[1] reports metrics yet; tags allow correct attribution
         String jobMetrics =
                 "{"
@@ -293,9 +266,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> tableSinkCount =
                 (Map<String, Object>) result.get("TableSinkWriteCount");
@@ -306,8 +277,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMetricsWithArraySizeMismatch_NoTags_AssignAvailableMetricsByIndex()
-            throws Exception {
+    public void testMetricsWithArraySizeMismatch_NoTags_AssignAvailableMetricsByIndex() {
         // 3 sinks configured, but only first 2 metric entries reported
         String jobMetrics =
                 "{"
@@ -317,9 +287,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithThreeSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> tableSinkCount =
                 (Map<String, Object>) result.get("TableSinkWriteCount");
@@ -331,15 +299,14 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMetricsWithNullJobDAGInfo_FallbackToTableName() throws Exception {
+    public void testMetricsWithNullJobDAGInfo_FallbackToTableName() {
         String jobMetrics =
                 "{"
                         + "\"SinkWriteCount#fake.user_table\": [{\"value\": 100}],"
                         + "\"SinkWriteCount\": [{\"value\": 100}]"
                         + "}";
 
-        Map<String, Object> result =
-                (Map<String, Object>) getJobMetricsMethod.invoke(jobInfoService, jobMetrics, null);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, null);
 
         Map<String, Object> tableSinkCount =
                 (Map<String, Object>) result.get("TableSinkWriteCount");
@@ -349,19 +316,17 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMetricsWithMalformedJSON() throws Exception {
+    public void testMetricsWithMalformedJSON() {
         String malformedMetrics = "{\"SinkWriteCount#fake.user_table\": [invalid}";
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, malformedMetrics, null);
+        Map<String, Object> result = JobRestService.getJobMetrics(malformedMetrics, null);
 
         Assertions.assertNotNull(result);
         Assertions.assertTrue(result.isEmpty());
     }
 
     @Test
-    public void testMultipleSinksOrderIsDeterministicWithoutTags() throws Exception {
+    public void testMultipleSinksOrderIsDeterministicWithoutTags() {
         // Ensure identifier list order doesn't depend on vertexInfoMap iteration order
         String jobMetrics =
                 "{"
@@ -371,9 +336,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinksInReverseOrder();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> tableSinkCount =
                 (Map<String, Object>) result.get("TableSinkWriteCount");
@@ -383,13 +346,9 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testMetricsToJsonObjectConvertsLargeNumbersToPlainString() throws Exception {
+    public void testMetricsToJsonObjectConvertsLargeNumbersToPlainString() {
         Double doubleValue = 85210718.2630262;
         Assertions.assertTrue(doubleValue.toString().contains("E"));
-
-        Method metricsToJsonObjectMethod =
-                JobRestService.class.getDeclaredMethod("metricsToJsonObject", Map.class);
-        metricsToJsonObjectMethod.setAccessible(true);
 
         Map<String, Object> metricsMap = new HashMap<>();
         metricsMap.put("SourceReceivedQPS", 85210718.2630262);
@@ -398,14 +357,13 @@ public class BaseServiceTableMetricsTest {
         metricsMap.put("LongValue", 123456789L);
         metricsMap.put("BigDecimalValue", new BigDecimal("6.752132322232343E7"));
 
-        ObjectNode result =
-                (ObjectNode) metricsToJsonObjectMethod.invoke(jobInfoService, metricsMap);
+        ObjectNode result = JobRestService.metricsToJsonObject(metricsMap);
         String jsonString = result.toString();
         Assertions.assertFalse(jsonString.contains("E"));
     }
 
     @Test
-    public void testPerVertexMetricsSingleSourceSinkFallbackToDAGInfo() throws Exception {
+    public void testPerVertexMetricsSingleSourceSinkFallbackToDAGInfo() {
         String jobMetrics =
                 "{"
                         + "\"FlushSignalTotal\": ["
@@ -427,9 +385,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> flushTotalPerVertex =
                 (Map<String, Object>) result.get("FlushSignalTotalPerVertex");
@@ -454,7 +410,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testPerVertexMetricsTagExtractionTakesPriority() throws Exception {
+    public void testPerVertexMetricsTagExtractionTakesPriority() {
         String jobMetrics =
                 "{"
                         + "\"FlushSignalTotal\": ["
@@ -465,9 +421,7 @@ public class BaseServiceTableMetricsTest {
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Map<String, Object> flushTotalPerVertex =
                 (Map<String, Object>) result.get("FlushSignalTotalPerVertex");
@@ -476,7 +430,7 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testPerVertexMetricsNullDAGInfoNoPerVertexFields() throws Exception {
+    public void testPerVertexMetricsNullDAGInfoNoPerVertexFields() {
         String jobMetrics =
                 "{"
                         + "\"FlushSignalTotal\": ["
@@ -484,8 +438,7 @@ public class BaseServiceTableMetricsTest {
                         + "]"
                         + "}";
 
-        Map<String, Object> result =
-                (Map<String, Object>) getJobMetricsMethod.invoke(jobInfoService, jobMetrics, null);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, null);
 
         Assertions.assertNull(
                 result.get("FlushSignalTotalPerVertex"),
@@ -493,14 +446,12 @@ public class BaseServiceTableMetricsTest {
     }
 
     @Test
-    public void testPerVertexMetricsEmptyMetricArrayNoPerVertexFields() throws Exception {
+    public void testPerVertexMetricsEmptyMetricArrayNoPerVertexFields() {
         String jobMetrics = "{\"FlushSignalTotal\": []}";
 
         JobDAGInfo dagInfo = createDAGInfoWithMultipleSinks();
 
-        Map<String, Object> result =
-                (Map<String, Object>)
-                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+        Map<String, Object> result = JobRestService.getJobMetrics(jobMetrics, dagInfo);
 
         Assertions.assertNull(result.get("FlushSignalTotalPerVertex"));
     }

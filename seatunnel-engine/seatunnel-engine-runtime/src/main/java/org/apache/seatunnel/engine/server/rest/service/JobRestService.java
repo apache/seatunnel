@@ -510,7 +510,7 @@ public abstract class JobRestService {
         return result;
     }
 
-    private static Map<String, Object> getJobMetrics(String jobMetrics, JobGraphInfo jobDAGInfo) {
+    static Map<String, Object> getJobMetrics(String jobMetrics, JobGraphInfo jobDAGInfo) {
         Map<String, Object> metricsMap = new HashMap<>();
 
         Map<String, List<String>> tableToSourceIdentifiersMap = new HashMap<>();
