@@ -18,11 +18,17 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.MissingJobException;
+import org.apache.seatunnel.engine.common.exception.RestoringJobException;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.exception.SavepointException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 
 import org.junit.jupiter.api.Test;
 
@@ -51,6 +57,22 @@ class CoordinatorFailureCompatibilityTest {
         JobNotFoundException released =
                 assertThrows(JobNotFoundException.class, () -> coordinator.getJobInfo(42));
         assertEquals(missing.getMessage(), released.getMessage());
+    }
+
+    @Test
+    void releasedTaskStatusOperationPreservesRestoringAndMissingJobFailures() {
+        SeaTunnelServer member = mock(SeaTunnelServer.class);
+        doReturn(coordinator).when(member).getCoordinatorService();
+        TaskGroupLocation group = new TaskGroupLocation(42L, 1, 2L);
+        TaskExecutionState state = new TaskExecutionState(group, ExecutionState.FINISHED);
+        NotifyTaskStatusOperation operation = new NotifyTaskStatusOperation(group, state);
+        operation.setService(member);
+        doThrow(new RestoringJobException("restoring"), new MissingJobException(42))
+                .when(coordinator)
+                .reportTaskExecutionState(state);
+
+        assertThrows(JobRestoreInProgressException.class, operation::runInternal);
+        assertThrows(JobNotFoundException.class, operation::runInternal);
     }
 
     @Test
