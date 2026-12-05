@@ -35,7 +35,7 @@ public class FieldEncryptTransformConfig {
                     .stringType()
                     .defaultValue(AesGcmEncryptor.IDENTIFIER)
                     .withDescription(
-                            "The encryption algorithm, Supported values: AES_CBC (default), AES_GCM");
+                            "The encryption algorithm, Supported values: AES_GCM (default), AES_CBC");
 
     public static final Option<String> KEY =
             Options.key("key").stringType().noDefaultValue().withDescription("The encryption key.");
@@ -49,6 +49,10 @@ public class FieldEncryptTransformConfig {
     public static final Option<Integer> MAX_FIELD_LENGTH =
             Options.key("max_field_length")
                     .intType()
-                    .defaultValue(10 * 1024 * 1024) // 10MB
-                    .withDescription("Maximum field length to encrypt");
+                    .defaultValue(10 * 1024 * 1024) // 10 * 1024 * 1024 characters
+                    .withDescription(
+                            "Maximum field value length in UTF-16 code units (the Java"
+                                    + " String length), measured on the plaintext in encrypt"
+                                    + " mode and on the Base64 text in decrypt mode; must be"
+                                    + " greater than 0");
 }
