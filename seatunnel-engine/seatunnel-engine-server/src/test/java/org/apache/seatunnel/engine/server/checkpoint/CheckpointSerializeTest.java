@@ -27,11 +27,14 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -43,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Tests that a completed checkpoint round-trips through the serialization layers used by checkpoint
@@ -239,5 +243,95 @@ public class CheckpointSerializeTest {
                     "/tmp/seatunnel/uuid-" + (index + 1),
                     restoredSinkSubtaskState.getTransactionDir());
         }
+    }
+
+    /**
+     * Pins the persisted class shape that {@link ProtoStuffSerializer} records on disk.
+     *
+     * <p>The serializer models a type by its field names and declaration order, so renaming or
+     * reordering a field silently changes the checkpoint file format that both control planes
+     * share. The gate turns that into a test failure instead of relying on a golden sample from an
+     * older release.
+     */
+    @Test
+    public void persistedCheckpointClassShapeIsStable() {
+        assertClassShape(
+                CompletedCheckpoint.class,
+                "org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint",
+                "jobId",
+                "pipelineId",
+                "checkpointId",
+                "triggerTimestamp",
+                "checkpointType",
+                "completedTimestamp",
+                "taskStates",
+                "taskStatistics",
+                "isRestored");
+        assertClassShape(
+                ActionState.class,
+                "org.apache.seatunnel.engine.server.checkpoint.ActionState",
+                "stateKey",
+                "subtaskStates",
+                "coordinatorState",
+                "parallelism");
+        assertClassShape(
+                ActionSubtaskState.class,
+                "org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState",
+                "stateKey",
+                "index",
+                "state");
+        assertClassShape(
+                ActionStateKey.class,
+                "org.apache.seatunnel.engine.server.checkpoint.ActionStateKey",
+                "name");
+        assertClassShape(
+                TaskStatistics.class,
+                "org.apache.seatunnel.engine.server.checkpoint.TaskStatistics",
+                "jobVertexId",
+                "subtaskStats",
+                "subtaskCompleted",
+                "numAcknowledgedSubtasks",
+                "latestAckedSubtaskStatistics");
+        assertClassShape(
+                SubtaskStatistics.class,
+                "org.apache.seatunnel.engine.server.checkpoint.SubtaskStatistics",
+                "subtaskIndex",
+                "ackTimestamp",
+                "stateSize",
+                "subtaskStatus");
+        assertClassShape(
+                PipelineState.class,
+                "org.apache.seatunnel.engine.checkpoint.storage.PipelineState",
+                "jobId",
+                "pipelineId",
+                "checkpointId",
+                "states");
+        assertClassShape(
+                CheckpointType.class,
+                "org.apache.seatunnel.engine.core.checkpoint.CheckpointType",
+                "auto",
+                "name");
+        Assertions.assertArrayEquals(
+                new CheckpointType[] {
+                    CheckpointType.CHECKPOINT_TYPE,
+                    CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE,
+                    CheckpointType.SCHEMA_CHANGE_AFTER_POINT_TYPE,
+                    CheckpointType.SAVEPOINT_TYPE,
+                    CheckpointType.COMPLETED_POINT_TYPE
+                },
+                CheckpointType.values());
+    }
+
+    private static void assertClassShape(
+            Class<?> type, String expectedName, String... expectedFields) {
+        Assertions.assertEquals(expectedName, type.getName());
+        List<String> actualFields =
+                Arrays.stream(type.getDeclaredFields())
+                        .filter(field -> !Modifier.isStatic(field.getModifiers()))
+                        .filter(field -> !field.isSynthetic())
+                        .map(Field::getName)
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(
+                Arrays.asList(expectedFields), actualFields, type.getName() + " field shape");
     }
 }
