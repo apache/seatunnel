@@ -436,6 +436,6 @@ With the `localfile` and `hdfs` storage types (including the OSS, COS, GCS and S
 - **Read failure**: if a checkpoint file exists but cannot be read, for example because of a network error or missing permissions, the restore fails. It does not fall back to an older checkpoint, because the file may be intact and an older checkpoint would replay data. Fix the storage and restore the job again.
 - **Nothing valid**: if completed checkpoints exist but all of them are corrupt, the restore fails instead of starting the job from the beginning.
 - **Savepoints**: when a job is restored from a savepoint and a newer checkpoint is corrupt, its type cannot be known, so it may be the requested savepoint. The restore then fails instead of using an older savepoint or starting from the beginning. A restore from a checkpoint falls back as described above.
-- **Checkpoint ids**: after a restore, new checkpoint ids continue above the highest id on storage, including ids of corrupt checkpoints that were skipped.
+- **Checkpoint ids**: after a restore, new checkpoint ids continue after the restored checkpoint, as before. They also stay above every committed v2 checkpoint id on storage, including ids of corrupt v2 checkpoints that were skipped, because a v2 checkpoint id cannot be written twice.
 
 Each chunk file is written once under a unique name, and the checkpoint metadata records its location, length and CRC32. On restore, a chunk outside the directory of its own checkpoint, or one whose length, checksum or state size does not match, is rejected as corrupt.

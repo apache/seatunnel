@@ -181,10 +181,11 @@ public class CheckpointManager {
                                             }
                                             if (pipelineState != null) {
                                                 long checkpointId = pipelineState.getCheckpointId();
-                                                // a committed v2 checkpoint id can never be
-                                                // written again, so continue above every id this
-                                                // job has on storage, also when restore skipped a
-                                                // newer corrupt checkpoint
+                                                // continue after the restored checkpoint, as v1
+                                                // always did; only a committed v2 checkpoint id
+                                                // can never be written again, so also stay above
+                                                // those, even when restore skipped a newer
+                                                // corrupt one
                                                 long highestCommitted =
                                                         DualFormatCheckpointReader
                                                                 .highestCommittedCheckpointId(

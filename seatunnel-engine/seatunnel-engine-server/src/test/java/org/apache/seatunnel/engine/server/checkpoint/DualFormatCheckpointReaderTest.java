@@ -495,13 +495,52 @@ public class DualFormatCheckpointReaderTest {
                 "v2-8",
                 text(DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID)));
 
-        // v1 ids count as well
+        // v1 ids do not count: a v1 file name is unique, so its id can be reused
         storeV1(12);
         corruptV1(12);
         Assertions.assertEquals(
-                12,
+                8,
                 DualFormatCheckpointReader.highestCommittedCheckpointId(
                         storage, JOB_ID, PIPELINE_ID));
+    }
+
+    /**
+     * The v1 restore contract: restoring the same savepoint again continues after it and reuses the
+     * ids of a superseded attempt, whose files are written earlier; the newest write of the current
+     * attempt is selected even though the superseded attempt has higher ids.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    public void testV1OnlyRestoreKeepsNumberingAfterTheRestoredCheckpoint(Backend backend)
+            throws Exception {
+        use(backend);
+        // savepoint 3, then a superseded attempt restored from it that reached checkpoint 7
+        storeV1Typed(3, SAVEPOINT);
+        for (long id = 4; id <= 7; id++) {
+            storeV1(id);
+        }
+        Assertions.assertEquals(
+                -1,
+                DualFormatCheckpointReader.highestCommittedCheckpointId(
+                        storage, JOB_ID, PIPELINE_ID),
+                "v1 ids must not move the counter above the restored checkpoint");
+
+        // the current attempt restores savepoint 3 again and reuses id 4 for its newer state
+        PipelineState savepoint =
+                DualFormatCheckpointReader.getLatestCheckpointOfType(
+                        storage, JOB_ID, PIPELINE_ID, RestoreMode.SAVEPOINT);
+        Assertions.assertEquals(3, savepoint.getCheckpointId());
+        storeV1(4);
+
+        // a failover takes the current attempt's newest write, not the superseded id 7
+        PipelineState latest =
+                DualFormatCheckpointReader.getLatestCheckpoint(storage, JOB_ID, PIPELINE_ID);
+        Assertions.assertEquals(4, latest.getCheckpointId());
+        Assertions.assertEquals(
+                storage.getLatestCheckpointByJobIdAndPipelineId(JOB_ID, PIPELINE_ID)
+                        .getCheckpointId(),
+                latest.getCheckpointId(),
+                "the dual-format reader must select the same v1 file as the legacy getter");
     }
 
     /**

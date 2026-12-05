@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.e2e.stalecheckpoint;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.state.V1CheckpointFile;
 
 import java.util.Map;
 
@@ -59,6 +60,20 @@ public class StaleCheckpointTrackingStorage extends LocalFileStorage {
         // Keep the real selection; only record which state it returned.
         PipelineState state = super.getLatestCheckpointByJobIdAndPipelineId(jobId, pipelineId);
         StaleCheckpointStorageProbe.recordTakeoverRead(storageInstance, jobId, pipelineId, state);
+        return state;
+    }
+
+    /**
+     * The engine selects the recovery point of a chunk-capable storage through this strict read
+     * instead of the getter above: it reads the v1 candidates newest write first and restores the
+     * first valid one. On a master takeover the first read is therefore the selected state, which
+     * is what the probe needs; a candidate that cannot be read is not recorded.
+     */
+    @Override
+    public PipelineState readV1Checkpoint(V1CheckpointFile file) throws CheckpointStorageException {
+        PipelineState state = super.readV1Checkpoint(file);
+        StaleCheckpointStorageProbe.recordTakeoverRead(
+                storageInstance, file.getJobId(), file.getPipelineId(), state);
         return state;
     }
 }

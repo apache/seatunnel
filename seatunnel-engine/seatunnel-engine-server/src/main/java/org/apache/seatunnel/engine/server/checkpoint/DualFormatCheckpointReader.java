@@ -190,11 +190,16 @@ final class DualFormatCheckpointReader {
     }
 
     /**
-     * Returns the highest checkpoint id the pipeline has on storage in either format, whether or
-     * not that checkpoint is readable, or {@code -1} if there is none or the storage does not
-     * implement {@link ChunkSupportStorage}. A v2 checkpoint id is committed once its {@code
-     * _metadata} exists and can never be written again, so new checkpoints must start above it,
-     * also after restoring an older checkpoint past a corrupt one.
+     * Returns the highest committed v2 checkpoint id of the pipeline, whether or not that
+     * checkpoint is readable, or {@code -1} if there is none or the storage does not implement
+     * {@link ChunkSupportStorage}. A v2 checkpoint id is committed once its {@code _metadata}
+     * exists and can never be written again, so new checkpoints must start above it, also after
+     * restoring an older checkpoint past a corrupt one.
+     *
+     * <p>v1 ids are deliberately not counted. A v1 file name carries its write time and a random
+     * part, so reusing a v1 checkpoint id never overwrites a file, and the v1 restore contract is
+     * that numbering continues after the restored checkpoint: restoring the same savepoint again
+     * reuses the ids of a superseded attempt, whose files the newest-write order then ranks older.
      */
     static long highestCommittedCheckpointId(
             CheckpointStorage storage, String jobId, String pipelineId)
@@ -204,9 +209,6 @@ final class DualFormatCheckpointReader {
         }
         ChunkSupportStorage chunkStorage = (ChunkSupportStorage) storage;
         long highest = -1;
-        for (V1CheckpointFile file : chunkStorage.listV1Checkpoints(jobId, pipelineId)) {
-            highest = Math.max(highest, file.getCheckpointId());
-        }
         for (long checkpointId : chunkStorage.listCompletedCheckpointIds(jobId, pipelineId)) {
             highest = Math.max(highest, checkpointId);
         }
