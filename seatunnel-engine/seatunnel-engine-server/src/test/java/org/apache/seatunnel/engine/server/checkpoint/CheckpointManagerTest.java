@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFacto
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.FactoryUtil;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -205,6 +206,52 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 6L, checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get());
     }
 
+    @Test
+    public void testRestoreShouldFallBackToOlderHealthyCheckpointWhenNewestIsCorrupted()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        storeCompletedCheckpoint(checkpointStorage, jobId, 1L);
+        storeCompletedCheckpoint(checkpointStorage, jobId, 2L);
+        storeCorruptedCheckpoint(checkpointStorage, jobId, 3L);
+
+        CheckpointManager checkpointManager =
+                createCheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.CHECKPOINT,
+                        jobId,
+                        checkpointStorage,
+                        new CheckpointConfig());
+
+        // Restoring from checkpoint 2 means the first checkpoint of the restored pipeline is 3.
+        Assertions.assertEquals(
+                3L, checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get());
+    }
+
+    @Test
+    public void testRestoreShouldFailWhenEveryCheckpointCandidateIsCorrupted() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        storeCorruptedCheckpoint(checkpointStorage, jobId, 1L);
+        storeCorruptedCheckpoint(checkpointStorage, jobId, 2L);
+
+        SeaTunnelEngineException exception =
+                Assertions.assertThrows(
+                        SeaTunnelEngineException.class,
+                        () ->
+                                createCheckpointManager(
+                                        jobId,
+                                        true,
+                                        RestoreMode.CHECKPOINT,
+                                        jobId,
+                                        checkpointStorage,
+                                        new CheckpointConfig()));
+        Assertions.assertTrue(
+                exception.getMessage().contains("no healthy checkpoint is available"),
+                exception.getMessage());
+    }
+
     private CheckpointStorage createCheckpointStorage() throws CheckpointStorageException {
         return FactoryUtil.discoverFactory(
                         Thread.currentThread().getContextClassLoader(),
@@ -242,6 +289,21 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                         .pipelineId(1)
                         .checkpointId(checkpointId)
                         .states(new ProtoStuffSerializer().serialize(completedCheckpoint))
+                        .build());
+    }
+
+    private void storeCorruptedCheckpoint(
+            CheckpointStorage checkpointStorage, long jobId, long checkpointId)
+            throws CheckpointStorageException {
+        // The PipelineState wrapper stays readable, only the serialized CompletedCheckpoint
+        // payload is truncated, which is the corruption CheckpointManager#deserializeCheckpoint
+        // rejects.
+        checkpointStorage.storeCheckPoint(
+                PipelineState.builder()
+                        .jobId(jobId + "")
+                        .pipelineId(1)
+                        .checkpointId(checkpointId)
+                        .states(new byte[] {0x0A, (byte) 0xFF})
                         .build());
     }
 
