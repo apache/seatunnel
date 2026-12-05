@@ -40,7 +40,7 @@ import java.util.function.UnaryOperator;
  */
 public class HazelcastFinishedJobStore<V> implements FinishedJobStore<V> {
 
-    private final IMap<Long, V> map;
+    final IMap<Long, V> map;
     private final UnaryOperator<V> storedValue;
 
     public HazelcastFinishedJobStore(IMap<Long, V> map) {

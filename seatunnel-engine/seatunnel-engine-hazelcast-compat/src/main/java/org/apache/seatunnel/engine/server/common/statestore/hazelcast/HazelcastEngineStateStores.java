@@ -36,7 +36,6 @@ import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.Ha
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
 import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
@@ -161,7 +160,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
                             metricsSnapshotStore,
                             () -> ownedOverview,
                             ownedOverview,
-                            stores.finishedStates(JobStatusCountAggregator::new),
+                            stores.finishedStates(),
                             stores.finishedData(EngineStateStoreNames.FINISHED_JOB_METRICS),
                             new HazelcastFinishedJobStore<>(
                                     nodeEngine

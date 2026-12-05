@@ -798,6 +798,11 @@ EOF
     awk -v id="${job_id}" '"job:" $1 == "job:" id && $3 == "FINISHED" { found=1 } END { exit !found }' \
         "${dir}/list.log" || fail "Job ${job_id} did not finish on ${name}"
     if [ "${master_dist}" = "${OLD_DIST_DIR}" ] && [ "${worker_dist}" = "${CURRENT_DIST_DIR}" ]; then
+        local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
+        local current_cp="${CURRENT_DIST_DIR}/starter/seatunnel-starter.jar:${CURRENT_DIST_DIR}/lib/*:${CURRENT_DIST_DIR}/starter/logging/*"
+        run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_cp}" \
+            "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/FinishedJobStatusCountProbe.java" \
+            "${master}/config/hazelcast-client.yaml" 5801 > "${dir}/released-partition-count.log" 2>&1
         grep -q 'Sending GET_ADDRESS .*using the 3.1.0 member operation' "${worker}/logs/seatunnel-engine-worker.log" \
             || fail "Current worker did not resolve its enumerator through the release coordinator"
     fi

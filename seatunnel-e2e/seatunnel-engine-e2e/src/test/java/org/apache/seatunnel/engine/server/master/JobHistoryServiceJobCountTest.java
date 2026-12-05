@@ -210,7 +210,7 @@ class JobHistoryServiceJobCountTest {
         IMap<Long, JobState> failedMap = Mockito.spy(finishedStates);
         Mockito.doThrow(new IllegalStateException("count query failed"))
                 .when(failedMap)
-                .aggregate(any());
+                .project(any());
         JobHistoryService failedHistory = history(failedMap);
         assertThrows(IllegalStateException.class, failedHistory::getJobStatusCounts);
     }

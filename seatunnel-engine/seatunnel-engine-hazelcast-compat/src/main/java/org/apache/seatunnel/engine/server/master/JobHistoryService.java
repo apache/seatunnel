@@ -171,7 +171,7 @@ public class JobHistoryService extends JobHistory {
             IMap<Long, JobState> states) {
         // All records created by this adapter use the released concrete JobState class.
         IMap<Long, JobHistory.JobState> records = (IMap) states;
-        return new HazelcastFinishedJobStateStore<>(records, JobStatusCountAggregator::new);
+        return new HazelcastFinishedJobStateStore<>(records);
     }
 
     /** Compatibility accessor for callers compiled against the 3.1.0 map-based server API. */

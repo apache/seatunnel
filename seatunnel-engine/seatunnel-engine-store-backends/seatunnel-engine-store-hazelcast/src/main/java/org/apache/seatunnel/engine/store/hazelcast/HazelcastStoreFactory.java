@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.store.hazelcast;
 
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore;
@@ -32,12 +33,9 @@ import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 
-import com.hazelcast.aggregation.Aggregator;
 import com.hazelcast.core.HazelcastInstance;
 
 import java.util.Map;
-import java.util.Set;
-import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
@@ -115,11 +113,10 @@ public final class HazelcastStoreFactory {
         return new HazelcastFinishedJobStore<>(member.get().getMap(name));
     }
 
-    /** Opens terminal job statuses with the status-count aggregation executed on their owners. */
-    public <V, S> FinishedJobStateStore<V, S> finishedStates(
-            Function<Set<Long>, Aggregator<Map.Entry<Long, V>, Map<S, Long>>> counter) {
+    /** Opens the retained job records used by the cluster overview. */
+    public <V> FinishedJobStateStore<V, JobStatus> finishedStates() {
         return new HazelcastFinishedJobStateStore<>(
-                member.get().getMap(EngineStateStoreNames.FINISHED_JOB_STATE), counter);
+                member.get().getMap(EngineStateStoreNames.FINISHED_JOB_STATE));
     }
 
     /** Binds a pipeline coordinator to its original job/pipeline-prefixed recovery entries. */

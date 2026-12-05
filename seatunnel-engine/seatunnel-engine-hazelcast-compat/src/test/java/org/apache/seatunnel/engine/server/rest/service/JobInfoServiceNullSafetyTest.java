@@ -30,7 +30,6 @@ import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
-import org.apache.seatunnel.engine.server.master.JobStatusCountAggregator;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastRestJobGateway;
 import org.apache.seatunnel.engine.store.JobRegistration;
@@ -97,9 +96,7 @@ class JobInfoServiceNullSafetyTest {
                 .thenReturn(new HazelcastJobInfoStateStore<>(runningJobInfoMap));
         when(stateStores.jobStateStore()).thenReturn(mock(JobStateStore.class));
         when(stateStores.finishedJobStateStore())
-                .thenReturn(
-                        new HazelcastFinishedJobStateStore<>(
-                                finishedJobStateMap, JobStatusCountAggregator::new));
+                .thenReturn(new HazelcastFinishedJobStateStore<>(finishedJobStateMap));
         when(stateStores.finishedJobMetricsStore())
                 .thenReturn(new HazelcastFinishedJobStore<>(finishedJobMetricsMap));
         when(stateStores.finishedJobDAGInfoStore())

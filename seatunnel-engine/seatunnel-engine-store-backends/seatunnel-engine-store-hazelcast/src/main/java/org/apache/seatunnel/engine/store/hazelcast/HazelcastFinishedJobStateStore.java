@@ -17,37 +17,36 @@
 
 package org.apache.seatunnel.engine.store.hazelcast;
 
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 
-import com.hazelcast.aggregation.Aggregator;
 import com.hazelcast.map.IMap;
+import com.hazelcast.projection.Projections;
 
+import java.util.EnumMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
- * {@link FinishedJobStateStore} backed by a Hazelcast {@link IMap}.
- *
- * <p>Status counting stays on the members: the aggregator runs next to the records instead of
- * transferring every state to the caller.
+ * Stores the finished job records used by 3.1.0 members. The built-in Hazelcast projection runs on
+ * partition owners of either version. Each query transfers only the job ID and status of a record.
  */
-public class HazelcastFinishedJobStateStore<V, S> extends HazelcastFinishedJobStore<V>
-        implements FinishedJobStateStore<V, S> {
+public class HazelcastFinishedJobStateStore<V> extends HazelcastFinishedJobStore<V>
+        implements FinishedJobStateStore<V, JobStatus> {
 
-    private final IMap<Long, V> map;
-    private final Function<Set<Long>, Aggregator<Map.Entry<Long, V>, Map<S, Long>>> counter;
-
-    public HazelcastFinishedJobStateStore(
-            IMap<Long, V> map,
-            Function<Set<Long>, Aggregator<Map.Entry<Long, V>, Map<S, Long>>> counter) {
+    public HazelcastFinishedJobStateStore(IMap<Long, V> map) {
         super(map);
-        this.map = map;
-        this.counter = counter;
     }
 
     @Override
-    public Map<S, Long> countByStatus(Set<Long> activeJobIds) {
-        return map.aggregate(counter.apply(activeJobIds));
+    public Map<JobStatus, Long> countByStatus(Set<Long> activeJobIds) {
+        Map<JobStatus, Long> counts = new EnumMap<>(JobStatus.class);
+        // History listings identify a job by the ID in its record, including for legacy map keys.
+        for (Object[] record : map.project(Projections.multiAttribute("jobId", "jobStatus"))) {
+            if (!activeJobIds.contains(record[0])) {
+                counts.merge((JobStatus) record[1], 1L, Long::sum);
+            }
+        }
+        return counts;
     }
 }
