@@ -300,6 +300,7 @@ public class CheckpointCoordinatorTest
                     };
             ReflectionUtils.setField(
                     checkpointManager.getCheckpointCoordinator(1),
+                    PipelineCheckpointCoordinator.class,
                     "latestTriggerTimestamp",
                     new AtomicLong(startTime.toEpochMilli()));
             checkpointManager.reportedPipelineRunning(1, true);
@@ -409,6 +410,7 @@ public class CheckpointCoordinatorTest
 
                             ReflectionUtils.setField(
                                     spyCheckpointCoordinator,
+                                    PipelineCheckpointCoordinator.class,
                                     "latestCompletedCheckpoint",
                                     completedCheckpoint);
 
@@ -418,6 +420,7 @@ public class CheckpointCoordinatorTest
 
             ReflectionUtils.setField(
                     checkpointManager.getCheckpointCoordinator(1),
+                    PipelineCheckpointCoordinator.class,
                     "latestTriggerTimestamp",
                     new AtomicLong(time0s.toEpochMilli()));
             checkpointManager.reportedPipelineRunning(1, true);
@@ -1070,7 +1073,10 @@ public class CheckpointCoordinatorTest
                                     new HashMap<>());
                     completedCheckpoint.setRestored(restored);
                     ReflectionUtils.setField(
-                            coordinator, "latestCompletedCheckpoint", completedCheckpoint);
+                            coordinator,
+                            PipelineCheckpointCoordinator.class,
+                            "latestCompletedCheckpoint",
+                            completedCheckpoint);
 
                     for (CheckpointCoordinatorStatus status : states) {
                         Mockito.when(store.getStatus()).thenReturn(status);
