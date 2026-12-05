@@ -129,6 +129,7 @@
         <module>connector-couchbase-e2e</module>
         <module>connector-firebase-e2e</module>
         <module>connector-websocket-e2e</module>
+        <module>connector-twilio-e2e</module>
     </modules>
 
     <properties>
