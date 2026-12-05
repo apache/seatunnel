@@ -935,7 +935,7 @@ public class CheckpointCoordinatorFailoverIT {
             Assertions.assertTrue(
                     jobResult
                             .getError()
-                            .contains("PipelineCheckpointCoordinator.triggerCheckpoint"),
+                            .contains("PipelineCheckpointCoordinator.sendCheckpointBarriers("),
                     () -> "Expected a barrier-dispatch failure, but got: " + jobResult.getError());
         } finally {
             if (engineClient != null) {
