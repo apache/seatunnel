@@ -27,6 +27,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcCo
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.OracleDmlRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlServerDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlserverDmlRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferReducedBatchStatementExecutor;
@@ -126,14 +128,18 @@ public class JdbcOutputFormatBuilder {
     }
 
     /**
-     * Selects scaled decimal null binding only for generated writes of the exact built-in SQL
-     * Server dialect. Custom SQL, DELETE and dialect subclasses retain their existing converters.
+     * Selects specialized null bindings only for generated writes of the exact built-in Oracle and
+     * SQL Server dialects. Custom SQL, DELETE and dialect subclasses retain their existing
+     * converters.
      */
     private static JdbcRowConverter getGeneratedDmlRowConverter(JdbcDialect dialect) {
-        // Custom SQL and dialect subclasses retain their existing conversion contract.
-        return dialect.getClass() == SqlServerDialect.class
-                ? new SqlserverDmlRowConverter()
-                : dialect.getRowConverter();
+        if (dialect.getClass() == OracleDialect.class) {
+            return new OracleDmlRowConverter();
+        }
+        if (dialect.getClass() == SqlServerDialect.class) {
+            return new SqlserverDmlRowConverter();
+        }
+        return dialect.getRowConverter();
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> createSimpleBufferedExecutor(
