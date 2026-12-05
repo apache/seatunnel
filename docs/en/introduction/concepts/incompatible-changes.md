@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### CSV file source: a whitespace-only STRING value is no longer read as null
+
+- **Affected jobs**: CSV file sources that read whitespace-only values (for example a single space) into `string` columns and relied on the previous conversion of those values to `null`.
+- **Behavior change**: The CSV deserializer used to turn every blank field into `null`. A non-empty whitespace-only value in a `string` column is now preserved as data. Empty fields, whitespace-only fields in non-string columns, and fields that exactly match the configured `null_format` keep their previous handling; in particular, an exact `null_format` match is still resolved to the configured column default or `null` before the preservation rule applies.
+- **Migration Guide**: If a job depends on whitespace-only `string` values becoming `null`, normalize or filter them upstream (for example in a SQL transform), or make that exact value the configured `null_format`. Other whitespace forms are not affected by the marker unless they match it exactly. (#12934)
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
