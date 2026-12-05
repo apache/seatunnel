@@ -29,12 +29,18 @@ SeaTunnel提供了丰富的事件监听器功能，用于管理数据同步时�
 | `SCHEMA_CHANGE_ADD_COLUMN`     | 表添加列事件   | `AlterTableAddColumnEvent`    |
 | `SCHEMA_CHANGE_DROP_COLUMN`    | 表删除列事件   | `AlterTableDropColumnEvent`   |
 | `SCHEMA_CHANGE_MODIFY_COLUMN`  | 表修改列事件   | `AlterTableModifyColumnEvent` |
+| `SCHEMA_CHANGE_CHANGE_COLUMN`  | 表列变更事件   | `AlterTableChangeColumnEvent` |
+| `SCHEMA_CHANGE_RENAME_TABLE`   | 表重命名事件   | `AlterTableNameEvent`         |
+| `SCHEMA_CHANGE_ALTER_TABLE_COMMENT` | 表注释变更事件 | `AlterTableCommentEvent`      |
+| `SCHEMA_CHANGE_ALTER_COLUMN_COMMENT` | 列注释变更事件 | `AlterColumnCommentEvent`     |
+| `SCHEMA_CHANGE_RESTORE`        | 表结构恢复事件   | `RestoreTableSchemaEvent`     |
 | `LIFECYCLE_ENUMERATOR_OPEN`    | 枚举器打开事件  | `EnumeratorOpenEvent`         |
 | `LIFECYCLE_ENUMERATOR_CLOSE`   | 枚举器关闭事件  | `EnumeratorCloseEvent`        |
 | `LIFECYCLE_READER_OPEN`        | 读取器打开事件  | `ReaderOpenEvent`             |
 | `LIFECYCLE_READER_CLOSE`       | 读取器关闭事件  | `ReaderCloseEvent`            |
 | `LIFECYCLE_WRITER_CLOSE`       | 写入器关闭事件  | `WriterCloseEvent`            |
-| `READER_MESSAGE_DELAYED`       | 读取器消息延迟事件 | `MessageDelayedEvent`         |
+| `READER_MESSAGE_DELAYED`       | 读取消息延迟事件  | `MessageDelayedEvent`        |
+| `STAIN_TRACE`                  | 污点追踪事件      | `StainTraceEvent`            |
 
 > 注意：不同事件类型对应不同的事件数据结构，在自定义事件处理器时需通过`event.getEventType()`进行类型判断，以确保类型安全转换。
 
@@ -120,6 +126,11 @@ seatunnel:
         Content-Type: application/json
       report-non-terminal-job-state: false
 ```
+
+请直接配置最终的事件上报 URL：客户端不会跟随重定向，因此不会将配置的请求头转发到重定向目标。
+端点必须接受 POST 请求并返回成功的 2xx 响应。HTTPS 端点必须支持 TLS 1.2 或 TLS 1.3，
+并使用 SeaTunnel JVM 支持的协议和密码套件。请升级仅支持 TLS 1.0/1.1 的收集器或网关；
+客户端保留更强的默认 TLS 策略。普通 HTTP 端点不受此 TLS 要求影响。
 
 #### report-non-terminal-job-state
 
