@@ -107,7 +107,16 @@ class AwsCloudTrailIT extends TestSuiteBase {
     }
 
     @AfterEach
-    void verifyProviderAssertions() throws Exception {
+    void clearFixtureScenario() throws Exception {
+        try {
+            verifyProviderAssertions();
+        } finally {
+            // A failed request must not prevent the next test from setting up its own scenario.
+            active = null;
+        }
+    }
+
+    private void verifyProviderAssertions() throws Exception {
         if (active != null) {
             assertFalse(engine.exists(active + ".invalid"), engine.contents(active + ".invalid"));
         }

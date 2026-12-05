@@ -200,7 +200,24 @@ public final class CloudTrailPeer {
             expected.set("StartTime", parsed.path("StartTime"));
             expected.set("EndTime", parsed.path("EndTime"));
         }
-        require(parsed.equals(expected), "Lookup parameters changed");
+        if (!parsed.equals(expected)) {
+            List<String> changedFields = new ArrayList<>();
+            expected.fieldNames()
+                    .forEachRemaining(
+                            field -> {
+                                if (!expected.get(field).equals(parsed.get(field))) {
+                                    changedFields.add(field);
+                                }
+                            });
+            // Log field names only. Request values may include audit identifiers or tokens.
+            throw new IllegalArgumentException(
+                    "Lookup parameters changed: fields "
+                            + changedFields
+                            + ", expected count "
+                            + expected.size()
+                            + ", observed count "
+                            + parsed.size());
+        }
         require(
                 parsed.path("StartTime").isIntegralNumber()
                         && parsed.path("EndTime").isIntegralNumber(),
