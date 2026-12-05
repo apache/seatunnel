@@ -50,6 +50,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpcService;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.rpc.GrpcTaskRpcTransport;
 import org.apache.seatunnel.engine.server.rpc.QuorumCoordinatorReporter;
 import org.apache.seatunnel.engine.server.rpc.ResourceRpcService;
@@ -192,6 +193,14 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         TaskRpcService.register(dispatcher, this);
         CheckpointRpcService.register(dispatcher, this);
         ResourceRpcService.register(dispatcher, this);
+        // The worker binds its own REST listener, so it answers the node-local port lookup
+        // itself; the coordinator uses this to fan out log and metric requests to every member.
+        dispatcher.register(
+                CoordinatorRpc.NODE_HTTP_PORT,
+                request -> {
+                    CoordinatorRpc.decodeNodeHttpPortRequest(request);
+                    return CoordinatorRpc.encodeNodeHttpPortResponse(getHttpPort());
+                });
 
         membership = QuorumWorkerMembership.start(discovery, workerAddress, seaTunnelConfig);
         membership.setIsolationListener(this::stopIsolatedDataPlane);

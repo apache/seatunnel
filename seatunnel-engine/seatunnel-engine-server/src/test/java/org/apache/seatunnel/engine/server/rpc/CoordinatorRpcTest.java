@@ -152,9 +152,11 @@ class CoordinatorRpcTest {
     }
 
     @Test
-    void everyRegisteredMethodRequiresTheCoordinator() {
+    void onlyCoordinatorMethodsRequireTheCoordinator() {
         Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_STATUS));
-        Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.NODE_HTTP_PORT));
+        // Every node binds its own REST listener, so the port lookup must answer locally instead
+        // of being redirected to the leader.
+        Assertions.assertFalse(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.NODE_HTTP_PORT));
         Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_DETAIL_STATUS));
         Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.JOB_HISTORY));
         Assertions.assertTrue(CoordinatorRpc.requiresCoordinator(CoordinatorRpc.HEALTH_METRICS));

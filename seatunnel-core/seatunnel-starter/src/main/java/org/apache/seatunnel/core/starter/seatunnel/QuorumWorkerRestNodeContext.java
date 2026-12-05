@@ -251,21 +251,16 @@ final class QuorumWorkerRestNodeContext implements RestNodeContext {
         if (localAddress.equals(address)) {
             return node.getHttpPort();
         }
-        if (address.equals(masterAddress())) {
-            try {
-                return CoordinatorRpc.decodeNodeHttpPortResponse(
-                        client.callCoordinator(
-                                CoordinatorRpc.NODE_HTTP_PORT,
-                                generation.getAsLong(),
-                                CoordinatorRpc.encodeNodeHttpPortRequest()));
-            } catch (RuntimeException e) {
-                throw new CompletionException(e);
-            }
+        try {
+            return CoordinatorRpc.decodeNodeHttpPortResponse(
+                    client.call(
+                            address.getHost() + ":" + address.getPort(),
+                            CoordinatorRpc.NODE_HTTP_PORT,
+                            generation.getAsLong(),
+                            CoordinatorRpc.encodeNodeHttpPortRequest()));
+        } catch (RuntimeException e) {
+            throw new CompletionException(e);
         }
-        throw new ClusterUnavailableException(
-                "Only the quorum coordinator leader serves REST besides this worker; "
-                        + address
-                        + " has no HTTP endpoint");
     }
 
     @Override

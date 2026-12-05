@@ -124,12 +124,13 @@ public final class CoordinatorRpc {
     public static final RpcMethod UPLOAD_CONNECTOR_JAR =
             CoordinatorClientProtocol.UPLOAD_CONNECTOR_JAR;
 
+    // NODE_HTTP_PORT is deliberately absent: every node binds its own REST listener, so the
+    // method must answer from the node that receives it instead of redirecting to the leader.
     private static final Set<RpcMethod> COORDINATOR_METHODS =
             Collections.unmodifiableSet(
                     new HashSet<>(
                             Arrays.asList(
                                     JOB_STATUS,
-                                    NODE_HTTP_PORT,
                                     JOB_DETAIL_STATUS,
                                     JOB_HISTORY,
                                     HEALTH_METRICS,
