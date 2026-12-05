@@ -88,6 +88,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                         task.getTaskMemberLocationByIndex(subtaskIndex),
                         splitBytes,
                         task.getReaderEndpointByIndex(subtaskIndex))
+                .toCompletableFuture()
                 .join();
     }
 
@@ -101,6 +102,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                         task.getTaskMemberLocationByIndex(subtaskIndex),
                         emptySplits,
                         task.getReaderEndpointByIndex(subtaskIndex))
+                .toCompletableFuture()
                 .join();
     }
 

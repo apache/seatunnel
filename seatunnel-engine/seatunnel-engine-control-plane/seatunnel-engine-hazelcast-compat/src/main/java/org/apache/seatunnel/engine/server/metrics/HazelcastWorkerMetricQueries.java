@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.metrics;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.hazelcast.compat.V31MetricSamples;
 import org.apache.seatunnel.engine.protocol.MetricSample;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -32,7 +33,6 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 
 /** Invokes the worker operations and decodes the compressed format used by SeaTunnel 3.1.0. */

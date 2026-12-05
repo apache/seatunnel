@@ -503,6 +503,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                                 this.taskLocation,
                                 (CheckpointBarrier) barrier,
                                 checkpointStates.remove(barrier.getId()))
+                        .toCompletableFuture()
                         .join();
             }
         }
@@ -526,7 +527,9 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
-        return getWorkerTaskGateway().schemaChangeBeforeCheckpoint(taskLocation);
+        return getWorkerTaskGateway()
+                .schemaChangeBeforeCheckpoint(taskLocation)
+                .toCompletableFuture();
     }
 
     /**
@@ -542,7 +545,9 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
-        return getWorkerTaskGateway().schemaChangeAfterCheckpoint(taskLocation);
+        return getWorkerTaskGateway()
+                .schemaChangeAfterCheckpoint(taskLocation)
+                .toCompletableFuture();
     }
 
     /**

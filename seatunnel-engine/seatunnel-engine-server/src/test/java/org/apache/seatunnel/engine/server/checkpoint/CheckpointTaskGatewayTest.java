@@ -29,8 +29,8 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.spi.impl.InternalCompletableFuture;
 
 import java.util.Collections;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -86,8 +86,7 @@ class CheckpointTaskGatewayTest {
         }
     }
 
-    private static void assertOneMemberFuture(
-            CompletableFuture<?> expected, CompletableFuture<?>[] calls) {
+    private static void assertOneMemberFuture(Future<?> expected, Future<?>[] calls) {
         assertEquals(1, calls.length);
         assertSame(expected, calls[0]);
     }

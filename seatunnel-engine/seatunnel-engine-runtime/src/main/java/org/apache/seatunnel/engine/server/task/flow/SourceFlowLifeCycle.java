@@ -363,6 +363,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                     .taskGateway()
                     .readerFinished(
                             currentTaskLocation, enumeratorTaskLocation, enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (Exception e) {
             log.warn("source close failed", e);
@@ -385,6 +386,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                     .taskGateway()
                     .registerReader(
                             currentTaskLocation, enumeratorTaskLocation, enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source register failed.", e);
@@ -438,6 +440,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                     .taskGateway()
                     .requestSplit(
                             currentTaskLocation, enumeratorTaskLocation, enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);
@@ -455,6 +458,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                             currentTaskLocation,
                             sourceEvent,
                             enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);
@@ -651,6 +655,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                     .getExecutionContext()
                     .taskGateway()
                     .restoreSplits(enumeratorTaskLocation, splits, indexID, enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);

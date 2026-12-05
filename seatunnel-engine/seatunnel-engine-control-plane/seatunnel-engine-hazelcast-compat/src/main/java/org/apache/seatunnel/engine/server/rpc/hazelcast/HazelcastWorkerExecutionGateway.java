@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.MissingJobException;
 import org.apache.seatunnel.engine.common.exception.RestoringJobException;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -31,11 +32,11 @@ import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperati
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 
 import com.hazelcast.instance.impl.NodeState;
+import com.hazelcast.spi.impl.InternalCompletableFuture;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Future;
 
@@ -92,7 +93,7 @@ public final class HazelcastWorkerExecutionGateway implements WorkerExecutionGat
         return send(new ReportMetricsOperation(metrics));
     }
 
-    private CompletableFuture<?> send(Operation operation) {
+    private InternalCompletableFuture<?> send(Operation operation) {
         return node.getOperationService()
                 .createInvocationBuilder(
                         EngineMember.SERVICE_NAME, operation, node.getMasterAddress())

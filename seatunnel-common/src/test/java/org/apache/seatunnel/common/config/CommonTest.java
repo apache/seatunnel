@@ -55,11 +55,17 @@ public class CommonTest {
         Path driver = Files.createFile(lib.resolve("jdbc.jar"));
         Path custom = Files.createDirectory(lib.resolve("custom"));
         Path extension = Files.createFile(custom.resolve("seatunnel-engine-extension.jar"));
+        Path userEngineJar = Files.createFile(lib.resolve("seatunnel-engine-extension-1.0.jar"));
         Files.createFile(lib.resolve("seatunnel-engine-rocksdbjni-9.10.0.jar"));
+        Files.createFile(
+                lib.resolve("seatunnel-engine-store-hazelcast-imap-file-3.1.1-SNAPSHOT.jar"));
+        Files.createFile(
+                lib.resolve("seatunnel-engine-cluster-hazelcast-3.1.1-SNAPSHOT-vendor.jar"));
         String original = Common.getSeaTunnelHome();
         try {
             Common.setSeaTunnelHome(home.toString());
-            assertEquals(Set.of(driver, extension), new HashSet<>(Common.getLibJars()));
+            assertEquals(
+                    Set.of(driver, extension, userEngineJar), new HashSet<>(Common.getLibJars()));
         } finally {
             Common.setSeaTunnelHome(original);
         }

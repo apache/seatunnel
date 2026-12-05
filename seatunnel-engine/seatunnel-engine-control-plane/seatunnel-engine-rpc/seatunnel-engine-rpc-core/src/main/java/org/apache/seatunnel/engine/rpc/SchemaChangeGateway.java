@@ -17,13 +17,13 @@
 
 package org.apache.seatunnel.engine.rpc;
 
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /** Coordinator messages that bracket a source task's schema change with checkpoint barriers. */
 public interface SchemaChangeGateway<T> {
     /** Requests the barrier that precedes the task's schema change. */
-    CompletableFuture<Object> schemaChangeBeforeCheckpoint(T task);
+    CompletionStage<Object> schemaChangeBeforeCheckpoint(T task);
 
     /** Requests the barrier that follows the task's schema change. */
-    CompletableFuture<Object> schemaChangeAfterCheckpoint(T task);
+    CompletionStage<Object> schemaChangeAfterCheckpoint(T task);
 }

@@ -28,7 +28,7 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -45,55 +45,55 @@ public interface WorkerTaskGateway extends SchemaChangeGateway<TaskLocation> {
             throws InterruptedException, ExecutionException;
 
     /** Reports a task state transition to the coordinator. */
-    CompletableFuture<Object> reportStatus(TaskLocation task, SeaTunnelTaskState status);
+    CompletionStage<Object> reportStatus(TaskLocation task, SeaTunnelTaskState status);
 
     /** Acknowledges a snapshot with all locally collected subtask states. */
-    CompletableFuture<Object> acknowledgeCheckpoint(
+    CompletionStage<Object> acknowledgeCheckpoint(
             TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states);
 
     /** Tells the coordinator that an unbounded source reader became idle. */
-    CompletableFuture<Object> closeIdleReader(long jobId, TaskLocation task);
+    CompletionStage<Object> closeIdleReader(long jobId, TaskLocation task);
 
     /** Signals the coordinator to trigger the final checkpoint. */
-    CompletableFuture<Object> notifyLastCheckpoint(long jobId, TaskLocation task);
+    CompletionStage<Object> notifyLastCheckpoint(long jobId, TaskLocation task);
 
     /** Delivers a barrier to the target task. */
-    CompletableFuture<Object> deliverBarrier(
+    CompletionStage<Object> deliverBarrier(
             Barrier barrier, TaskLocation target, MemberEndpoint member);
 
     /** Delivers serialized splits to a reader. An empty list signals no more splits. */
-    CompletableFuture<Object> assignSplits(
+    CompletionStage<Object> assignSplits(
             TaskLocation reader, List<byte[]> splits, MemberEndpoint member);
 
     /** Delivers an enumerator event to a reader. Callers may leave this future unobserved. */
-    CompletableFuture<Object> sendEnumeratorEvent(
+    CompletionStage<Object> sendEnumeratorEvent(
             TaskLocation reader, TaskLocation enumerator, SourceEvent event, MemberEndpoint member);
 
     /** Notifies the enumerator that a reader reached end of input. */
-    CompletableFuture<Object> readerFinished(
+    CompletionStage<Object> readerFinished(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member);
 
     /** Registers a reader with its enumerator. */
-    CompletableFuture<Object> registerReader(
+    CompletionStage<Object> registerReader(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member);
 
     /** Asks the enumerator for another split. */
-    CompletableFuture<Object> requestSplit(
+    CompletionStage<Object> requestSplit(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member);
 
     /** Delivers a reader event to its enumerator. */
-    CompletableFuture<Object> sendReaderEvent(
+    CompletionStage<Object> sendReaderEvent(
             TaskLocation enumerator, TaskLocation reader, SourceEvent event, MemberEndpoint member);
 
     /** Returns checkpoint-restored splits before a reader registers again. */
-    CompletableFuture<Object> restoreSplits(
+    CompletionStage<Object> restoreSplits(
             TaskLocation enumerator, List<byte[]> splits, int index, MemberEndpoint member);
 
     /** Registers a sink writer with its aggregated committer. */
-    CompletableFuture<Object> registerWriter(
+    CompletionStage<Object> registerWriter(
             TaskLocation writer, TaskLocation committer, MemberEndpoint member);
 
     /** Delivers serialized committables for a checkpoint, including an absent commit payload. */
-    CompletableFuture<Object> prepareCommit(
+    CompletionStage<Object> prepareCommit(
             Barrier barrier, TaskLocation committer, byte[] commitInfo, MemberEndpoint member);
 }

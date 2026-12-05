@@ -69,8 +69,8 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastEventBufferFactory;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -126,8 +126,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
     }
 
     @Override
-    public CompletableFuture<Void> clearTaskGroup(
-            MemberEndpoint worker, TaskGroupLocation taskGroup) {
+    public Future<Void> clearTaskGroup(MemberEndpoint worker, TaskGroupLocation taskGroup) {
         return NodeEngineUtil.sendOperationToMemberNode(
                         nodeEngine,
                         new CleanTaskGroupContextOperation(taskGroup),

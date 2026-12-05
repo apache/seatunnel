@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -48,6 +49,10 @@ public class Common {
     public static final int COLLECTION_SIZE = 16;
 
     private static final int APP_LIB_DIR_DEPTH = 2;
+
+    private static final Pattern ENGINE_PROVIDER_JAR =
+            Pattern.compile(
+                    "seatunnel-engine-(?:(?:cluster|store)-.+|hazelcast-compat|rocksdbjni)-[0-9].*\\.jar");
 
     private static final int PLUGIN_LIB_DIR_DEPTH = 3;
 
@@ -144,7 +149,7 @@ public class Common {
 
     /**
      * Lists the job libraries under lib/ and its immediate subdirectories for external runtimes.
-     * The binary distribution reserves the top-level seatunnel-engine- prefix for engine providers.
+     * The binary distribution installs versioned Zeta providers directly under lib/.
      *
      * @return JARs which may be added to a job's classpath
      */
@@ -159,9 +164,9 @@ public class Common {
                     .filter(
                             it ->
                                     !libRootDir.equals(it.getParent())
-                                            || !it.getFileName()
-                                                    .toString()
-                                                    .startsWith("seatunnel-engine-"))
+                                            || !ENGINE_PROVIDER_JAR
+                                                    .matcher(it.getFileName().toString())
+                                                    .matches())
                     .collect(Collectors.toList());
         } catch (IOException e) {
             throw new RuntimeException(e);

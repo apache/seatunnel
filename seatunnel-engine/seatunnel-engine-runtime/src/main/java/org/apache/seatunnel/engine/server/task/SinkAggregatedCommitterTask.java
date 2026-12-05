@@ -244,6 +244,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                             (CheckpointBarrier) barrier,
                             Collections.singletonList(
                                     new ActionSubtaskState(ActionStateKey.of(sink), -1, states)))
+                    .toCompletableFuture()
                     .join();
         }
 

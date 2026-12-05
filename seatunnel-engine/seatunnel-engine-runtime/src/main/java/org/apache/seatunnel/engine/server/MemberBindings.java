@@ -50,8 +50,8 @@ import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
 import java.util.ServiceLoader;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -100,7 +100,7 @@ public interface MemberBindings {
      * @return completion of the worker's cleanup request; a failed request leaves the task group
      *     pending for the next cleanup pass
      */
-    CompletableFuture<Void> clearTaskGroup(MemberEndpoint worker, TaskGroupLocation taskGroup);
+    Future<Void> clearTaskGroup(MemberEndpoint worker, TaskGroupLocation taskGroup);
 
     /** Returns the cluster services bound to this member. */
     ZetaClusterBackend clusterBackend();

@@ -24,15 +24,16 @@ import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.exception.SavepointException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 
 /** Preserves the exceptions encoded by the released client protocol. */
 final class ReleasedOperationFailures {
     private ReleasedOperationFailures() {}
 
-    static <T> PassiveCompletableFuture<T> toWire(CompletableFuture<T> source) {
+    static <T> PassiveCompletableFuture<T> toWire(CompletionStage<T> source) {
         CompletableFuture<T> result = new CompletableFuture<>();
         source.whenComplete(
                 (value, failure) -> {

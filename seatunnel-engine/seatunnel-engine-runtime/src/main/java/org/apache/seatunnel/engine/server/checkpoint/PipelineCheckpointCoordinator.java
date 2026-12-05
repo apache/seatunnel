@@ -428,7 +428,7 @@ public class PipelineCheckpointCoordinator {
                                 }
                             });
         }
-        checkpointManager.taskGateway().restore(taskLocation, states).join();
+        checkpointManager.taskGateway().restore(taskLocation, states).toCompletableFuture().join();
     }
 
     /**
@@ -522,6 +522,7 @@ public class PipelineCheckpointCoordinator {
             CheckpointTaskGateway gateway) {
         return plan.getPipelineSubtasks().stream()
                 .map(gateway::start)
+                .map(java.util.concurrent.CompletionStage::toCompletableFuture)
                 .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
@@ -1213,6 +1214,7 @@ public class PipelineCheckpointCoordinator {
                                 checkpointManager
                                         .taskGateway()
                                         .trigger(taskLocation, checkpointBarrier))
+                .map(java.util.concurrent.CompletionStage::toCompletableFuture)
                 .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
@@ -1488,6 +1490,7 @@ public class PipelineCheckpointCoordinator {
                                 checkpointManager
                                         .taskGateway()
                                         .completed(taskLocation, checkpoint.getCheckpointId()))
+                .map(java.util.concurrent.CompletionStage::toCompletableFuture)
                 .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
@@ -1505,6 +1508,7 @@ public class PipelineCheckpointCoordinator {
                                     checkpointManager
                                             .taskGateway()
                                             .ended(taskLocation, checkpoint.getCheckpointId()))
+                    .map(java.util.concurrent.CompletionStage::toCompletableFuture)
                     .toArray(java.util.concurrent.CompletableFuture[]::new);
         }
         return new java.util.concurrent.CompletableFuture[0];

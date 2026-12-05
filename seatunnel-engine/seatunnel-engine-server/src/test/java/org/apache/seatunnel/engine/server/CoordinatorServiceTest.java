@@ -327,6 +327,7 @@ public class CoordinatorServiceTest {
                             Assertions.assertEquals(2, instance1.getCluster().getMembers().size());
                             Assertions.assertEquals(2, instance2.getCluster().getMembers().size());
                             Assertions.assertTrue(server1.isMasterNode());
+                            Assertions.assertTrue(server1.isCoordinatorActive());
                             Assertions.assertFalse(server2.isMasterNode());
                         });
 
@@ -343,6 +344,7 @@ public class CoordinatorServiceTest {
                         () -> {
                             try {
                                 Assertions.assertTrue(server2.isMasterNode());
+                                Assertions.assertTrue(server2.isCoordinatorActive());
                                 CoordinatorService coordinatorService =
                                         server2.getCoordinatorService();
                                 Assertions.assertTrue(coordinatorService.isCoordinatorActive());

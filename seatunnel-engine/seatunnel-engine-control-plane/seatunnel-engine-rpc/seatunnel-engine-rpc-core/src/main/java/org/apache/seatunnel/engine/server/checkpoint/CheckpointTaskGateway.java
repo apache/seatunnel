@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.checkpoint;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Sends checkpoint commands from a job's coordinator to the worker currently owning a task.
@@ -29,13 +29,13 @@ import java.util.concurrent.CompletableFuture;
  * owns scheduling, checkpoint deadlines and retries.
  */
 public interface CheckpointTaskGateway {
-    CompletableFuture<?> start(TaskLocation task);
+    CompletionStage<?> start(TaskLocation task);
 
-    CompletableFuture<?> restore(TaskLocation task, List<ActionSubtaskState> states);
+    CompletionStage<?> restore(TaskLocation task, List<ActionSubtaskState> states);
 
-    CompletableFuture<?> trigger(TaskLocation task, CheckpointBarrier barrier);
+    CompletionStage<?> trigger(TaskLocation task, CheckpointBarrier barrier);
 
-    CompletableFuture<?> completed(TaskLocation task, long checkpointId);
+    CompletionStage<?> completed(TaskLocation task, long checkpointId);
 
-    CompletableFuture<?> ended(TaskLocation task, long checkpointId);
+    CompletionStage<?> ended(TaskLocation task, long checkpointId);
 }

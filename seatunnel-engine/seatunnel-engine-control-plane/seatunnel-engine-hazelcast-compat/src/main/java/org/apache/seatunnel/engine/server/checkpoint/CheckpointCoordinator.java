@@ -34,7 +34,7 @@ import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.Arrays;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 
 /** 3.1 Java entry point for a pipeline checkpoint coordinator backed by the running-state map. */
@@ -124,7 +124,7 @@ public class CheckpointCoordinator extends PipelineCheckpointCoordinator {
                 : gateway;
     }
 
-    private static InvocationFuture<?>[] legacyInvocations(CompletableFuture<?>[] calls) {
+    private static InvocationFuture<?>[] legacyInvocations(CompletionStage<?>[] calls) {
         return Arrays.copyOf(calls, calls.length, InvocationFuture[].class);
     }
 }

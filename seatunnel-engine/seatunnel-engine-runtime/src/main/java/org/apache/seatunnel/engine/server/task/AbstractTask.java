@@ -119,7 +119,11 @@ public abstract class AbstractTask implements Task {
     }
 
     protected void reportTaskStatus(SeaTunnelTaskState status) {
-        getExecutionContext().taskGateway().reportStatus(taskLocation, status).join();
+        getExecutionContext()
+                .taskGateway()
+                .reportStatus(taskLocation, status)
+                .toCompletableFuture()
+                .join();
     }
 
     public static <T> List<byte[]> serializeStates(Serializer<T> serializer, List<T> states) {

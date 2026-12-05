@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.store.hazelcast;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.config.Config;
@@ -26,7 +28,6 @@ import com.hazelcast.map.IMap;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 

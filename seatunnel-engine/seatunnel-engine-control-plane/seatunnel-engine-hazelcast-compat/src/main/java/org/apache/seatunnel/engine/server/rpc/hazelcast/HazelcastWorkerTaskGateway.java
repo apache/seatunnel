@@ -51,7 +51,7 @@ import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 
 import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toAddress;
@@ -81,13 +81,13 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> reportStatus(TaskLocation task, SeaTunnelTaskState status) {
+    public CompletionStage<Object> reportStatus(TaskLocation task, SeaTunnelTaskState status) {
         return NodeEngineUtil.sendOperationToMasterNode(
                 nodeEngine, new TaskReportStatusOperation(task, status));
     }
 
     @Override
-    public CompletableFuture<Object> acknowledgeCheckpoint(
+    public CompletionStage<Object> acknowledgeCheckpoint(
             TaskLocation task, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
         return NodeEngineUtil.sendOperationToMasterNode(
                 nodeEngine, new TaskAcknowledgeOperation(task, barrier, states));
@@ -106,7 +106,7 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> closeIdleReader(long jobId, TaskLocation task) {
+    public CompletionStage<Object> closeIdleReader(long jobId, TaskLocation task) {
         return HazelcastTaskCommands.send(
                 nodeEngine,
                 nodeEngine.getMasterAddress(),
@@ -118,7 +118,7 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> notifyLastCheckpoint(long jobId, TaskLocation task) {
+    public CompletionStage<Object> notifyLastCheckpoint(long jobId, TaskLocation task) {
         return HazelcastTaskCommands.send(
                 nodeEngine,
                 nodeEngine.getMasterAddress(),
@@ -130,21 +130,21 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> deliverBarrier(
+    public CompletionStage<Object> deliverBarrier(
             Barrier barrier, TaskLocation target, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine, new BarrierFlowOperation(barrier, target), toAddress(member));
     }
 
     @Override
-    public CompletableFuture<Object> assignSplits(
+    public CompletionStage<Object> assignSplits(
             TaskLocation reader, List<byte[]> splits, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine, new AssignSplitOperation<>(reader, splits), toAddress(member));
     }
 
     @Override
-    public CompletableFuture<Object> sendEnumeratorEvent(
+    public CompletionStage<Object> sendEnumeratorEvent(
             TaskLocation reader,
             TaskLocation enumerator,
             SourceEvent event,
@@ -156,7 +156,7 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> readerFinished(
+    public CompletionStage<Object> readerFinished(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine,
@@ -165,21 +165,21 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> registerReader(
+    public CompletionStage<Object> registerReader(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine, new SourceRegisterOperation(reader, enumerator), toAddress(member));
     }
 
     @Override
-    public CompletableFuture<Object> requestSplit(
+    public CompletionStage<Object> requestSplit(
             TaskLocation reader, TaskLocation enumerator, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine, new RequestSplitOperation(reader, enumerator), toAddress(member));
     }
 
     @Override
-    public CompletableFuture<Object> sendReaderEvent(
+    public CompletionStage<Object> sendReaderEvent(
             TaskLocation enumerator,
             TaskLocation reader,
             SourceEvent event,
@@ -191,7 +191,7 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> restoreSplits(
+    public CompletionStage<Object> restoreSplits(
             TaskLocation enumerator, List<byte[]> splits, int index, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine,
@@ -200,14 +200,14 @@ public final class HazelcastWorkerTaskGateway
     }
 
     @Override
-    public CompletableFuture<Object> registerWriter(
+    public CompletionStage<Object> registerWriter(
             TaskLocation writer, TaskLocation committer, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine, new SinkRegisterOperation(writer, committer), toAddress(member));
     }
 
     @Override
-    public CompletableFuture<Object> prepareCommit(
+    public CompletionStage<Object> prepareCommit(
             Barrier barrier, TaskLocation committer, byte[] commitInfo, MemberEndpoint member) {
         return NodeEngineUtil.sendOperationToMemberNode(
                 nodeEngine,
