@@ -341,6 +341,166 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                         .build());
     }
 
+    @Test
+    public void testMasterFailoverWithCurrentCheckpointsSkipsOriginalBundleLookup()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        long sourceJobId = jobId + 1L;
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        storeCompletedCheckpoint(checkpointStorage, jobId, 3L);
+        SavepointStorage originalStorage = Mockito.mock(SavepointStorage.class);
+        Mockito.when(originalStorage.listCompletedSavepoints(Mockito.anyString()))
+                .thenThrow(new RuntimeException("historical savepoint storage is unavailable"));
+
+        Map<Integer, CheckpointPlan> planMap = new HashMap<>();
+        planMap.put(1, CheckpointPlan.builder().pipelineId(1).build());
+        CheckpointManager checkpointManager =
+                new CheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.SAVEPOINT,
+                        sourceJobId,
+                        true,
+                        nodeEngine,
+                        null,
+                        planMap,
+                        new CheckpointConfig(),
+                        checkpointStorage,
+                        originalStorage,
+                        instance.getExecutorService("test"),
+                        nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                        server.getEngineContext(),
+                        null);
+
+        Assertions.assertEquals(
+                4L,
+                checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get(),
+                "the takeover must resume from the current job checkpoint");
+        Mockito.verify(originalStorage, Mockito.never())
+                .listCompletedSavepoints(Mockito.anyString());
+    }
+
+    @Test
+    public void testMasterFailoverResolvesOriginalBundleOnceWhenAPipelineNeedsIt()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        long sourceJobId = jobId + 1L;
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        SavepointStorage savepointStorage = (SavepointStorage) checkpointStorage;
+        storeCompletedCheckpoint(checkpointStorage, jobId, 5L);
+        writeTwoPipelineBundle(savepointStorage, sourceJobId, 10L);
+
+        SavepointStorage countingStorage = Mockito.spy(savepointStorage);
+        Map<Integer, CheckpointPlan> planMap = new HashMap<>();
+        planMap.put(1, CheckpointPlan.builder().pipelineId(1).build());
+        planMap.put(2, CheckpointPlan.builder().pipelineId(2).build());
+        CheckpointManager checkpointManager =
+                new CheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.SAVEPOINT,
+                        sourceJobId,
+                        true,
+                        nodeEngine,
+                        null,
+                        planMap,
+                        new CheckpointConfig(),
+                        checkpointStorage,
+                        countingStorage,
+                        instance.getExecutorService("test"),
+                        nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                        server.getEngineContext(),
+                        null);
+
+        Assertions.assertEquals(
+                6L, checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get());
+        Assertions.assertEquals(
+                11L, checkpointManager.getCheckpointCoordinator(2).getCheckpointIdCounter().get());
+        Mockito.verify(countingStorage, Mockito.times(1))
+                .listCompletedSavepoints(String.valueOf(sourceJobId));
+        Mockito.verify(countingStorage, Mockito.times(1))
+                .readSavepoint(Mockito.eq(String.valueOf(sourceJobId)), Mockito.anyString());
+    }
+
+    @Test
+    public void testManualSavepointRestoreWorksWithPeriodicCheckpointsDisabled() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        long sourceJobId = jobId + 1L;
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        SavepointStorage savepointStorage = (SavepointStorage) checkpointStorage;
+        writeTwoPipelineBundle(savepointStorage, sourceJobId, 7L);
+
+        CheckpointConfig checkpointConfig = new CheckpointConfig();
+        checkpointConfig.setCheckpointEnable(false);
+        Map<Integer, CheckpointPlan> planMap = new HashMap<>();
+        planMap.put(1, CheckpointPlan.builder().pipelineId(1).build());
+        CheckpointManager checkpointManager =
+                new CheckpointManager(
+                        jobId,
+                        true,
+                        RestoreMode.SAVEPOINT,
+                        sourceJobId,
+                        false,
+                        nodeEngine,
+                        null,
+                        planMap,
+                        checkpointConfig,
+                        checkpointStorage,
+                        savepointStorage,
+                        instance.getExecutorService("test"),
+                        nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
+                        server.getEngineContext(),
+                        null);
+
+        Assertions.assertEquals(
+                8L,
+                checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get(),
+                "an explicit savepoint restore must not depend on the periodic checkpoint timer");
+    }
+
+    private void writeTwoPipelineBundle(
+            SavepointStorage savepointStorage, long jobId, long checkpointId) throws Exception {
+        SavepointRequest request =
+                new SavepointRequest(
+                        String.valueOf(jobId),
+                        "savepoint-takeover-" + jobId,
+                        "attempt-takeover-" + jobId,
+                        new HashSet<>(Arrays.asList(1, 2)));
+        SavepointWriter writer = savepointStorage.beginSavepoint(request);
+        long now = Instant.now().toEpochMilli();
+        for (int pipelineId = 1; pipelineId <= 2; pipelineId++) {
+            CompletedCheckpoint completedCheckpoint =
+                    new CompletedCheckpoint(
+                            jobId,
+                            pipelineId,
+                            checkpointId,
+                            now,
+                            CheckpointType.SAVEPOINT_TYPE,
+                            now,
+                            new HashMap<>(),
+                            new HashMap<>());
+            writer.writePipeline(
+                    PipelineState.builder()
+                            .jobId(String.valueOf(jobId))
+                            .pipelineId(pipelineId)
+                            .checkpointId(checkpointId)
+                            .states(
+                                    SavepointWireCodec.encode(
+                                            SavepointWireCodec.fromCompletedCheckpoint(
+                                                    completedCheckpoint)))
+                            .build());
+        }
+        writer.commitSavepoint(
+                new SavepointMeta(
+                        1,
+                        request.getSavepointId(),
+                        request.getJobId(),
+                        "test",
+                        System.currentTimeMillis(),
+                        null,
+                        null));
+    }
+
     private CheckpointManager createCheckpointManager(
             long jobId,
             boolean isStartWithSavePoint,

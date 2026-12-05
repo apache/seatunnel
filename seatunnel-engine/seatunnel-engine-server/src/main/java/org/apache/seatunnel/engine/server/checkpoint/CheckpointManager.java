@@ -168,14 +168,21 @@ public class CheckpointManager {
         CounterStateStore<String> checkpointCounterStore =
                 engineContext.getStateStores().checkpointCounterStore();
 
-        // Resolve the restore source once for the whole job. Each pipeline previously listed the
-        // savepoint root, picked its own "newest" bundle, read every payload of that bundle and
-        // decoded it just to extract its own state; with N pipelines that is N full reads/decodes
-        // in parallel and allows different pipelines to pick different bundles if the completed
-        // set changes between lookups.
+        // Resolve the restore source once for the whole job, but only when a pipeline actually
+        // needs the original source. On master takeover every pipeline may already have a
+        // checkpoint under the current job id; in that case the historical savepoint storage must
+        // not be touched at all (it may be unavailable after the failover).
         final SavepointBundle restoreBundle;
         try {
-            restoreBundle = resolveSavepointBundle(isRestoreJob, restoreMode, restoreSourceJobId);
+            restoreBundle =
+                    needsOriginalRestoreState(
+                                    checkpointPlanMap,
+                                    isRestoreJob,
+                                    restoreMode,
+                                    restoreSourceJobId,
+                                    masterFailoverRestore)
+                            ? resolveSavepointBundle(isRestoreJob, restoreMode, restoreSourceJobId)
+                            : null;
         } catch (Exception e) {
             throw new RuntimeException(
                     "Failed to resolve the savepoint bundle for job " + jobId, e);
@@ -193,7 +200,7 @@ public class CheckpointManager {
                                     try {
                                         idCounter.start();
                                         PipelineState pipelineState = null;
-                                        if (checkpointConfig.isCheckpointEnable() && isRestoreJob) {
+                                        if (isRestoreJob) {
                                             if (masterFailoverRestore) {
                                                 pipelineState =
                                                         checkpointStorage
@@ -281,6 +288,41 @@ public class CheckpointManager {
     }
 
     /**
+     * Returns whether any pipeline has to fall back to the original restore source.
+     *
+     * <p>A normal savepoint restore always needs it. On master takeover the current job id is
+     * authoritative: the original bundle is only resolved when at least one pipeline has no
+     * checkpoint under the current job id, so an unavailable historical storage cannot block a
+     * takeover that can already resume every pipeline locally.
+     */
+    private boolean needsOriginalRestoreState(
+            Map<Integer, CheckpointPlan> checkpointPlanMap,
+            boolean isRestoreJob,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            boolean masterFailoverRestore)
+            throws Exception {
+        if (!isRestoreJob
+                || restoreMode != RestoreMode.SAVEPOINT
+                || restoreSourceJobId == null
+                || savepointStorage == null) {
+            return false;
+        }
+        if (!masterFailoverRestore) {
+            return true;
+        }
+        for (CheckpointPlan plan : checkpointPlanMap.values()) {
+            PipelineState current =
+                    checkpointStorage.getLatestCheckpointByJobIdAndPipelineId(
+                            String.valueOf(jobId), String.valueOf(plan.getPipelineId()));
+            if (current == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Resolves the savepoint bundle that this job restores from, once.
      *
      * <p>Listing, reading and decoding are done a single time for the whole job; every pipeline
@@ -294,8 +336,7 @@ public class CheckpointManager {
     private SavepointBundle resolveSavepointBundle(
             boolean isRestoreJob, RestoreMode restoreMode, Long restoreSourceJobId)
             throws Exception {
-        if (!checkpointConfig.isCheckpointEnable()
-                || !isRestoreJob
+        if (!isRestoreJob
                 || restoreMode != RestoreMode.SAVEPOINT
                 || restoreSourceJobId == null
                 || savepointStorage == null) {
