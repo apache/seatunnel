@@ -350,7 +350,7 @@ jobs:
           echo "dist_files=$file_list" >> $GITHUB_OUTPUT
 
           # These suites use Surefire even when their sources live under seatunnel-e2e.
-          standalone_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-trace/**" "seatunnel-e2e/seatunnel-core-e2e/**" "seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-integration-tests/**"`
+          standalone_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-trace/**" "seatunnel-e2e/seatunnel-core-e2e/**" "seatunnel-e2e/seatunnel-engine-e2e/src/**" "seatunnel-e2e/seatunnel-engine-e2e/pom.xml"`
           true_or_false=${standalone_files%%$'\n'*}
           file_list=${standalone_files#*$'\n'}
           echo "standalone=$true_or_false" >> $GITHUB_OUTPUT

@@ -14,6 +14,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import fnmatch
 import json
 import sys
 import zlib
@@ -78,20 +79,18 @@ _CONNECTOR_IT_MODULES_WITH_DEDICATED_JOB = set(
 
 # Route changes in these paths to modules exercised by the unit-test job.
 STANDALONE_MODULE_PATHS = (
-    ("seatunnel-trace/", "seatunnel-trace-analyzer"),
-    ("seatunnel-e2e/seatunnel-core-e2e/", "seatunnel-starter-e2e"),
-    (
-        "seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-integration-tests/",
-        "seatunnel-engine-integration-tests",
-    ),
+    ("seatunnel-trace/**", "seatunnel-trace-analyzer"),
+    ("seatunnel-e2e/seatunnel-core-e2e/**", "seatunnel-starter-e2e"),
+    ("seatunnel-e2e/seatunnel-engine-e2e/src/**", "seatunnel-engine-e2e"),
+    ("seatunnel-e2e/seatunnel-engine-e2e/pom.xml", "seatunnel-engine-e2e"),
 )
 
 
 def build_standalone_modules(files):
     modules = []
     for file in json.loads(files):
-        for path_prefix, module in STANDALONE_MODULE_PATHS:
-            if file.startswith(path_prefix) and module not in modules:
+        for pattern, module in STANDALONE_MODULE_PATHS:
+            if fnmatch.fnmatchcase(file, pattern) and module not in modules:
                 modules.append(module)
     return modules
 
