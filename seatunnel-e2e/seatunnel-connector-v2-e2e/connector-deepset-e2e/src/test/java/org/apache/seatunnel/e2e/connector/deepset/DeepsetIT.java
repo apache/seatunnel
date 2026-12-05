@@ -493,6 +493,7 @@ class DeepsetIT extends TestSuiteBase {
             fails(unsupported, List.of(), "row kind is unsupported");
         }
         Settings parallel = new Settings("parallel-elision", row);
+        // Zeta assigns the sink the parallelism of its upstream action.
         parallel.parallelism = 2;
         fails(parallel, List.of(), "requires sink parallelism 1");
     }
@@ -890,6 +891,7 @@ class DeepsetIT extends TestSuiteBase {
                     JSON.createObjectNode()
                             .put("plugin_name", "FakeSource")
                             .put("plugin_output", "input")
+                            .put("parallelism", parallelism)
                             .put("row.num", input.isEmpty() ? 0 : splits)
                             .put("split.num", splits)
                             .put("split.read-interval", interval);
@@ -916,8 +918,7 @@ class DeepsetIT extends TestSuiteBase {
                             .put("request_timeout_ms", timeout)
                             .put("max_document_bytes", bytes)
                             .put("max_metadata_bytes", metadataBytes)
-                            .put("max_response_bytes", responseBytes)
-                            .put("parallelism", parallelism);
+                            .put("max_response_bytes", responseBytes);
             sink.putArray("plugin_input").add("input");
             return sink;
         }
