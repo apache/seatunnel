@@ -41,6 +41,7 @@ import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecuti
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
@@ -309,6 +310,21 @@ class TaskRpcTransportTest {
                                 TaskRpc.encodeRawJobMetricsResponse(
                                         RawJobMetrics.of(new byte[] {9})));
         Assertions.assertArrayEquals(new byte[] {9}, collected.getBlob());
+
+        GetTaskGroupMetricsOperation groupMetrics =
+                new GetTaskGroupMetricsOperation(
+                        Collections.singletonList(new TaskGroupLocation(5L, 6, 7L)));
+        Assertions.assertEquals(TaskRpc.COLLECT_TASK_GROUP_METRICS, groupMetrics.rpcMethod());
+        Assertions.assertEquals(
+                new TaskGroupLocation(5L, 6, 7L),
+                TaskRpc.decodeCollectTaskGroupMetricsRequest(groupMetrics.encodeRequest()).get(0));
+        Assertions.assertArrayEquals(
+                new byte[] {9},
+                ((RawJobMetrics)
+                                groupMetrics.decodeResponse(
+                                        TaskRpc.encodeRawJobMetricsResponse(
+                                                RawJobMetrics.of(new byte[] {9}))))
+                        .getBlob());
     }
 
     private static TaskPayloadSerializer payloadSerializer() {

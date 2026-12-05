@@ -18,8 +18,10 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -33,7 +35,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-public class GetTaskGroupMetricsOperation extends Operation implements IdentifiedDataSerializable {
+public class GetTaskGroupMetricsOperation extends Operation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private List<TaskGroupLocation> taskGroupLocations;
     private RawJobMetrics response;
@@ -103,5 +106,20 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.GET_TASKGROUP_METRICS_OPERATION;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.COLLECT_TASK_GROUP_METRICS;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeCollectTaskGroupMetricsRequest(taskGroupLocations);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return TaskRpc.decodeRawJobMetricsResponse(payload);
     }
 }

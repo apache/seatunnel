@@ -93,7 +93,6 @@ import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -135,9 +134,7 @@ public class JobMaster {
 
     private PhysicalPlan physicalPlan;
 
-    private final Data jobImmutableInformationData;
-
-    private final NodeEngine nodeEngine;
+    private final byte[] jobImmutableInformationData;
 
     /** Control-plane services the physical plan and checkpointing use. */
     private final CoordinatorRuntime coordinatorRuntime;
@@ -215,10 +212,35 @@ public class JobMaster {
             @NonNull SlotProfileStateStore ownedSlotProfilesStore,
             EngineConfig engineConfig,
             SeaTunnelServer seaTunnelServer) {
+        this(
+                jobId,
+                jobImmutableInformationData.toByteArray(),
+                new HazelcastCoordinatorRuntime(nodeEngine, seaTunnelServer),
+                executorService,
+                resourceManager,
+                jobHistoryService,
+                runningJobStateStore,
+                runningJobStateTimestampsIMap,
+                ownedSlotProfilesStore,
+                engineConfig,
+                seaTunnelServer);
+    }
+
+    public JobMaster(
+            @NonNull Long jobId,
+            @NonNull byte[] jobImmutableInformationData,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
+            @NonNull ExecutorService executorService,
+            @NonNull ResourceManager resourceManager,
+            @NonNull JobHistoryService jobHistoryService,
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
+            @NonNull SlotProfileStateStore ownedSlotProfilesStore,
+            EngineConfig engineConfig,
+            SeaTunnelServer seaTunnelServer) {
         this.jobId = jobId;
         this.jobImmutableInformationData = jobImmutableInformationData;
-        this.nodeEngine = nodeEngine;
-        this.coordinatorRuntime = new HazelcastCoordinatorRuntime(nodeEngine, seaTunnelServer);
+        this.coordinatorRuntime = coordinatorRuntime;
         this.executorService = executorService;
         flakeIdGenerator = coordinatorRuntime.idGenerator();
         this.ownedSlotProfilesStore = ownedSlotProfilesStore;
@@ -235,7 +257,10 @@ public class JobMaster {
         this.initializationTimestamp = initializationTimestamp;
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
-                nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
+                (JobImmutableInformation)
+                        coordinatorRuntime
+                                .taskPayloadSerializer()
+                                .deserialize(jobImmutableInformationData);
         jobCheckpointConfig =
                 createJobCheckpointConfig(
                         engineConfig.getCheckpointConfig(), jobImmutableInformation.getJobConfig());
@@ -944,8 +969,8 @@ public class JobMaster {
                                     engineConfig,
                                     isPhysicalDAGInfo,
                                     new ExecutionAddress(
-                                            this.nodeEngine.getThisAddress().getHost(),
-                                            this.nodeEngine.getThisAddress().getPort()),
+                                            coordinatorRuntime.localAddress().getHost(),
+                                            coordinatorRuntime.localAddress().getPort()),
                                     historyExecutionAddress);
                     jobDAGInfo = local;
                 }
@@ -1157,14 +1182,14 @@ public class JobMaster {
         taskGroupLocationMap.forEach(
                 (address, taskGroupLocations) -> {
                     try {
-                        if (nodeEngine.getClusterService().getMember(address) != null) {
+                        if (coordinatorRuntime.isMember(address)) {
                             RawJobMetrics rawJobMetrics =
                                     (RawJobMetrics)
-                                            NodeEngineUtil.sendOperationToMemberNode(
-                                                            nodeEngine,
+                                            coordinatorRuntime
+                                                    .callWorker(
+                                                            address,
                                                             new GetTaskGroupMetricsOperation(
-                                                                    taskGroupLocations),
-                                                            address)
+                                                                    taskGroupLocations))
                                                     .get();
                             metrics.add(rawJobMetrics);
                         }
@@ -1320,12 +1345,11 @@ public class JobMaster {
         slotProfileMap.forEach(
                 (taskGroupLocation, slotProfile) -> {
                     try {
-                        if (nodeEngine.getClusterService().getMember(slotProfile.getWorker())
-                                != null) {
-                            NodeEngineUtil.sendOperationToMemberNode(
-                                            nodeEngine,
-                                            new CleanTaskGroupContextOperation(taskGroupLocation),
-                                            slotProfile.getWorker())
+                        if (coordinatorRuntime.isMember(slotProfile.getWorker())) {
+                            coordinatorRuntime
+                                    .callWorker(
+                                            slotProfile.getWorker(),
+                                            new CleanTaskGroupContextOperation(taskGroupLocation))
                                     .get();
                         }
                     } catch (Exception e) {
