@@ -589,8 +589,21 @@ class DeepsetIT extends TestSuiteBase {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
                     .failFast(
-                            "Deepset job ended before the expected scripted writes",
-                            running::isDone)
+                            () -> {
+                                if (running.isDone()) {
+                                    Container.ExecResult result = running.get();
+                                    assertEquals(
+                                            0,
+                                            result.getExitCode(),
+                                            () ->
+                                                    result.getStderr()
+                                                            .replace(
+                                                                    DeepsetPeer.TOKEN,
+                                                                    "[redacted]"));
+                                    throw new AssertionError(
+                                            "Deepset job finished before the expected scripted writes");
+                                }
+                            })
                     .until(() -> engine.lines(s.name + ".requests").size() == steps.size());
             long baseline = engine.completedAcrossPipelines(id);
             Awaitility.await()
