@@ -784,7 +784,7 @@ class CircaIT extends TestSuiteBase {
     private void selectIdentity(String name) throws Exception {
         Path signal = Files.createTempFile(directory, "tls-", ".txt");
         Files.writeString(signal, name);
-        engine.install(signal, "identity");
+        engine.installIdentity(signal);
         if (!name.equals(engine.localIdentity)) {
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
@@ -1040,6 +1040,15 @@ class CircaIT extends TestSuiteBase {
                     CircaRecoveryProbe.class.getName(),
                     trust,
                     mode);
+        }
+
+        private void installIdentity(Path file) throws Exception {
+            // Publish the complete signal atomically while the peer is polling its current
+            // identity.
+            install(file, "identity.next");
+            success(
+                    server.execInContainer(
+                            "mv", "-f", PEER + "/identity.next", PEER + "/identity"));
         }
 
         private void install(Path file, String name) {
