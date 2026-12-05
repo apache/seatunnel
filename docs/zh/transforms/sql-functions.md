@@ -1281,6 +1281,15 @@ BIGINT | LONG 也会以同样方式做范围检查，但只有超出范围的字
 `COALESCE(bigint_col, decimal_col)` 对 `18446744073709551616` 现在会失败，而不再返回 `0`。
 由于其中不涉及 cast，TRY_CAST 无法把这种情况转成 NULL。
 
+注意：转换为 `DECIMAL(p,s)` 时，无论来源类型是什么，都按四舍五入（远离零方向）保留 `s` 位小数：
+`CAST('1.21' AS DECIMAL(10,1))` 得到 `1.2`，`CAST('1.25' AS DECIMAL(10,1))` 得到 `1.3`，
+`CAST('-1.25' AS DECIMAL(10,1))` 得到 `-1.3`。FLOAT 或 DOUBLE 来源会先按其精确的二进制值转换，再进行舍入。
+当 `COALESCE` 和 `IFNULL` 推断出的结果类型是小数位数少于该值的 `DECIMAL` 时，也按同样的方式舍入。
+
+舍入后的值必须符合精度 `p`。例如，`CAST('-9.95' AS DECIMAL(2,1))` 会失败，因为 `-10.0` 需要三位精度；`TRY_CAST` 返回 `NULL`，而 `CAST('-9.94' AS DECIMAL(2,1))` 返回 `-9.9`。`CASE`、`COALESCE`、`IFNULL` 的隐式 DECIMAL 转换保留原有行为：按推断的小数位数舍入，但不校验推断精度，因为类型推断可能低估算术进位或更宽的备用值。参数内的显式 CAST 仍校验声明的目标类型。例如，两个值为 `999.99` 的 `DECIMAL(5,2)` 字段执行 `IFNULL(a + b, 0)` 返回 `1999.98`；值为 NULL 的 `DECIMAL(3,2)` 字段执行 `COALESCE(rate, 100)` 返回 `100.00`。输出类型推断保持不变；下游 Sink 仍可能拒绝超过该 Schema 精度的值。若 Sink 要求精度匹配，请显式 CAST 为足够宽的类型。如需保留舍入后的值，请增大目标精度。
+
+为限制指数展开的资源消耗，DECIMAL 转换拒绝需要调整超过 10,000 位小数位数的非零值；此限制也适用于 `CASE`、`COALESCE`、`IFNULL` 的隐式转换。这是资源上限，不是声明精度的上限。零和足够小、可以直接舍入为零的值无需展开。例如，DECIMAL 值 `1E+500000000` 会在展开前失败。请在上游规范化此类指数；外层 `TRY_CAST` 无法捕获其参数求值时的错误。
+
 ### TRY_CAST
 
 ```TRY_CAST(value as dataType) -> dataType | NULL```
@@ -1299,7 +1308,7 @@ TRY_CAST(NAME AS INT)
 
 返回第一个非空值。如果后续参数与第一个参数的数据类型不同，则会自动转换为第一个参数的类型。
 
-由于目标类型取自第一个参数而不是最宽的类型，后续参数会被收窄到该类型，因此超出范围的值现在会直接失败，而不再回绕。如果希望结果使用最宽的类型，请自己写出转换：`COALESCE(CAST(int_col AS BIGINT), bigint_col)`。`DECIMAL` 或 `DOUBLE` 参数根本无法转换为 `BIGINT`，因此这类情况请改为把更宽的参数放在前面，例如 `COALESCE(decimal_col, bigint_col)`。但重排并非等价替换：当两个参数都非空时，返回哪一个也会随之改变。
+当目标为整型时，类型取自第一个参数而不是最宽的类型，超出范围的后续参数会直接失败，而不再回绕。隐式 DECIMAL 转换遵循 CAST 小节中的小数位数与资源上限规则，不校验推断精度。如果希望结果使用最宽的类型，请自己写出转换：`COALESCE(CAST(int_col AS BIGINT), bigint_col)`。`DECIMAL` 或 `DOUBLE` 参数根本无法转换为 `BIGINT`，因此这类情况请改为把更宽的参数放在前面，例如 `COALESCE(decimal_col, bigint_col)`。但重排并非等价替换：当两个参数都非空时，返回哪一个也会随之改变。
 
 示例:
 
@@ -1319,7 +1328,7 @@ SELECT COALESCE(A, B) as result FROM my_table
 
 返回第一个非空值。如果后续参数与第一个参数的数据类型不同，则会自动转换为第一个参数的类型。
 
-由于目标类型取自第一个参数而不是最宽的类型，后续参数会被收窄到该类型，因此超出范围的值现在会直接失败，而不再回绕。如果希望结果使用最宽的类型，请自己写出转换：`IFNULL(CAST(int_col AS BIGINT), bigint_col)`。`DECIMAL` 或 `DOUBLE` 参数根本无法转换为 `BIGINT`，因此这类情况请改为把更宽的参数放在前面，例如 `IFNULL(decimal_col, bigint_col)`。但重排并非等价替换：当两个参数都非空时，返回哪一个也会随之改变。
+当目标为整型时，类型取自第一个参数而不是最宽的类型，超出范围的后续参数会直接失败，而不再回绕。隐式 DECIMAL 转换遵循 CAST 小节中的小数位数与资源上限规则，不校验推断精度。如果希望结果使用最宽的类型，请自己写出转换：`IFNULL(CAST(int_col AS BIGINT), bigint_col)`。`DECIMAL` 或 `DOUBLE` 参数根本无法转换为 `BIGINT`，因此这类情况请改为把更宽的参数放在前面，例如 `IFNULL(decimal_col, bigint_col)`。但重排并非等价替换：当两个参数都非空时，返回哪一个也会随之改变。
 
 示例:
 

@@ -5,6 +5,17 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### SQL transform: DECIMAL rounding, precision validation and exponent bounds
+
+- **Behavior change: DECIMAL/STRING rounding and precision validation for all CAST source types**
+  - **Affected component**: the `Sql` transform with `engine = ZETA` or `INTERNAL`
+  - **Description**: A DECIMAL or STRING source was rounded to the target scale with `CEILING`, so every dropped digit rounded a positive value up and a negative value towards zero: casting a DECIMAL or STRING column holding `1.21` to `DECIMAL(10,1)` gave `1.3`, and one holding `-1.25` gave `-1.2`. A FLOAT or DOUBLE source already rounded half away from zero and gave `1.2` and `-1.3`, so the same value produced a different DECIMAL depending on its source type. A numeric SQL literal such as `CAST(1.21 AS DECIMAL(10,1))` is a DOUBLE source, so it already gave `1.2`; a quoted literal such as `CAST('1.21' AS DECIMAL(10,1))` is a STRING source. Every source type now rounds half away from zero. A FLOAT or DOUBLE source is still converted from its exact binary value first, so near a rounding boundary it can give a different result from the same digits as STRING or DECIMAL, and from `CAST` in a database: a STRING or DECIMAL column holding `1.15` gives `1.2` at scale 1, while a DOUBLE column holding `1.15`, or the numeric literal `CAST(1.15 AS DECIMAL(10,1))`, gives `1.1` because its exact value is `1.149999999999999911...`. The same rounding applies when `COALESCE` or `IFNULL` converts its result to the inferred DECIMAL type of its first argument: when `dec2_col` is `DECIMAL(20,2)` and NULL, `COALESCE(dec2_col, dec4_col)` on `1.2345` gave `1.24` and now gives `1.23`. `CASE` uses the same conversion, but its result type takes the largest scale of its branches, so it drops digits only when a branch value has more decimal places than the inferred result type, such as a DOUBLE branch or a function result like `MOD(a, b)` whose value keeps more decimal places than its inferred type; those values are now also rounded half away from zero: when `a` is `DECIMAL(3,2)` holding `1.21` and `b` is `DECIMAL(2,1)` holding `2.0`, `CASE WHEN 1=1 THEN MOD(a, b) ELSE b END` gave `1.3` and now gives `1.2`.
+  - **Impact**: Jobs that cast a DECIMAL or STRING column to a smaller scale, explicitly with `CAST` or implicitly through `COALESCE` or `IFNULL`, can produce different values: positive values whose dropped digits are below one half are now rounded down, and negative values whose dropped digits are one half or more are now rounded away from zero. Conversions that do not drop digits remain unchanged only when the value fits the target precision; for example, `CAST(10 AS DECIMAL(2,1))` drops no digits but fails because `10.0` needs three digits.
+  - **Migration Guide**: Review scale-reducing DECIMAL/STRING conversions, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. Also review every explicit DECIMAL CAST, including integral, FLOAT and DOUBLE inputs: values outside the target precision now fail even if no digits are dropped. Widen the declared target to retain the value, or use `TRY_CAST` to return NULL for a failed conversion. Reconcile previously written rounded values.
+  - **Range validation**: After rounding, the value must fit precision `p`. For example, `CAST('-9.95' AS DECIMAL(2,1))` fails because `-10.0` needs three digits; `TRY_CAST` returns `NULL`, while `CAST('-9.94' AS DECIMAL(2,1))` returns `-9.9`. Implicit DECIMAL conversions in `CASE`, `COALESCE` and `IFNULL` retain their existing behavior: they round to the inferred scale without enforcing its precision, because inference can understate arithmetic carries or wider fallback values. Explicit CAST expressions within their arguments still validate the declared target. For example, `IFNULL(a + b, 0)` with two `DECIMAL(5,2)` values of `999.99` returns `1999.98`, and `COALESCE(rate, 100)` with a NULL `DECIMAL(3,2)` rate returns `100.00`. Output type inference is unchanged; a downstream sink can still reject a value wider than that schema. Use an explicit sufficiently wide CAST when the sink requires matching precision. Use a wider target precision when the rounded value must be retained.
+
+  - **Resource bound**: To bound exponent expansion, DECIMAL conversion rejects a nonzero value requiring a scale adjustment of more than 10,000 digits, including implicit conversions in `CASE`, `COALESCE` and `IFNULL`. This is a resource bound, not the declared precision limit. Zero and values small enough to round directly to zero do not require expansion. For example, a DECIMAL value `1E+500000000` fails before materialization. Normalize such exponents upstream; an outer `TRY_CAST` cannot catch an error while evaluating its argument.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
@@ -689,11 +700,10 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     previously written data that relied on rounded comparison results. For exact decimal
     constants, use quoted strings with sufficient scale, such as
     `CAST('-123456789012345678.99' AS DECIMAL(38, 2))` or
-    `-CAST('123456789012345678.99' AS DECIMAL(38, 2))`. Existing CAST rounding is unchanged:
-    string/`DECIMAL` inputs use
-    `CEILING` when reducing scale, so negation before or after CAST can produce different results.
-    `FLOAT`/`DOUBLE` inputs use `HALF_UP` and cannot recover
-    precision already lost to floating-point evaluation. See [Numeric comparisons](../../transforms/sql.md#numeric-comparisons)
+    `-CAST('123456789012345678.99' AS DECIMAL(38, 2))`. When CAST reduces the scale, every
+    source type rounds half away from zero (see "SQL transform: DECIMAL rounding, precision
+    validation and exponent bounds" above), so negating before or after CAST gives the same result.
+    `FLOAT`/`DOUBLE` inputs cannot recover precision already lost to floating-point evaluation. See [Numeric comparisons](../../transforms/sql.md#numeric-comparisons)
     for examples and limits. No configuration, output schema or state format changes are required.
 
 ### DataValidator Array Length
