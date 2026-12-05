@@ -48,6 +48,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     private static final String OP_CREATE = "c"; // insert
     private static final String OP_UPDATE = "u"; // update
     private static final String OP_DELETE = "d"; // delete
+    private static final String OP_TRUNCATE = "t"; // truncate
+    private static final String OP_MESSAGE = "m"; // logical decoding message
     public static final String DATA_PAYLOAD = "payload";
     private static final String DATA_BEFORE = "before";
     private static final String DATA_AFTER = "after";
@@ -169,6 +171,10 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 delete.setRowKind(RowKind.DELETE);
                 applyRowMeta(delete, resolvedTableId, eventTime);
                 out.collect(delete);
+                break;
+            case OP_TRUNCATE:
+            case OP_MESSAGE:
+                // truncate and logical-message events carry no row image; not parse errors
                 break;
             default:
                 throw new IllegalStateException(format("Unknown operation type '%s'.", op));

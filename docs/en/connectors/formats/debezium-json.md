@@ -25,15 +25,16 @@ UPDATE messages must contain a complete row image; partial updates containing on
 | debezium_record_include_schema    | true    | no       | Kafka source option. Whether the Debezium JSON record carries a schema envelope. Set to `false` when consuming schema-less Debezium JSON. |
 | debezium_record_table_filter      | (none)  | no       | Kafka source option. Filter the Debezium records by table identifier.                                 |
 
-> **Note:** The prefixed key `debezium-json.ignore-parse-errors` is not a valid configuration key and has no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source always skips them for Debezium JSON).
+> **Note:** The prefixed key `debezium-json.ignore-parse-errors` is not a valid configuration key and has no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source follows its `format_error_handle_way` option, which defaults to `fail`).
 
 :::warning
 
 In the current SeaTunnel implementation, `debezium-json.ignore-parse-errors` is not read from the job
-configuration. The Kafka source always skips rows with parse errors in `debezium_json` format, while
-the Amazon SQS source fails on them. Whether Debezium records include the schema is controlled by
-connector-specific options such as the Kafka source's `debezium_record_include_schema`, not by a
-`debezium-json.*` option.
+configuration. For rows with parse errors in `debezium_json` format the Kafka source follows its
+`format_error_handle_way` option (`fail` by default; `skip` drops the record), while the Amazon SQS
+source fails on them. `t` (truncate) and `m` (logical message) events produce no rows. Whether
+Debezium records include the schema is controlled by connector-specific options such as the Kafka
+source's `debezium_record_include_schema`, not by a `debezium-json.*` option.
 
 :::
 

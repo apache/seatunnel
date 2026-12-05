@@ -21,9 +21,11 @@ package org.apache.seatunnel.format.json.maxwell;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Test;
 
@@ -42,6 +44,8 @@ import static org.apache.seatunnel.api.table.type.BasicType.FLOAT_TYPE;
 import static org.apache.seatunnel.api.table.type.BasicType.INT_TYPE;
 import static org.apache.seatunnel.api.table.type.BasicType.STRING_TYPE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class MaxWellJsonSerDeSchemaTest {
 
@@ -188,6 +192,84 @@ public class MaxWellJsonSerDeSchemaTest {
     // --------------------------------------------------------------------------------------------
     // Utilities
     // --------------------------------------------------------------------------------------------
+
+    @Test
+    public void testDeserializeNoJsonFailsWithFormatError() {
+        final MaxWellJsonDeserializationSchema deserializationSchema =
+                createMaxWellJsonDeserializationSchema(null, null);
+        final SimpleCollector collector = new SimpleCollector();
+        SeaTunnelRuntimeException e =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> deserializationSchema.deserialize("{not json".getBytes(), collector));
+        assertTrue(e.getMessage().contains("Maxwell"), e.getMessage());
+        assertTrue(e.getMessage().contains("{not json"), e.getMessage());
+        assertEquals(0, collector.list.size());
+    }
+
+    @Test
+    public void testDeserializeUnknownTypeFailsWithFormatError() {
+        final MaxWellJsonDeserializationSchema deserializationSchema =
+                createMaxWellJsonDeserializationSchema(null, null);
+        final SimpleCollector collector = new SimpleCollector();
+        String message =
+                "{\"database\":\"test\",\"table\":\"product\",\"type\":\"bogus\","
+                        + "\"ts\":1,\"data\":{}}";
+        SeaTunnelRuntimeException e =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> deserializationSchema.deserialize(message.getBytes(), collector));
+        assertEquals(IllegalStateException.class, e.getCause().getClass());
+        assertEquals("Unknown \"type\" value \"bogus\".", e.getCause().getMessage());
+        assertEquals(0, collector.list.size());
+    }
+
+    @Test
+    public void testBootstrapAndDdlEventsAreNotParseErrors() throws Exception {
+        final MaxWellJsonDeserializationSchema deserializationSchema =
+                createMaxWellJsonDeserializationSchema(null, null);
+        final SimpleCollector collector = new SimpleCollector();
+        String prefix = "{\"database\":\"test\",\"table\":\"product\",\"ts\":1,";
+        deserializationSchema.deserialize(
+                (prefix + "\"type\":\"bootstrap-start\",\"data\":{}}").getBytes(), collector);
+        deserializationSchema.deserialize(
+                (prefix + "\"type\":\"table-create\",\"sql\":\"CREATE TABLE product (id int)\"}")
+                        .getBytes(),
+                collector);
+        deserializationSchema.deserialize(
+                (prefix + "\"type\":\"database-alter\",\"sql\":\"ALTER DATABASE test\"}")
+                        .getBytes(),
+                collector);
+        deserializationSchema.deserialize(
+                (prefix + "\"type\":\"bootstrap-complete\",\"data\":{}}").getBytes(), collector);
+        assertEquals(0, collector.list.size());
+
+        deserializationSchema.deserialize(
+                (prefix
+                                + "\"type\":\"bootstrap-insert\",\"data\":{\"id\":101,\"name\":\"scooter\","
+                                + "\"description\":\"Small 2-wheel scooter\",\"weight\":3.14}}")
+                        .getBytes(),
+                collector);
+        assertEquals(1, collector.list.size());
+        assertEquals(RowKind.INSERT, collector.list.get(0).getRowKind());
+        assertEquals(101, collector.list.get(0).getField(0));
+        assertEquals("scooter", collector.list.get(0).getField(1));
+    }
+
+    @Test
+    public void testIgnoreParseErrorsDropsBadMessages() throws Exception {
+        final MaxWellJsonDeserializationSchema deserializationSchema =
+                MaxWellJsonDeserializationSchema.builder(catalogTables)
+                        .setIgnoreParseErrors(true)
+                        .build();
+        final SimpleCollector collector = new SimpleCollector();
+        deserializationSchema.deserialize("{not json".getBytes(), collector);
+        deserializationSchema.deserialize(
+                "{\"database\":\"test\",\"table\":\"product\",\"type\":\"bootstrap-start\",\"data\":{}}"
+                        .getBytes(),
+                collector);
+        assertEquals(0, collector.list.size());
+    }
 
     private MaxWellJsonDeserializationSchema createMaxWellJsonDeserializationSchema(
             String database, String table) {

@@ -26,12 +26,12 @@ SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息解析为 Deb
 | debezium_record_include_schema    | true   | 否    | Kafka 数据源选项。Debezium JSON 记录是否携带 schema 信封。消费不带 schema 的 Debezium JSON 时设置为 `false`。 |
 | debezium_record_table_filter      | (none) | 否    | Kafka 数据源选项。按表标识过滤 Debezium 记录。      |
 
-> **注意：** 带前缀的 `debezium-json.ignore-parse-errors` 不是有效的配置项，配置后不会生效。是否跳过无法解析的记录由各连接器自行决定（例如 Kafka 读取 Debezium JSON 时始终跳过）。
+> **注意：** 带前缀的 `debezium-json.ignore-parse-errors` 不是有效的配置项，配置后不会生效。是否跳过无法解析的记录由各连接器自行决定（例如 Kafka source 遵循其 `format_error_handle_way` 选项，默认值为 `fail`）。
 
 :::warning
 
 在当前的 SeaTunnel 实现中，`debezium-json.ignore-parse-errors` 不会从作业配置中读取。Kafka source
-在 `debezium_json` 格式下遇到解析错误的行会直接跳过，而 Amazon SQS source 则会直接失败。Debezium 记录是否携带
+在 `debezium_json` 格式下遇到解析错误的行时遵循其 `format_error_handle_way` 选项（默认 `fail`；`skip` 时丢弃该条记录），而 Amazon SQS source 则会直接失败。`t`（truncate）和 `m`（逻辑消息）事件不产生任何行。Debezium 记录是否携带
 schema 由连接器自己的选项控制（例如 Kafka source 的 `debezium_record_include_schema`），而不是 `debezium-json.*` 选项。
 
 :::

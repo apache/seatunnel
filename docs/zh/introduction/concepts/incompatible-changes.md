@@ -4,6 +4,13 @@
 
 ## dev
 
+### Kafka source：`format_error_handle_way` 现在同样作用于 Canal、Ogg、Maxwell 和 Debezium JSON
+
+- **影响组件**：`format` 为 `canal_json`、`ogg_json`、`maxwell_json` 或 `debezium_json` 的 `connector-kafka` source。
+- **变更说明**：这四种格式的反序列化器此前在创建时固定忽略解析错误，`format_error_handle_way` 对它们不起作用，默认值 `fail` 实际表现为 `skip`：无法解析或操作类型未知的消息会被直接丢弃，且没有任何日志。现在反序列化器不再吞掉这类消息，由 Kafka source 像 `json`、`text` 格式一样统一应用该选项。不携带行数据的消息不属于解析错误，也不产生任何行：Canal 的 DDL 事件（`"isDdl": true`）、Maxwell 的 `bootstrap-start`、`bootstrap-complete` 和 DDL 类型、Ogg 的 `T` 以及 Debezium 的 `t` 和 `m`。此前被丢弃的 Maxwell `bootstrap-insert` 行现在会作为 insert 读取。
+- **兼容性影响**：在默认的 `format_error_handle_way = fail` 下，读取这些格式的作业现在会在遇到第一条无法解析的消息时失败，并在错误中给出该消息，而不是静默丢失数据。设置为 `skip` 时，该消息被丢弃，并以 WARN 级别记录其 topic、partition、offset 和内容（多行 Canal 批次中在出错行之前已发出的行不会被撤回）；此前 JSON 可解析但某个字段无法转换的消息会保留下来并将该字段置为 `null`，完全无法解析的消息则被静默丢弃。
+- **迁移指南**：若希望继续丢弃无法解析的消息，请在 Kafka source 上设置 `format_error_handle_way = skip`。 (#13722)
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。
