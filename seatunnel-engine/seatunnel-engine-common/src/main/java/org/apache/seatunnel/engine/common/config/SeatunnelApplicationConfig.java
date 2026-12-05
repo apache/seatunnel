@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import com.hazelcast.config.JoinConfig;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +47,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -61,11 +63,13 @@ import java.util.UUID;
  * runtime file or Secret, its permissions and its platform-specific fields. This utility neither
  * owns resources nor changes the existing seatunnel.yaml/Hazelcast configuration loading.
  *
- * <p>After that existing configuration has been loaded, {@link #configure(SeaTunnelConfig, String,
- * String, int)} and {@link #configureCheckpointRetention(SeaTunnelConfig)} apply application-mode
- * settings before member creation. They mutate only caller-owned configuration and never start
- * members, allocate workers or close runtime resources.
+ * <p>After that existing configuration has been loaded, {@link #configureMaster(SeaTunnelConfig,
+ * String, ApplicationSpecification)}, {@link #configure(SeaTunnelConfig, String, String, int)} and
+ * {@link #configureCheckpointRetention(SeaTunnelConfig)} apply application-mode settings before
+ * member creation. They mutate only caller-owned configuration and never start members, allocate
+ * workers or close runtime resources.
  */
+@Slf4j
 public final class SeatunnelApplicationConfig {
     private static final String FORMAT_VERSION = "V1";
     private static final String VERSION_KEY = "format.version";
@@ -172,6 +176,7 @@ public final class SeatunnelApplicationConfig {
                 config.get(ApplicationOptions.MASTER_MEMORY_MB),
                 config.get(ApplicationOptions.MASTER_CPU_CORES),
                 config.get(ApplicationOptions.MASTER_PORT),
+                config.get(ApplicationOptions.MASTER_HTTP_PORT),
                 config.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS));
     }
 
@@ -214,6 +219,11 @@ public final class SeatunnelApplicationConfig {
         properties.setProperty(
                 ApplicationOptions.MASTER_PORT.key(),
                 Integer.toString(specification.getMasterPort()));
+        if (specification.getMasterHttpPort() != null) {
+            properties.setProperty(
+                    ApplicationOptions.MASTER_HTTP_PORT.key(),
+                    Integer.toString(specification.getMasterHttpPort()));
+        }
         properties.setProperty(
                 ApplicationOptions.STARTUP_TIMEOUT_MILLIS.key(),
                 Long.toString(specification.getStartupTimeoutMillis()));
@@ -256,10 +266,12 @@ public final class SeatunnelApplicationConfig {
     /**
      * Selects application membership, node role, fixed slots and distribution-local connector jars.
      *
-     * <p>A null master address configures the sole master. Workers require the specified master and
-     * cannot start an independent cluster. Both roles use TCP discovery without inherited session
-     * peers, zero backup replicas and lifecycle hooks owned by the application runtime. This method
-     * mutates only the supplied configuration and does not transfer its ownership.
+     * <p>A null master address configures the sole master, preserving the {@link HttpConfig} loaded
+     * from {@code seatunnel.yaml}. Workers require the specified master, cannot start an
+     * independent cluster, and disable HTTP and HTTPS listeners. Both roles use TCP discovery
+     * without inherited session peers, zero backup replicas and lifecycle hooks owned by the
+     * application runtime. This method mutates only the supplied configuration and does not
+     * transfer its ownership.
      *
      * @param config exclusively owned configuration to prepare before member startup
      * @param clusterName nonempty identity shared only by this application's members
@@ -306,10 +318,12 @@ public final class SeatunnelApplicationConfig {
         ConnectorJarStorageConfig jars = new ConnectorJarStorageConfig();
         jars.setEnable(false);
         config.getEngineConfig().setConnectorJarStorageConfig(jars);
-        HttpConfig http = new HttpConfig();
-        http.setEnabled(false);
-        http.setEnableHttps(false);
-        config.getEngineConfig().setHttpConfig(http);
+        if (worker) {
+            HttpConfig http = new HttpConfig();
+            http.setEnabled(false);
+            http.setEnableHttps(false);
+            config.getEngineConfig().setHttpConfig(http);
+        }
         SlotServiceConfig slotConfig = new SlotServiceConfig();
         slotConfig.setDynamicSlot(false);
         slotConfig.setSlotNum(slots);
@@ -348,5 +362,92 @@ public final class SeatunnelApplicationConfig {
         storage.setStoragePluginConfig(options);
         checkpoint.setStorage(storage);
         config.getEngineConfig().setCheckpointConfig(checkpoint);
+    }
+
+    /**
+     * Configures an application master from its resolved cluster identity and specification.
+     *
+     * <p>Applies shared master membership, checkpoint retention and the fixed Hazelcast listening
+     * port while preserving the master's {@link HttpConfig} from {@code seatunnel.yaml}. When
+     * {@code application.master.http-port} is set, verifies without mutating {@link HttpConfig}
+     * that HTTP is enabled in {@code seatunnel.yaml} on that exact port, and checks enabled
+     * HTTP/HTTPS ports against {@code application.master.port}.
+     *
+     * @param config exclusively owned application master configuration to update
+     * @param clusterName nonempty identity shared only by this application's members
+     * @param specification resolved application settings for the master
+     * @throws IllegalArgumentException if {@code clusterName} is empty, if {@code
+     *     application.master.http-port} does not match an enabled HTTP listener in {@code
+     *     seatunnel.yaml}, or if an enabled HTTP/HTTPS port collides with {@code
+     *     application.master.port}
+     * @throws NullPointerException if {@code config}, {@code specification} or native checkpoint
+     *     settings are null
+     */
+    public static void configureMaster(
+            SeaTunnelConfig config, String clusterName, ApplicationSpecification specification) {
+        Objects.requireNonNull(config, "config");
+        Objects.requireNonNull(specification, "specification");
+        validateMasterHttp(config, specification);
+        configure(config, clusterName, null, specification.getWorkerSpecification().getSlots());
+        configureCheckpointRetention(config);
+        config.getHazelcastConfig()
+                .getNetworkConfig()
+                .setPort(specification.getMasterPort())
+                .setPortAutoIncrement(false);
+    }
+
+    /**
+     * Validates the master's {@code seatunnel.yaml} HTTP/HTTPS configuration against {@link
+     * ApplicationSpecification} without mutating {@link HttpConfig}.
+     */
+    private static void validateMasterHttp(
+            SeaTunnelConfig config, ApplicationSpecification specification) {
+        HttpConfig http = config.getEngineConfig().getHttpConfig();
+        int masterPort = specification.getMasterPort();
+        Integer masterHttpPort = specification.getMasterHttpPort();
+        boolean httpEnabled = http != null && http.isEnabled();
+        boolean httpsEnabled = http != null && http.isEnableHttps();
+        if (masterHttpPort != null) {
+            if (!httpEnabled) {
+                throw new IllegalArgumentException(
+                        "application.master.http-port is set to "
+                                + masterHttpPort
+                                + ", but master HTTP is disabled in seatunnel.yaml "
+                                + "(seatunnel.engine.http.enable-http must be true)");
+            }
+            if (http.getPort() != masterHttpPort) {
+                throw new IllegalArgumentException(
+                        "application.master.http-port ("
+                                + masterHttpPort
+                                + ") must match seatunnel.engine.http.port ("
+                                + http.getPort()
+                                + ") in seatunnel.yaml");
+            }
+        }
+        if (httpEnabled && http.getPort() == masterPort) {
+            throw new IllegalArgumentException(
+                    "seatunnel.engine.http.port ("
+                            + http.getPort()
+                            + ") must differ from application.master.port ("
+                            + masterPort
+                            + ")");
+        }
+        if (httpsEnabled && http.getHttpsPort() == masterPort) {
+            throw new IllegalArgumentException(
+                    "seatunnel.engine.http.https-port ("
+                            + http.getHttpsPort()
+                            + ") must differ from application.master.port ("
+                            + masterPort
+                            + ")");
+        }
+        if ((httpEnabled || httpsEnabled) && !http.isEnableBasicAuth()) {
+            log.warn(
+                    "Application master REST endpoint is enabled without basic authentication "
+                            + "(httpPort={}, httpsPort={}); "
+                            + "enable seatunnel.engine.http.enable-basic-auth in seatunnel.yaml "
+                            + "and restrict Pod access if exposing this endpoint.",
+                    httpEnabled ? http.getPort() : "disabled",
+                    httpsEnabled ? http.getHttpsPort() : "disabled");
+        }
     }
 }
