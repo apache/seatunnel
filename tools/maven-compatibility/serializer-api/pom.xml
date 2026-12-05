@@ -20,15 +20,15 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../pom.xml</relativePath>
+        <relativePath>../../../seatunnel-engine/pom.xml</relativePath>
     </parent>
-    <artifactId>imap-storage-file</artifactId>
+    <artifactId>serializer-api</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Maven relocation : imap-storage-file</name>
+    <name>SeaTunnel : Maven relocation : serializer-api</name>
     <distributionManagement>
         <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-store-hazelcast-imap-file</artifactId>
+            <artifactId>seatunnel-engine-serializer-api</artifactId>
         </relocation>
     </distributionManagement>
 </project>

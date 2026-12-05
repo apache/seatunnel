@@ -20,15 +20,42 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../pom.xml</relativePath>
+        <relativePath>../../../seatunnel-engine/pom.xml</relativePath>
     </parent>
-    <artifactId>checkpoint-storage-api</artifactId>
+    <artifactId>imap-storage-plugins</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Maven relocation : checkpoint-storage-api</name>
-    <distributionManagement>
-        <relocation>
+    <name>SeaTunnel : Storage plugin compatibility parent : imap-storage-plugins</name>
+    <!-- External plugins have their own project version. Publish the SeaTunnel versions
+         used by the storage API, including its inherited config-shade dependency. -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.apache.seatunnel</groupId>
+                <artifactId>seatunnel-config-shade</artifactId>
+                <version>${revision}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+    <dependencies>
+        <dependency>
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-engine-store-api</artifactId>
-        </relocation>
-    </distributionManagement>
+            <version>${revision}</version>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+                <configuration>
+                    <pomElements>
+                        <build>remove</build>
+                        <dependencies>interpolate</dependencies>
+                        <dependencyManagement>interpolate</dependencyManagement>
+                    </pomElements>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

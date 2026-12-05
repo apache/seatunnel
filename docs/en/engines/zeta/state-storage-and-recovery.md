@@ -30,7 +30,7 @@ Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`,
 
 On upgrade, Maven resolves the 3.1.0 coordinates `serializer-api` and `serializer-protobuf` to `seatunnel-engine-serializer-api` and `seatunnel-engine-serializer-protobuf`, respectively.
 
-The distribution installs these providers in `lib/`. Maven users can keep the 3.1.0 storage coordinates when updating the version. Their relocation POMs resolve the corresponding engine artifacts.
+The distribution installs these providers in `lib/`. Maven users can update the version of a 3.1.0 storage dependency and keep its artifact ID. External plugins that use `imap-storage-plugins` or `checkpoint-storage-plugins` as their Maven parent or as a dependency of type `pom` still receive the corresponding storage API.
 
 | Artifact | Responsibility |
 |---|---|

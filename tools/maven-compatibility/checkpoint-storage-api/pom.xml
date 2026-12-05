@@ -20,15 +20,15 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../pom.xml</relativePath>
+        <relativePath>../../../seatunnel-engine/pom.xml</relativePath>
     </parent>
-    <artifactId>serializer-protobuf</artifactId>
+    <artifactId>checkpoint-storage-api</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Maven relocation : serializer-protobuf</name>
+    <name>SeaTunnel : Maven relocation : checkpoint-storage-api</name>
     <distributionManagement>
         <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-serializer-protobuf</artifactId>
+            <artifactId>seatunnel-engine-store-api</artifactId>
         </relocation>
     </distributionManagement>
 </project>

@@ -31,7 +31,7 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 
 升级时，Maven 会将 3.1.0 的 `serializer-api` 和 `serializer-protobuf` 分别解析到 `seatunnel-engine-serializer-api` 和 `seatunnel-engine-serializer-protobuf`。
 
-发行包在 `lib/` 装配存储实现。使用 Maven 的用户可以沿用 3.1.0 的存储坐标，更新版本后由 relocation POM 解析到对应的引擎制品。
+发行包在 `lib/` 装配存储实现。使用 Maven 的用户可以沿用 3.1.0 存储制品的 artifactId，只更新版本号。外部插件若将 `imap-storage-plugins` 或 `checkpoint-storage-plugins` 用作 Maven 父 POM，或将其声明为 `pom` 类型的依赖，升级后仍能使用相应的存储 API。
 
 | 制品 | 职责 |
 |---|---|

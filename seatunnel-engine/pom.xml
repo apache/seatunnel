@@ -34,21 +34,22 @@
         <module>seatunnel-engine-planner</module>
         <module>seatunnel-engine-runtime</module>
         <module>seatunnel-engine-ui</module>
-        <module>maven-relocations/seatunnel-engine-common</module>
-        <module>maven-relocations/seatunnel-engine-core</module>
-        <module>maven-relocations/seatunnel-engine-client</module>
-        <module>maven-relocations/seatunnel-engine-server</module>
-        <module>maven-relocations/imap-storage-api</module>
-        <module>maven-relocations/checkpoint-storage-api</module>
-        <module>maven-relocations/imap-storage-file</module>
-        <module>maven-relocations/checkpoint-storage-local-file</module>
-        <module>maven-relocations/checkpoint-storage-hdfs</module>
-        <module>maven-relocations/imap-storage-plugins</module>
-        <module>maven-relocations/checkpoint-storage-plugins</module>
-        <module>maven-relocations/seatunnel-engine-storage</module>
-        <module>maven-relocations/seatunnel-engine-serializer</module>
-        <module>maven-relocations/serializer-api</module>
-        <module>maven-relocations/serializer-protobuf</module>
+        <!-- Publish the relocation and storage plugin parent POMs used by 3.1.0 consumers. -->
+        <module>../tools/maven-compatibility/seatunnel-engine-common</module>
+        <module>../tools/maven-compatibility/seatunnel-engine-core</module>
+        <module>../tools/maven-compatibility/seatunnel-engine-client</module>
+        <module>../tools/maven-compatibility/seatunnel-engine-server</module>
+        <module>../tools/maven-compatibility/imap-storage-api</module>
+        <module>../tools/maven-compatibility/checkpoint-storage-api</module>
+        <module>../tools/maven-compatibility/imap-storage-file</module>
+        <module>../tools/maven-compatibility/checkpoint-storage-local-file</module>
+        <module>../tools/maven-compatibility/checkpoint-storage-hdfs</module>
+        <module>../tools/maven-compatibility/imap-storage-plugins</module>
+        <module>../tools/maven-compatibility/checkpoint-storage-plugins</module>
+        <module>../tools/maven-compatibility/seatunnel-engine-storage</module>
+        <module>../tools/maven-compatibility/seatunnel-engine-serializer</module>
+        <module>../tools/maven-compatibility/serializer-api</module>
+        <module>../tools/maven-compatibility/serializer-protobuf</module>
     </modules>
     <properties>
         <!--  SeaTunnel Engine use     -->

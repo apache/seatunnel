@@ -20,15 +20,15 @@
         <groupId>org.apache.seatunnel</groupId>
         <artifactId>seatunnel-engine</artifactId>
         <version>${revision}</version>
-        <relativePath>../../pom.xml</relativePath>
+        <relativePath>../../../seatunnel-engine/pom.xml</relativePath>
     </parent>
-    <artifactId>seatunnel-engine-common</artifactId>
+    <artifactId>checkpoint-storage-hdfs</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Maven relocation : seatunnel-engine-common</name>
+    <name>SeaTunnel : Maven relocation : checkpoint-storage-hdfs</name>
     <distributionManagement>
         <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
+            <artifactId>seatunnel-engine-store-checkpoint-hdfs</artifactId>
         </relocation>
     </distributionManagement>
 </project>
