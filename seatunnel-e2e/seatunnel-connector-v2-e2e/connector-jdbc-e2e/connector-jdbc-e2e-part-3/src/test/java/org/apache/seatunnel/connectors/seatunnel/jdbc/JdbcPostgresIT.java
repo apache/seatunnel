@@ -42,6 +42,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormatB
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.SimpleJdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialectLoader;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb.DuckDBTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.JdbcBatchStatementExecutor;
@@ -982,6 +984,96 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
             boolean createIndex) {
         postgresCatalog.createTable(targetTablePath, catalogTable, false, createIndex);
         Assertions.assertTrue(postgresCatalog.tableExists(targetTablePath));
+    }
+
+    /**
+     * Verifies native PostgreSQL parameter types through the runtime dialect and real driver.
+     *
+     * <p>This preserves the driver boundary when dialects are selected for runtime execution.
+     */
+    @Test
+    public void testJsonAndUuidPreparedParameterTypes() throws Exception {
+        String[] types = {"json", "jsonb", "uuid"};
+        TableSchema.Builder schemaBuilder = TableSchema.builder();
+        for (String type : types) {
+            schemaBuilder.column(
+                    PhysicalColumn.builder()
+                            .name(type)
+                            .dataType(BasicType.STRING_TYPE)
+                            .sourceType(type)
+                            .build());
+        }
+        TableSchema schema = schemaBuilder.build();
+        // Both paths use the real PostgreSQL driver here; the Greenplum URL selects its converter.
+        for (String url :
+                new String[] {
+                    POSTGRESQL_CONTAINER.getJdbcUrl(),
+                    "jdbc:pivotal:greenplum://localhost:5432;DatabaseName=test"
+                }) {
+            JdbcDialect dialect = JdbcDialectLoader.load(url, "postgres", null, "", null);
+            try (Connection connection = getJdbcConnection();
+                    PreparedStatement statement =
+                            connection.prepareStatement(
+                                    "SELECT pg_typeof(?)::text, pg_typeof(?)::text, pg_typeof(?)::text")) {
+                dialect.getRowConverter()
+                        .toExternal(
+                                schema,
+                                schema,
+                                new SeaTunnelRow(
+                                        new Object[] {
+                                            "{\"key\":\"value\"}",
+                                            "{\"key\":\"value\"}",
+                                            "123e4567-e89b-12d3-a456-426614174000"
+                                        }),
+                                statement);
+                try (ResultSet result = statement.executeQuery()) {
+                    Assertions.assertTrue(result.next());
+                    for (int i = 0; i < types.length; i++) {
+                        Assertions.assertEquals(
+                                url.equals(POSTGRESQL_CONTAINER.getJdbcUrl())
+                                        ? types[i]
+                                        : "character varying",
+                                result.getString(i + 1));
+                    }
+                    Assertions.assertFalse(result.next());
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testCustomQueryAcceptsUuidSourceAsText() throws Exception {
+        try (Connection connection = getJdbcConnection();
+                Statement query = connection.createStatement();
+                ResultSet source =
+                        query.executeQuery(
+                                "SELECT '123e4567-e89b-12d3-a456-426614174000'::uuid AS id");
+                PreparedStatement customQuery =
+                        connection.prepareStatement("SELECT char_length(?)")) {
+            Assertions.assertTrue(source.next());
+            TableSchema input =
+                    TableSchema.builder()
+                            .column(
+                                    PhysicalColumn.builder()
+                                            .name("id")
+                                            .dataType(BasicType.STRING_TYPE)
+                                            .sourceType(source.getMetaData().getColumnTypeName(1))
+                                            .build())
+                            .build();
+            JdbcDialect dialect =
+                    JdbcDialectLoader.load(
+                            POSTGRESQL_CONTAINER.getJdbcUrl(), "postgres", null, "", null);
+            dialect.getRowConverter()
+                    .toExternal(
+                            input,
+                            null,
+                            new SeaTunnelRow(new Object[] {source.getString(1)}),
+                            customQuery);
+            try (ResultSet result = customQuery.executeQuery()) {
+                Assertions.assertTrue(result.next());
+                Assertions.assertEquals(36, result.getInt(1));
+            }
+        }
     }
 
     @TestTemplate
