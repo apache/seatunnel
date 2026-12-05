@@ -77,6 +77,7 @@ connector-http-intercom
 connector-http-typeform
 connector-http-matomo
 connector-http-mailchimp
+connector-http-pipedrive
 connector-http-amplitude
 connector-http-aha
 connector-http-feishu
