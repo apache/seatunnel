@@ -53,6 +53,9 @@ import java.util.Optional;
 @Slf4j
 public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
 
+    // Preserve the serialization identity from before the string-read hook was introduced.
+    private static final long serialVersionUID = -3491972169969348866L;
+
     protected static final String[] TYPE_ARRAY_STRING = new String[0];
     protected static final Boolean[] TYPE_ARRAY_BOOLEAN = new Boolean[0];
     protected static final Byte[] TYPE_ARRAY_BYTE = new Byte[0];
@@ -79,7 +82,7 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             int resultSetIndex = fieldIndex + 1;
             switch (seaTunnelDataType.getSqlType()) {
                 case STRING:
-                    fields[fieldIndex] = JdbcFieldTypeUtils.getString(rs, resultSetIndex);
+                    fields[fieldIndex] = readString(rs, resultSetIndex);
                     break;
                 case BOOLEAN:
                     fields[fieldIndex] = JdbcFieldTypeUtils.getBoolean(rs, resultSetIndex);
@@ -141,6 +144,14 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             }
         }
         return new SeaTunnelRow(fields);
+    }
+
+    /**
+     * Keeps the existing text and BLOB conversion unless a dialect specializes string reads without
+     * changing the value returned by the driver.
+     */
+    protected String readString(ResultSet rs, int resultSetIndex) throws SQLException {
+        return JdbcFieldTypeUtils.getString(rs, resultSetIndex);
     }
 
     protected LocalTime readTime(ResultSet rs, int resultSetIndex) throws SQLException {

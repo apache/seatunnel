@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql;
 
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
@@ -29,9 +30,14 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.starrocks
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import javax.sql.rowset.serial.SerialBlob;
+
+import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -171,5 +177,98 @@ public class MysqlJdbcRowConverterTest {
         ArgumentCaptor<Timestamp> timestamp = ArgumentCaptor.forClass(Timestamp.class);
         verify(statement).setTimestamp(org.mockito.ArgumentMatchers.eq(1), timestamp.capture());
         assertEquals(expected.getNano(), timestamp.getValue().getNanos());
+    }
+
+    @Test
+    public void testStringReadPreservesDriverDecodingAndNulls() throws SQLException {
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("value")
+                                        .dataType(BasicType.STRING_TYPE)
+                                        .build())
+                        .build();
+        MysqlJdbcRowConverter converter = new MysqlJdbcRowConverter();
+        ResultSet rs = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(rs.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnClassName(1)).thenReturn(String.class.getName());
+        // Object and string getters can use different CLOB encodings.
+        for (String expected : new String[] {"中文é", "", null}) {
+            when(rs.getObject(1)).thenReturn(expected == null ? null : "object getter value");
+            when(rs.getString(1)).thenReturn(expected);
+            assertEquals(expected, converter.toInternal(rs, schema).getField(0));
+        }
+        ResultSet starRocks = mock(ResultSet.class);
+        when(starRocks.getObject(1)).thenReturn("legacy");
+        when(starRocks.getString(1)).thenReturn("legacy");
+        assertEquals(
+                "legacy",
+                new StarRocksDialect().getRowConverter().toInternal(starRocks, schema).getField(0));
+        verify(starRocks, never()).getMetaData();
+    }
+
+    @Test
+    public void testStringReadPreservesBlobFallbackAndRelease() throws SQLException {
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("value")
+                                        .dataType(BasicType.STRING_TYPE)
+                                        .build())
+                        .build();
+        MysqlJdbcRowConverter converter = new MysqlJdbcRowConverter();
+        String expected = "中文 Blob é";
+        for (boolean metadataSupported : new boolean[] {true, false}) {
+            ResultSet rs = mock(ResultSet.class);
+            ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+            when(metadata.getColumnClassName(1)).thenReturn(java.sql.Blob.class.getName());
+            if (metadataSupported) {
+                when(rs.getMetaData()).thenReturn(metadata);
+            } else {
+                when(rs.getMetaData()).thenThrow(new SQLFeatureNotSupportedException());
+            }
+            SerialBlob blob = new SerialBlob(expected.getBytes(StandardCharsets.UTF_8));
+            when(rs.getObject(1)).thenReturn(blob);
+            when(rs.getString(1)).thenReturn("driver Blob locator");
+            assertEquals(expected, converter.toInternal(rs, schema).getField(0));
+            assertThrows(SQLException.class, blob::length);
+        }
+    }
+
+    @Test
+    public void testStringReadTracksTheCurrentResultSet() throws SQLException {
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("value")
+                                        .dataType(BasicType.STRING_TYPE)
+                                        .build())
+                        .build();
+        MysqlJdbcRowConverter converter = new MysqlJdbcRowConverter();
+        ResultSet text = mock(ResultSet.class);
+        ResultSetMetaData textMetadata = mock(ResultSetMetaData.class);
+        when(text.getMetaData()).thenReturn(textMetadata);
+        when(textMetadata.getColumnClassName(1)).thenReturn(String.class.getName());
+        when(text.getObject(1)).thenReturn("object getter value");
+        when(text.getString(1)).thenReturn("first");
+        assertEquals("first", converter.toInternal(text, schema).getField(0));
+
+        ResultSet binary = mock(ResultSet.class);
+        ResultSetMetaData binaryMetadata = mock(ResultSetMetaData.class);
+        when(binary.getMetaData()).thenReturn(binaryMetadata);
+        when(binaryMetadata.getColumnClassName(1)).thenReturn(java.sql.Blob.class.getName());
+        String expected = "中文 Blob é";
+        SerialBlob blob = new SerialBlob(expected.getBytes(StandardCharsets.UTF_8));
+        when(binary.getObject(1)).thenReturn(blob);
+        when(binary.getString(1)).thenReturn("driver Blob locator");
+        assertEquals(expected, converter.toInternal(binary, schema).getField(0));
+        assertThrows(SQLException.class, blob::length);
+
+        when(text.getString(1)).thenReturn("second");
+        assertEquals("second", converter.toInternal(text, schema).getField(0));
     }
 }
