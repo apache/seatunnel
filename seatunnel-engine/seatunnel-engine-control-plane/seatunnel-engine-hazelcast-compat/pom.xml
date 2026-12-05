@@ -26,7 +26,7 @@
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-rpc</artifactId>
+            <artifactId>seatunnel-engine-rpc-core</artifactId>
             <version>${project.version}</version>
         </dependency>
         <dependency>

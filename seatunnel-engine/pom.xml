@@ -120,7 +120,7 @@
                                         <excludes>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-runtime</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-planner</exclude>
-                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc-core</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-common</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-core</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-client</exclude>

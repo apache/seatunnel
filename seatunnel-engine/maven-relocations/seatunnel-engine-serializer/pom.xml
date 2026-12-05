@@ -28,7 +28,7 @@
     <distributionManagement>
         <relocation>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-rpc-parent</artifactId>
+            <artifactId>seatunnel-engine-rpc</artifactId>
         </relocation>
     </distributionManagement>
 </project>

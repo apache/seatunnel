@@ -21,9 +21,9 @@
         <artifactId>seatunnel-engine-control-plane</artifactId>
         <version>${revision}</version>
     </parent>
-    <artifactId>seatunnel-engine-rpc-parent</artifactId>
+    <artifactId>seatunnel-engine-rpc</artifactId>
     <packaging>pom</packaging>
-    <name>SeaTunnel : Engine : RPC Parent</name>
+    <name>SeaTunnel : Engine : RPC :</name>
     <modules>
         <module>seatunnel-engine-protocol</module>
         <module>seatunnel-engine-rpc-core</module>
