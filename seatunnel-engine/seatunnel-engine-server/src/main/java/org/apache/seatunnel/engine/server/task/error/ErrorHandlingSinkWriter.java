@@ -174,6 +174,12 @@ public class ErrorHandlingSinkWriter<T, CommT, StateT> implements SinkWriter<T, 
         delegate.abortPrepare();
     }
 
+    /** Completion failures are lifecycle errors, not individual records eligible for routing. */
+    @Override
+    public void finish() throws IOException {
+        delegate.finish();
+    }
+
     @Override
     public void close() throws IOException {
         IOException closeException = null;

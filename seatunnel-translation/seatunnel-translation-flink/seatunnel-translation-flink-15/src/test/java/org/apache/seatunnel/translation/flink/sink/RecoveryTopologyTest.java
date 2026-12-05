@@ -202,17 +202,20 @@ class RecoveryTopologyTest {
     @Test
     void testWrappingPreservesAdapterCapabilitiesAndOperatorIds() {
         for (boolean localCommitter : new boolean[] {false, true}) {
-            FlinkSink<SeaTunnelRow, String, String, String> legacy =
-                    new FlinkSink<>(
-                            new RecordingSink(localCommitter, true), Collections.emptyList(), 2);
-            Sink<SeaTunnelRow> original = SinkV1Adapter.wrap(legacy);
-            Sink<SeaTunnelRow> wrapped = RecoveryAwareSink.wrap(legacy);
-            Assertions.assertEquals(
-                    original instanceof StatefulSink, wrapped instanceof StatefulSink);
-            Assertions.assertEquals(
-                    original instanceof WithPostCommitTopology,
-                    wrapped instanceof WithPostCommitTopology);
-            Assertions.assertEquals(actualOperatorIds(original), actualOperatorIds(wrapped));
+            for (boolean writerState : new boolean[] {false, true}) {
+                FlinkSink<SeaTunnelRow, String, String, String> legacy =
+                        new FlinkSink<>(
+                                new RecordingSink(localCommitter, true, writerState),
+                                Collections.emptyList(),
+                                2);
+                Sink<SeaTunnelRow> original = SinkV1Adapter.wrap(legacy);
+                Sink<SeaTunnelRow> wrapped = RecoveryAwareSink.wrap(legacy);
+                Assertions.assertEquals(writerState, wrapped instanceof StatefulSink);
+                Assertions.assertEquals(
+                        original instanceof WithPostCommitTopology,
+                        wrapped instanceof WithPostCommitTopology);
+                Assertions.assertEquals(actualOperatorIds(original), actualOperatorIds(wrapped));
+            }
         }
         FlinkSink<SeaTunnelRow, String, String, String> noGlobal =
                 new FlinkSink<>(new RecordingSink(false, false), Collections.emptyList(), 2);
@@ -309,10 +312,17 @@ class RecoveryTopologyTest {
             implements SeaTunnelSink<SeaTunnelRow, String, String, String> {
         private final boolean localCommitter;
         private final boolean aggregatedCommitter;
+        private final boolean writerState;
 
         private RecordingSink(boolean localCommitter, boolean aggregatedCommitter) {
+            this(localCommitter, aggregatedCommitter, true);
+        }
+
+        private RecordingSink(
+                boolean localCommitter, boolean aggregatedCommitter, boolean writerState) {
             this.localCommitter = localCommitter;
             this.aggregatedCommitter = aggregatedCommitter;
+            this.writerState = writerState;
         }
 
         @Override
@@ -359,7 +369,7 @@ class RecoveryTopologyTest {
 
         @Override
         public Optional<Serializer<String>> getWriterStateSerializer() {
-            return Optional.of(new DefaultSerializer<>());
+            return writerState ? Optional.of(new DefaultSerializer<>()) : Optional.empty();
         }
     }
 

@@ -42,6 +42,7 @@ import org.apache.flink.runtime.execution.SuppressRestartsException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -63,6 +64,42 @@ import static org.mockito.Mockito.when;
  * acknowledgements without sink mutation.
  */
 class FlinkSinkWriterTest {
+
+    @Test
+    void inputCompletionPrecedesFinalCommitAndIsNotCalledByCleanup() throws Exception {
+        SinkWriter<SeaTunnelRow, String, String> delegate = Mockito.mock(SinkWriter.class);
+        Mockito.when(delegate.prepareCommit(Mockito.anyLong())).thenReturn(Optional.empty());
+        Mockito.when(delegate.snapshotState(Mockito.anyLong())).thenReturn(Collections.emptyList());
+        FlinkSinkWriter<String, String> writer =
+                new FlinkSinkWriter<>(delegate, createInitContext(), new RecordingContext(), 1L);
+        writer.flush(false);
+        writer.prepareCommit();
+        Mockito.verify(delegate, Mockito.never()).finish();
+        Mockito.clearInvocations(delegate);
+        writer.flush(true);
+        writer.prepareCommit();
+        org.mockito.InOrder order = Mockito.inOrder(delegate);
+        order.verify(delegate).finish();
+        order.verify(delegate).prepareCommit(Mockito.anyLong());
+        Mockito.clearInvocations(delegate);
+        writer.close();
+        Mockito.verify(delegate, Mockito.never()).finish();
+        Mockito.verify(delegate).close();
+    }
+
+    @Test
+    void incompleteInputFailsBeforeFinalCommit() throws Exception {
+        SinkWriter<SeaTunnelRow, String, String> delegate = Mockito.mock(SinkWriter.class);
+        IOException failure = new IOException("incomplete input");
+        Mockito.doThrow(failure).when(delegate).finish();
+        FlinkSinkWriter<String, String> writer =
+                new FlinkSinkWriter<>(delegate, createInitContext(), new RecordingContext(), 1L);
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(IOException.class, () -> writer.flush(true)));
+        Mockito.verify(delegate, Mockito.never()).prepareCommit(Mockito.anyLong());
+        writer.close();
+        Mockito.verify(delegate).close();
+    }
 
     @Test
     void testSchemaChangeEventDoesNotWriteDataRow() throws Exception {

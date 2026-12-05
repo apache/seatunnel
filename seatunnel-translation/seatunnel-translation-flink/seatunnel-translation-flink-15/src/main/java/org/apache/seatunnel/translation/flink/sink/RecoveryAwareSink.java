@@ -41,21 +41,31 @@ public final class RecoveryAwareSink<InputT, CommT, StateT>
     private final StatefulSink<InputT, FlinkWriterState<StateT>> stateful;
     private final WithPostCommitTopology<InputT, CommitWrapper<CommT>> committing;
 
-    private RecoveryAwareSink(Sink<InputT> delegate) {
-        stateful = (StatefulSink<InputT, FlinkWriterState<StateT>>) delegate;
-        committing = (WithPostCommitTopology<InputT, CommitWrapper<CommT>>) delegate;
+    private RecoveryAwareSink(
+            StatefulSink<InputT, FlinkWriterState<StateT>> stateful,
+            WithPostCommitTopology<InputT, CommitWrapper<CommT>> committing) {
+        this.stateful = stateful;
+        this.committing = committing;
     }
 
     public static <I, C, S, G> Sink<I> wrap(FlinkSink<I, C, S, G> sink) {
         Sink<I> delegate = SinkV1Adapter.wrap(new RecoverableLegacySink<>(sink));
         if (delegate instanceof WithPostCommitTopology) {
+            WithPostCommitTopology<I, CommitWrapper<C>> committing =
+                    (WithPostCommitTopology<I, CommitWrapper<C>>) delegate;
             if (delegate instanceof StatefulSink) {
-                return new RecoveryAwareSink<>(delegate);
+                return new RecoveryAwareSink<>(
+                        (StatefulSink<I, FlinkWriterState<S>>) delegate, committing);
             }
-            // SinkV1Adapter exposes aggregate-only sinks without StatefulSink, even when the
-            // legacy sink offers writer state. Preserve that capability and operator-state shape.
-            return new CommittingRecoveryAwareSink<>(
-                    (WithPostCommitTopology<I, CommitWrapper<C>>) delegate);
+            if (sink.getWriterStateSerializer().isPresent()) {
+                // Flink's aggregate-only V1 adapter omits StatefulSink. Adapt the writer
+                // independently so the operator checkpoints it, retaining the commit topology.
+                StatefulSink<I, FlinkWriterState<S>> stateful =
+                        (StatefulSink<I, FlinkWriterState<S>>)
+                                SinkV1Adapter.wrap(new WriterStateSink<>(sink));
+                return new RecoveryAwareSink<>(stateful, committing);
+            }
+            return new CommittingRecoveryAwareSink<>(committing);
         }
         return delegate;
     }
@@ -85,6 +95,54 @@ public final class RecoveryAwareSink<InputT, CommT, StateT>
 
     public void addPostCommitTopology(DataStream<CommittableMessage<CommitWrapper<CommT>>> stream) {
         committing.addPostCommitTopology(new RecoveryDataStream<>(stream));
+    }
+
+    /** Exposes the existing writer state without changing the independently adapted committers. */
+    private static final class WriterStateSink<I, C, S, G>
+            implements org.apache.flink.api.connector.sink.Sink<
+                    I, CommitWrapper<C>, FlinkWriterState<S>, G> {
+        private final FlinkSink<I, C, S, G> delegate;
+
+        private WriterStateSink(FlinkSink<I, C, S, G> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public org.apache.flink.api.connector.sink.SinkWriter<
+                        I, CommitWrapper<C>, FlinkWriterState<S>>
+                createWriter(
+                        org.apache.flink.api.connector.sink.Sink.InitContext context,
+                        List<FlinkWriterState<S>> states)
+                        throws IOException {
+            return delegate.createWriter(context, states);
+        }
+
+        @Override
+        public Optional<SimpleVersionedSerializer<FlinkWriterState<S>>> getWriterStateSerializer() {
+            return delegate.getWriterStateSerializer();
+        }
+
+        @Override
+        public Optional<org.apache.flink.api.connector.sink.Committer<CommitWrapper<C>>>
+                createCommitter() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<org.apache.flink.api.connector.sink.GlobalCommitter<CommitWrapper<C>, G>>
+                createGlobalCommitter() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<SimpleVersionedSerializer<CommitWrapper<C>>> getCommittableSerializer() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<SimpleVersionedSerializer<G>> getGlobalCommittableSerializer() {
+            return Optional.empty();
+        }
     }
 
     private static final class CommittingRecoveryAwareSink<I, C>

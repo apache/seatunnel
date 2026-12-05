@@ -47,6 +47,11 @@ public interface Barrier {
         return prepareClose();
     }
 
+    /** Whether this task has exhausted its input, excluding resumable savepoint stops. */
+    default boolean isEndOfInput(TaskLocation task) {
+        return false;
+    }
+
     /**
      * Indicates a list of tasks that have been closed.
      *

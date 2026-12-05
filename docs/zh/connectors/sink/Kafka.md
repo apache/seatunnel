@@ -62,8 +62,9 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 | kafka_message_value_fields | Array  | 否    | -    | 配置哪些字段作为 kafka 消息的 value。如果没有指定，则将使用行中的所有字段（除了 `kafka_headers_fields` 中的字段）。 注意：此选项不支持 `native`, `compatible_debezium_json` 和 `compatible_kafka_connect_json` 格式。                                                                                      |
 | partition            | Int    | 否    | -    | 可以指定分区，所有消息都会发送到此分区                                                                                                                                                                                                                                                |
 | assign_partitions    | Array  | 否    | -    | 可以根据消息的内容决定发送哪个分区,该参数的作用是分发信息                                                                                                                                                                                                                                      |
-| transaction_prefix   | String | 否    | -    | 当 `semantics` 为 `EXACTLY_ONCE` 时，生产者会把消息写入 Kafka 事务。Kafka 通过 transaction id 区分不同事务，因此不同作业应使用不同前缀。                                                                                                                                           |
+| transaction_prefix   | String | 否    | -    | 当 `semantics` 为 `EXACTLY_ONCE` 时，生产者会把消息写入 Kafka 事务。Kafka 通过 transaction id 区分不同事务，因此每个同时运行的 Sink 应使用不同前缀，同一作业的多个 Sink 也一样。                                                                                                                                           |
 | format               | String | 否    | json | 数据格式。默认格式是json。可选 text, canal_json, debezium_json, compatible_debezium_json, ogg_json, maxwell_json, avro, protobuf 和 native。如果使用 json 或 text 格式，默认字段分隔符是 `,`。如果自定义分隔符，请添加 `field_delimiter` 选项。如果使用 canal 格式，请参考 [canal-json](../formats/canal-json.md)。如果使用 debezium 格式，请参阅 [debezium-json](../formats/debezium-json.md) 了解详细信息 |
+| merge_update_event  | boolean | 否   | false | 必须使用 `format = "canal_json"` 并配置非空的 `partition_key_fields`。同一源记录的相邻前后镜像合并为一条 Canal `UPDATE`，具体限制见下文。 |
 | field_delimiter      | String | 否    | ,    | 自定义数据格式的字段分隔符                                                                                                                                                                                                                                                      |
 | common-options       |        | 否    | -    | Sink插件常用参数，请参考 [Sink常用选项 ](../common-options/sink-common-options.md) 了解详情                                                                                                                                                                                                         |
 |protobuf_message_name|String|否|-| format配置为protobuf时生效，取Message名称                                                                                                                                                                                                                                    |
@@ -95,7 +96,37 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 在 AT_LEAST_ONCE 中，生产者将等待 Kafka 缓冲区中所有未完成的消息在检查点上被 Kafka 生产者确认，该模式下能保证数据至少写入kafka一次，即使任务失败
 NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢失，并且消息可能会重复，该模式下，任务失败重试可能会产生数据丢失或重复。
 
-使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并确保每个运行中的作业使用唯一的 `transaction_prefix`。多个作业复用同一个事务前缀，可能导致 Kafka 事务冲突。
+使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并为每个同时运行的 Kafka Sink 配置唯一的 `transaction_prefix`，同一作业中的多个 Sink 也一样。多个 Sink 复用事务前缀可能导致 Kafka 事务冲突。
+
+新建的并行 writer 会在配置的前缀后追加子任务索引；单 writer 保留配置的前缀。未配置前缀时，每个新 writer 使用基于 UUID 的前缀。恢复时沿用 checkpoint 中保存的前缀，以便使用原事务 ID 隔离未完成的事务。旧并行作业若共用配置前缀，恢复后仍可能相互隔离；采用新 ID 需要计划一次不带旧 Sink 状态的重启，并核对源端位点。
+
+### Canal 元数据与字段投影
+
+以下修正即使在 `merge_update_event = false` 时也生效：通过 `kafka_headers_fields` 或 `kafka_message_value_fields` 投影字段时，Canal `ts` 保留记录事件时间，不再丢失。记录缺少 database、table 或事件时间时，对应字段输出 null，不再沿用上一条记录的元数据。下游应明确处理缺失元数据。
+
+### 合并更新事件
+
+当 `format = "canal_json"` 且 `merge_update_event = true` 时，必须配置非空的 `partition_key_fields` 来唯一标识源记录（通常使用主键），同一记录的变更必须有序到达同一个 writer。同表、同键、同 topic 的相邻 BEFORE/AFTER 合并为一条 Canal UPDATE，完整前后镜像分别写入 `old` 和 `data`。默认 false 保留 DELETE/INSERT 行为。
+
+Writer 缓存序列化字节与路由，上游复用行对象不会改变前镜像。所有 semantics 模式的 checkpoint 均保存缓存，旧 checkpoint 没有缓存字段时仍可恢复。含待配对缓存的状态必须保持 writer 分配、并行度并继续启用合并，扩缩容或关闭合并会明确拒绝。这不会提升所选模式的投递保证。
+
+交错事件及键、topic、表变化保留 DELETE/INSERT，不会合并无关记录。配对使用包括 schema 在内的完整源表 ID。未配对 AFTER 输出 INSERT；正常输入结束时若仍有 BEFORE，writer 会在最终 prepare/commit 之前报错。取消和失败清理只释放资源，不会触发完整性校验。Zeta 和 Flink 的普通 checkpoint 及不排空输入的 savepoint 保留未配对镜像，恢复后可与 AFTER 配对。Spark 在每个分区 writer（包括每个微批）提交前校验完整性，不在微批间携带 writer 状态，因此完整更新必须在同一分区的同一微批内提供两个镜像。不会静默丢弃 BEFORE 或发送 tombstone。
+
+所有键字段均不能为 null。开启合并后，Kafka key 使用固定 INSERT 类型、不带事件时间的 Canal 外层结构，确保不同变更类型的 key 字节一致。消息 value 仍携带真实变更类型和事件时间，使用 `kafka_message_value_fields` 投影时也会保留。必须使用 Kafka 默认的按键分区方式；`assign_partitions`、自定义 `kafka.config.partitioner.class` 和 `partitioner.ignore.keys=true` 会被拒绝，因为这些配置无法保证相同路由。
+
+以下示例适用于以 `id` 为主键、同键变更有序的 CDC 流：
+
+```hocon
+sink {
+  Kafka {
+    bootstrap.servers = "kafka:9092"
+    topic = "orders"
+    format = "canal_json"
+    merge_update_event = true
+    partition_key_fields = ["id"]
+  }
+}
+```
 
 ### 分区关键字段
 
@@ -431,7 +462,7 @@ sink {
 }
 ```
 
-注意：每个作业都必须使用唯一的 `transaction_prefix`。Kafka 通过 transactional id 区分事务，跨作业复用相同前缀会导致事务冲突。
+注意：每个同时运行的 Kafka Sink 都必须使用唯一的 `transaction_prefix`，同一作业的多个 Sink 也一样。并行度大于 1 的新 writer 使用 `<prefix>-subtask-<index>-<checkpoint>` 事务 ID，Kafka ACL 需要覆盖此格式。
 
 ### NATIVE 格式下的 Header 转发
 
@@ -475,7 +506,7 @@ SeaTunnel Kafka Sink 本身不会主动创建 Kafka topic，只是向配置的 `
 ### 如何实现精确一次（exactly-once）写入？
 
 将 `semantics` 设为 `EXACTLY_ONCE` 以启用精确一次语义，并配置 `transaction_prefix`
-为每个任务提供唯一的 Kafka 事务 ID 前缀。SeaTunnel 会将 Kafka 事务与 checkpoint 协调来实现 exactly-once：
+为每个同时运行的 Kafka Sink 提供唯一的事务 ID 前缀。SeaTunnel 会将 Kafka 事务与 checkpoint 协调来实现 exactly-once：
 
 ```hocon
 sink {
