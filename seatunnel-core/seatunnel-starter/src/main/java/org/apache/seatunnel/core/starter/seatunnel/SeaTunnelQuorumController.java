@@ -295,6 +295,7 @@ public class SeaTunnelQuorumController {
                         "Cannot resolve the host of controller " + clusterConfig.getNodeId(), e);
             }
             GrpcWorkerRpcTransport transport = workerTransport;
+            GrpcRpcClient agentClient = workerClient;
             QuorumCoordinatorRuntime coordinatorRuntime =
                     new QuorumCoordinatorRuntime(
                             plane.coordinator().membership(),
@@ -312,7 +313,13 @@ public class SeaTunnelQuorumController {
                                     new QuorumResourceManager(
                                             engineConfig,
                                             plane.coordinator().membership(),
-                                            transport)));
+                                            transport,
+                                            agentClient,
+                                            () -> plane.coordinator().epoch(),
+                                            () ->
+                                                    coordinatorAddress.getHost()
+                                                            + ":"
+                                                            + coordinatorAddress.getPort())));
             CoordinatorRpcService.register(dispatcher, node);
             // Workers report state and locate each other's task groups through the coordinator,
             // and the checkpoint coordinator receives the reports tasks send to the master.

@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Ra
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerAttributes;
 import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerWaitQueue;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
@@ -50,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -82,6 +84,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     private volatile DedicatedWorkerWaitQueue dedicatedWorkerWaitQueue;
     private volatile long dedicatedWorkerWaitTimeoutMillis;
+    /** Per-job replacement queues; a dedicated job waits only for its own workers. */
+    private final Map<Long, DedicatedWait> dedicatedWaits = new ConcurrentHashMap<>();
+    /** Jobs whose slot requests may only match workers they own. */
+    private final Set<Long> dedicatedJobs = ConcurrentHashMap.newKeySet();
 
     // Track master-side slot request cost without changing allocation behavior.
     private final AtomicLong requestSlotOperationSuccessCount = new AtomicLong();
@@ -217,16 +223,59 @@ public abstract class AbstractResourceManager implements ResourceManager {
         this.dedicatedWorkerWaitTimeoutMillis = timeoutMillis;
     }
 
+    /**
+     * Registers the dedicated wait of one job.
+     *
+     * <p>Each dedicated job waits for its own replacement workers, so one job's replacement never
+     * wakes another job's pending request. The job is also marked dedicated: from now on its slot
+     * requests match only the workers it owns.
+     *
+     * @param jobId job being prepared
+     * @param queue queue woken by that job's replacement loop
+     * @param timeoutMillis longest time the job's request waits for a replacement
+     */
+    public void enableDedicatedWorkerWait(
+            long jobId, DedicatedWorkerWaitQueue queue, long timeoutMillis) {
+        Objects.requireNonNull(queue, "queue");
+        if (timeoutMillis <= 0) {
+            throw new IllegalArgumentException("timeoutMillis must be positive");
+        }
+        dedicatedJobs.add(jobId);
+        dedicatedWaits.put(jobId, new DedicatedWait(queue, timeoutMillis));
+    }
+
+    /**
+     * Stops treating a job as dedicated.
+     *
+     * <p>Called when the job reaches a terminal state and its workers have been reclaimed, so its
+     * queue and ownership filter do not outlive it.
+     *
+     * @param jobId finished job
+     */
+    public void clearDedicatedJob(long jobId) {
+        dedicatedJobs.remove(jobId);
+        dedicatedWaits.remove(jobId);
+    }
+
+    /** @return whether slot requests of this job match only its own workers */
+    public boolean isDedicatedJob(long jobId) {
+        return dedicatedJobs.contains(jobId);
+    }
+
     @Override
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
-        DedicatedWorkerWaitQueue queue = dedicatedWorkerWaitQueue;
+        DedicatedWait dedicated = dedicatedWaits.get(jobId);
+        DedicatedWorkerWaitQueue queue =
+                dedicated == null ? dedicatedWorkerWaitQueue : dedicated.queue;
         if (queue == null) {
             return applyResourcesNow(jobId, resourceProfile, tagFilter);
         }
+        long timeoutMillis =
+                dedicated == null ? dedicatedWorkerWaitTimeoutMillis : dedicated.timeoutMillis;
         CompletableFuture<List<SlotProfile>> result = new CompletableFuture<>();
-        requestWithDedicatedWait(queue, jobId, resourceProfile, tagFilter, result);
+        requestWithDedicatedWait(queue, timeoutMillis, jobId, resourceProfile, tagFilter, result);
         return result;
     }
 
@@ -240,6 +289,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
      */
     private void requestWithDedicatedWait(
             DedicatedWorkerWaitQueue queue,
+            long timeoutMillis,
             long jobId,
             List<ResourceProfile> resourceProfile,
             Map<String, String> tagFilter,
@@ -252,7 +302,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 result.completeExceptionally(e);
                 return;
             }
-            awaitReplacementThenRetry(queue, jobId, resourceProfile, tagFilter, result);
+            awaitReplacementThenRetry(
+                    queue, timeoutMillis, jobId, resourceProfile, tagFilter, result);
             return;
         }
         attempt.whenComplete(
@@ -260,7 +311,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                     if (error == null) {
                         result.complete(slots);
                     } else if (isNoEnoughResource(error)) {
-                        awaitReplacementThenRetry(queue, jobId, resourceProfile, tagFilter, result);
+                        awaitReplacementThenRetry(
+                                queue, timeoutMillis, jobId, resourceProfile, tagFilter, result);
                     } else {
                         result.completeExceptionally(error);
                     }
@@ -269,11 +321,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     private void awaitReplacementThenRetry(
             DedicatedWorkerWaitQueue queue,
+            long timeoutMillis,
             long jobId,
             List<ResourceProfile> resourceProfile,
             Map<String, String> tagFilter,
             CompletableFuture<List<SlotProfile>> result) {
-        CompletableFuture<Void> wait = queue.awaitWorker(jobId, dedicatedWorkerWaitTimeoutMillis);
+        CompletableFuture<Void> wait = queue.awaitWorker(jobId, timeoutMillis);
         wait.whenComplete(
                 (ignored, waitError) -> {
                     if (waitError != null) {
@@ -301,9 +354,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private CompletableFuture<List<SlotProfile>> applyResourcesNow(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter) {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        ConcurrentMap<Address, WorkerProfile> matchedWorker =
+                dedicatedJobs.contains(jobId)
+                        ? filterDedicatedWorkers(jobId)
+                        : filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
-            log.error("No matched worker with tag filter {}.", tagFilter);
+            if (dedicatedJobs.contains(jobId)) {
+                log.error("Dedicated job {} has no registered worker of its own.", jobId);
+            } else {
+                log.error("No matched worker with tag filter {}.", tagFilter);
+            }
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
@@ -519,6 +579,25 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
+    /**
+     * Selects the workers a dedicated job owns.
+     *
+     * <p>The ownership check is a hard constraint applied before any tag filter: a job never
+     * schedules on another job's worker, and an agent exposes no slots. The job's {@code
+     * tag_filter} selects the hosts its workers are launched on, not the workers themselves.
+     *
+     * @param jobId requesting job
+     * @return owned workers, as a snapshot so allocation cannot observe a registry mutation
+     */
+    private ConcurrentMap<Address, WorkerProfile> filterDedicatedWorkers(long jobId) {
+        return registerWorker.entrySet().stream()
+                .filter(
+                        e ->
+                                DedicatedWorkerAttributes.ownerJobId(e.getValue().getAttributes())
+                                        == jobId)
+                .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
     private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
             return registerWorker;
@@ -542,5 +621,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
                             return match;
                         })
                 .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /** Replacement queue and wait bound of one dedicated job. */
+    private static final class DedicatedWait {
+        private final DedicatedWorkerWaitQueue queue;
+        private final long timeoutMillis;
+
+        private DedicatedWait(DedicatedWorkerWaitQueue queue, long timeoutMillis) {
+            this.queue = queue;
+            this.timeoutMillis = timeoutMillis;
+        }
     }
 }

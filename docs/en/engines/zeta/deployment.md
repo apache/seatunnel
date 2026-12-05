@@ -64,3 +64,28 @@ seatunnel:
       max-consecutive-startup-failures: 3  # job fails after this many failed replacements in a row
       port-range: "0"            # 0 lets the operating system choose a port
 ```
+
+A job may override the cluster defaults for its own workers with `env` keys. The resolved plan is
+persisted with the job, so a coordinator change does not give the running job a different worker
+count or specification:
+
+```hocon
+env {
+  job.worker.memory-mb = 4096   # optional; defaults to dedicated-worker.default-memory-mb
+  job.worker.cpu-cores = 2      # optional; defaults to dedicated-worker.default-cpu-cores
+  job.worker.slots = 4          # optional; defaults to dedicated-worker.default-slots
+}
+```
+
+An override that exceeds `max-memory-mb-per-worker`, or that derives more than
+`max-count-per-job` workers, fails the job before it schedules any task. These keys are ignored on
+a cluster that runs in `shared` mode.
+
+The agent launches every child with the installation that runs the resident worker: it requires
+`bin/seatunnel-cluster.sh` under `SEATUNNEL_HOME`, inherits the parent's `SEATUNNEL_CONFIG`, and
+writes each child's output under `logs/dedicated-worker/<job-id>/<resource-id>`. The agent keeps the
+child process state under `tmp/dedicated-worker`, so restarting an agent adopts the children that
+are still alive instead of killing them. `port-range` accepts `0` (the operating system chooses),
+one port, or an ascending `start-end` range; configure a range when a firewall allows only fixed
+ports. A port is released when its child is reclaimed, and the child's log directory is removed with
+it.

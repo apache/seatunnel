@@ -36,6 +36,7 @@ public final class WorkerLaunchRequest {
     private final int memoryMb;
     private final int cpuCores;
     private final int slots;
+    private final int rpcPort;
 
     /**
      * Creates a launch request.
@@ -48,15 +49,48 @@ public final class WorkerLaunchRequest {
      */
     public WorkerLaunchRequest(
             long jobId, String resourceId, int memoryMb, int cpuCores, int slots) {
+        this(jobId, resourceId, memoryMb, cpuCores, slots, 0);
+    }
+
+    /**
+     * Creates a launch request with the inbound port chosen by the agent.
+     *
+     * @param jobId job the worker belongs to
+     * @param resourceId platform identity allocated by the coordinator
+     * @param memoryMb total memory of the child process
+     * @param cpuCores value for {@code -XX:ActiveProcessorCount}
+     * @param slots fixed execution slots the worker exposes
+     * @param rpcPort inbound engine RPC port, or {@code 0} to let the operating system choose
+     */
+    public WorkerLaunchRequest(
+            long jobId, String resourceId, int memoryMb, int cpuCores, int slots, int rpcPort) {
         if (memoryMb <= 0 || cpuCores <= 0 || slots <= 0) {
             throw new IllegalArgumentException(
                     "Worker memory, CPU cores and slots must be positive");
+        }
+        if (rpcPort < 0 || rpcPort > 65535) {
+            throw new IllegalArgumentException(
+                    "Worker RPC port must be between 0 and 65535, got " + rpcPort);
         }
         this.jobId = jobId;
         this.resourceId = requireText(resourceId, "resourceId");
         this.memoryMb = memoryMb;
         this.cpuCores = cpuCores;
         this.slots = slots;
+        this.rpcPort = rpcPort;
+    }
+
+    /**
+     * Returns a copy of this request bound to an inbound port.
+     *
+     * <p>The coordinator sends only the specification; the agent assigns the port from the host's
+     * configured range and starts the process with it.
+     *
+     * @param port inbound engine RPC port, or {@code 0} for an operating-system assigned port
+     * @return request carrying the assigned port
+     */
+    public WorkerLaunchRequest withRpcPort(int port) {
+        return new WorkerLaunchRequest(jobId, resourceId, memoryMb, cpuCores, slots, port);
     }
 
     public long getJobId() {
@@ -79,6 +113,10 @@ public final class WorkerLaunchRequest {
         return slots;
     }
 
+    public int getRpcPort() {
+        return rpcPort;
+    }
+
     @Override
     public String toString() {
         return "WorkerLaunchRequest(job="
@@ -91,6 +129,8 @@ public final class WorkerLaunchRequest {
                 + cpuCores
                 + ", slots="
                 + slots
+                + ", rpcPort="
+                + rpcPort
                 + ")";
     }
 

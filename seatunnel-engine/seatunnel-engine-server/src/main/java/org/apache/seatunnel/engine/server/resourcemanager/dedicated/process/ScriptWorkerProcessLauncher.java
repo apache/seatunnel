@@ -33,9 +33,11 @@ import java.util.concurrent.TimeUnit;
  * Starts a child worker through the installation's cluster script.
  *
  * <p>The command is derived from the agent's own installation, never from the request: the request
- * only names the worker and its numeric requirements. The JVM limits are passed through {@code
- * JAVA_TOOL_OPTIONS}, so the script keeps owning the classpath and the startup entry point, while
- * identity and slot count travel as environment variables for the child's registration.
+ * only names the worker and its numeric requirements. The memory plan is passed through the cluster
+ * script's {@code -DJvmOption} hook, which the script appends after the installation's {@code
+ * jvm_worker_options}; the child therefore honours the plan even when that file carries its own
+ * heap or metaspace limits. Identity and slot count travel as environment variables for the child's
+ * registration.
  */
 @Experimental
 public final class ScriptWorkerProcessLauncher implements WorkerProcessLauncher {
@@ -49,7 +51,14 @@ public final class ScriptWorkerProcessLauncher implements WorkerProcessLauncher 
     /** Environment variable read by the child worker to expose a fixed slot count. */
     public static final String SLOTS_ENV = "ST_DEDICATED_SLOTS";
 
-    private static final String JAVA_TOOL_OPTIONS = "JAVA_TOOL_OPTIONS";
+    /**
+     * Environment variable carrying the inbound engine RPC port assigned by the agent.
+     *
+     * <p>Several children share one host, so they cannot all use the port in the machine's {@code
+     * seatunnel.yaml}. {@code 0} asks the operating system for a free port.
+     */
+    public static final String RPC_PORT_ENV = "ST_DEDICATED_RPC_PORT";
+
     private static final long DESTROY_GRACE_SECONDS = 5L;
 
     private final Path seatunnelHome;
@@ -82,6 +91,10 @@ public final class ScriptWorkerProcessLauncher implements WorkerProcessLauncher 
         command.add(script.toString());
         command.add("-r");
         command.add("worker");
+        // The script appends this after config/jvm_worker_options, so the plan wins over any
+        // heap or metaspace limit an installation carries in that file.
+        command.add(
+                "-DJvmOption=" + String.join(" ", memoryPlan.jvmArguments(request.getCpuCores())));
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(seatunnelHome.toFile());
@@ -90,16 +103,10 @@ public final class ScriptWorkerProcessLauncher implements WorkerProcessLauncher 
 
         Map<String, String> environment = builder.environment();
         environment.putAll(extraEnvironment);
-        String existingOptions = environment.get(JAVA_TOOL_OPTIONS);
-        String workerOptions = String.join(" ", memoryPlan.jvmArguments(request.getCpuCores()));
-        environment.put(
-                JAVA_TOOL_OPTIONS,
-                existingOptions == null || existingOptions.trim().isEmpty()
-                        ? workerOptions
-                        : existingOptions + " " + workerOptions);
         environment.put(OWNER_JOB_ENV, Long.toString(request.getJobId()));
         environment.put(RESOURCE_ID_ENV, request.getResourceId());
         environment.put(SLOTS_ENV, Integer.toString(request.getSlots()));
+        environment.put(RPC_PORT_ENV, Integer.toString(request.getRpcPort()));
 
         return new ProcessHandle(builder.start(), request.getResourceId());
     }

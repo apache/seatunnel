@@ -70,6 +70,7 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
 
     private final ResourceManagerDriver<WorkerType> driver;
     private final int expectedWorkerCount;
+    private final int alreadyStartedWorkers;
     private final WorkerSpecification workerSpecification;
     private final long startupTimeoutMillis;
     private final Supplier<String> masterAddress;
@@ -184,16 +185,64 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
             IntSupplier registeredWorkerCount,
             Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest,
             BiConsumer<WorkerType, String> terminationHandler) {
+        this(
+                ownerName,
+                driver,
+                expectedWorkerCount,
+                workerSpecification,
+                startupTimeoutMillis,
+                masterAddress,
+                registeredWorkerCount,
+                workerRequest,
+                terminationHandler,
+                0);
+    }
+
+    /**
+     * Creates the lifecycle owner with a custom launch function, termination policy and workers
+     * that are already running.
+     *
+     * <p>A dedicated job recovered after a coordinator change adopts the child processes it already
+     * owns; only the missing count is launched here, while registration still waits for the full
+     * expected count.
+     *
+     * @param ownerName owner description used in messages, for example "Application"
+     * @param driver platform driver that releases and closes the workers
+     * @param expectedWorkerCount positive number of workers the job must end up with
+     * @param workerSpecification immutable resource envelope requested for every worker
+     * @param startupTimeoutMillis positive deadline for driver initialization and registration
+     * @param masterAddress supplies the current master endpoint reported to the driver
+     * @param registeredWorkerCount reports how many group workers have registered with Engine
+     * @param workerRequest launches one worker and returns its platform identity
+     * @param terminationHandler handles a worker that exited after startup; null fails the group
+     * @param alreadyStartedWorkers workers that are already running and must not be launched again
+     */
+    public WorkerGroup(
+            String ownerName,
+            ResourceManagerDriver<WorkerType> driver,
+            int expectedWorkerCount,
+            WorkerSpecification workerSpecification,
+            long startupTimeoutMillis,
+            Supplier<String> masterAddress,
+            IntSupplier registeredWorkerCount,
+            Function<WorkerSpecification, CompletableFuture<WorkerType>> workerRequest,
+            BiConsumer<WorkerType, String> terminationHandler,
+            int alreadyStartedWorkers) {
         this.ownerName = Objects.requireNonNull(ownerName, "ownerName");
         this.driver = Objects.requireNonNull(driver, "driver");
         this.workerRequest = Objects.requireNonNull(workerRequest, "workerRequest");
         if (expectedWorkerCount <= 0) {
             throw new IllegalArgumentException("Expected worker count must be positive");
         }
+        if (alreadyStartedWorkers < 0 || alreadyStartedWorkers > expectedWorkerCount) {
+            throw new IllegalArgumentException(
+                    "Already started workers must be between 0 and " + expectedWorkerCount);
+        }
         if (startupTimeoutMillis <= 0) {
             throw new IllegalArgumentException("Startup timeout must be positive");
         }
         this.expectedWorkerCount = expectedWorkerCount;
+        this.alreadyStartedWorkers = alreadyStartedWorkers;
         this.workerSpecification =
                 Objects.requireNonNull(workerSpecification, "workerSpecification");
         this.startupTimeoutMillis = startupTimeoutMillis;
@@ -247,7 +296,9 @@ public final class WorkerGroup<WorkerType extends ResourceIDRetrievable>
                 () -> {
                     try {
                         driver.initialize(this, mainThreadExecutor, ioExecutor, masterAddress);
-                        for (int index = 0; index < expectedWorkerCount; index++) {
+                        for (int index = alreadyStartedWorkers;
+                                index < expectedWorkerCount;
+                                index++) {
                             if (stopped.get()) {
                                 throw new CancellationException(ownerName + " resources stopped");
                             }

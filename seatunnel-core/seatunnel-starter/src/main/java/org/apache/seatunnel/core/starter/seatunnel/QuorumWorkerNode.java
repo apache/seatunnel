@@ -28,6 +28,8 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
@@ -48,6 +50,10 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.QuorumTaskMetricsSource;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.metrics.TaskMetricsSource;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerAttributes;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.process.LocalWorkerAgent;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.process.ScriptWorkerProcessLauncher;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.process.rpc.WorkerAgentRpcService;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpcService;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
@@ -65,7 +71,16 @@ import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.OperatingSystemMXBean;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -101,6 +116,7 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
     private TaskMetricsSource taskMetricsSource;
     private GrpcRpcServer rpcServer;
     private QuorumWorkerMembership membership;
+    private LocalWorkerAgent dedicatedWorkerAgent;
     private GrpcTaskRpcTransport taskRpcTransport;
     private QuorumWorkerMembership.WorkerDiscovery discovery;
     private String workerAddress;
@@ -151,11 +167,18 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
                             + "controllers with seatunnel-quorum-controller.sh");
         }
 
+        // A child worker inherits the machine's seatunnel.yaml, so it must take its identity, slot
+        // count and inbound port from the launch environment before it discovers the coordinator.
+        Map<String, String> dedicatedAttributes = applyChildWorkerOverrides(engineConfig);
+        String bindHost = workerConfig.getHost() == null ? "0.0.0.0" : workerConfig.getHost();
+        String advertisedHost = advertisedHost(workerConfig);
+        if (dedicatedAttributes.isEmpty() && engineConfig.getWorkerMode() == WorkerMode.DEDICATED) {
+            dedicatedAttributes = startDedicatedAgent(engineConfig, advertisedHost);
+        }
+
         // The cluster id is needed before this worker can start its own listener, and the listener
         // must exist before the worker registers the address peers will call.
         discovery = QuorumWorkerMembership.discover(seaTunnelConfig);
-        String bindHost = workerConfig.getHost() == null ? "0.0.0.0" : workerConfig.getHost();
-        String advertisedHost = advertisedHost(workerConfig);
         rpcServer =
                 GrpcRpcServer.builder()
                         .setClusterId(discovery.getClusterId())
@@ -186,6 +209,12 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
                         new Address(advertisedHost, rpcServer.getPort()),
                         taskExecutionService,
                         engineConfig.getSlotServiceConfig());
+        slotService.setAttributes(dedicatedAttributes);
+        if (dedicatedWorkerAgent != null) {
+            // A resident worker in dedicated mode only launches children; it must never be picked
+            // by a slot request.
+            slotService.markSlotless();
+        }
         slotService.init();
 
         // Register before the coordinator learns the address, so the first call it makes after the
@@ -193,6 +222,9 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         TaskRpcService.register(dispatcher, this);
         CheckpointRpcService.register(dispatcher, this);
         ResourceRpcService.register(dispatcher, this);
+        if (dedicatedWorkerAgent != null) {
+            WorkerAgentRpcService.register(dispatcher, dedicatedWorkerAgent);
+        }
         // The worker binds its own REST listener, so it answers the node-local port lookup
         // itself; the coordinator uses this to fan out log and metric requests to every member.
         dispatcher.register(
@@ -271,6 +303,150 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         if (service != null) {
             service.cancelAllTaskGroups();
         }
+    }
+
+    /**
+     * Applies the identity a child worker receives from its agent.
+     *
+     * <p>A child shares the machine's {@code seatunnel.yaml}, so its node id, fixed slot count and
+     * inbound port would otherwise collide with the resident worker and its siblings. Identity and
+     * limits come only from the agent's launch environment, never from the job configuration.
+     *
+     * @param engineConfig engine configuration to adjust in place
+     * @return child-worker registration attributes, or an empty map when this is not a child
+     */
+    private static Map<String, String> applyChildWorkerOverrides(EngineConfig engineConfig) {
+        String ownerText = System.getenv(ScriptWorkerProcessLauncher.OWNER_JOB_ENV);
+        if (ownerText == null || ownerText.trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String resourceId = System.getenv(ScriptWorkerProcessLauncher.RESOURCE_ID_ENV);
+        if (resourceId == null || resourceId.trim().isEmpty()) {
+            throw new IllegalStateException(
+                    "A dedicated child worker needs "
+                            + ScriptWorkerProcessLauncher.RESOURCE_ID_ENV
+                            + "; start it through the resident worker's agent");
+        }
+        long ownerJobId;
+        int slots;
+        int rpcPort;
+        try {
+            ownerJobId = Long.parseLong(ownerText.trim());
+            slots = Integer.parseInt(requireEnv(ScriptWorkerProcessLauncher.SLOTS_ENV).trim());
+            String port = System.getenv(ScriptWorkerProcessLauncher.RPC_PORT_ENV);
+            rpcPort = port == null || port.trim().isEmpty() ? 0 : Integer.parseInt(port.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException(
+                    "The dedicated worker launch environment is malformed: " + e.getMessage(), e);
+        }
+        ClusterConfig clusterConfig = engineConfig.getClusterConfig();
+        // The membership worker id is the node id, so the resource id also gives the child a
+        // cluster-wide unique identity and lets the coordinator match it to the driver's record.
+        clusterConfig.setNodeId(resourceId);
+        engineConfig.getSlotServiceConfig().setDynamicSlot(false);
+        engineConfig.getSlotServiceConfig().setSlotNum(slots);
+        if (rpcPort > 0) {
+            clusterConfig.getWorker().setRpcPort(rpcPort);
+        }
+        // Siblings on one host share the machine's REST port; let each child pick its own.
+        engineConfig.getHttpConfig().setEnableDynamicPort(true);
+        return DedicatedWorkerAttributes.worker(ownerJobId, resourceId);
+    }
+
+    /**
+     * Starts the agent of a resident worker in dedicated mode.
+     *
+     * <p>The agent owns child processes, adopts those recorded before an agent restart and answers
+     * the coordinator's launch, terminate and process-list calls. Its host capacity is advertised
+     * through the worker's registration attributes.
+     *
+     * @param engineConfig engine configuration
+     * @param hostId host identity the coordinator uses for placement
+     * @return agent registration attributes
+     */
+    private Map<String, String> startDedicatedAgent(EngineConfig engineConfig, String hostId) {
+        DedicatedWorkerConfig config = engineConfig.getDedicatedWorkerConfig();
+        Path home = seatunnelHome();
+        Path stateDirectory = home.resolve("tmp").resolve("dedicated-worker");
+        Path logRoot = home.resolve("logs").resolve("dedicated-worker");
+        try {
+            Files.createDirectories(stateDirectory);
+            Files.createDirectories(logRoot);
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Cannot create the dedicated worker directories under " + home, e);
+        }
+        Map<String, String> environment = new HashMap<>();
+        // The child must read the same seatunnel.yaml the agent received on its command line.
+        String selectedConfig = System.getProperty("seatunnel.config");
+        if (selectedConfig != null && !selectedConfig.trim().isEmpty()) {
+            environment.put("SEATUNNEL_CONFIG", selectedConfig);
+        }
+        LocalWorkerAgent agent =
+                new LocalWorkerAgent(
+                        hostId,
+                        new ScriptWorkerProcessLauncher(home, environment),
+                        stateDirectory,
+                        logRoot,
+                        config.getMaxConcurrentLaunchesPerHost(),
+                        config.getPortRange());
+        agent.recover();
+        this.dedicatedWorkerAgent = agent;
+        int capacity = Math.max(1, detectHostMemoryMb());
+        if (config.getMaxMemoryMbPerHost() != null) {
+            capacity = Math.min(capacity, config.getMaxMemoryMbPerHost());
+        }
+        LOG.info(
+                "Dedicated worker agent started on {} with {} MiB capacity; it launches children "
+                        + "from {} and keeps their logs under {}",
+                hostId,
+                capacity,
+                home,
+                logRoot);
+        return DedicatedWorkerAttributes.agent(capacity);
+    }
+
+    private static Path seatunnelHome() {
+        String home = System.getProperty("seatunnel.home");
+        if (home == null || home.trim().isEmpty()) {
+            home = System.getenv("SEATUNNEL_HOME");
+        }
+        if (home == null || home.trim().isEmpty()) {
+            throw new IllegalStateException(
+                    "worker-mode=dedicated needs a packaged SeaTunnel installation with "
+                            + "bin/seatunnel-cluster.sh; set -Dseatunnel.home or SEATUNNEL_HOME");
+        }
+        Path path = Paths.get(home);
+        if (!Files.isRegularFile(path.resolve("bin").resolve("seatunnel-cluster.sh"))) {
+            throw new IllegalStateException(
+                    "worker-mode=dedicated launches child workers with "
+                            + path.resolve("bin").resolve("seatunnel-cluster.sh")
+                            + ", but that script does not exist");
+        }
+        return path.toAbsolutePath().normalize();
+    }
+
+    private static int detectHostMemoryMb() {
+        try {
+            OperatingSystemMXBean bean = ManagementFactory.getOperatingSystemMXBean();
+            Method totalMemory = bean.getClass().getMethod("getTotalMemorySize");
+            Object value = totalMemory.invoke(bean);
+            if (value instanceof Long && (Long) value > 0) {
+                return (int) ((Long) value / (1024L * 1024L));
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // A JDK without the com.sun extension falls back to the heap the JVM was given.
+        }
+        return (int) (Runtime.getRuntime().maxMemory() / (1024L * 1024L));
+    }
+
+    private static String requireEnv(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.trim().isEmpty()) {
+            throw new IllegalStateException(
+                    "A dedicated child worker needs the " + name + " environment variable");
+        }
+        return value;
     }
 
     private static String advertisedHost(ClusterWorkerConfig workerConfig) throws Exception {

@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.core.job;
 
 import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 
@@ -90,6 +92,15 @@ public class JobImmutableInformation implements IdentifiedDataSerializable, Seri
     // TODO: Only use List<ConnectorJarIdentifier> to save more information about the Jar package,
     // including the storage path of the Jar package on the server.
     private List<ConnectorJarIdentifier> connectorJarIdentifiers;
+
+    /**
+     * Resolved dedicated-worker plan, persisted by the first coordinator that schedules the job.
+     *
+     * <p>Absent for shared mode and for jobs submitted before dedicated mode existed. It is written
+     * as a second trailer after the restore metadata, so old payloads remain readable and old
+     * readers ignore it.
+     */
+    private ResolvedWorkerPlan resolvedWorkerPlan;
 
     public JobImmutableInformation() {}
 
@@ -245,6 +256,20 @@ public class JobImmutableInformation implements IdentifiedDataSerializable, Seri
         return logicalDag;
     }
 
+    /** @return the resolved dedicated-worker plan, or null when the job does not use one */
+    public ResolvedWorkerPlan getResolvedWorkerPlan() {
+        return resolvedWorkerPlan;
+    }
+
+    /**
+     * Stores the plan the coordinator resolved for this job.
+     *
+     * @param resolvedWorkerPlan resolved plan, or null for shared mode
+     */
+    public void setResolvedWorkerPlan(ResolvedWorkerPlan resolvedWorkerPlan) {
+        this.resolvedWorkerPlan = resolvedWorkerPlan;
+    }
+
     public JobConfig getJobConfig() {
         return jobConfig;
     }
@@ -295,6 +320,16 @@ public class JobImmutableInformation implements IdentifiedDataSerializable, Seri
         if (restoreSourceJobId != null) {
             out.writeLong(restoreSourceJobId);
         }
+        // Second trailer: a resolved dedicated-worker plan. Older readers stop after the restore
+        // trailer and never observe these bytes.
+        out.writeBoolean(resolvedWorkerPlan != null);
+        if (resolvedWorkerPlan != null) {
+            out.writeInt(resolvedWorkerPlan.getRequiredSlots());
+            out.writeInt(resolvedWorkerPlan.getWorkerSpecification().getMemoryMb());
+            out.writeInt(resolvedWorkerPlan.getWorkerSpecification().getCpuCores());
+            out.writeInt(resolvedWorkerPlan.getWorkerSpecification().getSlots());
+            out.writeInt(resolvedWorkerPlan.getWorkerCount());
+        }
     }
 
     @Override
@@ -322,6 +357,12 @@ public class JobImmutableInformation implements IdentifiedDataSerializable, Seri
             } else {
                 restoreSourceJobId = null;
             }
+        }
+        if (hasRemainingBytes(in) && in.readBoolean()) {
+            int requiredSlots = in.readInt();
+            WorkerSpecification specification =
+                    new WorkerSpecification(in.readInt(), in.readInt(), in.readInt());
+            resolvedWorkerPlan = new ResolvedWorkerPlan(requiredSlots, specification, in.readInt());
         }
     }
 

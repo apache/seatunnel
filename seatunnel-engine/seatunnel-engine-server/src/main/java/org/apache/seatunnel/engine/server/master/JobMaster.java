@@ -44,6 +44,10 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -299,6 +303,26 @@ public class JobMaster {
             logicalVertexIdClassLoaderMap.put(id, logicalVertexClassLoaders.get(i++));
         }
         try {
+            final Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> planTuple =
+                    PlanUtils.fromLogicalDAG(
+                            logicalDag,
+                            coordinatorRuntime,
+                            jobImmutableInformation,
+                            initializationTimestamp,
+                            executorService,
+                            seaTunnelServer.getClassLoaderService(),
+                            flakeIdGenerator,
+                            runningJobStateStore,
+                            runningJobStateTimestampsIMap,
+                            engineConfig.getQueueType(),
+                            engineConfig,
+                            coordinatorRuntime.taskPayloadSerializer());
+            this.physicalPlan = planTuple.f0();
+            this.physicalPlan.setJobMaster(this);
+            this.checkpointPlanMap = planTuple.f1();
+            // Resolve the dedicated-worker plan before running the save mode: a job that exceeds a
+            // cluster limit must be rejected before it can modify a target table.
+            resolveDedicatedWorkerPlan();
             if (!restart
                     && !logicalDag.isStartWithSavePoint()
                     && ReadonlyConfig.fromMap(logicalDag.getJobConfig().getEnvOptions())
@@ -320,23 +344,6 @@ public class JobMaster {
                 Thread.currentThread().setContextClassLoader(appClassLoader);
             }
 
-            final Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> planTuple =
-                    PlanUtils.fromLogicalDAG(
-                            logicalDag,
-                            coordinatorRuntime,
-                            jobImmutableInformation,
-                            initializationTimestamp,
-                            executorService,
-                            seaTunnelServer.getClassLoaderService(),
-                            flakeIdGenerator,
-                            runningJobStateStore,
-                            runningJobStateTimestampsIMap,
-                            engineConfig.getQueueType(),
-                            engineConfig,
-                            coordinatorRuntime.taskPayloadSerializer());
-            this.physicalPlan = planTuple.f0();
-            this.physicalPlan.setJobMaster(this);
-            this.checkpointPlanMap = planTuple.f1();
         } finally {
             // revert to app class loader, it may be changed by PlanUtils.fromLogicalDAG
             Thread.currentThread().setContextClassLoader(appClassLoader);
@@ -1366,6 +1373,104 @@ public class JobMaster {
                                         taskGroupLocation, ExceptionUtils.getMessage(e)));
                     }
                 });
+    }
+
+    /**
+     * Resolves and stores the dedicated-worker plan of this job.
+     *
+     * <p>The plan is resolved once and then persisted with the job, so a coordinator change reads
+     * the same specification and count instead of recomputing them from another node's defaults. A
+     * plan already present is reused; the slot count of the current plan is only checked, never
+     * rewritten.
+     */
+    private void resolveDedicatedWorkerPlan() {
+        if (engineConfig.getWorkerMode() != WorkerMode.DEDICATED) {
+            return;
+        }
+        int requiredSlots = getRequiredSlotCount();
+        ResolvedWorkerPlan persisted = jobImmutableInformation.getResolvedWorkerPlan();
+        if (persisted != null) {
+            if (persisted.getRequiredSlots() != requiredSlots) {
+                LOGGER.warn(
+                        "Job {} resolved {} slot(s) when its dedicated-worker plan was stored but "
+                                + "the restored plan needs {}; keeping the persisted plan",
+                        jobImmutableInformation.getJobId(),
+                        persisted.getRequiredSlots(),
+                        requiredSlots);
+            }
+            return;
+        }
+        DedicatedWorkerConfig config = engineConfig.getDedicatedWorkerConfig();
+        ResolvedWorkerPlan plan =
+                config.resolve(requiredSlots, readWorkerSpecificationOverride(config));
+        jobImmutableInformation.setResolvedWorkerPlan(plan);
+        LOGGER.info(
+                "Job {} needs {} slot(s); resolved {} dedicated worker(s) with {} slot(s) and {} "
+                        + "MiB each",
+                jobImmutableInformation.getJobId(),
+                requiredSlots,
+                plan.getWorkerCount(),
+                plan.getWorkerSpecification().getSlots(),
+                plan.getWorkerSpecification().getMemoryMb());
+    }
+
+    private WorkerSpecification readWorkerSpecificationOverride(DedicatedWorkerConfig config) {
+        Map<String, Object> env = jobImmutableInformation.getJobConfig().getEnvOptions();
+        Integer memoryMb =
+                readPositiveInt(
+                        env, EnvCommonOptions.JOB_WORKER_MEMORY_MB.key(), "job.worker.memory-mb");
+        Integer cpuCores =
+                readPositiveInt(
+                        env, EnvCommonOptions.JOB_WORKER_CPU_CORES.key(), "job.worker.cpu-cores");
+        Integer slots =
+                readPositiveInt(env, EnvCommonOptions.JOB_WORKER_SLOTS.key(), "job.worker.slots");
+        if (memoryMb == null && cpuCores == null && slots == null) {
+            return null;
+        }
+        return new WorkerSpecification(
+                memoryMb == null ? config.getDefaultMemoryMb() : memoryMb,
+                cpuCores == null ? config.getDefaultCpuCores() : cpuCores,
+                slots == null ? config.getDefaultSlots() : slots);
+    }
+
+    private static Integer readPositiveInt(Map<String, Object> env, String key, String name) {
+        Object value = env == null ? null : env.get(key);
+        if (value == null) {
+            return null;
+        }
+        int parsed;
+        try {
+            parsed = Integer.parseInt(value.toString().trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    name + " must be an integer, but was '" + value + "'");
+        }
+        if (parsed <= 0) {
+            throw new IllegalArgumentException(name + " must be positive, but was " + parsed);
+        }
+        return parsed;
+    }
+
+    /**
+     * Counts the slots this job's task groups need.
+     *
+     * <p>Every physical and coordinator vertex reserves one slot, which is also the worker count
+     * formula's input in dedicated mode.
+     *
+     * @return slots the current physical plan needs
+     */
+    public int getRequiredSlotCount() {
+        int required = 0;
+        for (SubPlan subPlan : physicalPlan.getPipelineList()) {
+            required += subPlan.getPhysicalVertexList().size();
+            required += subPlan.getCoordinatorVertexList().size();
+        }
+        return required;
+    }
+
+    /** @return the resolved dedicated-worker plan, or null in shared mode */
+    public ResolvedWorkerPlan getResolvedWorkerPlan() {
+        return jobImmutableInformation.getResolvedWorkerPlan();
     }
 
     public PhysicalPlan getPhysicalPlan() {

@@ -71,6 +71,55 @@ class WorkerGroupTest {
     }
 
     @Test
+    void launchesOnlyTheMissingWorkersOfARecoveredJob() throws Exception {
+        FakeDriver driver = new FakeDriver();
+        int alreadyStarted = 2;
+        WorkerGroup<ResourceID> group =
+                new WorkerGroup<>(
+                        "Job",
+                        driver,
+                        3,
+                        SPECIFICATION,
+                        5000,
+                        MASTER,
+                        () -> alreadyStarted + driver.launchedCount(),
+                        driver::requestWorker,
+                        null,
+                        alreadyStarted);
+        try {
+            group.start();
+            group.awaitWorkerRegistration();
+
+            assertEquals(1, driver.requests.get());
+            assertEquals(1, driver.launchedCount());
+        } finally {
+            group.close("test finished");
+        }
+        // Adopted workers are owned by the driver, so stopWorkers reclaims them; this group only
+        // releases the worker it launched.
+        assertEquals(1, driver.releases.get());
+    }
+
+    @Test
+    void rejectsAnAlreadyStartedCountAboveTheExpectedWorkers() {
+        FakeDriver driver = new FakeDriver();
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        new WorkerGroup<>(
+                                "Job",
+                                driver,
+                                2,
+                                SPECIFICATION,
+                                5000,
+                                MASTER,
+                                driver::launchedCount,
+                                driver::requestWorker,
+                                null,
+                                3));
+    }
+
+    @Test
     void reportsDriverFailureThroughTheSharedFailureFuture() throws Exception {
         FakeDriver driver = new FakeDriver();
         IllegalStateException cause = new IllegalStateException("driver failed");

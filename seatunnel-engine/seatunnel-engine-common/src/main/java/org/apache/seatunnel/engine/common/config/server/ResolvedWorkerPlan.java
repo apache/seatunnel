@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 
+import java.io.Serializable;
 import java.util.Objects;
 
 /**
@@ -32,7 +33,10 @@ import java.util.Objects;
  */
 @Getter
 @EqualsAndHashCode
-public final class ResolvedWorkerPlan {
+public final class ResolvedWorkerPlan implements Serializable {
+
+    private static final long serialVersionUID = 1L;
+
     private final int requiredSlots;
     private final WorkerSpecification workerSpecification;
     private final int workerCount;

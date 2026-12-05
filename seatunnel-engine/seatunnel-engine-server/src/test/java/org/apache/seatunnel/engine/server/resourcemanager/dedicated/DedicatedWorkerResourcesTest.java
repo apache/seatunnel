@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.resourcemanager.dedicated;
 
 import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -246,6 +247,39 @@ class DedicatedWorkerResourcesTest {
 
         await(() -> driver.launchRequests.get() == 3 && resources.getLiveWorkerCount() == 2);
         assertEquals(2, allocator.workerCount(JOB_ID));
+        resources.close();
+        assertEquals(0, allocator.workerCount(JOB_ID));
+    }
+
+    @Test
+    void launchesOnlyWorkersMissingAfterAClaimedTakeover() throws Exception {
+        DedicatedHostAllocator allocator = allocator(2, 8192);
+        FakeHostAwareDriver driver = new FakeHostAwareDriver();
+        WorkerSpecification specification = new WorkerSpecification(2048, 1, 2);
+        DedicatedWorkerResources<ResourceID> resources =
+                new DedicatedWorkerResources<>(
+                        JOB_ID,
+                        config(),
+                        allocator,
+                        ignored -> driver,
+                        MASTER,
+                        () -> 2 + driver.launchedCount());
+
+        resources.prepare(
+                new ResolvedWorkerPlan(6, specification, 3),
+                null,
+                (claimedDriver, expectedWorkers, claimedSpecification) -> {
+                    assertEquals(3, expectedWorkers);
+                    assertEquals(specification, claimedSpecification);
+                    allocator.adopt(JOB_ID, "host-1", claimedSpecification, "existing-1");
+                    allocator.adopt(JOB_ID, "host-1", claimedSpecification, "existing-2");
+                    return 2;
+                });
+        resources.awaitWorkerRegistration();
+
+        assertEquals(1, driver.launchRequests.get());
+        assertEquals(1, driver.launchedCount());
+        assertEquals(3, allocator.workerCount(JOB_ID));
         resources.close();
         assertEquals(0, allocator.workerCount(JOB_ID));
     }

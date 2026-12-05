@@ -53,3 +53,24 @@ seatunnel:
       max-consecutive-startup-failures: 3  # 连续补建失败达到该次数后判作业失败
       port-range: "0"            # 0 表示由操作系统分配端口
 ```
+
+作业可以在 `env` 中覆盖自己 Worker 的集群默认规格。解析后的计划会随作业持久化，因此协调者切换不会
+让运行中的作业得到不同的 Worker 数量或规格：
+
+```hocon
+env {
+  job.worker.memory-mb = 4096   # 可选，默认取 dedicated-worker.default-memory-mb
+  job.worker.cpu-cores = 2      # 可选，默认取 dedicated-worker.default-cpu-cores
+  job.worker.slots = 4          # 可选，默认取 dedicated-worker.default-slots
+}
+```
+
+覆盖值超过 `max-memory-mb-per-worker`，或由此算出的 Worker 数超过 `max-count-per-job` 时，作业会在
+调度任何任务之前失败。共享模式下这些键不生效。
+
+代理使用常驻 Worker 所在的安装目录拉起子进程：要求 `SEATUNNEL_HOME` 下存在
+`bin/seatunnel-cluster.sh`，子进程继承父进程的 `SEATUNNEL_CONFIG`，输出写入
+`logs/dedicated-worker/<job-id>/<resource-id>`。子进程状态保存在 `tmp/dedicated-worker`，因此
+重启代理时会接管仍然存活的子进程，而不是把它们杀掉。`port-range` 支持 `0`（由操作系统选择）、
+单个端口或递增的 `start-end` 范围；防火墙只放行固定端口时应配置范围。子进程被回收时端口随之释放，
+其日志目录也会被删除。

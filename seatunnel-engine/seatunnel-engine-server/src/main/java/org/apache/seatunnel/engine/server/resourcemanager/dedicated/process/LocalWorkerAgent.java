@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -31,12 +32,14 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Agent that launches child workers on the local host.
@@ -60,10 +63,11 @@ public final class LocalWorkerAgent implements WorkerAgent {
     private final Path stateDirectory;
     private final Path logRoot;
     private final Semaphore launchSlots;
+    private final DedicatedPortPool ports;
     private final Map<String, TrackedProcess> processes = new ConcurrentHashMap<>();
 
     /**
-     * Creates the agent.
+     * Creates an agent that lets the operating system assign child ports.
      *
      * @param hostId address of this host as reported to the coordinator
      * @param launcher process launcher
@@ -77,6 +81,27 @@ public final class LocalWorkerAgent implements WorkerAgent {
             Path stateDirectory,
             Path logRoot,
             int maxConcurrentLaunches) {
+        this(hostId, launcher, stateDirectory, logRoot, maxConcurrentLaunches, "0");
+    }
+
+    /**
+     * Creates the agent with a port range for child workers.
+     *
+     * @param hostId address of this host as reported to the coordinator
+     * @param launcher process launcher
+     * @param stateDirectory directory that holds the pid state file
+     * @param logRoot root directory for per-worker logs
+     * @param maxConcurrentLaunches bound on simultaneous process starts on this host
+     * @param portRange {@code 0} for operating-system assigned ports, a single port, or {@code
+     *     start-end}
+     */
+    public LocalWorkerAgent(
+            String hostId,
+            WorkerProcessLauncher launcher,
+            Path stateDirectory,
+            Path logRoot,
+            int maxConcurrentLaunches,
+            String portRange) {
         this.hostId = requireText(hostId, "hostId");
         this.launcher = Objects.requireNonNull(launcher, "launcher");
         this.stateDirectory = Objects.requireNonNull(stateDirectory, "stateDirectory");
@@ -86,6 +111,7 @@ public final class LocalWorkerAgent implements WorkerAgent {
                     "maxConcurrentLaunches must be positive, got " + maxConcurrentLaunches);
         }
         this.launchSlots = new Semaphore(maxConcurrentLaunches);
+        this.ports = new DedicatedPortPool(portRange);
     }
 
     public String getHostId() {
@@ -103,11 +129,14 @@ public final class LocalWorkerAgent implements WorkerAgent {
         }
         Path logDirectory =
                 logRoot.resolve(Long.toString(request.getJobId())).resolve(request.getResourceId());
+        int rpcPort;
         try {
+            // Inside the try block so an exhausted port range still releases the launch permit.
+            rpcPort = ports.allocate(request.getResourceId());
             Files.createDirectories(logDirectory);
             LaunchedWorkerProcess process =
                     launcher.launch(
-                            request,
+                            request.withRpcPort(rpcPort),
                             logDirectory.resolve("stdout.log"),
                             logDirectory.resolve("stderr.log"));
             processes.put(
@@ -115,10 +144,12 @@ public final class LocalWorkerAgent implements WorkerAgent {
                     new TrackedProcess(
                             request.getJobId(),
                             process.pid(),
+                            rpcPort,
                             process,
                             WorkerProcessInfo.State.LAUNCHING));
             persist();
         } catch (IOException e) {
+            ports.release(request.getResourceId());
             throw new IllegalStateException(
                     "Failed to launch worker "
                             + request.getResourceId()
@@ -137,6 +168,8 @@ public final class LocalWorkerAgent implements WorkerAgent {
         TrackedProcess tracked = resourceId == null ? null : processes.remove(resourceId);
         if (tracked != null) {
             tracked.process.destroy();
+            ports.release(resourceId);
+            deleteLogs(tracked.jobId, resourceId);
             persist();
         }
     }
@@ -151,6 +184,8 @@ public final class LocalWorkerAgent implements WorkerAgent {
                 alive.add(tracked.toInfo(entry.getKey()));
             } else if (processes.remove(entry.getKey(), tracked)) {
                 removed = true;
+                ports.release(entry.getKey());
+                deleteLogs(tracked.jobId, entry.getKey());
             }
         }
         if (removed) {
@@ -181,23 +216,26 @@ public final class LocalWorkerAgent implements WorkerAgent {
         }
         for (String line : lines) {
             String[] parts = line.trim().split("\t");
-            if (parts.length != 3) {
+            if (parts.length != 3 && parts.length != 4) {
                 continue;
             }
             try {
                 String resourceId = parts[0];
                 long jobId = Long.parseLong(parts[1]);
                 long pid = Long.parseLong(parts[2]);
+                int rpcPort = parts.length == 4 ? Integer.parseInt(parts[3]) : 0;
                 if (resourceId.isEmpty() || processes.containsKey(resourceId)) {
                     continue;
                 }
                 ProcessHandle handle = ProcessHandle.of(pid).orElse(null);
                 if (handle != null && handle.isAlive()) {
+                    ports.adopt(resourceId, rpcPort);
                     processes.put(
                             resourceId,
                             new TrackedProcess(
                                     jobId,
                                     pid,
+                                    rpcPort,
                                     new AdoptedProcess(handle),
                                     WorkerProcessInfo.State.RUNNING));
                 }
@@ -214,7 +252,14 @@ public final class LocalWorkerAgent implements WorkerAgent {
             List<String> lines = new ArrayList<>(processes.size());
             for (Map.Entry<String, TrackedProcess> entry : processes.entrySet()) {
                 TrackedProcess tracked = entry.getValue();
-                lines.add(entry.getKey() + "\t" + tracked.jobId + "\t" + tracked.pid);
+                lines.add(
+                        entry.getKey()
+                                + "\t"
+                                + tracked.jobId
+                                + "\t"
+                                + tracked.pid
+                                + "\t"
+                                + tracked.rpcPort);
             }
             lines.sort(Comparator.naturalOrder());
             Path target = stateFile();
@@ -242,6 +287,47 @@ public final class LocalWorkerAgent implements WorkerAgent {
         return stateDirectory.resolve(STATE_FILE_NAME);
     }
 
+    /**
+     * Removes the log directory of a worker that no longer runs.
+     *
+     * <p>Logs are collected when the process is reclaimed, which is the point after which the job
+     * can no longer write them. Deletion is best effort: a failure is logged, never propagated, so
+     * it cannot fail a job that is already ending. The job directory itself is removed once it is
+     * empty, so a long-lived host does not accumulate per-job directories.
+     */
+    private void deleteLogs(long jobId, String resourceId) {
+        Path jobDirectory = logRoot.resolve(Long.toString(jobId));
+        try {
+            deleteRecursively(jobDirectory.resolve(resourceId));
+            try (Stream<Path> remaining = Files.list(jobDirectory)) {
+                if (!remaining.findAny().isPresent()) {
+                    Files.deleteIfExists(jobDirectory);
+                }
+            }
+        } catch (IOException e) {
+            LOG.warn(
+                    "Cannot remove the logs of worker {} of job {} under {}",
+                    resourceId,
+                    jobId,
+                    jobDirectory,
+                    e);
+        }
+    }
+
+    private static void deleteRecursively(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            return;
+        }
+        try (Stream<Path> entries = Files.walk(path)) {
+            List<Path> paths = new ArrayList<>();
+            entries.forEach(paths::add);
+            paths.sort(Comparator.reverseOrder());
+            for (Path entry : paths) {
+                Files.deleteIfExists(entry);
+            }
+        }
+    }
+
     private static String requireText(String value, String field) {
         Objects.requireNonNull(value, field + " must not be null");
         if (value.trim().isEmpty()) {
@@ -254,22 +340,103 @@ public final class LocalWorkerAgent implements WorkerAgent {
 
         private final long jobId;
         private final long pid;
+        private final int rpcPort;
         private final LaunchedWorkerProcess process;
         private final WorkerProcessInfo.State state;
 
         private TrackedProcess(
                 long jobId,
                 long pid,
+                int rpcPort,
                 LaunchedWorkerProcess process,
                 WorkerProcessInfo.State state) {
             this.jobId = jobId;
             this.pid = pid;
+            this.rpcPort = rpcPort;
             this.process = process;
             this.state = state;
         }
 
         private WorkerProcessInfo toInfo(String resourceId) {
             return new WorkerProcessInfo(resourceId, jobId, pid, state);
+        }
+    }
+
+    /**
+     * Hands out one inbound port per child worker on this host.
+     *
+     * <p>The default range {@code 0} leaves port selection to the operating system. A restricted
+     * firewall may instead configure a range; the pool keeps the assignment stable across
+     * replacements and releases a port when its worker is reclaimed.
+     */
+    private static final class DedicatedPortPool {
+
+        private final int first;
+        private final int last;
+        private final Map<String, Integer> assigned = new HashMap<>();
+
+        private DedicatedPortPool(String portRange) {
+            String value = portRange == null ? "0" : portRange.trim();
+            if (value.isEmpty() || "0".equals(value)) {
+                this.first = 0;
+                this.last = 0;
+                return;
+            }
+            String[] bounds = value.split("-", -1);
+            try {
+                this.first = Integer.parseInt(bounds[0].trim());
+                this.last = bounds.length == 1 ? first : Integer.parseInt(bounds[1].trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "dedicated-worker.port-range must be 0, a port, or start-end, but was '"
+                                + portRange
+                                + "'",
+                        e);
+            }
+            if (first <= 0 || last < first || last > 65535) {
+                throw new IllegalArgumentException(
+                        "dedicated-worker.port-range must be 0, a port, or an ascending range "
+                                + "between 1 and 65535, but was '"
+                                + portRange
+                                + "'");
+            }
+        }
+
+        private synchronized int allocate(String resourceId) {
+            Integer existing = assigned.get(resourceId);
+            if (existing != null) {
+                return existing;
+            }
+            if (last == 0) {
+                return 0;
+            }
+            for (int port = first; port <= last; port++) {
+                if (!assigned.containsValue(port) && isFree(port)) {
+                    assigned.put(resourceId, port);
+                    return port;
+                }
+            }
+            throw new IllegalStateException(
+                    "No free port in dedicated-worker.port-range " + first + "-" + last);
+        }
+
+        private synchronized void adopt(String resourceId, int port) {
+            if (port > 0) {
+                assigned.put(resourceId, port);
+            }
+        }
+
+        private synchronized void release(String resourceId) {
+            assigned.remove(resourceId);
+        }
+
+        private static boolean isFree(int port) {
+            try (ServerSocket socket = new ServerSocket(port)) {
+                socket.setReuseAddress(false);
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
         }
     }
 

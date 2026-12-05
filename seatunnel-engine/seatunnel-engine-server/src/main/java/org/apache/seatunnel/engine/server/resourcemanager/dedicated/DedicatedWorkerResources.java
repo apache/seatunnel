@@ -55,6 +55,30 @@ import java.util.function.Supplier;
 public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetrievable>
         implements AutoCloseable {
 
+    /**
+     * Claims workers that are already running for this job.
+     *
+     * <p>Used after a coordinator change, when the new coordinator's driver has no record of the
+     * children the previous one launched. The callback claims them through the driver and reports
+     * how many are already live, so the group launches only the rest.
+     */
+    @FunctionalInterface
+    public interface ExistingWorkerClaim<WorkerType extends ResourceIDRetrievable> {
+
+        /**
+         * Claims the running workers of the job.
+         *
+         * @param driver fresh driver instance for this job
+         * @param expectedWorkers persisted worker count
+         * @param specification persisted worker specification
+         * @return number of workers that are already live and owned by the driver
+         */
+        int claim(
+                ResourceManagerDriver<WorkerType> driver,
+                int expectedWorkers,
+                WorkerSpecification specification);
+    }
+
     private static final String CLOSE_DIAGNOSTICS =
             "Dedicated job stopped before its workers were released";
 
@@ -113,10 +137,30 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
      */
     public synchronized void prepare(
             int requiredSlots, WorkerSpecification jobOverride, Collection<String> eligibleHosts) {
+        prepare(config.resolve(requiredSlots, jobOverride), eligibleHosts, null);
+    }
+
+    /**
+     * Prepares the workers of a job from a plan resolved earlier and possibly persisted with it.
+     *
+     * <p>A recovered job passes the persisted plan, so its worker count and specification do not
+     * depend on the defaults of whichever coordinator happens to be active. A takeover callback may
+     * claim children a previous coordinator launched; only the missing count is launched here.
+     *
+     * @param resolved immutable plan resolved at submission or read from the persisted job
+     * @param eligibleHosts hosts allowed by the job's tag filter, or null/empty for every host
+     * @param claim optional claim of already-running workers, or null for a fresh job
+     * @throws IllegalArgumentException when the plan exceeds a configured limit
+     * @throws IllegalStateException when no eligible host can place the derived worker count
+     */
+    public synchronized void prepare(
+            ResolvedWorkerPlan resolved,
+            Collection<String> eligibleHosts,
+            ExistingWorkerClaim<WorkerType> claim) {
+        Objects.requireNonNull(resolved, "resolved");
         if (group != null) {
             throw new IllegalStateException("Dedicated workers for job " + jobId + " are prepared");
         }
-        ResolvedWorkerPlan resolved = config.resolve(requiredSlots, jobOverride);
         List<String> hosts =
                 eligibleHosts == null ? Collections.emptyList() : new ArrayList<>(eligibleHosts);
         ResourceManagerDriver<WorkerType> driver = driverFactory.create(jobId);
@@ -133,9 +177,21 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
         HostAwareResourceManagerDriver<WorkerType> hostDriver =
                 (HostAwareResourceManagerDriver<WorkerType>) driver;
         int workerCount = resolved.getWorkerCount();
+        int alreadyStarted = 0;
         WorkerGroup<WorkerType> preparedGroup;
         DedicatedWorkerRecovery<WorkerType> preparedRecovery;
         try {
+            if (claim != null) {
+                alreadyStarted =
+                        Math.max(
+                                0,
+                                Math.min(
+                                        workerCount,
+                                        claim.claim(
+                                                driver,
+                                                workerCount,
+                                                resolved.getWorkerSpecification())));
+            }
             preparedGroup =
                     new WorkerGroup<>(
                             "Dedicated job " + jobId,
@@ -146,7 +202,8 @@ public final class DedicatedWorkerResources<WorkerType extends ResourceIDRetriev
                             masterAddress,
                             registeredWorkerCount,
                             specification -> launch(hostDriver, specification, workerCount, hosts),
-                            this::handleWorkerTerminated);
+                            this::handleWorkerTerminated,
+                            alreadyStarted);
             preparedRecovery =
                     new DedicatedWorkerRecovery<>(
                             "Dedicated job " + jobId,

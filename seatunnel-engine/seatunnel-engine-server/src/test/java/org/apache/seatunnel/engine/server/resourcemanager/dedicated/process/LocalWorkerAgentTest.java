@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,7 +80,75 @@ class LocalWorkerAgentTest {
         assertTrue(launcher.launched.get(0).destroyed.get());
         assertTrue(agent.processes().isEmpty());
         assertTrue(readStateFile().isEmpty());
+        assertFalse(Files.exists(logRoot.resolve("7").resolve("7-1")));
+        assertFalse(Files.exists(logRoot.resolve("7")));
         agent.terminate("7-1");
+    }
+
+    @Test
+    void assignsAPortFromTheConfiguredRangeAndRecordsIt() throws Exception {
+        int port = freePort();
+        FakeLauncher launcher = new FakeLauncher();
+        LocalWorkerAgent agent =
+                new LocalWorkerAgent("host-1", launcher, stateDir, logRoot, 2, port + "-" + port);
+
+        agent.launch(new WorkerLaunchRequest(7, "7-1", 2048, 1, 2));
+
+        assertEquals(port, launcher.launchedRequests.get(0).getRpcPort());
+        assertEquals(port, Integer.parseInt(readStateFile().get(0).split("\t")[3]));
+        agent.terminate("7-1");
+    }
+
+    @Test
+    void recoverAdoptsThePortOfARunningWorker() throws Exception {
+        int port = freePort();
+        Files.createDirectories(stateDir);
+        long livePid = ProcessHandle.current().pid();
+        Files.write(
+                stateDir.resolve("processes.state"),
+                java.util.Collections.singletonList("7-1\t7\t" + livePid + "\t" + port),
+                StandardCharsets.UTF_8);
+
+        LocalWorkerAgent agent =
+                new LocalWorkerAgent(
+                        "host-1", new FakeLauncher(), stateDir, logRoot, 2, port + "-" + port);
+        agent.recover();
+
+        assertEquals(1, agent.processes().size());
+        IllegalStateException failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> agent.launch(new WorkerLaunchRequest(7, "7-2", 2048, 1, 2)));
+        assertTrue(failure.getMessage().contains("No free port"));
+    }
+
+    @Test
+    void releasesTheLaunchPermitWhenNoPortIsAvailable() throws Exception {
+        int port = freePort();
+        FakeLauncher launcher = new FakeLauncher();
+        LocalWorkerAgent agent =
+                new LocalWorkerAgent("host-1", launcher, stateDir, logRoot, 1, port + "-" + port);
+        agent.launch(new WorkerLaunchRequest(7, "7-1", 2048, 1, 2));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> agent.launch(new WorkerLaunchRequest(7, "7-2", 2048, 1, 2)));
+
+        agent.terminate("7-1");
+        agent.launch(new WorkerLaunchRequest(7, "7-3", 2048, 1, 2));
+
+        assertEquals(2, launcher.launchedRequests.size());
+        assertEquals(port, launcher.launchedRequests.get(1).getRpcPort());
+        agent.terminate("7-3");
+    }
+
+    @Test
+    void rejectsAPortRangeThatCannotBeParsed() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        new LocalWorkerAgent(
+                                "host-1", new FakeLauncher(), stateDir, logRoot, 2, "not-a-port"));
     }
 
     @Test
@@ -146,14 +215,22 @@ class LocalWorkerAgentTest {
         return Files.readAllLines(stateDir.resolve("processes.state"), StandardCharsets.UTF_8);
     }
 
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+
     private static final class FakeLauncher implements WorkerProcessLauncher {
 
         private final List<FakeProcess> launched = new java.util.ArrayList<>();
+        private final List<WorkerLaunchRequest> launchedRequests = new java.util.ArrayList<>();
 
         @Override
         public LaunchedWorkerProcess launch(
                 WorkerLaunchRequest request, Path stdoutFile, Path stderrFile) {
             assertTrue(Files.isDirectory(stdoutFile.getParent()));
+            launchedRequests.add(request);
             FakeProcess process = new FakeProcess(4242L);
             launched.add(process);
             return process;

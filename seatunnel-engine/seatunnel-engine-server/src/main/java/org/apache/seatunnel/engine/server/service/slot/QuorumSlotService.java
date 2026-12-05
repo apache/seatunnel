@@ -32,6 +32,8 @@ import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -57,6 +59,8 @@ public class QuorumSlotService implements SlotService {
     private final IdGenerator idGenerator = new IdGenerator();
 
     private volatile boolean initStatus;
+    private volatile Map<String, String> attributes = Collections.emptyMap();
+    private volatile boolean slotless;
     private String slotServiceSequence;
     private Map<Integer, SlotContext> contexts;
     private Map<Integer, SlotProfile> assignedSlots;
@@ -83,10 +87,36 @@ public class QuorumSlotService implements SlotService {
         assignedSlots = new ConcurrentHashMap<>();
         unassignedSlots = new ConcurrentHashMap<>();
         assignedResource.set(new ResourceProfile());
-        if (!config.isDynamicSlot()) {
+        if (!slotless && !config.isDynamicSlot()) {
             initFixedSlots();
         }
-        unassignedResource.set(getNodeResource());
+        unassignedResource.set(slotless ? new ResourceProfile() : getNodeResource());
+    }
+
+    /**
+     * Declares the attributes this worker advertises during registration.
+     *
+     * <p>Dedicated mode uses them to mark a worker as an agent (no slots) or as a child owned by
+     * one job. The map is copied, so later edits by the caller cannot change a registered profile.
+     *
+     * @param attributes registration attributes, or null to advertise none
+     */
+    public void setAttributes(Map<String, String> attributes) {
+        this.attributes =
+                attributes == null || attributes.isEmpty()
+                        ? Collections.emptyMap()
+                        : Collections.unmodifiableMap(new HashMap<>(attributes));
+    }
+
+    /**
+     * Stops this worker from offering slots.
+     *
+     * <p>A resident worker in dedicated mode is an agent: it only launches child workers, so it
+     * must never be selected by a slot request even if a filter regresses. Must be called before
+     * {@link #init()}.
+     */
+    public void markSlotless() {
+        this.slotless = true;
     }
 
     @Override
@@ -173,11 +203,15 @@ public class QuorumSlotService implements SlotService {
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotProfile[0]));
         workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotProfile[0]));
         workerProfile.setUnassignedResource(unassignedResource.get());
-        workerProfile.setDynamicSlot(config.isDynamicSlot());
+        workerProfile.setDynamicSlot(config.isDynamicSlot() && !slotless);
+        workerProfile.setAttributes(new HashMap<>(attributes));
         return workerProfile;
     }
 
     private SlotProfile selectBestMatchSlot(ResourceProfile profile) {
+        if (slotless) {
+            return null;
+        }
         if (unassignedSlots.isEmpty() && !config.isDynamicSlot()) {
             return null;
         }

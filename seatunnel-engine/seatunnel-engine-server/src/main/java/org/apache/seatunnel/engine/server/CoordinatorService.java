@@ -38,7 +38,9 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
@@ -85,8 +87,11 @@ import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
+import org.apache.seatunnel.engine.server.resourcemanager.QuorumResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.dedicated.DedicatedWorkerResources;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
@@ -477,6 +482,21 @@ public class CoordinatorService {
         boolean preApplyResources;
         schedulingJobMasters.add(jobMaster);
         try {
+            try {
+                prepareDedicatedWorkers(
+                        jobMaster,
+                        pendingJobInfo.getPendingSourceState() == PendingSourceState.RESTORE);
+            } catch (Exception prepareFailure) {
+                logger.error(
+                        String.format(
+                                "Preparing the dedicated workers of job %s failed: %s",
+                                jobId, ExceptionUtils.getMessage(prepareFailure)),
+                        prepareFailure);
+                closeDedicatedWorkers(jobId);
+                completeFailJob(jobMaster, prepareFailure);
+                pendingJobQueue.remove(pendingJobInfo);
+                return;
+            }
             preApplyResources = jobMaster.preApplyResources();
         } catch (Throwable e) {
             releasePendingJobInfo(pendingJobInfo);
@@ -518,6 +538,7 @@ public class CoordinatorService {
                     }
                     return;
                 } else {
+                    closeDedicatedWorkers(jobId);
                     completeFailJob(jobMaster);
                     pendingJobQueue.remove(pendingJobInfo);
                     return;
@@ -551,10 +572,61 @@ public class CoordinatorService {
                             if (jobMasterCompletedSuccessfully(jobMaster, pendingSourceState)) {
                                 runningJobMasterMap.remove(jobId);
                             }
+                            // Only a terminal job may reclaim its workers: a coordinator that
+                            // merely lost ownership must leave them for its successor to take
+                            // over.
+                            if (jobMaster.getPhysicalPlan().getJobStatus().isEndState()) {
+                                closeDedicatedWorkers(jobId);
+                            }
                         }
                     });
         } finally {
             releasePendingJobInfo(pendingJobInfo);
+        }
+    }
+
+    /**
+     * Prepares the dedicated workers of a job before its first slot request.
+     *
+     * <p>The job enters the pending queue only after its plan is resolved, so preparation reads the
+     * plan persisted with the job. A recovered job claims the children the previous coordinator
+     * launched instead of launching another set, and the call returns after every expected worker
+     * registered, so the following pre-apply sees the full capacity rather than a partial group.
+     *
+     * @param jobMaster job entering execution
+     * @param restore whether this job is being recovered after a coordinator change
+     * @throws Exception when no host can place the workers, a worker fails, or registration times
+     *     out; the caller fails the job
+     */
+    private void prepareDedicatedWorkers(JobMaster jobMaster, boolean restore) throws Exception {
+        if (engineConfig.getWorkerMode() != WorkerMode.DEDICATED) {
+            return;
+        }
+        ResourceManager resourceManager = getResourceManager();
+        if (!(resourceManager instanceof QuorumResourceManager)) {
+            throw new IllegalStateException(
+                    "worker-mode=dedicated requires the quorum control plane, but the resource "
+                            + "manager is "
+                            + resourceManager.getClass().getName());
+        }
+        ResolvedWorkerPlan plan = jobMaster.getResolvedWorkerPlan();
+        if (plan == null) {
+            throw new IllegalStateException(
+                    "Job "
+                            + jobMaster.getJobImmutableInformation().getJobId()
+                            + " has no resolved dedicated-worker plan");
+        }
+        QuorumResourceManager manager = (QuorumResourceManager) resourceManager;
+        DedicatedWorkerResources<ResourceID> resources =
+                manager.prepareDedicatedJob(
+                        jobMaster.getJobImmutableInformation().getJobId(), plan, null, restore);
+        resources.awaitWorkerRegistration();
+    }
+
+    private void closeDedicatedWorkers(long jobId) {
+        ResourceManager resourceManager = getResourceManager();
+        if (resourceManager instanceof QuorumResourceManager) {
+            ((QuorumResourceManager) resourceManager).closeDedicatedJob(jobId);
         }
     }
 
@@ -564,22 +636,26 @@ public class CoordinatorService {
      * <p>This path is used when the scheduling strategy does not permit waiting for resources. At
      * this point no task has been deployed to workers, so the coordinator only needs to mark the
      * physical plan failed and complete the job future rather than execute full runtime teardown.
+     *
+     * @param jobMaster job that could not be scheduled
      */
     private void completeFailJob(JobMaster jobMaster) {
+        completeFailJob(jobMaster, new NoEnoughResourceException());
+    }
+
+    private void completeFailJob(JobMaster jobMaster, Throwable failure) {
         // If the pending queue is not enabled and resources are insufficient, stop the task from
         // running
-        JobResult jobResult =
-                new JobResult(
-                        JobStatus.FAILED,
-                        ExceptionUtils.getMessage(new NoEnoughResourceException()));
+        JobResult jobResult = new JobResult(JobStatus.FAILED, ExceptionUtils.getMessage(failure));
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.FAILED);
         jobMaster.getPhysicalPlan().completeJobEndFuture(jobResult);
         // wait job complete
         jobMaster.getJobMasterCompleteFuture().join();
         logger.info(
                 String.format(
-                        "The job %s is not running because the resources is not enough insufficient",
-                        jobMaster.getJobId()));
+                        "The job %s is not running: %s",
+                        jobMaster.getJobImmutableInformation().getJobId(),
+                        ExceptionUtils.getMessage(failure)));
     }
 
     private boolean jobMasterCompletedSuccessfully(JobMaster jobMaster, PendingSourceState state) {
@@ -1193,6 +1269,7 @@ public class CoordinatorService {
         } catch (Exception e) {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
+        persistResolvedWorkerPlan(jobId, jobInfo, jobMaster);
 
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
@@ -1548,6 +1625,8 @@ public class CoordinatorService {
                                         new HeapData(jobImmutableInformation));
                         runningJobInfoStore.put(jobId, submittedJobInfo);
                         jobMaster.init(initializationTimestamp, false);
+                        submittedJobInfo =
+                                persistResolvedWorkerPlan(jobId, submittedJobInfo, jobMaster);
                         // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
                         // calling the getJobMaster method does not return NULL when the
                         // jobSubmitFuture is still running.
@@ -1583,6 +1662,31 @@ public class CoordinatorService {
             JobImmutableInformation jobImmutableInformation, long destinationJobId) {
         CheckpointRestoreValidator.validate(
                 jobImmutableInformation, destinationJobId, this::resolveSourceJobStatusForRestore);
+    }
+
+    /**
+     * Writes the resolved dedicated-worker plan back into the job record.
+     *
+     * <p>The plan is resolved from the scheduling coordinator's configuration, so it must be stored
+     * before the job runs; a later coordinator then reads it instead of resolving a different
+     * specification from its own defaults. Shared-mode jobs keep their record untouched.
+     *
+     * @param jobId job being persisted
+     * @param jobInfo current record
+     * @param jobMaster initialized job master
+     * @return the record now stored, or the passed record when no plan was resolved
+     */
+    private JobInfo persistResolvedWorkerPlan(long jobId, JobInfo jobInfo, JobMaster jobMaster) {
+        if (jobMaster.getResolvedWorkerPlan() == null) {
+            return jobInfo;
+        }
+        byte[] payload =
+                coordinatorRuntime
+                        .taskPayloadSerializer()
+                        .serialize(jobMaster.getJobImmutableInformation());
+        JobInfo updated = new JobInfo(jobInfo.getInitializationTimestamp(), new HeapData(payload));
+        runningJobInfoStore.put(jobId, updated);
+        return updated;
     }
 
     private JobImmutableInformation deserializeJobImmutableInformation(
