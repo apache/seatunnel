@@ -20,9 +20,9 @@ package org.apache.seatunnel.resource.kubernetes.config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionUtil;
-import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
 import org.apache.seatunnel.engine.common.config.EngineYaml;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 
 import lombok.Getter;

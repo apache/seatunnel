@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.resourcemanager.worker;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -73,7 +73,7 @@ public class WorkerProfile extends WorkerResources implements IdentifiedDataSeri
         }
         WorkerProfile wire =
                 new WorkerProfile(
-                        HazelcastClusterMembership.address(resources.endpoint()),
+                        HazelcastMemberEndpoints.toAddress(resources.endpoint()),
                         resources.getProfile(),
                         resources.getUnassignedResource(),
                         resources.isDynamicSlot(),
@@ -103,7 +103,7 @@ public class WorkerProfile extends WorkerResources implements IdentifiedDataSeri
     public MemberEndpoint endpoint() {
         return address == null || address.getHost() == null
                 ? null
-                : HazelcastClusterMembership.endpoint(address);
+                : HazelcastMemberEndpoints.toEndpoint(address);
     }
 
     @Override

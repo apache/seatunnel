@@ -22,15 +22,19 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.store.JobRegistration;
 
 import java.util.List;
 
-/** Access to jobs on behalf of an HTTP client connected to any cluster member. */
+/**
+ * Services used to answer job REST requests on any member. Local reads may use job registrations or
+ * retained history. Coordinator calls wait for the selected member's response and may fail if
+ * leadership changes or communication is interrupted.
+ */
 public interface RestJobGateway {
     /**
      * Returns the local engine member, or null if it is unavailable or coordinatorOnly requires a
@@ -65,7 +69,10 @@ public interface RestJobGateway {
     /** Returns the diagnostic report collected by the coordinator for this job. */
     String diagnostics(long jobId);
 
-    /** Returns the job's graph information, or null when the coordinator has none. */
+    /**
+     * Retrieves the plan of a running or retained job. A coordinator may reject an unknown job;
+     * callers also handle an empty reply from a peer that has no graph to return.
+     */
     JobGraphInfo dag(long jobId);
 
     /** Lists per-pipeline state available to the requested restore mode. */
@@ -79,7 +86,11 @@ public interface RestJobGateway {
 
     /**
      * Submits the prepared deployment to the coordinator, using the local member when it holds that
-     * role.
+     * role. The caller must account for an indeterminate outcome if it loses the reply after
+     * dispatch.
+     *
+     * @param job prepared job including the identity used for submission
+     * @param localServer member admitting this request
      */
     void submit(JobDeployment job, EngineMember localServer);
 }

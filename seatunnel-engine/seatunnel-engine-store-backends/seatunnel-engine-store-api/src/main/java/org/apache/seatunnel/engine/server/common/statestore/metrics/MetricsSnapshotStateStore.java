@@ -22,24 +22,20 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.store.TaskMetricsStore;
 
-import java.util.Collections;
 import java.util.Map;
 
 /**
- * Store for runtime task metrics snapshots.
+ * Latest worker metrics keyed by their engine task locations. Each report replaces the snapshots
+ * for its tasks. Implementations may partition a report across storage buckets, so readers can see
+ * updates for different tasks at different times.
  *
- * <p>Here, {@code merge()} does not mean merging the internals of {@link SeaTunnelMetricsContext}.
- * It means batch-applying the latest snapshots for multiple tasks.
- *
- * <p>In the current SeaTunnel metrics reporting flow, each task sends its latest {@link
- * SeaTunnelMetricsContext} to the coordinator, and the coordinator replaces the snapshot by task
- * key. Each backend owns partitioning and atomic updates for concurrent worker reports.
+ * <p>The task-specific methods preserve the signatures used by 3.1.0 runtime clients.
  */
 public interface MetricsSnapshotStateStore
         extends TaskMetricsStore<TaskLocation, SeaTunnelMetricsContext> {
 
     /**
-     * Applies metrics snapshots for multiple tasks in a single batch.
+     * Applies the latest reported metrics for each task in the batch.
      *
      * @param snapshot snapshot batch to apply
      */
@@ -53,7 +49,7 @@ public interface MetricsSnapshotStateStore
      */
     @Override
     default void put(TaskLocation taskLocation, SeaTunnelMetricsContext metricsContext) {
-        merge(Collections.singletonMap(taskLocation, metricsContext));
+        TaskMetricsStore.super.put(taskLocation, metricsContext);
     }
 
     /**
@@ -64,7 +60,7 @@ public interface MetricsSnapshotStateStore
      */
     @Override
     default boolean containsKey(TaskLocation taskLocation) {
-        return get(taskLocation) != null;
+        return TaskMetricsStore.super.containsKey(taskLocation);
     }
 
     /**
@@ -78,8 +74,7 @@ public interface MetricsSnapshotStateStore
     @Override
     default SeaTunnelMetricsContext putIfAbsent(
             TaskLocation taskLocation, SeaTunnelMetricsContext metricsContext) {
-        throw new UnsupportedOperationException(
-                "Metrics snapshots are updated through merge semantics rather than putIfAbsent.");
+        return TaskMetricsStore.super.putIfAbsent(taskLocation, metricsContext);
     }
 
     /**

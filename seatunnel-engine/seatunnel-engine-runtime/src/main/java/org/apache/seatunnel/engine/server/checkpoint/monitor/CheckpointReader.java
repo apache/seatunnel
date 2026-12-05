@@ -35,6 +35,12 @@ public interface CheckpointReader {
     /**
      * Returns up to the requested number of retained entries, newest trigger first. A null pipeline
      * ID or status leaves that filter unrestricted.
+     *
+     * @param jobId job whose retained checkpoints to read
+     * @param pipelineId pipeline to include, or null for all pipelines of the job
+     * @param limit maximum entry count after filtering and sorting; must be nonnegative
+     * @param status status to include, or null for all statuses
+     * @return an empty list when no retained entry matches
      */
     List<CheckpointHistoryEntry> getHistory(
             long jobId, Integer pipelineId, int limit, CheckpointStatus status);

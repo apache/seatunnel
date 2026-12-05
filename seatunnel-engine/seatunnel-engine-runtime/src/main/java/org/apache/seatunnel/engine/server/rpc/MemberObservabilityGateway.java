@@ -41,9 +41,8 @@ import org.apache.seatunnel.engine.server.event.JobEventReporter;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
-import org.apache.seatunnel.engine.server.rest.service.PendingJobsService;
+import org.apache.seatunnel.engine.server.rest.service.PendingJobsQuery;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
-import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
 import com.google.gson.Gson;
@@ -71,8 +70,7 @@ import java.util.function.Predicate;
 
 /** Routes job control, event reporting and scrapes over the selected member transport. */
 @AllArgsConstructor
-public final class MemberObservabilityGateway
-        implements CheckpointReader, PendingJobsService, WorkerResourceService {
+public final class MemberObservabilityGateway implements CheckpointReader, PendingJobsQuery {
     static final Gson JSON = jsonCodec().create();
     private static final Type TAGS = new TypeToken<Map<String, String>>() {}.getType();
     private final EngineMember member;
@@ -185,13 +183,19 @@ public final class MemberObservabilityGateway
         return coordinator(Operation.OVERVIEW, tags, OverviewInfo.class);
     }
 
-    @Override
     public WorkerResourceSnapshot getWorkerResources() {
-        if (member.getClusterBackend().coordinatorEndpoint() == null) {
-            return new WorkerResourceSnapshot(
-                    false, System.currentTimeMillis(), Collections.emptyList());
-        }
-        return coordinator(Operation.WORKERS, null, WorkerResourceSnapshot.class);
+        MemberEndpoint coordinator = member.getClusterBackend().coordinatorEndpoint();
+        return coordinator == null
+                ? new WorkerResourceSnapshot(
+                        false, System.currentTimeMillis(), Collections.emptyList())
+                : workerResources(coordinator);
+    }
+
+    /** Reads the worker inventory from the coordinator chosen for this request. */
+    public WorkerResourceSnapshot workerResources(MemberEndpoint coordinator) {
+        return this.<WorkerResourceSnapshot>request(
+                        coordinator, Operation.WORKERS, null, WorkerResourceSnapshot.class)
+                .join();
     }
 
     @Override

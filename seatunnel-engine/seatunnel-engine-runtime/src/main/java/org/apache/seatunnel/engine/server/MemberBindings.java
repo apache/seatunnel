@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.JobClassLoaderService;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.parse.InvalidJobDefinitionException;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
@@ -39,6 +38,7 @@ import org.apache.seatunnel.engine.server.rpc.MemberRpcGateways;
 import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
 import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
+import org.apache.seatunnel.engine.store.JobRegistration;
 import org.apache.seatunnel.engine.store.event.EventBufferFactory;
 
 import java.util.Collections;
@@ -50,6 +50,11 @@ import java.util.concurrent.ExecutorService;
  * Runtime services attached to a single running engine member. The server resolves its configured
  * provider during member initialization and keeps the binding for this incarnation. Task creation
  * and message delivery reuse the binding.
+ *
+ * <p>The binding supplies the cluster view and storage representation for this member. Outgoing
+ * task and checkpoint commands use the gateways installed by {@link EngineMember} after its RPC
+ * listener starts. Persisted deployment bytes can therefore use a different codec from traffic sent
+ * to a particular worker.
  */
 public interface MemberBindings {
     /**
@@ -64,7 +69,11 @@ public interface MemberBindings {
 
     /**
      * Returns whether an operation targeting the current peer should use the engine's frame
-     * protocol. Compatibility platforms resolve the current member incarnation before dispatch.
+     * protocol. Compatibility platforms resolve the current member incarnation before dispatch. A
+     * failed request can already have executed; callers select a route before sending.
+     *
+     * @param peer logical member endpoint in the current cluster view
+     * @return false only when the peer requires the released member protocol
      */
     default boolean supportsMemberFrames(MemberEndpoint peer) {
         return true;
@@ -151,7 +160,14 @@ public interface MemberBindings {
     WorkerResourceManager createResourceManager(
             EngineConfig config, ResourceManagerDeployment deployment);
 
-    /** Opens the full control state store for the configured cluster backend. */
+    /**
+     * Opens the control state supplied by an in-band cluster backend. Standalone storage providers
+     * are opened separately during member initialization.
+     *
+     * @param metricsPartitionCount number of partitions configured for task metrics
+     * @return the stores for this member's lifetime
+     * @throws UnsupportedOperationException if the platform has no native state store
+     */
     default EngineStateStores stateStores(int metricsPartitionCount) {
         throw new UnsupportedOperationException("This cluster has no native state store");
     }
@@ -161,7 +177,10 @@ public interface MemberBindings {
         return failure;
     }
 
-    /** Returns the deployment payload codec attached to this member's serialization service. */
+    /**
+     * Returns the codec for reading and writing deployments in this member's job registrations. A
+     * task deployment uses the codec selected by its worker placement.
+     */
     default DeploymentPayloadCodec payloadCodec() {
         return JavaDeploymentPayloadCodec.INSTANCE;
     }

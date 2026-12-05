@@ -26,7 +26,6 @@ import io.protostuff.LinkedBuffer;
 import io.protostuff.ProtostuffIOUtil;
 import io.protostuff.Schema;
 import io.protostuff.runtime.RuntimeSchema;
-import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -39,11 +38,13 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Todo: move to common module */
-@Slf4j
+/**
+ * Protostuff runtime-schema format used by checkpoint and map storage. Selected JDK value and
+ * collection types use the historical single-field wrapper. Its field and the wrapper selection
+ * must remain compatible with persisted records.
+ */
 public class ProtoStuffSerializer implements Serializer {
 
-    /** At the moment it looks like we only have one Schema. */
     private static final Map<Class<?>, Schema<?>> SCHEMA_CACHE = new ConcurrentHashMap<>();
 
     static {

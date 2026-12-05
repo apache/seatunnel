@@ -29,7 +29,6 @@ import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.core.job.JobGraphSnapshot;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.protocol.MemberObservationProtocol.Operation;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
@@ -38,6 +37,7 @@ import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.rest.service.JobHeader;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
+import org.apache.seatunnel.engine.store.JobRegistration;
 
 import com.google.gson.reflect.TypeToken;
 import lombok.AllArgsConstructor;

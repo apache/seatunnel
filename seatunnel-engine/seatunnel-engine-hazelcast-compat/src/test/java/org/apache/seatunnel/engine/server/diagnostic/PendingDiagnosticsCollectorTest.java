@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.diagnostic;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -85,8 +85,8 @@ public class PendingDiagnosticsCollectorTest {
                         new SlotProfile[] {slot(fixedAddress, 3, 0L), slot(fixedAddress, 4, 0L)});
 
         ConcurrentMap<MemberEndpoint, WorkerResources> workers = new ConcurrentHashMap<>();
-        workers.put(HazelcastClusterMembership.endpoint(fixedAddress), fixedWorker);
-        workers.put(HazelcastClusterMembership.endpoint(dynamicAddress), dynamicWorker);
+        workers.put(HazelcastMemberEndpoints.toEndpoint(fixedAddress), fixedWorker);
+        workers.put(HazelcastMemberEndpoints.toEndpoint(dynamicAddress), dynamicWorker);
         Mockito.when(resourceManager.snapshotWorkers()).thenReturn(workers);
 
         WorkerResourceSnapshot snapshot =
@@ -133,7 +133,7 @@ public class PendingDiagnosticsCollectorTest {
         worker.setAttributes(null);
 
         ConcurrentMap<MemberEndpoint, WorkerResources> workers = new ConcurrentHashMap<>();
-        workers.put(HazelcastClusterMembership.endpoint(registeredAddress), worker);
+        workers.put(HazelcastMemberEndpoints.toEndpoint(registeredAddress), worker);
         Mockito.when(resourceManager.snapshotWorkers()).thenReturn(workers);
 
         WorkerResourceDiagnostic diagnostic =
@@ -170,7 +170,7 @@ public class PendingDiagnosticsCollectorTest {
                         new SlotProfile[] {retained, released},
                         new SlotProfile[] {free});
         ConcurrentMap<MemberEndpoint, WorkerResources> workers = new ConcurrentHashMap<>();
-        workers.put(HazelcastClusterMembership.endpoint(address), worker);
+        workers.put(HazelcastMemberEndpoints.toEndpoint(address), worker);
         Mockito.when(resourceManager.snapshotWorkers()).thenReturn(workers);
 
         released.unassigned();

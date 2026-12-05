@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.protocol.TaskCommandProtocol.Command;
+import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
@@ -29,7 +30,6 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChan
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.operation.ReadCoordinatorTaskMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
@@ -60,8 +60,7 @@ import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpo
 import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toEndpoint;
 
 /** Sends worker mutations using the operation classes and serialization IDs of 3.1.0. */
-public final class HazelcastWorkerTaskGateway
-        implements WorkerTaskGateway, LegacySchemaChangeTask.Transport {
+public final class HazelcastWorkerTaskGateway implements WorkerTaskGateway {
     private final NodeEngine nodeEngine;
     private final Address pinnedCoordinator;
 

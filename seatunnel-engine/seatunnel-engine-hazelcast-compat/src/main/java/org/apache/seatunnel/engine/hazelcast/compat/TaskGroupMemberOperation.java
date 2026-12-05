@@ -21,12 +21,12 @@ import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
 import org.apache.seatunnel.engine.protocol.TaskGroupProtocol;
+import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 
 import com.hazelcast.internal.serialization.impl.FactoryIdHelper;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
@@ -62,23 +62,10 @@ public final class TaskGroupMemberOperation extends Operation
         this.context = MDCContext.current();
     }
 
-    /** Local binding installed by a SeaTunnel member that advertises this operation. */
-    public interface Handler {
-        /**
-         * Executes a read-only request on the receiving member after authentication.
-         *
-         * @param request complete task-group frame
-         * @return complete reply frame
-         * @throws Exception if request validation, lookup, or reply encoding fails
-         */
-        byte[] handleTaskGroupQuery(byte[] request) throws Exception;
-    }
-
     @Override
     public void run() throws Exception {
-        Handler handler = (Handler) ((NodeEngineImpl) getNodeEngine()).getNode().getNodeExtension();
         try (MDCContext ignored = context.activate()) {
-            reply = handler.handleTaskGroupQuery(request);
+            reply = TaskGroupQueryService.respond(getService(), request);
         }
     }
 

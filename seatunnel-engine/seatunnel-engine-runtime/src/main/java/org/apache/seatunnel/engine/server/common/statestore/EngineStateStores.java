@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -28,13 +27,10 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
 import org.apache.seatunnel.engine.server.master.cleanup.PendingJobCleanup;
 import org.apache.seatunnel.engine.server.master.cleanup.PendingPipelineCleanup;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
-import org.apache.seatunnel.engine.store.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
-import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 
 /**
  * Member specialization of the storage API. These types preserve the descriptors and task snapshot
@@ -98,23 +94,5 @@ public interface EngineStateStores
     default CleanupStateStore<PipelineLocation, PendingPipelineCleanup>
             pipelineCleanupStateStore() {
         return authoritative().pipelineCleanupStateStore();
-    }
-
-    /**
-     * Slot assignments persisted per pipeline so a subsequent coordinator can release or reuse
-     * them.
-     */
-    @Override
-    default SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
-            slotProfileStateStore() {
-        throw new UnsupportedOperationException(
-                "This backend does not provide slotProfileStateStore");
-    }
-
-    /** Cluster-wide reference counts that protect connector artifacts while jobs still use them. */
-    @Override
-    default ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCountStore() {
-        throw new UnsupportedOperationException(
-                "This backend does not provide connectorJarRefCountStore");
     }
 }

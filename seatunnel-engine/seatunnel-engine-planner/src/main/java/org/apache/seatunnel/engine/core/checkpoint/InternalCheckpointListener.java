@@ -20,39 +20,34 @@ package org.apache.seatunnel.engine.core.checkpoint;
 import org.apache.seatunnel.api.state.CheckpointListener;
 
 /**
- * Task-side checkpoint callbacks. Implementations can release or commit resources after the
- * coordinator reports the outcome of a checkpoint.
+ * Task-side notifications of a distributed checkpoint's outcome. A successful checkpoint has two
+ * notification phases. The coordinator waits for every completion callback to finish before it
+ * sends any end notification for that checkpoint.
+ *
+ * <pre>
+ * coordinator               task A                 task B
+ *     |--- complete(id) ------&gt;|                      |
+ *     |--- complete(id) ----------------------------&gt;|
+ *     |&lt;----- both completion callbacks return ------|
+ *     |--- end(id) ----------&gt;|                      |
+ *     |--- end(id) ---------------------------------&gt;|
+ * </pre>
  */
 public interface InternalCheckpointListener extends CheckpointListener {
 
     /**
-     * Notifies the listener that the checkpoint with the given {@code checkpointId} completed and
-     * was committed.
-     *
-     * @param checkpointId The ID of the checkpoint that has been completed.
-     * @throws Exception This method can propagate exceptions, which leads to a failure/recovery for
-     *     the task. Note that this will NOT lead to the checkpoint being revoked.
+     * Called after the checkpoint completes. A callback failure is reported to the coordinator; the
+     * completed checkpoint remains available for recovery.
      */
     @Override
     default void notifyCheckpointComplete(long checkpointId) throws Exception {}
 
-    /**
-     * This method is called as a notification once a distributed checkpoint has been aborted.
-     *
-     * @param checkpointId The ID of the checkpoint that has been aborted.
-     * @throws Exception This method can propagate exceptions, which leads to a failure/recovery for
-     *     the task or job.
-     */
+    /** Called when the checkpoint is aborted so the task can release its pending state. */
     @Override
     default void notifyCheckpointAborted(long checkpointId) throws Exception {}
 
     /**
-     * The notification that the checkpoint has ended means that the notifyCheckpointComplete method
-     * has been called for all tasks.
-     *
-     * @param checkpointId The ID of the checkpoint .
-     * @throws Exception This method can propagate exceptions, which leads to a failure/recovery for
-     *     the task or job.
+     * Called after all tasks have processed {@link #notifyCheckpointComplete(long)} for this ID.
      */
     default void notifyCheckpointEnd(long checkpointId) throws Exception {}
 }

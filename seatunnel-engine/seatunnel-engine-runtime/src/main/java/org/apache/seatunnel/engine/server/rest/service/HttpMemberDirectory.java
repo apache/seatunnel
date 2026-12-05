@@ -33,6 +33,13 @@ public interface HttpMemberDirectory {
     /** Returns member transport addresses suitable for resolving their HTTP ports. */
     Iterable<ExecutionAddress> members();
 
-    /** Queries the HTTP listening port for the member at the supplied transport address. */
+    /**
+     * Resolves the HTTP port independently of the member's cluster transport port.
+     *
+     * @param member cluster transport endpoint obtained from the membership view
+     * @return the HTTP port advertised by that member
+     * @throws InterruptedException if the caller is interrupted while waiting
+     * @throws ExecutionException if the remote lookup fails, including when the member has left
+     */
     int httpPort(ExecutionAddress member) throws InterruptedException, ExecutionException;
 }

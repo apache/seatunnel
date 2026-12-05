@@ -17,11 +17,11 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
-import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberMap;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.rpc.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
@@ -39,7 +39,6 @@ import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -88,16 +87,6 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
     /** Returns the configured policy under its 3.1 scheduling interface. */
     public SlotAllocationStrategy getSlotAllocationStrategy() {
         return (SlotAllocationStrategy) super.getWorkerSelection();
-    }
-
-    @Override
-    public ConcurrentMap<MemberEndpoint, WorkerProfile> registeredWorkerEndpoints() {
-        return workers;
-    }
-
-    @Override
-    public Map<MemberEndpoint, WorkerProfile> snapshotRegisteredWorkers() {
-        return new HashMap<>(workers);
     }
 
     @Override

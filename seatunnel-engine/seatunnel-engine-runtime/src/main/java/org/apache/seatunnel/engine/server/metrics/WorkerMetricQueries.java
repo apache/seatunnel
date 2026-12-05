@@ -26,10 +26,31 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Future;
 
-/** Collects raw metrics from a worker and decodes that backend's metric encoding. */
+/**
+ * Reads a worker's metric samples on behalf of a coordinator scrape. The returned batch must be
+ * decoded with this gateway's {@link MetricSample.Reader}; workers in an upgrading cluster may
+ * produce different metric encodings.
+ *
+ * <p>The caller controls how long to wait for each scrape. A worker absent from the membership view
+ * yields a completed future containing null. A worker can still leave after dispatch, in which case
+ * the invocation can complete exceptionally.
+ */
 public interface WorkerMetricQueries extends MetricSample.Reader {
-    /** An absent worker completes with null. The caller owns the timeout budget for each scrape. */
+    /**
+     * Selects samples by job IDs and metric-name prefixes.
+     *
+     * @param worker advertised member endpoint to query
+     * @param jobIds jobs included in this scrape
+     * @param metricPrefixes accepted prefixes used when filtering metric names
+     * @return the worker's encoded samples, or null through the future if the worker is absent
+     */
     Future<RawJobMetrics> jobs(MemberEndpoint worker, Set<Long> jobIds, String[] metricPrefixes);
-    /** Requests only the task groups placed on this worker. */
+    /**
+     * Selects samples by task-group location.
+     *
+     * @param worker advertised member endpoint to query
+     * @param locations task groups attributed to this worker by the coordinator
+     * @return the worker's encoded samples, or null through the future if the worker is absent
+     */
     Future<RawJobMetrics> taskGroups(MemberEndpoint worker, List<TaskGroupLocation> locations);
 }

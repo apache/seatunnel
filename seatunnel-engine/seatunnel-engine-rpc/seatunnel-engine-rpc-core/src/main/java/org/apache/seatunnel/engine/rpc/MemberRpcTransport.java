@@ -31,8 +31,18 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * A running member's bidirectional, authenticated transport for SeaTunnel protocol frames. The
- * protocol defines commands, payloads and application failures. The caller resolves the elected
- * member and its current RPC endpoint before sending a frame.
+ * protocol defines commands, payloads and application failures. The caller resolves the destination
+ * member's currently advertised RPC endpoint before sending a frame.
+ *
+ * <pre>
+ * Sending member                              Receiving member
+ * gateway -- engine request --&gt; transport --&gt; authenticate peer --&gt; handler
+ * gateway &lt;-- engine reply ---- transport &lt;-- success or application failure
+ * </pre>
+ *
+ * <p>The receiver binds the authenticated identity to the call through {@link MemberRpcCaller}.
+ * {@link MemberRpcReplies} encodes the handler's outcome. A lost connection can prevent the sender
+ * from learning that outcome after the handler has acted.
  */
 public interface MemberRpcTransport extends AutoCloseable {
     /** Largest uncompressed engine frame representable by the wire format and Java byte arrays. */
@@ -60,7 +70,10 @@ public interface MemberRpcTransport extends AutoCloseable {
         return null;
     }
 
-    /** Stops accepting requests and releases this member's listening socket and client channels. */
+    /**
+     * Closes this transport and releases the listeners and channels it owns. An in-band transport
+     * borrows its member's cluster listener and leaves that listener under the member's lifecycle.
+     */
     @Override
     void close();
 
@@ -94,7 +107,9 @@ public interface MemberRpcTransport extends AutoCloseable {
     interface Handler {
         /**
          * Dispatches a request to the local engine, which validates the protocol version and
-         * arguments before touching member state.
+         * arguments before touching member state. The authenticated caller is available on the
+         * dispatch thread until this method returns. A handler that schedules asynchronous work
+         * must check the caller's authority first.
          *
          * @param frame complete engine request
          * @return one response frame when the operation completes
@@ -118,8 +133,8 @@ public interface MemberRpcTransport extends AutoCloseable {
          *
          * @param bindAddress local interface and port, with zero requesting a free port
          * @param requestTimeout time allowed for one outbound call, including connection setup
-         * @param credentials configured PEM paths, which may be absent; the provider validates the
-         *     credentials required by its authentication mechanism
+         * @param credentials PEM path holder, with null fields for unconfigured paths. The provider
+         *     validates the identity material its authentication mechanism requires.
          * @param handler local engine dispatcher
          * @return running transport owned by the caller
          * @throws IOException if identity material cannot be loaded or the listener cannot bind
@@ -137,7 +152,7 @@ public interface MemberRpcTransport extends AutoCloseable {
          *
          * @param bindAddress local interface and port
          * @param requestTimeout deadline for outbound calls
-         * @param credentials optional PEM configuration
+         * @param credentials PEM path holder, with null fields for unconfigured paths
          * @param options settings under the selected RPC provider's configuration
          * @param handler local engine dispatcher
          * @return running transport owned by the caller

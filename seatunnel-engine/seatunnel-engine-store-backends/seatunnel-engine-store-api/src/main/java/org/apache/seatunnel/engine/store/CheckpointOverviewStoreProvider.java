@@ -22,10 +22,17 @@ import org.apache.seatunnel.engine.server.common.statestore.checkpoint.Checkpoin
 import java.nio.file.Path;
 import java.util.UUID;
 
-/** Creates a member-local monitoring store for a coordinator term. */
-public interface CheckpointOverviewStoreProvider extends CoordinatorStoreProvider {
+/**
+ * Creates the member-local view of checkpoint progress for one coordinator term. The engine reads
+ * completed checkpoint payloads from its configured checkpoint storage when restoring a job.
+ */
+public interface CheckpointOverviewStoreProvider {
+    /** Returns the stable identifier of this checkpoint overview implementation. */
+    String identifier();
+
     /**
-     * Opens the member directory for the specified coordinator term.
+     * Opens the member directory for the specified term. A successor starts with an empty
+     * monitoring view. The caller closes its current handle before opening the next term.
      *
      * @param directory a directory reserved for this provider, cluster and member
      * @param term token identifying the coordinator's tenure as the active master

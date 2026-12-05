@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources
 
 import org.junit.jupiter.api.Test;
 
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.ProtocolException;
 import java.util.Arrays;
@@ -39,6 +40,35 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SchedulingProtocolTest {
+    @Test
+    void replyBelongsToTheRequestedCommandAndConsumesItsCompleteBody() throws Exception {
+        int command = SchedulingProtocol.Command.SYNC.id();
+        byte[] frame =
+                MemberRpcFrame.encode(SchedulingProtocol.MAGIC, command, out -> out.writeLong(42));
+        assertEquals(
+                Long.valueOf(42),
+                MemberRpcFrame.readReply(
+                        frame, SchedulingProtocol.MAGIC, command, DataInputStream::readLong));
+        assertThrows(
+                ProtocolException.class,
+                () ->
+                        MemberRpcFrame.readReply(
+                                frame,
+                                SchedulingProtocol.MAGIC,
+                                command + 1,
+                                in -> {
+                                    throw new AssertionError("wrong command decoded");
+                                }));
+        assertThrows(
+                ProtocolException.class,
+                () ->
+                        MemberRpcFrame.readReply(
+                                frame,
+                                SchedulingProtocol.MAGIC,
+                                command,
+                                DataInputStream::readInt));
+    }
+
     @Test
     void cleanupHasStableEngineBytes() throws IOException {
         byte[] golden = {
@@ -89,6 +119,15 @@ class SchedulingProtocolTest {
                         SchedulingProtocol.MAGIC,
                         Command.HEARTBEAT.id(),
                         out -> SchedulingProtocol.writeWorker(out, profile));
+        // A V1 inventory begins with its presence byte, modified UTF-8 host and big-endian port.
+        byte[] endpoint = {
+            1, 0, 8, 'w', 'o', 'r', 'k', 'e', 'r', '-', '1', 0, 0, 0x16, (byte) 0xa9
+        };
+        assertArrayEquals(
+                endpoint,
+                MemberRpcFrame.open(bytes, SchedulingProtocol.MAGIC)
+                        .input()
+                        .readNBytes(endpoint.length));
         MemberRpcFrame.Reader in = MemberRpcFrame.open(bytes, SchedulingProtocol.MAGIC);
         WorkerResources read = SchedulingProtocol.readWorker(in.input());
         in.end();

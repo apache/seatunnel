@@ -42,7 +42,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Objects;
 
-/** Creates a mutually authenticated HTTP/2 listener for SeaTunnel member protocol frames. */
+/**
+ * Carries a complete engine frame in each unary gRPC request and response. Both directions use the
+ * same member certificate chain and trust bundle loaded at bind time. Peers authenticate with TLS,
+ * and the receiving member checks the peer's leaf certificate against the identity advertised by
+ * its cluster.
+ */
 @Experimental
 public final class GrpcMemberRpcProvider implements MemberRpcTransport.Provider {
     @Override

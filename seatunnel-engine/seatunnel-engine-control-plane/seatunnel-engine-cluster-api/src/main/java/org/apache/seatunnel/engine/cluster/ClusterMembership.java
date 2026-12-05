@@ -19,7 +19,10 @@ package org.apache.seatunnel.engine.cluster;
 
 import java.util.List;
 
-/** The membership view held by one running engine member. */
+/**
+ * The local membership view used to address other engine members. Discovery updates can arrive
+ * between calls, so callers must handle a member leaving after a successful lookup.
+ */
 public interface ClusterMembership {
     /** Returns the endpoint advertised by this member at the time of the call. */
     MemberEndpoint localEndpoint();

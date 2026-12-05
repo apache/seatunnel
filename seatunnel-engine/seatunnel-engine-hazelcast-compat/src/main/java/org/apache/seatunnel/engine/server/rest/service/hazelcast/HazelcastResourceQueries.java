@@ -25,8 +25,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetOverviewO
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetPendingJobsOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetWorkerResourcesOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
-import org.apache.seatunnel.engine.server.rest.service.PendingJobsService;
-import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
+import org.apache.seatunnel.engine.server.rest.service.PendingJobsQuery;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
@@ -38,9 +37,10 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.function.Function;
 
 /** Reads scheduler resources locally on the coordinator or uses the legacy member protocol. */
-public class HazelcastResourceQueries implements WorkerResourceService, PendingJobsService {
+public class HazelcastResourceQueries implements PendingJobsQuery {
 
     private final NodeEngineImpl nodeEngine;
 
@@ -92,18 +92,26 @@ public class HazelcastResourceQueries implements WorkerResourceService, PendingJ
     }
 
     /** Returns the local master's snapshot or forwards the request to the current master. */
-    @Override
     public WorkerResourceSnapshot getWorkerResources() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        if (seaTunnelServer != null) {
-            return GetWorkerResourcesOperation.getWorkerResourceSnapshot(seaTunnelServer);
+        return workerResources(getSeaTunnelServer(true), nodeEngine, this::invokeOnMaster);
+    }
+
+    /**
+     * Reads the local coordinator's inventory, or resolves a remote coordinator for this attempt.
+     */
+    public static WorkerResourceSnapshot workerResources(
+            SeaTunnelServer local,
+            NodeEngineImpl nodeEngine,
+            Function<Address, WorkerResourceSnapshot> remote) {
+        if (local != null) {
+            return GetWorkerResourcesOperation.getWorkerResourceSnapshot(local);
         }
         Address masterAddress = NodeEngineUtil.coordinatorAddress(nodeEngine);
         if (masterAddress == null) {
             return unavailableSnapshot();
         }
         try {
-            return invokeOnMaster(masterAddress);
+            return remote.apply(masterAddress);
         } catch (RuntimeException e) {
             if (isTransientMasterFailure(e)) {
                 return unavailableSnapshot();
@@ -113,19 +121,25 @@ public class HazelcastResourceQueries implements WorkerResourceService, PendingJ
     }
 
     protected WorkerResourceSnapshot invokeOnMaster(Address masterAddress) {
+        return invokeReleased(nodeEngine, masterAddress);
+    }
+
+    /** Sends the released inventory operation to one member identified before dispatch. */
+    public static WorkerResourceSnapshot invokeReleased(
+            NodeEngineImpl nodeEngine, Address masterAddress) {
         return (WorkerResourceSnapshot)
                 NodeEngineUtil.sendOperationToMemberNode(
                                 nodeEngine, new GetWorkerResourcesOperation(), masterAddress)
                         .join();
     }
 
-    private WorkerResourceSnapshot unavailableSnapshot() {
+    private static WorkerResourceSnapshot unavailableSnapshot() {
         return new WorkerResourceSnapshot(
                 false, System.currentTimeMillis(), Collections.emptyList());
     }
 
     /** Identifies failures caused by a master transition while the request is in flight. */
-    private boolean isTransientMasterFailure(Throwable error) {
+    private static boolean isTransientMasterFailure(Throwable error) {
         Throwable current = error;
         while (current != null) {
             if (current instanceof TargetNotMemberException

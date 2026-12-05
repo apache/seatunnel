@@ -20,14 +20,21 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
-/** The driver-owned external workers and terminal application status observed by the job runner. */
+/**
+ * Lifecycle of the external workers allocated to one application. The job runner waits for engine
+ * registration before submitting the job and waits for platform cleanup before publishing its final
+ * status. The coordinator also uses these workers through its ordinary slot scheduler.
+ */
 public interface ApplicationResources extends AutoCloseable {
     /** Shuts down the resource manager and releases the driver. */
     @Override
     void close();
     /** Returns the platform application identifier. */
     String getApplicationId();
-    /** Completes exceptionally on the first worker or allocation failure. */
+    /**
+     * Returns the driver-owned failure signal used alongside the job's execution future. The caller
+     * observes the signal without completing or cancelling it.
+     */
     CompletableFuture<Void> getFailureFuture();
     /**
      * Waits for platform allocation and engine registration through the configured startup
@@ -36,6 +43,12 @@ public interface ApplicationResources extends AutoCloseable {
     void awaitWorkerRegistration() throws Exception;
     /** Releases allocated processes and awaits outstanding platform cleanup. */
     void stopApplicationWorkers() throws Exception;
-    /** Publishes the terminal result once the job and its workers have finished. */
+    /**
+     * Publishes the terminal application result to the external platform.
+     *
+     * @param status final outcome, including failures during worker cleanup
+     * @param diagnostics optional explanation for the platform's application report
+     * @throws Exception if the platform cannot record the result
+     */
     void finish(ApplicationStatus status, String diagnostics) throws Exception;
 }

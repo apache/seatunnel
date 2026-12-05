@@ -24,9 +24,9 @@ import java.util.Set;
 /**
  * Store for the timestamp of every state a job and its pipelines have entered.
  *
- * <p>The entry value is indexed by the ordinal of the corresponding status enum, so a job entry is
- * indexed by {@code JobStatus} and a pipeline entry by {@code PipelineStatus}. Keys are either the
- * job id or a pipeline location, which is why the key type stays {@link Object}.
+ * <p>The key identifies a job, pipeline, or task group. Its array is indexed by the ordinal of the
+ * corresponding job status, pipeline status, or task execution state. The index is part of the
+ * persisted representation and must agree with the enum used to read it.
  *
  * <p>The store is auxiliary: a lost or stale entry can delay cleanup and make diagnostics less
  * precise, but it must never change whether a state transition happens.
@@ -39,7 +39,7 @@ public interface StateTimestampStateStore extends StateStore<Object, Long[]> {
      * <p>The engine updates an existing array in place and writes it back; the old value is never
      * read. Backends that cannot distinguish {@code set} from {@code put} keep the default.
      *
-     * @param key job id or pipeline location
+     * @param key job ID, pipeline location, or task group location
      * @param value timestamps indexed by state ordinal
      */
     default void set(Object key, Long[] value) {

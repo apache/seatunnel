@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
 
 import java.io.IOException;
 import java.nio.file.Path;

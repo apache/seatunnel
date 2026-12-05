@@ -74,6 +74,10 @@ public final class HazelcastClusterBackend extends HazelcastClusterMembership
         return () -> instance.getFlakeIdGenerator(generatorName).newId();
     }
 
+    /** The launcher owns the member and its election. This view holds no resources of its own. */
+    @Override
+    public void close() {}
+
     @Override
     public RuntimeException coordinatorUnavailable(String message) {
         return new SeaTunnelEngineRetryableException(message);

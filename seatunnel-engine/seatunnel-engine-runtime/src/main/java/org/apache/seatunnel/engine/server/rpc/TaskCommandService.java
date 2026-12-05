@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.function.ConsumerWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.protocol.TaskCommandProtocol;
@@ -112,7 +113,7 @@ public final class TaskCommandService {
     }
 
     private static void withTask(
-            EngineMember member, TaskLocation location, CheckpointCallback callback) {
+            EngineMember member, TaskLocation location, ConsumerWithException<Task> callback) {
         Thread thread = Thread.currentThread();
         ClassLoader previous = thread.getContextClassLoader();
         try {
@@ -121,20 +122,11 @@ public final class TaskCommandService {
                             .getExecutionContext(location.getTaskGroupLocation());
             Task task = context.getTaskGroup().getTask(location.getTaskID());
             thread.setContextClassLoader(context.getClassLoader(location.getTaskID()));
-            callback.invoke(task);
+            callback.accept(task);
         } catch (Exception e) {
             throw new EngineOperationException(ExceptionUtils.getMessage(e));
         } finally {
             thread.setContextClassLoader(previous);
         }
-    }
-
-    /** Operation to apply to the locally deployed task named in a checkpoint command. */
-    private interface CheckpointCallback {
-        /**
-         * Runs the checkpoint operation against the resolved task and propagates task failures to
-         * the caller.
-         */
-        void invoke(Task task) throws Exception;
     }
 }

@@ -24,12 +24,22 @@ import org.apache.seatunnel.engine.imap.storage.api.exception.IMapStorageExcepti
 
 import java.util.Map;
 
-/** Discovers and creates map persistence plugins by the configured factory identifier. */
+/**
+ * Creates the persistence store for one named map. The engine discovers factories through the
+ * service loader and matches {@link #factoryIdentifier()} against the configured map storage type.
+ */
 public interface IMapStorageFactory {
 
     /** Returns the identifier accepted in the map storage configuration. */
     String factoryIdentifier();
 
-    /** Creates a storage instance with the supplied configuration for the map. */
+    /**
+     * Returns an initialized store for the supplied map namespace. The engine can read persisted
+     * entries as soon as this method returns and calls {@link IMapStorage#destroy(boolean)} when it
+     * releases the instance.
+     *
+     * @param configuration plugin settings for this map
+     * @throws IMapStorageException if the store cannot be initialized
+     */
     IMapStorage create(Map<String, Object> configuration) throws IMapStorageException;
 }

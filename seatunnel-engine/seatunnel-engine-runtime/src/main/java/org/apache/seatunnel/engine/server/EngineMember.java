@@ -23,9 +23,9 @@ import org.apache.seatunnel.engine.cluster.ClusterRegistration;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
@@ -39,7 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
-import org.apache.seatunnel.engine.server.rest.service.BaseService;
+import org.apache.seatunnel.engine.server.rest.service.JobRestService;
 import org.apache.seatunnel.engine.server.rpc.MemberRpcGateways;
 import org.apache.seatunnel.engine.server.rpc.MemberRpcServices;
 import org.apache.seatunnel.engine.server.service.jar.JobConnectorPackages;
@@ -190,7 +190,7 @@ public class EngineMember {
         }
         this.engineContext =
                 SeaTunnelEngineContext.builder(stateStores).memberBindings(memberBindings).build();
-        BaseService.retainRunningJobDagJsonCache();
+        JobRestService.retainRunningJobDagJsonCache();
 
         classLoaderService =
                 memberBindings.classLoaderService(engineConfig.isClassloaderCacheMode());
@@ -298,7 +298,7 @@ public class EngineMember {
                 try {
                     stopServices();
                 } finally {
-                    BaseService.releaseRunningJobDagJsonCache();
+                    JobRestService.releaseRunningJobDagJsonCache();
                     engineContext.close();
                 }
             }

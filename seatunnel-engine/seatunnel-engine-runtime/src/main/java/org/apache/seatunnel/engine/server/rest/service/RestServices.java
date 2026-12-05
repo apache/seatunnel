@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.observability.RealtimeJobMetrics;
 
 import io.prometheus.client.Collector.MetricFamilySamples;
@@ -36,12 +37,12 @@ public class RestServices {
     LoggerLevelService loggerLevel;
     OptionRulesService optionRules;
     OverviewService overview;
-    PendingJobsService pendingJobs;
+    PendingJobsQuery pendingJobs;
     RunningThreadService runningThread;
     SystemMonitoringService systemMonitoring;
     ThreadDumpService threadDump;
     UpdateTagsService updateTags;
-    WorkerResourceService workerResource;
+    Supplier<WorkerResourceSnapshot> workerResource;
     BooleanSupplier masterNode;
     Supplier<RealtimeJobMetrics> realtimeMetrics;
     Supplier<Enumeration<MetricFamilySamples>> metricSamples;

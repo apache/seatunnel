@@ -17,12 +17,12 @@
 
 package org.apache.seatunnel.resource.kubernetes.cli;
 
-import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.EngineYaml;
-import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;

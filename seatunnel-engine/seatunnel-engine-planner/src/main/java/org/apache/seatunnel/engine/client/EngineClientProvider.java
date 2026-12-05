@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.client;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.config.BackendOptions;
+import org.apache.seatunnel.engine.config.BackendOptions;
 
 import java.util.ServiceLoader;
 import java.util.Set;

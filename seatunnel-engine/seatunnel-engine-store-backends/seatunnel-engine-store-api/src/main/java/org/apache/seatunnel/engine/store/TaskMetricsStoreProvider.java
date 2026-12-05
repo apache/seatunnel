@@ -25,10 +25,24 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
 
-/** Opens the active coordinator's local snapshot store. A new coordinator term starts empty. */
-public interface TaskMetricsStoreProvider extends CoordinatorStoreProvider {
+/**
+ * Opens the member-local store of worker metric reports for one coordinator term. Worker reports
+ * rebuild these snapshots after a change of coordinator.
+ */
+public interface TaskMetricsStoreProvider {
+    /** Returns the stable identifier of this task metric store implementation. */
+    String identifier();
+
     /**
-     * The task group and task ID together identify a snapshot, including across worker restarts.
+     * Opens snapshots for the named term in a directory dedicated to this store. Reopening the same
+     * directory and term can recover earlier reports. A different term must start with an empty
+     * view. The caller closes the previous handle before opening a new one.
+     *
+     * @param directory member-local data directory for task metrics
+     * @param term identifier for this tenure of the active coordinator
+     * @param group extracts the job, pipeline and task group from a task key
+     * @param taskId extracts the task identity within its group
+     * @return the snapshot store owned by this coordinator
      */
     <T, V extends Serializable> TaskMetricsStore<T, V> open(
             Path directory,

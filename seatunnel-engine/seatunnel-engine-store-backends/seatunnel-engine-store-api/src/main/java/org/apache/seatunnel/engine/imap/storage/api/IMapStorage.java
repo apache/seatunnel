@@ -54,7 +54,8 @@ public interface IMapStorage {
     public Set<Object> storeAll(Map<Object, Object> map);
 
     /**
-     * Store a key-value pair that expires at the given time.
+     * Persists a value with its absolute expiration time. Backends that retain expiry metadata use
+     * this deadline during retries and recovery.
      *
      * <p>Storages that do not persist expiration times store the pair without it, so the entry
      * never expires after it is loaded again.
@@ -63,7 +64,7 @@ public interface IMapStorage {
      * @param value storage value
      * @param expirationTime epoch milliseconds at which the entry expires, or {@link
      *     ExpirableValue#NO_EXPIRATION_TIME}
-     * @return storage status, true is success, false is fail
+     * @return whether the write succeeded
      */
     default boolean store(Object key, Object value, long expirationTime) {
         return store(key, value);
@@ -103,8 +104,8 @@ public interface IMapStorage {
     public Map<Object, Object> loadAll() throws IOException;
 
     /**
-     * Load all entries together with the times at which they expire. Entries that have already
-     * expired are not returned.
+     * Loads live entries together with their original expiration times. Implementations that retain
+     * expiry metadata must omit entries whose expiration time has passed.
      *
      * <p>Storages that do not persist expiration times return every entry with {@link
      * ExpirableValue#NO_EXPIRATION_TIME}.

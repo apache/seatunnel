@@ -88,6 +88,7 @@ public final class WorkerCommandProtocol {
         }
     }
 
+    /** Writes the V1 job ID (i64), pipeline ID (i32) and task-group ID (i64), in order. */
     public static void writeGroup(DataOutputStream out, TaskGroupLocation group)
             throws IOException {
         out.writeLong(group.getJobId());
@@ -95,6 +96,7 @@ public final class WorkerCommandProtocol {
         out.writeLong(group.getTaskGroupId());
     }
 
+    /** Reads the group identity shared by scheduling and worker commands. */
     public static TaskGroupLocation readGroup(DataInputStream in) throws IOException {
         return new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong());
     }
@@ -113,12 +115,14 @@ public final class WorkerCommandProtocol {
         return task;
     }
 
+    /** Writes the advertised host in Java modified UTF-8 followed by the 32-bit port. */
     public static void writeEndpoint(DataOutputStream out, MemberEndpoint endpoint)
             throws IOException {
         out.writeUTF(endpoint.getHost());
         out.writeInt(endpoint.getPort());
     }
 
+    /** Reads an advertised member endpoint without resolving the host. */
     public static MemberEndpoint readEndpoint(DataInputStream in) throws IOException {
         String host = in.readUTF();
         int port = in.readInt();

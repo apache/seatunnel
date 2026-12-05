@@ -34,7 +34,9 @@ public interface Action extends Serializable {
     /** Returns the name used in the plan and to identify this action in checkpoint state. */
     @NonNull String getName();
 
-    /** Sets the display name used when the planner describes this action. */
+    /**
+     * Sets the name used in the plan and when matching this action to restored checkpoint state.
+     */
     void setName(@NonNull String name);
 
     /** Returns the direct inputs of this action in the order they were attached. */

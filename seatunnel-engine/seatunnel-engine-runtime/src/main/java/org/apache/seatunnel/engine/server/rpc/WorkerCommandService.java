@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.rpc;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.function.ConsumerWithException;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
@@ -389,15 +390,9 @@ final class WorkerCommandService {
         committer.triggerBarrier(barrier);
     }
 
-    /** Work that must see the addressed task's connector classes. */
-    @FunctionalInterface
-    private interface TaskCallback {
-        /** Applies an operation with the addressed task's class loader installed. */
-        void run(Task task) throws Exception;
-    }
-
     private MemberRpcFrame.Writer withTask(
-            TaskLocation location, boolean asynchronous, TaskCallback callback) throws Exception {
+            TaskLocation location, boolean asynchronous, ConsumerWithException<Task> callback)
+            throws Exception {
         // A retry is safe only while waiting for the deployment, before any plugin callback runs.
         TaskGroupContext context =
                 RetryUtils.retryWithException(
@@ -442,13 +437,13 @@ final class WorkerCommandService {
         return EMPTY;
     }
 
-    private static void invoke(Task task, ClassLoader loader, TaskCallback callback)
+    private static void invoke(Task task, ClassLoader loader, ConsumerWithException<Task> callback)
             throws Exception {
         Thread thread = Thread.currentThread();
         ClassLoader previous = thread.getContextClassLoader();
         try {
             thread.setContextClassLoader(loader);
-            callback.run(task);
+            callback.accept(task);
         } finally {
             thread.setContextClassLoader(previous);
         }

@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.cluster;
 
-/** Recognizes transient failures emitted by one cluster backend. */
+/**
+ * Classifies exceptions emitted by one cluster backend. {@link ClusterFailures} shares installed
+ * classifiers across operations and threads. Implementations must tolerate concurrent calls and
+ * return false for failures they do not recognize.
+ */
 public interface ClusterFailureClassifier {
 
     /**

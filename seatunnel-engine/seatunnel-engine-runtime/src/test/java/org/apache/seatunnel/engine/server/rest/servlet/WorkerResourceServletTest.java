@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
-import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +27,7 @@ import javax.servlet.http.HttpServletResponse;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.Collections;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -38,16 +38,16 @@ class WorkerResourceServletTest {
 
     @Test
     void shouldWriteWorkerResourceSnapshotAsJson() throws Exception {
-        WorkerResourceService service = mock(WorkerResourceService.class);
+        Supplier<WorkerResourceSnapshot> service = mock(Supplier.class);
         WorkerResourceSnapshot snapshot =
                 new WorkerResourceSnapshot(true, 1234L, Collections.emptyList());
-        when(service.getWorkerResources()).thenReturn(snapshot);
+        when(service.get()).thenReturn(snapshot);
         HttpServletRequest request = mock(HttpServletRequest.class);
         HttpServletResponse response = mock(HttpServletResponse.class);
         StringWriter output = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(output));
 
-        new WorkerResourceServlet(service).doGet(request, response);
+        new WorkerResourceHttpServlet(service).doGet(request, response);
 
         assertEquals("{\"available\":true,\"collectedAt\":1234,\"workers\":[]}", output.toString());
         verify(response).setCharacterEncoding("UTF-8");
@@ -56,14 +56,14 @@ class WorkerResourceServletTest {
 
     @Test
     void shouldWriteUnavailableSnapshotAsSuccessfulJsonResponse() throws Exception {
-        WorkerResourceService service = mock(WorkerResourceService.class);
-        when(service.getWorkerResources())
+        Supplier<WorkerResourceSnapshot> service = mock(Supplier.class);
+        when(service.get())
                 .thenReturn(new WorkerResourceSnapshot(false, 5678L, Collections.emptyList()));
         HttpServletResponse response = mock(HttpServletResponse.class);
         StringWriter output = new StringWriter();
         when(response.getWriter()).thenReturn(new PrintWriter(output));
 
-        new WorkerResourceServlet(service).doGet(mock(HttpServletRequest.class), response);
+        new WorkerResourceHttpServlet(service).doGet(mock(HttpServletRequest.class), response);
 
         assertEquals(
                 "{\"available\":false,\"collectedAt\":5678,\"workers\":[]}", output.toString());

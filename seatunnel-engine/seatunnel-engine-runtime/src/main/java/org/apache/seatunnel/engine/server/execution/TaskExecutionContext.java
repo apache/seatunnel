@@ -18,11 +18,11 @@
 package org.apache.seatunnel.engine.server.execution;
 
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.WorkerTaskExecutor;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 
 import java.util.Objects;
 

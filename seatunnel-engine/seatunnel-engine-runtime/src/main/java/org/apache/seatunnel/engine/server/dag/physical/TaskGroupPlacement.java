@@ -26,7 +26,25 @@ import org.apache.seatunnel.engine.server.task.TaskGroupDeployment;
 
 import java.util.concurrent.ExecutionException;
 
-/** Coordinator access to a task group's current slot and the worker that owns it. */
+/**
+ * Resolves worker placement for task-group deployment and coordinator recovery. A deployment
+ * chooses its route once because the destination's capabilities determine how every nested task
+ * must be encoded.
+ *
+ * <pre>
+ * slot allocation
+ *     |
+ *     v
+ * forDeployment(worker) --&gt; route.payloadCodec() encodes the tasks
+ *     |
+ *     +-- local allocation  --&gt; route.deployLocal(slot, deployment)
+ *     |
+ *     +-- remote allocation --&gt; route.deployRemote(slot, deployment)
+ * </pre>
+ *
+ * <p>Recovery looks up the owner again. A slot can be released or its worker can leave after the
+ * lookup, so a membership observation alone cannot establish that the task group is running.
+ */
 public interface TaskGroupPlacement {
     /**
      * Reads the latest distributed placement. Returns null if the pipeline has released the slot.
@@ -46,6 +64,9 @@ public interface TaskGroupPlacement {
     /**
      * Selects the deployment route before serializing any task for the worker. The returned route
      * owns both the nested task format and the call that submits this deployment attempt.
+     *
+     * @param worker endpoint from the granted slot
+     * @return the placement to use through completion of this attempt
      */
     default TaskGroupPlacement forDeployment(MemberEndpoint worker) {
         return this;
@@ -57,7 +78,16 @@ public interface TaskGroupPlacement {
     /** Submits a deployment through the local slot without sending it over the network. */
     TaskDeployState deployLocal(SlotAllocation slot, TaskGroupDeployment deployment);
 
-    /** Waits for the remote worker to respond to a single deployment attempt. */
+    /**
+     * Waits for the remote worker's answer to one deployment attempt. Losing the response leaves
+     * the worker's execution state unknown.
+     *
+     * @param slot assignment used to select this route
+     * @param deployment task group encoded with this route's payload codec
+     * @return the outcome reported by the worker
+     * @throws InterruptedException if the caller is interrupted while waiting
+     * @throws ExecutionException if the invocation fails
+     */
     TaskDeployState deployRemote(SlotAllocation slot, TaskGroupDeployment deployment)
             throws InterruptedException, ExecutionException;
 

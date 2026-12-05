@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
@@ -26,8 +27,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
+import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.services.MembershipServiceEvent;
+
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Master-side registry and allocator for slots supplied by registered Engine workers.
@@ -43,8 +49,7 @@ import java.util.Map;
  * closing this manager does not reclaim those platform resources. Future callbacks may run on
  * completion threads; callers must synchronize shared state and observe exceptional completion.
  */
-public interface ResourceManager
-        extends WorkerResourceManager, LegacyWorkerRegistrations<WorkerProfile> {
+public interface ResourceManager extends WorkerResourceManager {
     /**
      * Initializes the registry by synchronizing worker profiles from current cluster members.
      *
@@ -245,16 +250,34 @@ public interface ResourceManager
         return new java.util.ArrayList<>(getUnassignedSlots(tags));
     }
 
-    /** Adapts the released worker registry to the engine's member endpoint keys. */
+    /**
+     * Returns the live worker registry keyed by the address carried in 3.1 member messages.
+     * Heartbeats and departures may update the map while a caller iterates over it.
+     */
+    ConcurrentMap<Address, WorkerProfile> getRegisterWorker();
+
+    /** Handles the membership event for a departed 3.1 worker. */
+    void memberRemoved(MembershipServiceEvent event);
+
+    /**
+     * Copies the current address-to-profile mappings for engine diagnostics. The map is detached,
+     * its worker profiles are shared, and a released provider may return null while unavailable.
+     */
     @Override
     default Map<MemberEndpoint, WorkerResources> snapshotWorkers() {
-        Map<MemberEndpoint, WorkerProfile> old = snapshotRegisteredWorkers();
-        return old == null ? null : new java.util.HashMap<>(old);
+        ConcurrentMap<Address, WorkerProfile> workers = getRegisterWorker();
+        if (workers == null) {
+            return null;
+        }
+        Map<MemberEndpoint, WorkerResources> snapshot = new HashMap<>();
+        workers.forEach(
+                (address, worker) ->
+                        snapshot.put(HazelcastMemberEndpoints.toEndpoint(address), worker));
+        return snapshot;
     }
 
-    /** {@inheritDoc} */
     @Override
     default void memberRemoved(MemberEndpoint endpoint) {
-        LegacyWorkerRegistrations.super.memberRemoved(endpoint);
+        getRegisterWorker().remove(HazelcastMemberEndpoints.toAddress(endpoint));
     }
 }

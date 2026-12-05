@@ -30,7 +30,12 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.UncheckedIOException;
 
-/** Version one of the engine-owned deployment format for trusted member and recovery data. */
+/**
+ * Encodes one Java object stream after the engine's {@code ZDPL} magic and a 16-bit version.
+ * Decoding resolves plugin classes with the supplied job loader and installs it as the thread
+ * context loader while the object's deserialization hooks run. The enclosing member or recovery
+ * service supplies trusted deployment bytes.
+ */
 public final class JavaDeploymentPayloadCodec implements DeploymentPayloadCodec {
     public static final JavaDeploymentPayloadCodec INSTANCE = new JavaDeploymentPayloadCodec();
     private static final int MAGIC = 0x5a44504c; // ZDPL

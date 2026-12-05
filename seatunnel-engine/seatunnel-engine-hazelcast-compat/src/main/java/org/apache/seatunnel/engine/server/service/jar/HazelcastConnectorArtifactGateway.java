@@ -18,9 +18,10 @@
 package org.apache.seatunnel.engine.server.service.jar;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.rpc.ConnectorArtifactGateway;
 import org.apache.seatunnel.engine.server.task.operation.DeleteConnectorJarInExecutionNode;
 import org.apache.seatunnel.engine.server.task.operation.SendConnectorJarToMemberNodeOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -42,7 +43,7 @@ public final class HazelcastConnectorArtifactGateway implements ConnectorArtifac
         NodeEngineUtil.sendOperationToMemberNode(
                         node,
                         new SendConnectorJarToMemberNodeOperation(archive, identifier),
-                        HazelcastClusterMembership.address(target))
+                        HazelcastMemberEndpoints.toAddress(target))
                 .join();
     }
 
@@ -51,7 +52,7 @@ public final class HazelcastConnectorArtifactGateway implements ConnectorArtifac
         NodeEngineUtil.sendOperationToMemberNode(
                         node,
                         new DeleteConnectorJarInExecutionNode(identifier),
-                        HazelcastClusterMembership.address(target))
+                        HazelcastMemberEndpoints.toAddress(target))
                 .join();
     }
 }

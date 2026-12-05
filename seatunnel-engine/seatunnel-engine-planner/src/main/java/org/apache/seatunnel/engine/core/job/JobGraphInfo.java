@@ -47,7 +47,10 @@ public interface JobGraphInfo {
     /** Returns workers retained for historical execution and log lookup. */
     Set<ExecutionAddress> getHistoryExecutionPlan();
 
-    /** Returns the topology in the JSON shape used by the job detail endpoints. */
+    /**
+     * Returns the topology used by job detail endpoints. The 3.1 response represents the job ID,
+     * edge endpoint IDs and environment option values as strings, including numeric values.
+     */
     default ObjectNode toJsonNode() {
         ObjectNode pipelineEdgesJsonObject = JsonUtils.createObjectNode();
 
@@ -65,8 +68,6 @@ public interface JobGraphInfo {
         ObjectNode jsonObject = JsonUtils.createObjectNode();
         jsonObject.put("jobId", getJobId().toString());
         jsonObject.set("pipelineEdges", pipelineEdgesJsonObject);
-        // The released DAG response represents each environment value as a string, so the
-        // shape of this payload is unchanged.
         ObjectNode envOptionsJsonObject = JsonUtils.createObjectNode();
         getEnvOptions().forEach((key, value) -> envOptionsJsonObject.put(key, value.toString()));
         jsonObject.set("envOptions", envOptionsJsonObject);

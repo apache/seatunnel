@@ -24,19 +24,19 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.protocol.SchedulingProtocol;
 import org.apache.seatunnel.engine.protocol.SchedulingProtocol.Command;
+import org.apache.seatunnel.engine.rpc.ConnectorArtifactGateway;
 import org.apache.seatunnel.engine.rpc.MemberRpcCaller;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
+import org.apache.seatunnel.engine.rpc.ResourceManagerGateway;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.dag.physical.TaskGroupPlacement;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
-import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
 import org.apache.seatunnel.engine.server.service.slot.SlotAllocationResult;
 import org.apache.seatunnel.engine.server.service.slot.WorkerSlots;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
@@ -244,39 +244,27 @@ public final class MemberSchedulingGateway
                 in -> null);
     }
 
-    @FunctionalInterface
-    private interface Reply<T> {
-        /** Reads the value of a single operation's successful reply. */
-        T read(DataInputStream in) throws IOException;
-    }
-
     private <T> CompletableFuture<T> call(
-            MemberEndpoint target, Command command, MemberRpcFrame.Writer body, Reply<T> reply) {
+            MemberEndpoint target,
+            Command command,
+            MemberRpcFrame.Writer body,
+            MemberRpcFrame.ReplyDecoder<T> reply) {
         try {
             MemberEndpoint address =
                     rpcEndpoints.apply(
                             Objects.requireNonNull(target, "No RPC destination for " + command));
             byte[] frame = MemberRpcFrame.encode(SchedulingProtocol.MAGIC, command.id(), body);
-            return new CompletableFuture<>(
-                    transport
-                            .request(address, frame)
-                            .thenApply(
-                                    bytes -> {
-                                        try {
-                                            MemberRpcFrame.Reader response =
-                                                    MemberRpcFrame.open(
-                                                            bytes, SchedulingProtocol.MAGIC);
-                                            if (response.command() != command.id()) {
-                                                throw new ProtocolException(
-                                                        "Unexpected scheduling response");
-                                            }
-                                            T value = reply.read(response.input());
-                                            response.end();
-                                            return value;
-                                        } catch (IOException failure) {
-                                            throw new CompletionException(failure);
-                                        }
-                                    }));
+            return transport
+                    .request(address, frame)
+                    .thenApply(
+                            bytes -> {
+                                try {
+                                    return MemberRpcFrame.readReply(
+                                            bytes, SchedulingProtocol.MAGIC, command.id(), reply);
+                                } catch (IOException failure) {
+                                    throw new CompletionException(failure);
+                                }
+                            });
         } catch (RuntimeException | IOException failure) {
             return CompletableFuture.failedFuture(failure);
         }

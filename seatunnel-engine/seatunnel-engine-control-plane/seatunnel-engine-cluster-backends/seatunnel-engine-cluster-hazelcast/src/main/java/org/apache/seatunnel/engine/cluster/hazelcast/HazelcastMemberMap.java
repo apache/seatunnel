@@ -32,8 +32,8 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
-import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership.address;
-import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership.endpoint;
+import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toAddress;
+import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toEndpoint;
 
 /**
  * Mutable SeaTunnel 3.1.0 view of a registry keyed by engine member endpoints. Reads and writes on
@@ -53,7 +53,7 @@ public final class HazelcastMemberMap<V> extends AbstractMap<Address, V>
 
     private MemberEndpoint key(Object candidate) {
         Objects.requireNonNull(candidate, "key");
-        return candidate instanceof Address ? endpoint((Address) candidate) : null;
+        return candidate instanceof Address ? toEndpoint((Address) candidate) : null;
     }
 
     @Override
@@ -75,12 +75,12 @@ public final class HazelcastMemberMap<V> extends AbstractMap<Address, V>
 
     @Override
     public V put(Address key, V value) {
-        return entries.put(endpoint(key), value);
+        return entries.put(toEndpoint(key), value);
     }
 
     @Override
     public V putIfAbsent(Address key, V value) {
-        return entries.putIfAbsent(endpoint(key), value);
+        return entries.putIfAbsent(toEndpoint(key), value);
     }
 
     @Override
@@ -97,24 +97,24 @@ public final class HazelcastMemberMap<V> extends AbstractMap<Address, V>
 
     @Override
     public boolean replace(Address key, V oldValue, V newValue) {
-        return entries.replace(endpoint(key), oldValue, newValue);
+        return entries.replace(toEndpoint(key), oldValue, newValue);
     }
 
     @Override
     public V replace(Address key, V value) {
-        return entries.replace(endpoint(key), value);
+        return entries.replace(toEndpoint(key), value);
     }
 
     @Override
     public V compute(Address key, BiFunction<? super Address, ? super V, ? extends V> update) {
         Objects.requireNonNull(update, "update");
-        return entries.compute(endpoint(key), (ignored, value) -> update.apply(key, value));
+        return entries.compute(toEndpoint(key), (ignored, value) -> update.apply(key, value));
     }
 
     @Override
     public V computeIfAbsent(Address key, Function<? super Address, ? extends V> factory) {
         Objects.requireNonNull(factory, "factory");
-        return entries.computeIfAbsent(endpoint(key), ignored -> factory.apply(key));
+        return entries.computeIfAbsent(toEndpoint(key), ignored -> factory.apply(key));
     }
 
     @Override
@@ -122,12 +122,12 @@ public final class HazelcastMemberMap<V> extends AbstractMap<Address, V>
             Address key, BiFunction<? super Address, ? super V, ? extends V> update) {
         Objects.requireNonNull(update, "update");
         return entries.computeIfPresent(
-                endpoint(key), (ignored, value) -> update.apply(key, value));
+                toEndpoint(key), (ignored, value) -> update.apply(key, value));
     }
 
     @Override
     public V merge(Address key, V value, BiFunction<? super V, ? super V, ? extends V> update) {
-        return entries.merge(endpoint(key), value, update);
+        return entries.merge(toEndpoint(key), value, update);
     }
 
     @Override
@@ -180,7 +180,7 @@ public final class HazelcastMemberMap<V> extends AbstractMap<Address, V>
                     public Map.Entry<Address, V> next() {
                         Map.Entry<MemberEndpoint, V> entry = iterator.next();
                         return new SimpleEntry<Address, V>(
-                                address(entry.getKey()), entry.getValue()) {
+                                toAddress(entry.getKey()), entry.getValue()) {
                             @Override
                             public V setValue(V value) {
                                 V previous = entry.setValue(value);

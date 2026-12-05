@@ -22,21 +22,34 @@ import org.apache.seatunnel.api.annotation.Experimental;
 import java.util.Map;
 import java.util.ServiceLoader;
 
-/** One member's current view of the engine coordinator, independent of its RPC transport. */
+/**
+ * The coordinator observed by one member. The runtime may read this view concurrently with an
+ * election update. Each call observes leadership at that instant, so callers must tolerate losing
+ * the coordinator between a lookup and issuing a command.
+ */
 public interface CoordinatorElection extends AutoCloseable {
-    /** Returns the elected RPC endpoint, or null while no usable election result is known. */
+    /**
+     * Returns the elected member's advertised cluster endpoint, or null while the result is
+     * unknown. A separate RPC transport resolves its listener using that endpoint.
+     */
     MemberEndpoint coordinatorEndpoint();
 
-    /** Returns true only while this member incarnation owns the coordinator role. */
+    /**
+     * Returns whether this member incarnation holds leadership in the current view. An observer
+     * that is ineligible to campaign always returns false.
+     */
     boolean isLocalCoordinator();
 
-    /** Stops observing or renewing the election and releases local resources. */
+    /**
+     * Releases resources owned by this election handle. Another member may need to wait for a
+     * session or lease to expire before it can acquire leadership.
+     */
     @Override
     void close();
 
     /**
-     * Creates an election for one member incarnation. The launcher binds membership, state stores
-     * and transport separately.
+     * Starts an election for one member incarnation. Election providers are discovered by {@link
+     * ServiceLoader}. The launcher supplies membership, state storage and transport separately.
      */
     @Experimental
     interface Provider {
@@ -44,13 +57,15 @@ public interface CoordinatorElection extends AutoCloseable {
         String identifier();
 
         /**
-         * Starts observing the cluster election and returns its member-owned handle.
+         * Starts observing the election. Returning a handle does not require a leader to have been
+         * elected yet. Eligible members can acquire leadership and must give it up when the
+         * election can no longer confirm that their incarnation owns it.
          *
-         * @param clusterName deployment identity shared by all members
-         * @param local RPC endpoint to publish when this member holds leadership
-         * @param eligible whether this member may campaign for leadership
-         * @param options provider configuration for this cluster
-         * @return election view to close when the member shuts down
+         * @param clusterName deployment identity shared by the participants in this election
+         * @param local advertised cluster endpoint to publish when this member holds leadership
+         * @param eligible whether this member may campaign or must only observe
+         * @param options this member's settings for locating and accessing the shared election
+         * @return election handle the caller closes when the member shuts down
          */
         CoordinatorElection start(
                 String clusterName,
@@ -59,7 +74,11 @@ public interface CoordinatorElection extends AutoCloseable {
                 Map<String, String> options);
     }
 
-    /** Selects the election by the same cluster backend identifier used by the launcher. */
+    /**
+     * Finds the installed election provider for the configured cluster backend.
+     *
+     * @throws IllegalArgumentException if no provider or multiple providers claim the identifier
+     */
     static Provider provider(String identifier) {
         Provider selected = null;
         for (Provider provider :

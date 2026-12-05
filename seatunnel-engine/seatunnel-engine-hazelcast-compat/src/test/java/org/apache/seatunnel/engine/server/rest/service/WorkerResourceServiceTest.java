@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
-import org.apache.seatunnel.engine.server.rest.service.hazelcast.HazelcastResourceQueries;
 
 import org.junit.jupiter.api.Test;
 
@@ -102,7 +101,7 @@ class WorkerResourceServiceTest {
         return node;
     }
 
-    private static class TestWorkerResourceService extends HazelcastResourceQueries {
+    private static class TestWorkerResourceService extends WorkerResourceService {
         private final SeaTunnelServer seaTunnelServer;
         private final RuntimeException invocationFailure;
 

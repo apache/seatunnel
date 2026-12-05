@@ -18,9 +18,15 @@
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.imap.storage.api.IMapStorage;
 import org.apache.seatunnel.engine.imap.storage.api.IMapStorageFactory;
 
+import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.internal.serialization.impl.HeapData;
+
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -55,11 +61,7 @@ public final class LegacyStorageSpiProbe {
                                 "namespace",
                                 root.resolve("map").toString()));
         try {
-            if (write) {
-                map.store("job", 310L);
-            } else if (!Long.valueOf(310L).equals(map.loadAll().get("job"))) {
-                throw new AssertionError("Could not recover the IMap record in " + root);
-            }
+            checkMap(map, root, write);
         } finally {
             map.destroy(false);
         }
@@ -71,6 +73,36 @@ public final class LegacyStorageSpiProbe {
                 write);
         checkCheckpoint(
                 "hdfs", "seatunnel-engine-store-checkpoint-hdfs-", root, releasedJar, write);
+    }
+
+    private static void checkMap(IMapStorage map, Path root, boolean write) throws Exception {
+        InternalSerializationService serialization =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        try {
+            JobInfo expected = new JobInfo(310L, serialization.toData("accepted deployment"));
+            byte[] wire = serialization.toData(expected).toByteArray();
+            Path file = root.resolve("job-info.bin");
+            if (write) {
+                if (!map.store("job", 310L) || !map.store("registration", expected)) {
+                    throw new AssertionError("Could not persist the job registration in " + root);
+                }
+                Files.write(file, wire);
+                return;
+            }
+
+            Map<Object, Object> entries = map.loadAll();
+            if (!Long.valueOf(310L).equals(entries.get("job"))
+                    || !expected.equals(entries.get("registration"))) {
+                throw new AssertionError("Could not recover the IMap registration in " + root);
+            }
+            byte[] saved = Files.readAllBytes(file);
+            if (!Arrays.equals(wire, saved)
+                    || !expected.equals(serialization.toObject(new HeapData(saved)))) {
+                throw new AssertionError("JobInfo's Hazelcast wire format changed");
+            }
+        } finally {
+            serialization.dispose();
+        }
     }
 
     private static void checkCheckpoint(

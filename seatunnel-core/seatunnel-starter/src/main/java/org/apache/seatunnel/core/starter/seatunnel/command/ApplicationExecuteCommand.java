@@ -25,10 +25,10 @@ import org.apache.seatunnel.engine.client.deployment.ApplicationDeployer;
 import org.apache.seatunnel.engine.client.deployment.ApplicationPlatform;
 import org.apache.seatunnel.engine.client.deployment.ApplicationPlatformFactory;
 import org.apache.seatunnel.engine.client.deployment.ApplicationPlatformLoader;
-import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
 
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;

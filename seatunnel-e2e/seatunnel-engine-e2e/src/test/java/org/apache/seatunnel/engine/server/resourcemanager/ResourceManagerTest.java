@@ -55,6 +55,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -80,7 +81,10 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
     @BeforeAll
     public void before() {
         super.before();
-        resourceManager = server.getCoordinatorService().getResourceManager();
+        resourceManager =
+                Assertions.assertDoesNotThrow(
+                                () -> server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)))
+                        .getResourceManager();
         server.getSlotService();
     }
 

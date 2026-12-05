@@ -17,30 +17,53 @@
 
 package org.apache.seatunnel.engine.common.config;
 
+import org.apache.seatunnel.engine.config.BackendOptions;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
+
 import java.util.Collections;
 import java.util.List;
 
 /**
- * Supplies cluster-specific settings after the launcher has selected a backend from engine YAML.
+ * Loads member settings for a backend that supports starting complete engine members. The launcher
+ * discovers it as a {@link BackendOptions} provider for the cluster role. Application submission
+ * also uses it to prepare the selected backend's files and process arguments.
  */
 public interface ClusterConfigurationProvider extends BackendOptions {
-    /** Reads engine and provider settings for the requested role without creating a member. */
+    /**
+     * Reads one launch's configuration before the launcher applies its role and starts the member.
+     * Providers can use the role to select a backend-specific discovery file.
+     *
+     * @param yaml contents of the selected engine YAML
+     * @param role requested member role, or null when the caller has no role-specific override
+     * @return mutable configuration owned by this launch
+     */
     default MemberConfiguration loadMemberConfiguration(
             byte[] yaml, EngineConfig.ClusterRole role) {
         EngineConfig engine = EngineYaml.read(yaml);
         return () -> engine;
     }
-    /** Validates an optional member configuration file before the application is submitted. */
+    /**
+     * Checks a user-supplied provider file during application submission. The caller has already
+     * established that the option is present.
+     *
+     * @param option deployment option name for diagnostics
+     * @param path provider file path resolved for the application member
+     * @throws IllegalArgumentException if the provider rejects the file
+     */
     default void validateApplicationMemberFile(String option, String path) {}
 
-    /** JVM options needed by a member launched in a separate application container. */
+    /**
+     * Returns JVM arguments to pass to the application member, one list element per argument.
+     *
+     * @param memberFile provider file path inside the member container, or null if omitted
+     */
     default List<String> applicationJvmOptions(String memberFile) {
         return memberFile == null
                 ? Collections.emptyList()
                 : Collections.singletonList("-Dseatunnel.member.config=" + memberFile);
     }
 
-    /** Port label advertised to clients of the platform service. */
+    /** Returns the port name published by the application's service for member connections. */
     default String servicePortName() {
         return "engine";
     }

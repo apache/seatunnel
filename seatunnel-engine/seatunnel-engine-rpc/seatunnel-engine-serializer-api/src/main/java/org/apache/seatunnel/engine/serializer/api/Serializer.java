@@ -23,21 +23,27 @@ package org.apache.seatunnel.engine.serializer.api;
 import java.io.IOException;
 
 /**
- * Encodes and decodes records used by engine storage. A reader must use the format and record type
- * selected by the writer.
+ * Encodes individual engine storage records, including checkpoint state and persisted map entries.
+ * Recovery selects the record's class before decoding its bytes. Implementations used for persisted
+ * data must retain a reader for the formats already written by that store.
  */
 public interface Serializer {
 
     /**
      * Encodes one record for storage.
      *
+     * @param obj non-null record whose concrete type selects its storage schema
+     * @return encoded record bytes
      * @throws IOException if the record cannot be encoded
      */
     <T> byte[] serialize(T obj) throws IOException;
 
     /**
-     * Decodes a record using the supplied target type.
+     * Reconstructs one record with its storage schema.
      *
+     * @param data bytes from the compatible writer
+     * @param clz record type expected by the store
+     * @return the decoded record
      * @throws IOException if the data cannot be decoded
      */
     <T> T deserialize(byte[] data, Class<T> clz) throws IOException;

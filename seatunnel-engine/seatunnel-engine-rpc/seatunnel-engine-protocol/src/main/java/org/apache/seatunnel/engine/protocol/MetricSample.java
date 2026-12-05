@@ -39,11 +39,12 @@ public interface MetricSample {
     Map<String, String> tags();
 
     /**
-     * Decodes a worker's encoded samples without materializing intermediate measurement objects.
+     * Decodes one worker metrics payload. Readers can reuse a descriptor across callbacks because
+     * receivers retain measurements by copying their tags and numeric values.
      */
     @FunctionalInterface
     interface Reader {
-        /** Decodes the supplied metric payload and delivers its samples to the receiver. */
+        /** Calls the receiver synchronously, in wire order, before returning to the caller. */
         void read(byte[] encoded, Receiver receiver);
     }
 

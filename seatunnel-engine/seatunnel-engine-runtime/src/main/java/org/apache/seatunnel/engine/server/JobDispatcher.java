@@ -52,7 +52,6 @@ import org.apache.seatunnel.engine.core.dag.logical.JobGraph;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.StateStore;
@@ -90,6 +89,7 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolSta
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobRegistration;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;

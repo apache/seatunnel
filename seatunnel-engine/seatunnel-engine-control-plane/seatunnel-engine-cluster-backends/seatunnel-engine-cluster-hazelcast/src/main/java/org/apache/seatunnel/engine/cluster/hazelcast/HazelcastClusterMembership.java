@@ -38,34 +38,28 @@ public class HazelcastClusterMembership implements ClusterMembership {
 
     @Override
     public MemberEndpoint localEndpoint() {
-        return endpoint(node.getThisAddress());
+        return HazelcastMemberEndpoints.toEndpoint(node.getThisAddress());
     }
 
     @Override
     public MemberEndpoint coordinatorEndpoint() {
         Address coordinator = node.getMasterAddress();
-        return coordinator == null ? null : endpoint(coordinator);
+        return coordinator == null ? null : HazelcastMemberEndpoints.toEndpoint(coordinator);
     }
 
     @Override
     public List<MemberEndpoint> memberEndpoints() {
         return node.getClusterService().getMembers().stream()
                 .map(Member::getAddress)
-                .map(HazelcastClusterMembership::endpoint)
+                .map(HazelcastMemberEndpoints::toEndpoint)
                 .collect(Collectors.toList());
     }
 
     @Override
     public boolean containsMember(String host, int port) {
-        return node.getClusterService().getMember(address(new MemberEndpoint(host, port))) != null;
-    }
-
-    /** Converts a legacy node address without performing hostname resolution. */
-    public static MemberEndpoint endpoint(Address address) {
-        return HazelcastMemberEndpoints.toEndpoint(address);
-    }
-    /** Restores the legacy wire address using the literal advertised host and port. */
-    public static Address address(MemberEndpoint endpoint) {
-        return HazelcastMemberEndpoints.toAddress(endpoint);
+        return node.getClusterService()
+                        .getMember(
+                                HazelcastMemberEndpoints.toAddress(new MemberEndpoint(host, port)))
+                != null;
     }
 }

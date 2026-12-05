@@ -27,8 +27,8 @@ import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
 import org.apache.seatunnel.engine.client.EngineClientProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.EngineYaml;
-import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 

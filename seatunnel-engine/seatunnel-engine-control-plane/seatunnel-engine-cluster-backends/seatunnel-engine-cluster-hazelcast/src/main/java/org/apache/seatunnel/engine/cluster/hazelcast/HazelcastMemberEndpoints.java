@@ -23,14 +23,19 @@ import com.hazelcast.cluster.Address;
 
 import java.net.UnknownHostException;
 
-/** Converts advertised addresses without resolving hostnames; IPv6 interface zones are retained. */
+/** Converts between cluster endpoints and the member addresses carried by the 3.1 protocol. */
 public final class HazelcastMemberEndpoints {
     private HazelcastMemberEndpoints() {}
 
+    /** Retains the advertised host, including an IPv6 interface zone if present. */
     public static MemberEndpoint toEndpoint(Address address) {
         return new MemberEndpoint(address.getScopedHost(), address.getPort());
     }
 
+    /**
+     * Restores the wire address without resolving hostnames. A scoped IPv6 literal carries its zone
+     * separately in the wire address. A missing member endpoint maps to a null wire address.
+     */
     public static Address toAddress(MemberEndpoint member) {
         if (member == null) {
             return null;

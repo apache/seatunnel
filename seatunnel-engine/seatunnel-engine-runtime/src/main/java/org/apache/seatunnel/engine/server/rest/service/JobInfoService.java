@@ -29,7 +29,6 @@ import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
@@ -39,6 +38,7 @@ import org.apache.seatunnel.engine.server.utils.RestUtil;
 import org.apache.seatunnel.engine.store.FinishedJobStateStore;
 import org.apache.seatunnel.engine.store.FinishedJobStore;
 import org.apache.seatunnel.engine.store.JobInfoStateStore;
+import org.apache.seatunnel.engine.store.JobRegistration;
 import org.apache.seatunnel.engine.store.JobStateStore;
 
 import lombok.extern.slf4j.Slf4j;
@@ -59,7 +59,7 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.engine.server.rest.RestApiConstants.CONFIG_FORMAT;
 
 @Slf4j
-public class JobInfoService extends BaseService {
+public class JobInfoService extends JobRestService {
 
     private volatile JobInfoStateStore<JobRegistration> runningJobInfoStateStore;
     private volatile JobStateStore runningJobStateStore;

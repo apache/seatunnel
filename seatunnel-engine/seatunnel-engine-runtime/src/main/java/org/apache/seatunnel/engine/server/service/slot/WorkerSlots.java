@@ -34,18 +34,32 @@ public interface WorkerSlots {
     void reset();
 
     /**
-     * Attempts to reserve the requested resources for the job and returns the allocation result
-     * with the worker profile.
+     * Reserves resources on this worker for a single job.
+     *
+     * @param jobID job that owns a successful allocation
+     * @param resourceProfile CPU and memory requested by the coordinator
+     * @return the updated worker profile and the granted allocation, or a null allocation if no
+     *     slot fits. The caller retains the granted sequence for subsequent release.
      */
     SlotAllocationResult requestSlot(long jobID, ResourceProfile resourceProfile);
 
     /**
-     * Resolves a local allocation to the context that hosts its tasks. An unknown slot cannot
-     * accept a deployment.
+     * Resolves the local execution context by slot ID.
+     *
+     * @param slotProfile allocation supplied with a task deployment
+     * @return the worker-owned context that hosts tasks in the slot
+     * @throws WrongTargetSlotException if the worker has no context for the ID
      */
     SlotContext getSlotContext(SlotAllocation slotProfile);
 
-    /** Returns the slot held by the specified job to the worker's available resources. */
+    /**
+     * Releases the specified assignment. A fixed slot can be granted again to the same job, so
+     * implementations check the sequence as well as the owner before freeing resources.
+     *
+     * @param jobId owning job
+     * @param slotProfile original grant including its assignment sequence
+     * @throws WrongTargetSlotException if the assignment is absent, stale or belongs to another job
+     */
     void releaseSlot(long jobId, SlotAllocation slotProfile);
 
     /** Stops the local slot service and its resource reporting. */

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberSettings;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.logging.ILogger;

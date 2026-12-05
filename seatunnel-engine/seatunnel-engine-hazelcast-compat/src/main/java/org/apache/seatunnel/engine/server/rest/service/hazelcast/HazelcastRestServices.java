@@ -21,9 +21,9 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
-import org.apache.seatunnel.engine.server.EngineMember;
-import org.apache.seatunnel.engine.server.MemberServices;
+import org.apache.seatunnel.engine.server.NodeExtension;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation;
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
@@ -34,7 +34,7 @@ import org.apache.seatunnel.engine.server.rest.service.LoggerLevelService;
 import org.apache.seatunnel.engine.server.rest.service.MemberLogService;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
 import org.apache.seatunnel.engine.server.rest.service.OverviewService;
-import org.apache.seatunnel.engine.server.rest.service.PendingJobsService;
+import org.apache.seatunnel.engine.server.rest.service.PendingJobsQuery;
 import org.apache.seatunnel.engine.server.rest.service.RestJobGateway;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rest.service.RunningThreadService;
@@ -42,7 +42,6 @@ import org.apache.seatunnel.engine.server.rest.service.SystemMonitoringService;
 import org.apache.seatunnel.engine.server.rest.service.ThreadDumpService;
 import org.apache.seatunnel.engine.server.rest.service.TraceTaskMappingService;
 import org.apache.seatunnel.engine.server.rest.service.UpdateTagsService;
-import org.apache.seatunnel.engine.server.rest.service.WorkerResourceService;
 import org.apache.seatunnel.engine.server.rpc.MemberObservabilityGateway;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -69,11 +68,8 @@ public final class HazelcastRestServices {
         try {
             com.hazelcast.instance.impl.NodeExtension nodeExtension =
                     nodeEngine.getNode().getNodeExtension();
-            if (nodeExtension instanceof MemberServices) {
-                EngineMember member = ((MemberServices) nodeExtension).getSeaTunnelServer();
-                if (member instanceof SeaTunnelServer) {
-                    seaTunnelServer = (SeaTunnelServer) member;
-                }
+            if (nodeExtension instanceof NodeExtension) {
+                seaTunnelServer = ((NodeExtension) nodeExtension).getSeaTunnelServer();
             }
         } catch (Throwable ignored) {
             // ignore
@@ -224,7 +220,7 @@ public final class HazelcastRestServices {
                                 || (gateway != null && peer != null && supportsFrames.test(peer));
         BooleanSupplier modern =
                 () -> useFrames.test(server.getClusterBackend().coordinatorEndpoint());
-        MemberServices extension = (MemberServices) nodeEngine.getNode().getNodeExtension();
+        NodeExtension extension = (NodeExtension) nodeEngine.getNode().getNodeExtension();
         HazelcastResourceQueries resources = new HazelcastResourceQueries(nodeEngine);
         HazelcastHttpMemberDirectory localDirectory = new HazelcastHttpMemberDirectory(nodeEngine);
         HttpMemberDirectory httpMembers =
@@ -267,12 +263,12 @@ public final class HazelcastRestServices {
                 gateway == null
                         ? new JobInfoService(legacyJobs)
                         : gateway.jobInfo(legacyJobs, modern);
-        PendingJobsService pending =
+        PendingJobsQuery pending =
                 (tags, id, limit) ->
                         modern.getAsBoolean()
                                 ? gateway.getPendingJobs(tags, id, limit)
                                 : resources.getPendingJobs(tags, id, limit);
-        WorkerResourceService workers =
+        Supplier<WorkerResourceSnapshot> workers =
                 () ->
                         modern.getAsBoolean()
                                 ? gateway.getWorkerResources()

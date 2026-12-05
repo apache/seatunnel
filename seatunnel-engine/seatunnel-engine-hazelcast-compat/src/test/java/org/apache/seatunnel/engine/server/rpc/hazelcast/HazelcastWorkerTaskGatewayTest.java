@@ -22,12 +22,11 @@ import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.compat.hazelcast.WireTaskProgress;
-import org.apache.seatunnel.engine.rpc.SchemaChangeGateway;
+import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.rpc.MemberCommandGateway;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
 
@@ -44,6 +43,7 @@ import com.hazelcast.spi.impl.operationservice.OperationService;
 import java.io.ObjectStreamClass;
 import java.util.Collections;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -82,23 +82,26 @@ class HazelcastWorkerTaskGatewayTest {
     }
 
     @Test
-    void legacySchemaCallRejectsAnIncompatibleFutureBeforeSending() {
-        WorkerTaskGateway gateway = mock(WorkerTaskGateway.class);
-        LegacySchemaChangeTask task =
-                new LegacySchemaChangeTask() {
-                    @Override
-                    public TaskLocation getTaskLocation() {
-                        return null;
-                    }
+    void schemaChangeBarriersFollowTheCoordinatorSelectedForEachCall() {
+        MemberCommandGateway current = mock(MemberCommandGateway.class);
+        WorkerTaskGateway legacy = mock(WorkerTaskGateway.class);
+        MemberEndpoint upgraded = new MemberEndpoint("new", 5801);
+        MemberEndpoint old = new MemberEndpoint("released", 5801);
+        AtomicReference<MemberEndpoint> coordinator = new AtomicReference<>(old);
+        WorkerTaskGateway selected =
+                NegotiatedWorkerGateways.workerTasks(
+                        current, legacy, coordinator::get, upgraded::equals);
+        TaskLocation task = mock(TaskLocation.class);
 
-                    @Override
-                    public SchemaChangeGateway<TaskLocation> getWorkerTaskGateway() {
-                        return gateway;
-                    }
-                };
-        assertThrows(
-                UnsupportedOperationException.class, task::triggerSchemaChangeBeforeCheckpoint);
-        verifyNoInteractions(gateway);
+        MemberCommandGateway pinned = mock(MemberCommandGateway.class);
+        when(current.forCoordinator(upgraded)).thenReturn(pinned);
+        selected.schemaChangeBeforeCheckpoint(task);
+        verify(legacy).schemaChangeBeforeCheckpoint(task);
+        coordinator.set(upgraded);
+        selected.schemaChangeAfterCheckpoint(task);
+        verify(current).forCoordinator(upgraded);
+        verify(pinned).schemaChangeAfterCheckpoint(task);
+        verifyNoMoreInteractions(legacy, current, pinned);
     }
 
     @Test

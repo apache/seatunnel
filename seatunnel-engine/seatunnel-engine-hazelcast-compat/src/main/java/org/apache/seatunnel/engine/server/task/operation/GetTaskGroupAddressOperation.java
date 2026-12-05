@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.compat.hazelcast.WireTaskLocation;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -50,7 +50,7 @@ public class GetTaskGroupAddressOperation extends TracingOperation
         EngineMember server = getService();
         MemberEndpoint endpoint =
                 TaskGroupQueryService.address(server, taskLocation.getTaskGroupLocation());
-        response = endpoint == null ? null : HazelcastClusterMembership.address(endpoint);
+        response = endpoint == null ? null : HazelcastMemberEndpoints.toAddress(endpoint);
     }
 
     @Override

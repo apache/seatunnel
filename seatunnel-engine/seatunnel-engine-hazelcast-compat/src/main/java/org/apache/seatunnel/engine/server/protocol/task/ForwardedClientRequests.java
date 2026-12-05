@@ -29,7 +29,6 @@ import org.apache.seatunnel.engine.core.job.ForwardedJobDeployment;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobGraphSnapshot;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
-import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
 import org.apache.seatunnel.engine.protocol.MemberClientProtocol.Command;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;

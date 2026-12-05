@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.rest.service.hazelcast;
 import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.server.MemberServices;
+import org.apache.seatunnel.engine.server.NodeExtension;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
 import org.apache.seatunnel.engine.server.rpc.MemberObservabilityGateway;
@@ -28,7 +28,6 @@ import org.apache.seatunnel.engine.server.rpc.MemberObservabilityGateway;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.instance.impl.Node;
-import com.hazelcast.instance.impl.NodeExtension;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Map;
@@ -37,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.withSettings;
 
 class HazelcastRestServicesTest {
     private final SeaTunnelServer server = mock(SeaTunnelServer.class);
@@ -66,8 +64,7 @@ class HazelcastRestServicesTest {
     void keepsSelectedCarrierDuringElectionWithNoCoordinator() {
         selectSeparateCarrier();
         Node node = mock(Node.class);
-        NodeExtension extension =
-                mock(NodeExtension.class, withSettings().extraInterfaces(MemberServices.class));
+        NodeExtension extension = mock(NodeExtension.class);
         when(nodeEngine.getNode()).thenReturn(node);
         when(node.getNodeExtension()).thenReturn(extension);
         when(server.getClusterBackend()).thenReturn(mock(ZetaClusterBackend.class));

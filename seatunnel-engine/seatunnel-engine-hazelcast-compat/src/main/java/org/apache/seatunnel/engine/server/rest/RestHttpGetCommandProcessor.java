@@ -23,7 +23,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.server.MemberServices;
+import org.apache.seatunnel.engine.server.NodeExtension;
 import org.apache.seatunnel.engine.server.log.FormatType;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.service.RestServices;
@@ -214,8 +214,7 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     }
 
     private void getWorkerResources(HttpGetCommand command) {
-        String response =
-                new Gson().toJson(services.get().getWorkerResource().getWorkerResources());
+        String response = new Gson().toJson(services.get().getWorkerResource().get());
         this.prepareResponse(command, jsonResponse(parseJson(response)));
     }
 
@@ -277,8 +276,8 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     private void handleMetrics(HttpGetCommand httpGetCommand, String contentType) {
         log.info("Metrics request received");
         StringWriter stringWriter = new StringWriter();
-        MemberServices nodeExtension =
-                (MemberServices) textCommandService.getNode().getNodeExtension();
+        NodeExtension nodeExtension =
+                (NodeExtension) textCommandService.getNode().getNodeExtension();
         try {
             TextFormat.writeFormat(
                     contentType, stringWriter, nodeExtension.getMetricFamilySamples());

@@ -87,6 +87,43 @@ public final class MemberRpcFrame {
         return new Reader(in, in.readUnsignedShort());
     }
 
+    /** Reads the success body defined by one command after its frame header has been verified. */
+    @FunctionalInterface
+    public interface ReplyDecoder<T> {
+        /**
+         * Consumes this command's reply fields. The frame owns the stream and checks for unread
+         * bytes when this method returns.
+         *
+         * @param input positioned at the first byte after the reply header
+         * @return the decoded value, or null for a command with an empty response
+         * @throws IOException if the reply is truncated or a field has an invalid representation
+         */
+        T read(DataInputStream input) throws IOException;
+    }
+
+    /**
+     * Decodes the complete reply to one operation. A reply from another service, version or command
+     * is rejected before the body decoder runs.
+     *
+     * @param frame complete reply bytes, retained by the caller
+     * @param magic expected service identifier
+     * @param command expected unsigned 16-bit command identifier
+     * @param decoder reads only the fields defined by this command
+     * @return the value returned by the decoder after the final byte has been consumed
+     * @throws IOException if the header, command or body is invalid, including trailing data
+     */
+    public static <T> T readReply(byte[] frame, int magic, int command, ReplyDecoder<T> decoder)
+            throws IOException {
+        Reader reply = open(frame, magic);
+        if (reply.command() != command) {
+            throw new ProtocolException(
+                    "Unexpected member reply command " + reply.command() + ", expected " + command);
+        }
+        T value = decoder.read(reply.input());
+        reply.end();
+        return value;
+    }
+
     /** Writes a length-prefixed binary field, including an empty field. */
     public static void writeBytes(DataOutputStream out, byte[] value) throws IOException {
         out.writeInt(value.length);

@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.rpc.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.LoadBasedSlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomWorkerSelection;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioAllocation;

@@ -185,11 +185,12 @@ public abstract class WorkerSlotService implements WorkerSlots {
 
     @Override
     public SlotContext getSlotContext(SlotAllocation slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
+        SlotContext context = contexts.get(slotProfile.getSlotID());
+        if (context == null) {
             throw new WrongTargetSlotException(
                     "Unknown slot in slot service, slot profile: " + slotProfile);
         }
-        return contexts.get(slotProfile.getSlotID());
+        return context;
     }
 
     @Override

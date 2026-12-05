@@ -107,7 +107,9 @@ public abstract class JobHistory implements AutoCloseable {
     public interface Factory {
         /**
          * Creates a history service that combines live job views with retained terminal state,
-         * metrics and plans. The retention interval for finished entries is expressed in minutes.
+         * metrics and plans. The supplied maps are live coordinator-owned views; looking up a job
+         * can race with admission or completion. The history service writes terminal entries with
+         * the supplied retention interval in minutes.
          */
         JobHistory create(
                 JobStateStore runningJobStateStore,

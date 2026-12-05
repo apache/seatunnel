@@ -51,7 +51,7 @@ public class BaseServiceTableMetricsTest {
         jobInfoService = new JobInfoService(new HazelcastRestJobGateway(nodeEngine));
 
         getJobMetricsMethod =
-                BaseService.class.getDeclaredMethod(
+                JobRestService.class.getDeclaredMethod(
                         "getJobMetrics", String.class, JobDAGInfo.class);
         getJobMetricsMethod.setAccessible(true);
     }
@@ -388,7 +388,7 @@ public class BaseServiceTableMetricsTest {
         Assertions.assertTrue(doubleValue.toString().contains("E"));
 
         Method metricsToJsonObjectMethod =
-                BaseService.class.getDeclaredMethod("metricsToJsonObject", Map.class);
+                JobRestService.class.getDeclaredMethod("metricsToJsonObject", Map.class);
         metricsToJsonObjectMethod.setAccessible(true);
 
         Map<String, Object> metricsMap = new HashMap<>();

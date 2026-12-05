@@ -21,11 +21,11 @@ import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobGraphInfo;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.protocol.MetricSample;
 import org.apache.seatunnel.engine.server.JobDispatcher;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.rest.RestApiConstants;
+import org.apache.seatunnel.engine.store.JobRegistration;
 
 import lombok.extern.slf4j.Slf4j;
 

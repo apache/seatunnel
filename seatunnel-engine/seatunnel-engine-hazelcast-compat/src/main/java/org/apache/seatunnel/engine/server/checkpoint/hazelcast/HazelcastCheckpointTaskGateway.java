@@ -18,11 +18,11 @@
 package org.apache.seatunnel.engine.server.checkpoint.hazelcast;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.protocol.TaskCommandProtocol.Command;
+import org.apache.seatunnel.engine.rpc.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
@@ -120,7 +120,7 @@ public final class HazelcastCheckpointTaskGateway implements CheckpointTaskGatew
         MemberEndpoint owner = taskOwners.apply(task.getTaskGroupLocation());
         return HazelcastTaskCommands.send(
                 node,
-                HazelcastClusterMembership.address(owner),
+                HazelcastMemberEndpoints.toAddress(owner),
                 false,
                 command,
                 task,
@@ -140,6 +140,6 @@ public final class HazelcastCheckpointTaskGateway implements CheckpointTaskGatew
     public InvocationFuture<?> invokeOperation(TaskOperation operation) {
         MemberEndpoint owner = taskOwners.apply(operation.getTaskLocation().getTaskGroupLocation());
         return NodeEngineUtil.sendOperationToMemberNode(
-                node, operation, HazelcastClusterMembership.address(owner));
+                node, operation, HazelcastMemberEndpoints.toAddress(owner));
     }
 }

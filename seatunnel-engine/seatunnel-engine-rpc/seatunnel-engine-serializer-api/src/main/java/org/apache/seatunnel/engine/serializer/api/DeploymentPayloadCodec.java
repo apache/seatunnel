@@ -25,8 +25,9 @@ package org.apache.seatunnel.engine.serializer.api;
  * before returning, including when deserialization fails.
  *
  * <p>The component writing a deployment must select a format readable by its recipients and by the
- * future coordinator restoring that deployment. The bytes are opaque to the store and RPC
- * transport. Calls may run concurrently.
+ * future coordinator restoring that deployment. The store and transport preserve those bytes
+ * unchanged. The decoder may instantiate plugin classes, so its caller must establish the payload's
+ * provenance before decoding. Calls may run concurrently.
  */
 public interface DeploymentPayloadCodec {
     /**

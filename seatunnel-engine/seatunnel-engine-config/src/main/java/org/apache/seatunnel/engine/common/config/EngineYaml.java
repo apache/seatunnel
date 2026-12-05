@@ -21,6 +21,9 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.text.StrSubstitutor;
 
+import org.apache.seatunnel.engine.config.BackendOptions;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;

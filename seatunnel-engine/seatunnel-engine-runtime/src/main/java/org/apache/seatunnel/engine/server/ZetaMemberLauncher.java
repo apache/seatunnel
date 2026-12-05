@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.engine.common.config.MemberConfiguration;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
 
 import java.util.ServiceLoader;

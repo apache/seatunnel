@@ -21,7 +21,8 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * Requests the checkpoints bracketing a schema change at the coordinator. The returned stage
- * acknowledges the request. The checkpoint follows its own barrier lifecycle.
+ * acknowledges the coordinator's handling of the request. Callers wait for the corresponding
+ * barrier and end notification before resuming work that depends on the schema change.
  *
  * @param <T> identity used to locate the source task within its pipeline
  */

@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.rpc.ResourceManagerGateway;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
@@ -37,6 +38,9 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
+
+import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toAddress;
+import static org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints.toEndpoint;
 
 /** Maps scheduling calls to their existing 3.1.0 operation types and request/response payloads. */
 public final class HazelcastResourceManagerGateway extends HazelcastClusterMembership
@@ -77,7 +81,7 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
     @Override
     public MemberEndpoint coordinatorEndpoint() {
         Address address = NodeEngineUtil.coordinatorAddress(node);
-        return address == null ? null : endpoint(address);
+        return address == null ? null : toEndpoint(address);
     }
 
     static ResourceManagerGateway forNode(NodeEngine node) {
@@ -102,24 +106,24 @@ public final class HazelcastResourceManagerGateway extends HazelcastClusterMembe
 
     @Override
     public CompletableFuture<WorkerResources> syncWorker(MemberEndpoint endpoint) {
-        return sender.send(new SyncWorkerProfileOperation(), address(endpoint));
+        return sender.send(new SyncWorkerProfileOperation(), toAddress(endpoint));
     }
 
     @Override
     public CompletableFuture<Void> resetWorker(WorkerResources worker) {
-        return sender.send(new ResetResourceOperation(), address(worker.endpoint()));
+        return sender.send(new ResetResourceOperation(), toAddress(worker.endpoint()));
     }
 
     @Override
     public CompletableFuture<SlotAllocationResult> requestSlot(
             long jobId, ResourceProfile resource, WorkerResources worker) {
-        return sender.send(new RequestSlotOperation(jobId, resource), address(worker.endpoint()));
+        return sender.send(new RequestSlotOperation(jobId, resource), toAddress(worker.endpoint()));
     }
 
     @Override
     public CompletableFuture<WorkerResources> releaseSlot(long jobId, SlotAllocation slot) {
         return sender.send(
                 new ReleaseSlotOperation(jobId, SlotProfile.forWire(slot)),
-                address(slot.workerEndpoint()));
+                toAddress(slot.workerEndpoint()));
     }
 }

@@ -18,8 +18,8 @@
 package org.apache.seatunnel.engine.cluster.zookeeper;
 
 import org.apache.seatunnel.api.annotation.Experimental;
-import org.apache.seatunnel.engine.common.config.BackendOptions;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.config.BackendOptions;
 
 import org.apache.zookeeper.client.ConnectStringParser;
 import org.apache.zookeeper.common.PathUtils;

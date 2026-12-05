@@ -26,11 +26,13 @@ import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.protocol.WorkerCommandProtocol;
 import org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.Command;
 import org.apache.seatunnel.engine.protocol.WorkerMetricsProtocol;
+import org.apache.seatunnel.engine.rpc.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
+import org.apache.seatunnel.engine.rpc.WorkerExecutionGateway;
+import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -38,10 +40,8 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.net.ProtocolException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -106,18 +106,11 @@ public final class MemberCommandGateway implements WorkerTaskGateway, WorkerExec
         return CompletableFuture.completedFuture(new WorkerCommandService(member).execute(frame));
     }
 
-    /** Decoder for the response type declared by a worker operation. */
-    @FunctionalInterface
-    private interface Reply<T> {
-        /** Reads the operation-specific body from a successful reply. */
-        T read(DataInputStream input) throws IOException;
-    }
-
     private <T> CompletableFuture<T> call(
             Supplier<MemberEndpoint> destination,
             Command command,
             MemberRpcFrame.Writer body,
-            Reply<T> reply) {
+            MemberRpcFrame.ReplyDecoder<T> reply) {
         try {
             MemberEndpoint target = destination.get();
             MemberEndpoint endpoint =
@@ -129,15 +122,8 @@ public final class MemberCommandGateway implements WorkerTaskGateway, WorkerExec
                     .thenApply(
                             bytes -> {
                                 try {
-                                    MemberRpcFrame.Reader response =
-                                            MemberRpcFrame.open(bytes, WorkerCommandProtocol.MAGIC);
-                                    if (response.command() != command.id) {
-                                        throw new ProtocolException(
-                                                "Unexpected worker reply to " + command);
-                                    }
-                                    T result = reply.read(response.input());
-                                    response.end();
-                                    return result;
+                                    return MemberRpcFrame.readReply(
+                                            bytes, WorkerCommandProtocol.MAGIC, command.id, reply);
                                 } catch (IOException failure) {
                                     throw new CompletionException(failure);
                                 }

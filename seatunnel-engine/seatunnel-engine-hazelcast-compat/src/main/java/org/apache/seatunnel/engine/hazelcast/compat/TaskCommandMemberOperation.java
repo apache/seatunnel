@@ -21,12 +21,12 @@ import org.apache.seatunnel.api.tracing.MDCContext;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
 import org.apache.seatunnel.engine.protocol.TaskCommandProtocol;
+import org.apache.seatunnel.engine.server.rpc.TaskCommandService;
 
 import com.hazelcast.internal.serialization.impl.FactoryIdHelper;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.ExceptionAction;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
@@ -56,21 +56,13 @@ public final class TaskCommandMemberOperation extends Operation
         this.context = MDCContext.current();
     }
 
-    /** Implemented by the member extension that advertises this command protocol. */
-    public interface Handler {
-        /** Validates and executes the command, propagating failures to its caller. */
-        void handleTaskCommand(byte[] request) throws Exception;
-    }
-
     @Override
     public void run() throws Exception {
-        NodeEngineImpl engine = (NodeEngineImpl) getNodeEngine();
-        if (!recipient.equals(engine.getLocalMember().getUuid())) {
+        if (!recipient.equals(getNodeEngine().getLocalMember().getUuid())) {
             throw new IllegalStateException("Target member changed before task command delivery");
         }
-        Handler handler = (Handler) engine.getNode().getNodeExtension();
         try (MDCContext ignored = context.activate()) {
-            handler.handleTaskCommand(request);
+            TaskCommandService.execute(getService(), request);
         }
     }
 

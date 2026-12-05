@@ -25,11 +25,13 @@ import java.util.ServiceLoader;
 public final class ApplicationPlatformLoader {
 
     /**
-     * Discovers the unique provider using the current thread's context classloader.
+     * Discovers the provider using the current thread's context class loader. Providers registered
+     * under the 3.1 SPI are consulted only if no native factory handles the requested type.
      *
      * @param type requested external platform
      * @return the selected platform factory without opening platform connections
-     * @throws IllegalStateException if multiple providers advertise the same platform
+     * @throws IllegalStateException if the selected SPI has multiple providers for the platform
+     * @throws IllegalArgumentException if neither SPI has a provider for the platform
      */
     @SuppressWarnings("unchecked")
     public <ID> ApplicationPlatformFactory<ID> getClusterClientFactory(DeployType type) {

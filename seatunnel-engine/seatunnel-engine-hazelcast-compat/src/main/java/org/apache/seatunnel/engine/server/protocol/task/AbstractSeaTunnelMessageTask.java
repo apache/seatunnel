@@ -20,8 +20,6 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.hazelcast.compat.LegacyClientRequests;
-import org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations;
 import org.apache.seatunnel.engine.server.ReleasedOperationFailures;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
@@ -38,6 +36,9 @@ import java.security.Permission;
 import java.util.function.Function;
 
 abstract class AbstractSeaTunnelMessageTask<P, R> extends AbstractInvocationMessageTask<P> {
+    private static final LegacyClientRequests<Operation> RELEASED_OPERATIONS =
+            new LegacyClientOperations();
+
     private final Function<ClientMessage, P> decoder;
     private final Function<R, ClientMessage> encoder;
 
@@ -51,16 +52,6 @@ abstract class AbstractSeaTunnelMessageTask<P, R> extends AbstractInvocationMess
 
         this.decoder = decoder;
         this.encoder = encoder;
-    }
-
-    /** Resolves this member's operations after Hazelcast authenticates the connection. */
-    protected final LegacyJobOperations operations() {
-        Object extension = nodeEngine.getNode().getNodeExtension();
-        if (!(extension instanceof LegacyJobOperations.Provider)) {
-            throw new IllegalStateException(
-                    "Member has no SeaTunnel legacy client operation binding");
-        }
-        return ((LegacyJobOperations.Provider) extension).legacyJobOperations();
     }
 
     @Override
@@ -94,7 +85,7 @@ abstract class AbstractSeaTunnelMessageTask<P, R> extends AbstractInvocationMess
 
     @Override
     protected final Operation prepareOperation() {
-        return request(operations());
+        return request(RELEASED_OPERATIONS);
     }
 
     @Override

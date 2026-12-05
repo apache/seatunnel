@@ -19,10 +19,11 @@ package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.rpc.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
@@ -113,7 +114,7 @@ public class CheckpointManager extends JobCheckpointManager {
                         new HazelcastCheckpointTaskGateway(
                                 nodeEngine,
                                 group ->
-                                        HazelcastClusterMembership.endpoint(
+                                        HazelcastMemberEndpoints.toEndpoint(
                                                 jobMaster.queryTaskGroupAddress(group))),
                 jobMaster,
                 checkpointPlanMap,

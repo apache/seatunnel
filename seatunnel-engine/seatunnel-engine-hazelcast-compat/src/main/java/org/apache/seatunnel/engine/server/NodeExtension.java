@@ -18,17 +18,11 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations;
-import org.apache.seatunnel.engine.hazelcast.compat.TaskCommandMemberOperation;
-import org.apache.seatunnel.engine.hazelcast.compat.TaskGroupMemberOperation;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.log.Log4j2HttpPostCommandProcessor;
-import org.apache.seatunnel.engine.server.protocol.EngineLegacyJobOperations;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.RestHttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.RestHttpPostCommandProcessor;
-import org.apache.seatunnel.engine.server.rpc.TaskCommandService;
-import org.apache.seatunnel.engine.server.rpc.TaskGroupQueryService;
 
 import com.hazelcast.cluster.ClusterState;
 import com.hazelcast.instance.impl.DefaultNodeExtension;
@@ -46,28 +40,7 @@ import java.util.Map;
 import static com.hazelcast.internal.ascii.TextCommandConstants.TextCommandType.HTTP_GET;
 import static com.hazelcast.internal.ascii.TextCommandConstants.TextCommandType.HTTP_POST;
 
-public class NodeExtension extends DefaultNodeExtension
-        implements MemberServices,
-                LegacyJobOperations.Provider,
-                TaskGroupMemberOperation.Handler,
-                TaskCommandMemberOperation.Handler {
-
-    @Override
-    public void handleTaskCommand(byte[] request) throws Exception {
-        TaskCommandService.execute(seaTunnelServer, request);
-    }
-
-    @Override
-    public byte[] handleTaskGroupQuery(byte[] request) throws Exception {
-        return TaskGroupQueryService.respond(seaTunnelServer, request);
-    }
-
-    private final LegacyJobOperations legacyJobOperations = new EngineLegacyJobOperations();
-
-    @Override
-    public LegacyJobOperations legacyJobOperations() {
-        return legacyJobOperations;
-    }
+public class NodeExtension extends DefaultNodeExtension {
 
     private final NodeExtensionCommon extCommon;
     @Getter private final CollectorRegistry collectorRegistry;

@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.store;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobRegistration;
 import org.apache.seatunnel.engine.server.common.statestore.AuthoritativeStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
@@ -37,6 +36,18 @@ import java.util.Optional;
  * Stores owned by one engine member. The active coordinator and its successor share recovery
  * records. The backend owns all control-state families. The engine supplies the record types for
  * job cleanup, pipeline cleanup, finished jobs and retained execution graphs at bootstrap.
+ *
+ * <p>During handoff a successor uses the store families at different stages:
+ *
+ * <pre>{@code
+ * jobInfoStateStore()       -> identify the accepted jobs that still need recovery
+ * slotProfileStateStore()   -> locate their task groups on workers
+ * checkpointControlStore()  -> resume coordination for an individual pipeline
+ * auxiliary()               -> serve history and refresh monitoring from worker reports
+ * }</pre>
+ *
+ * <p>The checkpoint bytes used to restore task state belong to {@link
+ * org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage}.
  *
  * @param <J> deferred job cleanup record
  * @param <P> deferred pipeline cleanup record
@@ -143,36 +154,23 @@ public interface EngineStateStores<J, P, S, D> extends AutoCloseable {
     }
 
     /** Runtime statuses restored by a new coordinator for jobs, pipelines, and task groups. */
-    default JobStateStore jobStateStore() {
-        throw new UnsupportedOperationException("This backend does not provide jobStateStore");
-    }
+    JobStateStore jobStateStore();
 
     /** State transition times indexed by status ordinal for the corresponding runtime entity. */
-    default StateTimestampStateStore stateTimestampStateStore() {
-        throw new UnsupportedOperationException(
-                "This backend does not provide stateTimestampStateStore");
-    }
+    StateTimestampStateStore stateTimestampStateStore();
 
     /** Submitted definitions and initialization times used to reconstruct active jobs. */
-    default JobInfoStateStore<JobRegistration> jobInfoStateStore() {
-        throw new UnsupportedOperationException("This backend does not provide jobInfoStateStore");
-    }
+    JobInfoStateStore<JobRegistration> jobInfoStateStore();
 
     /**
      * Slot assignments persisted per pipeline so a subsequent coordinator can release or reuse
      * them.
      */
-    default SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
-            slotProfileStateStore() {
-        throw new UnsupportedOperationException(
-                "This backend does not provide slotProfileStateStore");
-    }
+    SlotProfileStateStore<PipelineLocation, TaskGroupLocation, SlotAllocation>
+            slotProfileStateStore();
 
     /** Cluster-wide reference counts that protect connector artifacts while jobs still use them. */
-    default ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCountStore() {
-        throw new UnsupportedOperationException(
-                "This backend does not provide connectorJarRefCountStore");
-    }
+    ConnectorJarRefCountStore<ConnectorJarIdentifier> connectorJarRefCountStore();
 
     /**
      * Releases resources acquired by this store bundle. Shared member services retain their own

@@ -29,6 +29,8 @@ import java.util.Map;
  * modules depend only on this contract; the provider's optional module owns all native SDK types.
  * Factories need a public no-argument constructor and should not create remote resources during
  * discovery. Exactly one factory may advertise a given deployment type on the selected classpath.
+ *
+ * @param <ID> the platform-native type identifying an application deployment
  */
 @Experimental
 public interface ApplicationPlatformFactory<ID> {

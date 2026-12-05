@@ -22,44 +22,32 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 
 /**
- * Allocates checkpoint IDs for a pipeline. Recovery can restore the counter before the coordinator
- * issues another ID.
+ * Allocates monotonically increasing checkpoint IDs for one pipeline. The counter stores the next
+ * ID to issue. When restoring checkpoint 41, for example, the coordinator calls {@code
+ * setCount(42)} before triggering another checkpoint.
  */
 public interface CheckpointIDCounter {
 
     long INITIAL_CHECKPOINT_ID = 1;
 
-    /** Starts the counter before the coordinator requests checkpoint IDs. */
+    /** Initializes the counter before the first allocation, preserving any recovered value. */
     void start() throws Exception;
 
     /**
-     * Shuts the {@link CheckpointIDCounter} service.
+     * Stops allocation for this coordinator. A shared counter survives nonterminal pipeline
+     * shutdown so that a successor can continue the sequence.
      *
-     * <p>The job status is forwarded and used to decide whether state should actually be discarded
-     * or kept.
-     *
-     * @return The {@code CompletableFuture} holding the result of the shutdown operation.
+     * @param pipelineStatus the pipeline state at shutdown
+     * @return a future that completes when any required cleanup has finished
      */
-    CompletableFuture<Void> shutdown(PipelineStatus jobStatus);
+    CompletableFuture<Void> shutdown(PipelineStatus pipelineStatus);
 
-    /**
-     * Atomically increments the current checkpoint ID.
-     *
-     * @return The previous checkpoint ID
-     */
+    /** Returns the next ID and atomically advances the counter by one. */
     long getAndIncrement() throws Exception;
 
-    /**
-     * Atomically gets the current checkpoint ID.
-     *
-     * @return The current checkpoint ID
-     */
+    /** Returns the next ID without allocating it. */
     long get();
 
-    /**
-     * Sets the current checkpoint ID.
-     *
-     * @param newId The new ID
-     */
+    /** Sets the next ID to allocate when resuming a pipeline from a checkpoint or savepoint. */
     void setCount(long newId) throws Exception;
 }

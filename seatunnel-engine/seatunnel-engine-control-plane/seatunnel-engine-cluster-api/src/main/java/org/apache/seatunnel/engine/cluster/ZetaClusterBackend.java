@@ -23,28 +23,32 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * Cluster services for a running engine member.
+ * Membership, election and registration services attached to one running engine member.
  *
- * <p>The membership methods inspect the backend's current local view. The view can change between a
- * lookup and a subsequent RPC, so a positive membership check neither reserves a member nor
- * guarantees delivery. The launcher owns the underlying node and supplies these services after
- * initialization.
+ * <p>The election identifies a member by its cluster address. A separate RPC transport resolves its
+ * listener from that member's published metadata when sending a command.
+ *
+ * <pre>
+ * coordinatorEndpoint()             rpcEndpoint(member)
+ *         |                                 |
+ *         v                                 v
+ * elected member's cluster address ----&gt; member's RPC listener
+ * </pre>
+ *
+ * <p>On shutdown the engine closes its RPC transport before it closes this handle. A backend
+ * releases resources it acquired for this member. The launcher closes any node it lent to the
+ * backend.
  */
 public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElection {
     /**
-     * Native cluster views are owned by the launcher. Independently started elections override
-     * this.
-     */
-    @Override
-    default void close() {}
-
-    /**
-     * Publishes the bound RPC port as part of this member incarnation's join metadata, before other
-     * members can send it engine commands. Called once during startup for a separate carrier.
+     * Publishes a separate transport's bound listener for this member incarnation. The engine calls
+     * this during member startup, after binding the listener. {@link #rpcEndpoint(MemberEndpoint)}
+     * must resolve the published address only while the corresponding member is present.
      *
      * @param port the port on the advertised member host where the RPC listener is already bound
-     * @param certificateFingerprint SHA-256 fingerprint of this member's TLS leaf certificate, or
-     *     null when the transport authenticates cluster member addresses directly
+     * @param certificateFingerprint lowercase hexadecimal SHA-256 digest of this member's TLS leaf
+     *     certificate, or null when the transport authenticates member addresses directly
+     * @throws UnsupportedOperationException if the backend cannot publish a separate listener
      */
     default void advertiseRpcListener(int port, String certificateFingerprint) {
         throw new UnsupportedOperationException(
@@ -63,10 +67,13 @@ public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElecti
     }
 
     /**
-     * Looks up the TLS identity of the current member at the given cluster endpoint. An in-band
-     * carrier authenticates the calling member directly and returns null.
+     * Resolves the TLS identity used to authorize commands from this member. The same host and port
+     * may be reused by a later incarnation.
      *
-     * @throws IllegalStateException if a separate listener has no unique identity in this view
+     * @param member cluster endpoint of the member being authorized
+     * @return its unique published leaf fingerprint, or null for address-authenticated transports
+     * @throws IllegalStateException if a certificate-authenticated member has left or its
+     *     fingerprint cannot be uniquely associated with that member
      */
     default String rpcCertificateFingerprint(MemberEndpoint member) {
         return null;
@@ -81,19 +88,8 @@ public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElecti
      */
     RuntimeException coordinatorUnavailable(String message);
 
-    /**
-     * Returns the allocator shared with other members and clients of this cluster.
-     *
-     * @return the allocator bound to this backend
-     */
+    /** Returns the allocator shared by the members and clients of this cluster. */
     ClusterIdGenerator idGenerator();
-
-    /**
-     * Observes which member currently owns the coordinator role.
-     *
-     * @return true when this member is the coordinator according to the current view
-     */
-    boolean isLocalCoordinator();
 
     /**
      * Replaces the attributes advertised by the local member to the scheduler.
@@ -104,9 +100,9 @@ public interface ZetaClusterBackend extends ClusterMembership, CoordinatorElecti
 
     /**
      * Listens for the departure of members eligible to host the coordinator. An application with
-     * one master and worker-only nodes uses this event to end workers after master loss. Only
-     * events observed during registration are delivered; registering a listener does not replay
-     * earlier departures.
+     * one master and worker-only nodes uses this event to end workers after master loss. The
+     * registration delivers subsequent departures, including departures of eligible members that
+     * did not hold leadership.
      *
      * @param listener receives the departed member's advertised endpoint on a backend event thread;
      *     callbacks should return promptly

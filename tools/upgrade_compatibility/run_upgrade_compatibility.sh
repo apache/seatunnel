@@ -428,7 +428,7 @@ YAML
     "${java_bin}javac" --release 11 -cp "${dist}/starter/seatunnel-starter.jar" -d "${classes}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/IsolatedMemberProbe.java"
     printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.server.MemberProvider"
-    printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.common.config.BackendOptions"
+    printf '%s\n' IsolatedMemberProbe > "${classes}/META-INF/services/org.apache.seatunnel.engine.config.BackendOptions"
     printf '%s\n' 'IsolatedMemberProbe$ProbeTransport' > "${classes}/META-INF/services/org.apache.seatunnel.engine.rpc.MemberRpcTransport\$Provider"
     printf '%s\n' 'IsolatedMemberProbe$ProbeStore' > "${classes}/META-INF/services/org.apache.seatunnel.engine.store.MemberStateStoreProvider"
     "${java_bin}jar" cf "${dist}/lib/probe.jar" -C "${classes}" .
@@ -477,7 +477,9 @@ verify_release_sdk() {
     local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     mkdir -p "${classes}"
     "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
-        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyJobGraphProbe.java"
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyJobGraphProbe.java" \
+        "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacyRestResourceProbe.java"
+    "${java_bin}java" -cp "${classes}:${current_classpath}" LegacyRestResourceProbe
     "${java_bin}java" -cp "${classes}:${old_classpath}" LegacyJobGraphProbe write "${classes}/released-dag.bin"
     "${java_bin}java" -cp "${classes}:${current_classpath}" LegacyJobGraphProbe read "${classes}/released-dag.bin"
     "${java_bin}java" -cp "${classes}:${current_classpath}" LegacyJobGraphProbe write "${classes}/current-dag.bin"

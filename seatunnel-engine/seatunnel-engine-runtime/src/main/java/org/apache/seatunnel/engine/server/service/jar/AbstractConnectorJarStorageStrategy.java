@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.rpc.ConnectorArtifactGateway;
 import org.apache.seatunnel.engine.server.EngineMember;
 
 import lombok.extern.slf4j.Slf4j;

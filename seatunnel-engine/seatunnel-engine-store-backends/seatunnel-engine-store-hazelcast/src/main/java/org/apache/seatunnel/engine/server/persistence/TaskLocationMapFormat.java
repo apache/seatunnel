@@ -19,14 +19,18 @@ package org.apache.seatunnel.engine.server.persistence;
 
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
-/** Adapts task keys passing between the member map and its persistent records. */
+/**
+ * Converts task locations embedded in persisted map values. The checkpoint coordinator records the
+ * tasks ready to close as a set. WAL replay must rebuild the identities that current members use
+ * for set membership, while writes must preserve the task representation readable by 3.1.0.
+ */
 public interface TaskLocationMapFormat {
-    /** Converts a task location to the key representation retained in a released map or WAL. */
+    /** Returns the task representation to write into a persisted set. */
     default TaskLocation persisted(TaskLocation key) {
         return key;
     }
 
-    /** Converts a stored key to the task identity used for member-side lookups. */
+    /** Returns the member-side task identity for a location read from storage. */
     default TaskLocation memberKey(TaskLocation persisted) {
         return persisted;
     }

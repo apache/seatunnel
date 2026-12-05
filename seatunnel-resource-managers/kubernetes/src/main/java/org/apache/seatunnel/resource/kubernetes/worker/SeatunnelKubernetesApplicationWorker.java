@@ -17,10 +17,10 @@
 
 package org.apache.seatunnel.resource.kubernetes.worker;
 
-import org.apache.seatunnel.engine.common.config.ApplicationConfiguration;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.EngineYaml;
-import org.apache.seatunnel.engine.common.config.MemberConfiguration;
+import org.apache.seatunnel.engine.config.ApplicationConfiguration;
+import org.apache.seatunnel.engine.config.MemberConfiguration;
 import org.apache.seatunnel.engine.server.RunningSeaTunnelServer;
 import org.apache.seatunnel.engine.server.ZetaMemberLauncher;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;

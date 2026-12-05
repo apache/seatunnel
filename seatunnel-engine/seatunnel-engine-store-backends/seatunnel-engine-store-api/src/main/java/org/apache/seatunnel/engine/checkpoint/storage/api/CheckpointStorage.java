@@ -28,7 +28,8 @@ import java.util.List;
 /**
  * Persists the state of individual pipeline checkpoints and savepoints. The coordinator supplies
  * the job, pipeline and checkpoint identifiers. Implementations must be able to read state
- * previously written in their storage format.
+ * previously written in their storage format. Restore selects a checkpoint within its pipeline.
+ * Different pipelines in the same job can have different latest checkpoints.
  */
 public interface CheckpointStorage {
 
@@ -54,8 +55,8 @@ public interface CheckpointStorage {
     List<PipelineState> getAllCheckpoints(String jobId) throws CheckpointStorageException;
 
     /**
-     * Returns the most recent readable state for each pipeline in the job. A pipeline with an
-     * unreadable latest entry may be absent from the result.
+     * Selects the latest checkpoint independently for each pipeline. A backend that skips an
+     * unreadable latest entry may omit that pipeline from the result.
      */
     List<PipelineState> getLatestCheckpoint(String jobId) throws CheckpointStorageException;
 

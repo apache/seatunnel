@@ -28,7 +28,8 @@ import java.util.Optional;
 public interface TaskMetricsStore<T, V> extends StateStore<T, V>, AutoCloseable {
     /**
      * Replaces the previous snapshot for each reported task. Entries for tasks absent from the
-     * report keep their latest values.
+     * report keep their latest values. Concurrent reports for different tasks must preserve each
+     * other. A caller reading several tasks may observe a report as it is being applied.
      */
     void merge(Map<T, V> snapshots);
 
@@ -55,7 +56,8 @@ public interface TaskMetricsStore<T, V> extends StateStore<T, V>, AutoCloseable 
      */
     @Override
     default V putIfAbsent(T task, V value) {
-        throw new UnsupportedOperationException("Metrics reports replace the previous snapshot");
+        throw new UnsupportedOperationException(
+                "Metrics snapshots are updated through merge semantics rather than putIfAbsent.");
     }
 
     /** Returns whether this task currently has a stored snapshot. */

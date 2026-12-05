@@ -26,6 +26,7 @@ import java.util.Set;
  * before applying its snapshot or shutdown instructions.
  */
 public interface Barrier {
+    /** Reserved ID of the terminal checkpoint issued when the pipeline is ready to close. */
     Long PREPARE_CLOSE_BARRIER_ID = Long.MAX_VALUE;
 
     /** Returns the ID used to correlate this marker across tasks. */
@@ -45,6 +46,9 @@ public interface Barrier {
         return prepareClose();
     }
 
-    /** Returns the locations already closed when the barrier was issued. */
+    /**
+     * Returns the tasks already closed when the marker was created. Downstream tasks use this set
+     * when determining which upstream participants can still deliver a barrier.
+     */
     Set<TaskLocation> closedTasks();
 }

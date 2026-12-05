@@ -50,7 +50,7 @@ public final class ZetaDistributionProbe {
         check(lib, "org.apache.seatunnel.engine.core.job.JobDAGInfo", "hazelcast-compat");
         check(
                 lib,
-                "org.apache.seatunnel.engine.hazelcast.compat.LegacyJobOperations",
+                "org.apache.seatunnel.engine.server.protocol.task.LegacyClientRequests",
                 "hazelcast-compat");
         check(
                 lib,

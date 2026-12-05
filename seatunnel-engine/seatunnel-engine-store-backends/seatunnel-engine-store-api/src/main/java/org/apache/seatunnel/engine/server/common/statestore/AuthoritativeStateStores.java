@@ -22,18 +22,19 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.store.CleanupStateStore;
 
 /**
- * Bundle of authoritative control state that a new leader must trust during leader handoff.
+ * Counters and deferred cleanup records carried across coordinator handoff. A successor resumes
+ * checkpoint numbering and unfinished cleanup from the values acknowledged by its predecessor.
  *
- * <p>This layer groups states that are likely to live on top of a consensus layer. The actual
- * storage backend may still be a local store, but the responsibility for deciding what is
- * authoritative belongs more strongly to this group.
+ * @param <J> record describing the work remaining to clean up one job
+ * @param <P> record describing the work remaining to clean up one pipeline
  */
 public interface AuthoritativeStateStores<J, P> extends AutoCloseable {
 
     /**
      * Returns the checkpoint ID counter store.
      *
-     * <p>The current key format is a string composed from {@code jobId + pipelineId}.
+     * <p>The engine encodes a job ID and pipeline ID into one key. Backends must preserve that key
+     * so that a replacement coordinator continues the same pipeline's sequence.
      *
      * @return checkpoint counter store
      */

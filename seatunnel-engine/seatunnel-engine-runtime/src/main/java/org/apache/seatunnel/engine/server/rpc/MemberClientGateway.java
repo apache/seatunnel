@@ -29,7 +29,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.net.ProtocolException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionException;
@@ -63,14 +62,12 @@ public final class MemberClientGateway {
                     .thenApply(
                             bytes -> {
                                 try {
-                                    MemberRpcFrame.Reader reply =
-                                            MemberRpcFrame.open(bytes, MemberClientProtocol.MAGIC);
-                                    if (reply.command() != command.id) {
-                                        throw new ProtocolException(
-                                                "Unexpected forwarded job reply for " + command);
-                                    }
-                                    byte[] json = MemberRpcFrame.readBytes(reply.input());
-                                    reply.end();
+                                    byte[] json =
+                                            MemberRpcFrame.readReply(
+                                                    bytes,
+                                                    MemberClientProtocol.MAGIC,
+                                                    command.id,
+                                                    MemberRpcFrame::readBytes);
                                     return replyType == Void.class
                                             ? null
                                             : MemberObservabilityGateway.JSON.fromJson(

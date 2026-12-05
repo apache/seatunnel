@@ -51,6 +51,8 @@ public interface StateStore<K, V> {
      * @param key key to store
      * @param value value to store
      * @return existing value if present, otherwise {@code null}
+     * @throws UnsupportedOperationException if the store accepts only latest-value updates, as task
+     *     metric snapshots do
      */
     V putIfAbsent(K key, V value);
 

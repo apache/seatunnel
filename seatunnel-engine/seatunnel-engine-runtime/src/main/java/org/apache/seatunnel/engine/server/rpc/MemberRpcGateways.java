@@ -18,19 +18,30 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.rpc.CheckpointTaskGateway;
+import org.apache.seatunnel.engine.rpc.ConnectorArtifactGateway;
+import org.apache.seatunnel.engine.rpc.ResourceManagerGateway;
+import org.apache.seatunnel.engine.rpc.WorkerExecutionGateway;
+import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.dag.physical.TaskGroupVertex;
 import org.apache.seatunnel.engine.server.event.JobEventReporter;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.metrics.WorkerMetricQueries;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerGateway;
-import org.apache.seatunnel.engine.server.service.jar.ConnectorArtifactGateway;
 
 import java.util.concurrent.Future;
 import java.util.function.Function;
 
-/** Member-to-member calls bound to a transport for the lifetime of one engine process. */
+/**
+ * Outgoing services selected for one running member. Workers report execution state to the
+ * coordinator, while the coordinator sends scheduling and checkpoint commands to task owners.
+ * Callers borrow these gateways from the member; the member owns the underlying transport and
+ * closes it during shutdown.
+ *
+ * <p>A peer can leave or change roles after its endpoint is resolved. An invocation with a lost
+ * acknowledgement may already have taken effect; each operation's caller decides whether another
+ * attempt is safe.
+ */
 public interface MemberRpcGateways {
     /** Factory for scheduled task groups of this coordinator. */
     TaskGroupVertex.Factory planVertices();
@@ -63,7 +74,12 @@ public interface MemberRpcGateways {
     /** Returns the worker's task execution reporting transport. */
     WorkerExecutionGateway workerExecutionGateway();
 
-    /** Returns a checkpoint transport that resolves each task's current owner before dispatch. */
+    /**
+     * Binds checkpoint commands to a job's current task owners.
+     *
+     * @param taskOwners resolves the latest worker endpoint for a task group at dispatch time
+     * @return the gateway scoped to that placement lookup
+     */
     CheckpointTaskGateway checkpointTasks(Function<TaskGroupLocation, MemberEndpoint> taskOwners);
 
     /**

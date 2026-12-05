@@ -35,6 +35,9 @@ import java.net.ProtocolException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.readEndpoint;
+import static org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.writeEndpoint;
+
 /**
  * Version-one records for scheduling, worker inventories and connector caches. Optional values use
  * a presence byte. Slots carry the owning job and the allocation sequence so a delayed release
@@ -81,13 +84,11 @@ public final class SchedulingProtocol {
 
     public static void writeGroup(DataOutputStream out, TaskGroupLocation value)
             throws IOException {
-        out.writeLong(value.getJobId());
-        out.writeInt(value.getPipelineId());
-        out.writeLong(value.getTaskGroupId());
+        WorkerCommandProtocol.writeGroup(out, value);
     }
 
     public static TaskGroupLocation readGroup(DataInputStream in) throws IOException {
-        return new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong());
+        return WorkerCommandProtocol.readGroup(in);
     }
 
     public static void writeResource(DataOutputStream out, ResourceProfile value)
@@ -98,21 +99,6 @@ public final class SchedulingProtocol {
 
     public static ResourceProfile readResource(DataInputStream in) throws IOException {
         return new ResourceProfile(CPU.of(in.readInt()), Memory.of(in.readLong()));
-    }
-
-    private static void writeEndpoint(DataOutputStream out, MemberEndpoint endpoint)
-            throws IOException {
-        out.writeUTF(endpoint.getHost());
-        out.writeInt(endpoint.getPort());
-    }
-
-    private static MemberEndpoint readEndpoint(DataInputStream in) throws IOException {
-        String host = in.readUTF();
-        int port = in.readInt();
-        if (host.isEmpty() || port < 1 || port > 65535) {
-            throw new ProtocolException("Invalid advertised worker endpoint");
-        }
-        return new MemberEndpoint(host, port);
     }
 
     public static void writeSlot(DataOutputStream out, SlotAllocation slot) throws IOException {

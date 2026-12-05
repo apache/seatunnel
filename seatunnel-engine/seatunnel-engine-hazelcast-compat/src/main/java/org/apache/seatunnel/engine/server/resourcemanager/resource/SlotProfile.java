@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.resourcemanager.resource;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterMembership;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.server.serializable.LegacyResourceTypeIds;
 
 import com.hazelcast.cluster.Address;
@@ -60,7 +60,7 @@ public class SlotProfile extends SlotAllocation implements IdentifiedDataSeriali
         }
         SlotProfile wire =
                 new SlotProfile(
-                        HazelcastClusterMembership.address(allocation.workerEndpoint()),
+                        HazelcastMemberEndpoints.toAddress(allocation.workerEndpoint()),
                         allocation.getSlotID(),
                         allocation.getResourceProfile(),
                         allocation.getSequence());
@@ -88,7 +88,7 @@ public class SlotProfile extends SlotAllocation implements IdentifiedDataSeriali
     private static MemberEndpoint endpoint(Address address) {
         return address == null || address.getHost() == null
                 ? null
-                : HazelcastClusterMembership.endpoint(address);
+                : HazelcastMemberEndpoints.toEndpoint(address);
     }
 
     @Override

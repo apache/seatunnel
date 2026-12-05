@@ -19,17 +19,17 @@ package org.apache.seatunnel.engine.server.rpc.hazelcast;
 
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.rpc.CheckpointTaskGateway;
+import org.apache.seatunnel.engine.rpc.WorkerExecutionGateway;
+import org.apache.seatunnel.engine.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.checkpoint.hazelcast.HazelcastCheckpointTaskGateway;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.rpc.MemberCommandGateway;
-import org.apache.seatunnel.engine.server.rpc.WorkerExecutionGateway;
-import org.apache.seatunnel.engine.server.rpc.WorkerTaskGateway;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -201,15 +201,6 @@ public final class NegotiatedWorkerGateways {
         public CompletionStage<Object> schemaChangeAfterCheckpoint(TaskLocation task) {
             return master().schemaChangeAfterCheckpoint(task);
         }
-    }
-
-    /** Retains a released invocation future for a caller linked directly to the 3.1 task ABI. */
-    static LegacySchemaChangeTask.Transport releasedSchemaApi(WorkerTaskGateway gateway) {
-        WorkerTaskGateway released =
-                gateway instanceof WorkerTasks ? ((WorkerTasks) gateway).legacy : gateway;
-        return released instanceof LegacySchemaChangeTask.Transport
-                ? (LegacySchemaChangeTask.Transport) released
-                : null;
     }
 
     /**

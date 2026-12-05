@@ -44,7 +44,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.LoggersServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.MetricsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.OptionRulesServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.OverviewServlet;
-import org.apache.seatunnel.engine.server.rest.servlet.PendingJobsServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.PendingJobsHttpServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.RealtimeMetricsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.RunningJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.RunningThreadsServlet;
@@ -56,7 +56,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.SubmitJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.SystemMonitoringServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.ThreadDumpServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.UpdateTagsServlet;
-import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceHttpServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.ZetaRpcServlet;
 
 import lombok.extern.slf4j.Slf4j;
@@ -215,13 +215,13 @@ public class JettyHttpServer {
                 new ServletHolder(new OverviewServlet(services.getOverview()));
         ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(jobInfoService));
         ServletHolder pendingJobsHolder =
-                new ServletHolder(new PendingJobsServlet(services.getPendingJobs()));
+                new ServletHolder(new PendingJobsHttpServlet(services.getPendingJobs()));
         ServletHolder finishedJobsHolder =
                 new ServletHolder(new FinishedJobsServlet(jobInfoService));
         ServletHolder systemMonitoringHolder =
                 new ServletHolder(new SystemMonitoringServlet(services.getSystemMonitoring()));
         ServletHolder workerResourceHolder =
-                new ServletHolder(new WorkerResourceServlet(services.getWorkerResource()));
+                new ServletHolder(new WorkerResourceHttpServlet(services.getWorkerResource()));
         ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(jobInfoService));
         ServletHolder threadDumpHolder =
                 new ServletHolder(new ThreadDumpServlet(services.getThreadDump()));

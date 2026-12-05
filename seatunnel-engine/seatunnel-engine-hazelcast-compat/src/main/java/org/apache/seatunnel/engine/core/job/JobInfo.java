@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.core.job;
 
 import org.apache.seatunnel.engine.compat.hazelcast.HazelcastDeploymentPayloadCodec;
 import org.apache.seatunnel.engine.core.serializable.LegacyJobTypeIds;
+import org.apache.seatunnel.engine.store.JobRegistration;
 
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.nio.ObjectDataInput;

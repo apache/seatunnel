@@ -44,7 +44,14 @@ public interface JobInfoStateStore<V> extends IterableStateStore<Long, V> {
      */
     boolean remove(Long key, V value);
 
-    /** Returns a mutable snapshot of registered jobs a new coordinator still needs to examine. */
+    /**
+     * Collects registered jobs that the coordinator has not already taken ownership of. A job may
+     * be cancelled or cleaned up after this scan. The caller can reorder the returned list when
+     * rebuilding its queues.
+     *
+     * @param ownedJobs job IDs already tracked by this coordinator
+     * @return a mutable list of registrations to examine
+     */
     default List<Map.Entry<Long, V>> jobsForRecovery(Set<Long> ownedJobs) {
         List<Map.Entry<Long, V>> pending = new ArrayList<>();
         for (Map.Entry<Long, V> entry : entrySet()) {

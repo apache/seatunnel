@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.cluster.etcd;
 
 import org.apache.seatunnel.engine.cluster.CoordinatorElection;
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
-import org.apache.seatunnel.engine.common.config.BackendOptions;
+import org.apache.seatunnel.engine.config.BackendOptions;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
