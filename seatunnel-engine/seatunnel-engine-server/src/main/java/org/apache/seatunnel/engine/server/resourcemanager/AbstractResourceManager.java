@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.Getter;
@@ -322,7 +324,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
+        boolean newWorker = !registerWorker.containsKey(workerProfile.getAddress());
+        if (newWorker) {
             log.info("received new worker register: " + workerProfile.getAddress());
             sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
         } else {
@@ -331,6 +334,37 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
+        if (newWorker) {
+            releaseSlotsOfFinishedJobs(workerProfile);
+        }
+    }
+
+    /**
+     * Releases slots that a newly registered worker still holds for jobs that are no longer
+     * running.
+     *
+     * <p>A busy worker skips {@link ResetResourceOperation}, so after a master switch it can keep
+     * slots whose owner job ended while no master tracked them. A job is put into the running job
+     * info IMap before it requests any slot, so a slot whose owner is absent from that IMap cannot
+     * belong to a live job. Slots of running jobs are kept for failover restore to reuse.
+     */
+    private void releaseSlotsOfFinishedJobs(WorkerProfile workerProfile) {
+        if (workerProfile.getAssignedSlots() == null) {
+            return;
+        }
+        IMap<Long, ?> runningJobInfo =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        for (SlotProfile slot : workerProfile.getAssignedSlots()) {
+            if (slot != null && !runningJobInfo.containsKey(slot.getOwnerJobID())) {
+                log.warn(
+                        String.format(
+                                "Release slot %s on worker %s, its owner job %s is no longer running",
+                                slot.getSlotID(),
+                                workerProfile.getAddress(),
+                                slot.getOwnerJobID()));
+                releaseResource(slot.getOwnerJobID(), slot);
+            }
+        }
     }
 
     /** Update worker load info. */
