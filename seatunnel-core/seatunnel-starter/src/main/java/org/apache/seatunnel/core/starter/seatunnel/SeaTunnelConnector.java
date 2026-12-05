@@ -18,6 +18,7 @@
 package org.apache.seatunnel.core.starter.seatunnel;
 
 import org.apache.seatunnel.core.starter.SeaTunnel;
+import org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants;
 import org.apache.seatunnel.core.starter.seatunnel.args.ConnectorCheckCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 
@@ -29,7 +30,12 @@ public class SeaTunnelConnector {
 
     public static void main(String[] args) {
         ConnectorCheckCommandArgs clientCommandArgs =
-                CommandLineUtils.parse(args, new ConnectorCheckCommandArgs(), SHELL_NAME, true);
+                CommandLineUtils.parse(
+                        args,
+                        new ConnectorCheckCommandArgs(),
+                        SHELL_NAME,
+                        true,
+                        SeaTunnelStarterConstants.HELP_EXIT_CODE);
         SeaTunnel.run(clientCommandArgs.buildCommand());
     }
 }
