@@ -105,6 +105,14 @@ public class MultiPipelineSavepointFinishedPipelineIT {
     private static final String JOB_TEMPLATE =
             "multi-pipeline-finished-savepoint/batch_two_pipeline_one_finished_template.conf";
 
+    /**
+     * The same two-pipeline fixture without {@code checkpoint.interval}: the job never checkpoints
+     * periodically, so every checkpoint record that exists was written by the savepoint request
+     * itself.
+     */
+    private static final String MANUAL_ONLY_JOB_TEMPLATE =
+            "multi-pipeline-finished-savepoint/batch_two_pipeline_one_finished_manual_only_template.conf";
+
     private static final String DYNAMIC_HOLD_KEY = "dynamic_hold_key";
 
     private static final String DYNAMIC_UNUSED_HOLD_KEY = "dynamic_unused_hold_key";
@@ -411,6 +419,181 @@ public class MultiPipelineSavepointFinishedPipelineIT {
     }
 
     /**
+     * The manual-only half of the same contract. This job has no {@code checkpoint.interval}, so it
+     * never checkpoints periodically and the only checkpoint data that can exist is what the
+     * savepoint request itself writes. The savepoint must still persist the state of the pipeline
+     * that is still running plus the durable completion marker of the sibling that already
+     * finished, and the restore must resume only the running pipeline without replaying the rows
+     * the finished pipeline already delivered.
+     */
+    @Test
+    public void testManualOnlySavepointAndRestoreWithoutPeriodicCheckpoints() throws Exception {
+        String testName = "MultiPipelineSavepointFinishedPipelineIT_testManualOnlySavepoint";
+        String clusterName = TestUtils.getClusterName(testName);
+        int clusterPort = allocateClusterPort(testName);
+        String holdKey = testName + "-hold";
+        String outputPath = createOutputDirectory(testName);
+        String jobConfigPath =
+                createJobConfig(
+                        testName,
+                        holdKey,
+                        testName + "-unused",
+                        outputPath,
+                        MANUAL_ONLY_JOB_TEMPLATE);
+
+        HazelcastInstanceImpl node = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy job = null;
+        ClientJobProxy restoredJob = null;
+        SavepointPipelineHoldGate.arm(holdKey);
+        try {
+            SeaTunnelConfig seaTunnelConfig = newSeaTunnelConfig(clusterName, clusterPort);
+            node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+            final HazelcastInstanceImpl testNode = node;
+            engineClient = new SeaTunnelClient(newClientConfig(clusterName, clusterPort));
+            final SeaTunnelClient client = engineClient;
+
+            job = submit(engineClient, jobConfigPath, seaTunnelConfig);
+            final long jobId = job.getJobId();
+            final ClientJobProxy submittedJob = job;
+            final int finishedPipelineId = awaitOneFinishedOneRunning(testNode, jobId, holdKey);
+            final int runningPipelineId = otherPipeline(finishedPipelineId);
+            final CheckpointCoordinator finishedCoordinator =
+                    getJobMaster(node, jobId)
+                            .getCheckpointManager()
+                            .getCheckpointCoordinator(finishedPipelineId);
+            Awaitility.await()
+                    .atMost(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            finishedCoordinator.isCleanlyCompleted(),
+                                            "The finished pipeline must have reached its clean"
+                                                    + " terminal outcome before the savepoint"
+                                                    + " request"));
+            long rowsWrittenBeforeSavepoint = countWrittenRows(outputPath);
+            Assertions.assertEquals(
+                    FAST_PIPELINE_ROW_NUM,
+                    rowsWrittenBeforeSavepoint,
+                    "The pipeline that finishes first must have written its rows exactly once");
+
+            // The fixture never checkpoints periodically, so nothing may be stored for the pipeline
+            // that is still running before the savepoint request: this is what makes the case
+            // manual-only instead of a restore from an incidental periodic checkpoint.
+            CheckpointStorage checkpointStorage = getCheckpointStorage(testNode);
+            Assertions.assertTrue(
+                    checkpointStorage
+                            .getCheckpointsByJobIdAndPipelineId(
+                                    String.valueOf(jobId), String.valueOf(runningPipelineId))
+                            .isEmpty(),
+                    "A job without checkpoint.interval must not have stored a periodic checkpoint"
+                            + " for the running pipeline");
+
+            Assertions.assertDoesNotThrow(
+                    () -> client.savePointJob(jobId),
+                    "A manual savepoint must not fail because a sibling pipeline already finished");
+
+            Awaitility.await()
+                    .atMost(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.SAVEPOINT_DONE,
+                                            submittedJob.getJobStatus(),
+                                            "The job must end SAVEPOINT_DONE, not through the"
+                                                    + " savepoint-failure stop path"));
+
+            Assertions.assertTrue(
+                    hasSavepointCheckpoint(checkpointStorage, jobId, runningPipelineId),
+                    "The manual savepoint of the running pipeline must be persisted in checkpoint"
+                            + " storage");
+            Assertions.assertEquals(
+                    CheckpointType.COMPLETED_POINT_TYPE,
+                    latestCheckpointType(checkpointStorage, jobId, finishedPipelineId),
+                    "The manual savepoint must record the completion marker of the pipeline it"
+                            + " skips, otherwise a restore cannot tell it from lost state");
+            Assertions.assertEquals(
+                    FAST_PIPELINE_ROW_NUM,
+                    countWrittenRows(outputPath),
+                    "The savepoint must not run the finished pipeline again");
+
+            // Abort the hold of the savepointed run, then arm a fresh one for the restored run.
+            SavepointPipelineHoldGate.clear(holdKey);
+            SavepointPipelineHoldGate.arm(holdKey);
+
+            JobConfig restoreJobConfig = new JobConfig();
+            restoreJobConfig.setName("multi_pipeline_finished_savepoint_manual_only_restore");
+            final ClientJobProxy restored =
+                    client.restoreExecutionContext(
+                                    jobConfigPath, restoreJobConfig, seaTunnelConfig, jobId)
+                            .execute();
+            restoredJob = restored;
+            Assertions.assertEquals(
+                    jobId, restored.getJobId(), "A savepoint restore must keep the source job id");
+
+            Awaitility.await()
+                    .atMost(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                Map<Integer, PipelineStatus> statuses =
+                                        pipelineStatuses(testNode, jobId);
+                                Assertions.assertEquals(
+                                        PipelineStatus.FINISHED,
+                                        statuses.get(finishedPipelineId),
+                                        "The pipeline that finished before the savepoint must not"
+                                                + " be deployed again by the restore: "
+                                                + statuses);
+                                Assertions.assertEquals(
+                                        PipelineStatus.RUNNING,
+                                        statuses.get(runningPipelineId),
+                                        "The savepointed pipeline must resume: " + statuses);
+                                Assertions.assertEquals(
+                                        1,
+                                        SavepointPipelineHoldGate.holdingReaders(holdKey),
+                                        "The restored pipeline must be parked at the end of its"
+                                                + " input, not finished: "
+                                                + statuses);
+                            });
+
+            SavepointPipelineHoldGate.release(holdKey);
+
+            Awaitility.await()
+                    .atMost(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(500, TimeUnit.MILLISECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.FINISHED,
+                                            restored.getJobStatus(),
+                                            "The restored batch job must finish after the release"));
+            Assertions.assertEquals(
+                    PipelineStatus.FINISHED,
+                    pipelineStatuses(testNode, jobId).get(finishedPipelineId),
+                    "The already finished pipeline must stay finished through the restored run");
+            Assertions.assertEquals(
+                    rowsWrittenBeforeSavepoint,
+                    countWrittenRows(outputPath),
+                    "The restored job must not run the pipeline that already delivered its data"
+                            + " again; that would replay its rows into the sinks");
+        } finally {
+            SavepointPipelineHoldGate.clear(holdKey);
+            cancelQuietly(restoredJob);
+            cancelQuietly(job);
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (node != null) {
+                node.shutdown();
+            }
+        }
+    }
+
+    /**
      * Port range this test's in-JVM cluster uses.
      *
      * <p>Every test class of this module configures its own cluster name but the same seed port, so
@@ -488,6 +671,17 @@ public class MultiPipelineSavepointFinishedPipelineIT {
     private static String createJobConfig(
             String testName, String holdKey, String unusedHoldKey, String outputPath)
             throws IOException {
+        return createJobConfig(testName, holdKey, unusedHoldKey, outputPath, JOB_TEMPLATE);
+    }
+
+    /** Renders the given fixture template with the keys and the output directory of this test. */
+    private static String createJobConfig(
+            String testName,
+            String holdKey,
+            String unusedHoldKey,
+            String outputPath,
+            String template)
+            throws IOException {
         Map<String, String> values = new HashMap<>();
         values.put(DYNAMIC_HOLD_KEY, holdKey);
         values.put(DYNAMIC_UNUSED_HOLD_KEY, unusedHoldKey);
@@ -500,7 +694,7 @@ public class MultiPipelineSavepointFinishedPipelineIT {
                         + File.separator
                         + testName
                         + ".conf";
-        TestUtils.createTestConfigFileFromTemplate(JOB_TEMPLATE, values, targetConfigFilePath);
+        TestUtils.createTestConfigFileFromTemplate(template, values, targetConfigFilePath);
         return targetConfigFilePath;
     }
 
