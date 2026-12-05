@@ -114,7 +114,6 @@ import static java.lang.Thread.currentThread;
 import static java.util.Collections.emptyList;
 import static java.util.concurrent.Executors.newCachedThreadPool;
 import static java.util.stream.Collectors.partitioningBy;
-import static java.util.stream.Collectors.toList;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.PIPELINE_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_ID;
@@ -173,6 +172,42 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Executor service for running task workers. */
     private final ExecutorService executorService =
             newCachedThreadPool(new BlockingTaskThreadFactory());
+
+    /**
+     * Optional override for blocking-task submission. Package-visible so tests in this package can
+     * inject an executor that throws {@link java.util.concurrent.RejectedExecutionException} after
+     * partial submission without replacing the service-wide worker pool.
+     */
+    ExecutorService blockingTaskExecutorOverride;
+
+    /**
+     * When set, {@link CooperativeTaskWorker} blocks on this latch before dequeuing work.
+     * Same-package tests use it so rollback can drain the queue before a worker consumes a probe
+     * task.
+     */
+    volatile CountDownLatch cooperativeWorkerPollGateForTests;
+
+    /**
+     * When set, {@link CooperativeTaskWorker} blocks on this latch after {@linkplain
+     * java.util.concurrent.BlockingDeque#takeFirst() dequeuing} and before {@linkplain
+     * TaskGroupExecutionTracker#tryMarkRunning(long) claiming RUNNING}. Tests interleave rollback
+     * with a worker that already owns a dequeued tracker but has not yet claimed ownership.
+     */
+    volatile CountDownLatch cooperativeWorkerAfterDequeueGateForTests;
+
+    /**
+     * When set, {@link BlockingWorker} blocks on this latch before {@linkplain
+     * TaskGroupExecutionTracker#tryMarkRunning(long) claiming RUNNING}. Tests use it so rollback
+     * can mark a task dropped while the worker has not yet claimed RUNNING.
+     */
+    volatile CountDownLatch blockingWorkerBeforeClaimGateForTests;
+
+    /**
+     * When set, {@link BlockingWorker} blocks on this latch after {@linkplain
+     * TaskGroupExecutionTracker#tryMarkRunning(long) claiming RUNNING} and before {@link
+     * Task#init()}. Tests use it to interleave rollback with worker startup.
+     */
+    volatile CountDownLatch blockingWorkerAfterClaimGateForTests;
 
     /** Supplier for creating and running new BusWork threads. */
     private final RunBusWorkSupplier runBusWorkSupplier =
@@ -361,6 +396,15 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /**
+     * Holds the result future of the most recent {@link #deployLocalTask} call. Same-package tests
+     * read it to assert terminal completion after post-publish rollback.
+     */
+    volatile CompletableFuture<TaskExecutionState> lastLocalDeployResultFuture;
+
+    /** Same-package tests read the tracker for dropped-task accounting assertions. */
+    volatile TaskGroupExecutionTracker lastLocalDeployExecutionTrackerForTests;
+
+    /**
      * Submits tasks to the thread-share queue for cooperative execution. Each task is wrapped in a
      * TaskTracker and initialized before being added to the queue.
      *
@@ -395,47 +439,62 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /**
      * Submits tasks to the executor service for blocking execution. Each task runs in a dedicated
      * thread using BlockingWorker. A CountDownLatch is used to ensure all workers have started
-     * before returning.
+     * before returning on the success path.
+     *
+     * <p>On a mid-batch submit failure, the catch block publishes only the already-accepted futures
+     * and rethrows without waiting on {@code startedLatch}, so post-publish rollback can cancel
+     * them (including workers that have not started yet) without deadlocking {@code deployTask}.
      *
      * @param taskGroupExecutionTracker the tracker for the task group execution
      * @param tasks the list of tasks to submit
      */
     private void submitBlockingTask(
             TaskGroupExecutionTracker taskGroupExecutionTracker, List<Task> tasks) {
-        MDCExecutorService mdcExecutorService = MDCTracer.tracing(executorService);
+        ExecutorService blockingExecutor =
+                blockingTaskExecutorOverride != null
+                        ? blockingTaskExecutorOverride
+                        : executorService;
+        MDCExecutorService mdcExecutorService = MDCTracer.tracing(blockingExecutor);
 
         CountDownLatch startedLatch = new CountDownLatch(tasks.size());
-        List<Future<?>> blockingFutures =
-                tasks.stream()
-                        .map(
-                                t ->
-                                        new BlockingWorker(
-                                                new TaskTracker(t, taskGroupExecutionTracker),
-                                                startedLatch))
-                        .map(
-                                r ->
-                                        new NamedTaskWrapper(
-                                                r,
-                                                "BlockingWorker-"
-                                                        + taskGroupExecutionTracker.taskGroup
-                                                                .getTaskGroupLocation()))
-                        .map(mdcExecutorService::submit)
-                        .collect(toList());
-
-        // Do not return from this method until all workers have started. Otherwise,
-        // on cancellation there is a race where the executor might not have started
-        // the worker yet. This would result in taskletDone() never being called for
-        // a worker.
+        // Keep accepted futures local until every worker has released startedLatch. Publishing the
+        // list earlier lets cancelAllTask() cancel a FutureTask that has not run yet, so
+        // BlockingWorker.run() never counts the latch down and this await (held inside
+        // deployTask's synchronized(this)) blocks every later deploy. Build the list locally and
+        // publish it only after startup, matching #12454. A mid-batch submit failure never awaits
+        // the latch, so publishing the already-accepted futures in the catch is safe: rollback can
+        // then cancel them, including workers that have not started.
+        taskGroupExecutionTracker.registerExpectedBlockingTasks(tasks);
+        List<Future<?>> blockingFutures = new ArrayList<>(tasks.size());
         try {
-            uncheckRun(startedLatch::await);
-        } finally {
-            // Early failure cleanup must not cancel a worker before run() releases startedLatch.
-            // Publish the futures after startup, then honor any failure or cancellation received
-            // while waiting so already-running tasks are still interrupted.
-            taskGroupExecutionTracker.blockingFutures = blockingFutures;
-            if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                taskGroupExecutionTracker.cancelAllTask();
+            for (Task task : tasks) {
+                BlockingWorker worker =
+                        new BlockingWorker(
+                                new TaskTracker(task, taskGroupExecutionTracker), startedLatch);
+                NamedTaskWrapper namedWorker =
+                        new NamedTaskWrapper(
+                                worker,
+                                "BlockingWorker-"
+                                        + taskGroupExecutionTracker.taskGroup
+                                                .getTaskGroupLocation());
+                blockingFutures.add(mdcExecutorService.submit(namedWorker));
             }
+
+            // Do not return from this method until all workers have started. Otherwise,
+            // on cancellation there is a race where the executor might not have started
+            // the worker yet. This would result in taskletDone() never being called for
+            // a worker.
+            uncheckRun(startedLatch::await);
+        } catch (Throwable submitFailure) {
+            taskGroupExecutionTracker.blockingFutures = blockingFutures;
+            throw submitFailure;
+        }
+        // Early failure cleanup must not cancel a worker before run() releases startedLatch.
+        // Publish the futures after startup, then honor any failure or cancellation received
+        // while waiting so already-running tasks are still interrupted.
+        taskGroupExecutionTracker.blockingFutures = blockingFutures;
+        if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+            taskGroupExecutionTracker.cancelAllTask();
         }
     }
 
@@ -606,7 +665,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             try {
                 classLoaderService.releaseClassLoader(jobId, jars);
             } catch (Throwable cleanupFailure) {
-                deploymentFailure.addSuppressed(cleanupFailure);
+                suppressCleanupFailure(deploymentFailure, cleanupFailure);
                 logger.severe(
                         "Release classloader after failed task deployment failed", cleanupFailure);
             }
@@ -634,6 +693,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @param onFailureBeforeContextPublished callback invoked when deployment fails before context
      *     publication
      * @return future completed with this task group's terminal execution state
+     *     <p>After {@code contextPublished} is true, a failure runs {@link
+     *     #rollbackPublishedDeployment} instead of leaving a stale active entry. That path cancels
+     *     submitted work, drains cooperative queue entries for this tracker, and completes the
+     *     result future with {@linkplain ExecutionState#FAILED FAILED} (workers that already ran
+     *     may have completed the same future first). The pre-publication branch keeps {@code
+     *     completeExceptionally(t)} so the severe error log and master notification contract stay
+     *     unchanged.
      */
     PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
             long executionId,
@@ -643,6 +709,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
+        lastLocalDeployResultFuture = resultFuture;
+        TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
         resultFuture.whenCompleteAsync(
                 withTryCatch(
                         logger,
@@ -651,30 +719,28 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 logger.severe(
                                         String.format(
                                                 "Task %s complete with error %s",
-                                                taskGroup.getTaskGroupLocation(),
-                                                ExceptionUtils.getMessage(s)));
+                                                taskGroupLocation, ExceptionUtils.getMessage(s)));
                             }
                             if (r == null) {
                                 r =
                                         new TaskExecutionState(
-                                                taskGroup.getTaskGroupLocation(),
-                                                ExecutionState.FAILED,
-                                                s);
+                                                taskGroupLocation, ExecutionState.FAILED, s);
                             }
                             logger.info(
                                     String.format(
                                             "Task %s complete with state %s",
                                             r.getTaskGroupLocation(), r.getExecutionState()));
-                            notifyTaskStatusToMaster(taskGroup.getTaskGroupLocation(), r);
+                            notifyTaskStatusToMaster(taskGroupLocation, r);
                         }),
                 MDCTracer.tracing(executorService));
         boolean contextPublished = false;
+        // Hoisted so a post-publish failure can cancel already submitted/enqueued work and clean
+        // context-keyed maps before bookkeeping is removed.
+        TaskGroupContext context = null;
+        TaskGroupExecutionTracker executionTracker = null;
         try {
             taskGroup.init();
-            logger.info(
-                    String.format(
-                            "deploying TaskGroup %s init success",
-                            taskGroup.getTaskGroupLocation()));
+            logger.info(String.format("deploying TaskGroup %s init success", taskGroupLocation));
             Collection<Task> tasks = taskGroup.getTasks();
             CompletableFuture<Void> cancellationFuture = new CompletableFuture<>();
             ConcurrentMap<Long, TaskExecutionContext> taskExecutionContextMap =
@@ -708,11 +774,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                                 }
                                                 return true;
                                             }));
-            TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
-            TaskGroupContext context =
-                    new TaskGroupContext(executionId, taskGroup, classLoaders, jars);
-            TaskGroupExecutionTracker executionTracker =
+            context = new TaskGroupContext(executionId, taskGroup, classLoaders, jars);
+            executionTracker =
                     new TaskGroupExecutionTracker(cancellationFuture, context, resultFuture);
+            lastLocalDeployExecutionTrackerForTests = executionTracker;
+            executionTracker.registerAllDeploymentTasks(tasks);
 
             // Publish a deployment in two phases:
             //
@@ -728,6 +794,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // an active context before its cancellation future exists and lose the cancel request.
             // No service-wide lock is required: publication is one-way, and cleanup uses the
             // context's execution ID rather than TaskGroupLocation to address the exact deployment.
+            // Publish all maps before submitting work so a later failure can roll them back and
+            // avoid a stale executionContexts entry permanently blocking redeploy via the
+            // master-failover skip branch in deployTask (#12164).
             cancellationFutures.put(context, cancellationFuture);
             taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
             timerFlushFutures.put(context, new ConcurrentHashMap<>());
@@ -737,17 +806,144 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             submitThreadShareTask(executionTracker, byCooperation.get(true));
             submitBlockingTask(executionTracker, byCooperation.get(false));
             taskGroup.setTasksContext(taskExecutionContextMap);
-            logger.info(
-                    String.format(
-                            "deploying TaskGroup %s success", taskGroup.getTaskGroupLocation()));
+            logger.info(String.format("deploying TaskGroup %s success", taskGroupLocation));
         } catch (Throwable t) {
             logger.severe(ExceptionUtils.getMessage(t));
-            if (!contextPublished) {
+            if (contextPublished) {
+                rollbackPublishedDeployment(taskGroupLocation, context, executionTracker, t);
+                // Workers may already have completed this future as FAILED via taskDone. Keep
+                // that completion. Otherwise the wrapper returned below would surface the deploy
+                // exception and hide the FAILED state already reported to the master.
+                resultFuture.complete(
+                        new TaskExecutionState(taskGroupLocation, ExecutionState.FAILED, t));
+            } else {
                 onFailureBeforeContextPublished.accept(t);
+                // Nothing was published or submitted, so keep the pre-publication completion
+                // contract: complete exceptionally so the whenCompleteAsync handler still emits
+                // the "Task <loc> complete with error <msg>" log and reports FAILED to the
+                // master. TaskDeploymentPrePublicationClassLoaderLeakIT relies on that log line.
+                resultFuture.completeExceptionally(t);
             }
-            resultFuture.completeExceptionally(t);
         }
         return new PassiveCompletableFuture<>(resultFuture);
+    }
+
+    /**
+     * Best-effort cleanup after a failure that happened after context publication.
+     *
+     * <p>Stops anything already submitted or still sitting in the cooperative queue, releases
+     * classloader references owned by the published context, and removes the active bookkeeping
+     * entries so a later redeploy of the same {@link TaskGroupLocation} can proceed safely.
+     *
+     * <p>Async-function and timer-flush futures are cancelled by {@link
+     * TaskGroupExecutionTracker#abortAfterFailedPublish(Throwable)} via {@code cancelAllTask()};
+     * this method does not cancel them a second time.
+     *
+     * <p>Tasks removed from the cooperative queue or cancelled before a blocking worker runs do not
+     * reach {@link TaskGroupExecutionTracker#taskDone(Task)} on their own; this method accounts for
+     * them so completion bookkeeping and metrics reporting can finish for the abandoned generation.
+     */
+    private void rollbackPublishedDeployment(
+            TaskGroupLocation taskGroupLocation,
+            TaskGroupContext context,
+            TaskGroupExecutionTracker executionTracker,
+            Throwable deploymentFailure) {
+        if (executionTracker != null) {
+            // Isolate the abort step. cancelAllTask() only swallows CancellationException; any
+            // other throw must not skip the stale-entry removal below, which is the point of
+            // this rollback.
+            try {
+                executionTracker.abortAfterFailedPublish(deploymentFailure);
+            } catch (Throwable cleanupFailure) {
+                suppressCleanupFailure(deploymentFailure, cleanupFailure);
+                logger.severe(
+                        "Abort submitted tasks after post-publish deployment rollback failed",
+                        cleanupFailure);
+            }
+            List<TaskTracker> droppedCooperativeTrackers = new ArrayList<>();
+            threadShareTaskQueue.removeIf(
+                    tracker -> {
+                        if (tracker.taskGroupExecutionTracker == executionTracker) {
+                            droppedCooperativeTrackers.add(tracker);
+                            return true;
+                        }
+                        return false;
+                    });
+            executionTracker.accountForTasksDroppedAfterRollback(
+                    droppedCooperativeTrackers, deploymentFailure);
+        }
+        if (context != null) {
+            // Generation-safe: do not clear a newer active deployment at the same location.
+            // Mirror finishExecution: record the rolled-back attempt for diagnostics lookups that
+            // consult finishedExecutionContexts after the active mapping is cleared.
+            executionContexts.compute(
+                    taskGroupLocation,
+                    (ignored, activeContext) -> {
+                        if (!context.equals(activeContext)) {
+                            return activeContext;
+                        }
+                        finishedExecutionContexts.put(taskGroupLocation, context);
+                        return null;
+                    });
+            cancellationFutures.remove(context);
+            // Classloader refs are released when this generation's completion latch reaches zero
+            // via {@link TaskGroupExecutionTracker#finishExecution}, so RUNNING workers can still
+            // call {@link Task#close()} with the generation's teardown loaders after rollback.
+        }
+    }
+
+    private void releaseClassLoadersFromPublishedContext(
+            TaskGroupLocation taskGroupLocation,
+            TaskGroupContext context,
+            Throwable deploymentFailure) {
+        try {
+            releaseClassLoadersOnce(taskGroupLocation, context);
+        } catch (Throwable cleanupFailure) {
+            suppressCleanupFailure(deploymentFailure, cleanupFailure);
+            logger.severe(
+                    "Release classloader after post-publish deployment rollback failed",
+                    cleanupFailure);
+        }
+    }
+
+    /** Package-visible for same-package regression tests (Issue 5 self-suppression). */
+    static void suppressCleanupFailure(Throwable deploymentFailure, Throwable cleanupFailure) {
+        if (deploymentFailure != null
+                && cleanupFailure != null
+                && cleanupFailure != deploymentFailure) {
+            deploymentFailure.addSuppressed(cleanupFailure);
+        }
+    }
+
+    private void awaitTestGate(CountDownLatch gate) {
+        if (gate == null) {
+            return;
+        }
+        try {
+            uncheckRun(() -> gate.await(30, TimeUnit.SECONDS));
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Releases classloader references owned by {@code context} at most once.
+     *
+     * <p>Uses {@link TaskGroupContext#claimJarsForClassLoaderRelease()} so post-publish rollback
+     * and normal completion cannot both decrement the job-scoped {@link ClassLoaderService} ref
+     * count.
+     */
+    // Package-visible so tests can claim release without reflecting on a private method.
+    void releaseClassLoadersOnce(TaskGroupLocation taskGroupLocation, TaskGroupContext context) {
+        Map<Long, Collection<URL>> jarsByTask = context.claimJarsForClassLoaderRelease();
+        if (jarsByTask == null) {
+            return;
+        }
+        for (Collection<URL> jars : jarsByTask.values()) {
+            classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
+        }
     }
 
     /**
@@ -1286,19 +1482,35 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         @Override
         public void run() {
-            TaskExecutionService.TaskGroupExecutionTracker taskGroupExecutionTracker =
-                    tracker.taskGroupExecutionTracker;
-            ClassLoader classLoader =
-                    executionContexts
-                            .get(taskGroupExecutionTracker.taskGroup.getTaskGroupLocation())
-                            .getClassLoaders()
-                            .get(tracker.task.getTaskID());
+            TaskGroupExecutionTracker taskGroupExecutionTracker = tracker.taskGroupExecutionTracker;
+            final Task t = tracker.task;
+            awaitTestGate(blockingWorkerBeforeClaimGateForTests);
+            if (!taskGroupExecutionTracker.tryMarkRunning(t.getTaskID())) {
+                startedLatch.countDown();
+                return;
+            }
+            // Only a rolled-back context (classloader map already claimed) skips the task.
+            // Read this generation from the tracker. executionContexts is keyed by location and a
+            // later redeploy can already occupy that key while this worker is still in flight.
+            // An ordinary cancel (isCancel) must still init/call/close: skipping close() here would
+            // change the cancellation contract for a worker that starts after cancel was requested.
+            TaskGroupContext taskGroupContext = taskGroupExecutionTracker.context;
+            Map<Long, ClassLoader> classLoaders = taskGroupContext.getClassLoaders();
+            if (classLoaders == null) {
+                startedLatch.countDown();
+                taskGroupExecutionTracker.taskDone(t);
+                return;
+            }
+            ClassLoader classLoader = classLoaders.get(t.getTaskID());
             ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
             Thread.currentThread().setContextClassLoader(classLoader);
-            final Task t = tracker.task;
             ProgressState result = null;
             try {
                 startedLatch.countDown();
+                awaitTestGate(blockingWorkerAfterClaimGateForTests);
+                if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    return;
+                }
                 t.init();
                 do {
                     result = t.call();
@@ -1402,36 +1614,72 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             futureBlockingQueue = null;
             myThread = currentThread();
             while (keep.get() && isRunning) {
+                if (exclusiveTaskTracker.get() == null) {
+                    awaitTestGate(cooperativeWorkerPollGateForTests);
+                }
                 TaskTracker taskTracker =
                         null != exclusiveTaskTracker.get()
                                 ? exclusiveTaskTracker.get()
                                 : taskQueue.takeFirst();
+                awaitTestGate(cooperativeWorkerAfterDequeueGateForTests);
                 TaskGroupExecutionTracker taskGroupExecutionTracker =
                         taskTracker.taskGroupExecutionTracker;
-                if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                if (!taskGroupExecutionTracker.tryMarkRunning(taskTracker.task.getTaskID())) {
                     if (null != exclusiveTaskTracker.get()) {
-                        // If it's exclusive need to end the work
                         break;
                     } else {
-                        // No action required and don't put back
                         continue;
                     }
                 }
+                // A rolled-back context, or a group that already failed/was cancelled, must not
+                // run. Read this generation from the tracker so a newer deployment at the same
+                // location cannot hide the rollback signal.
+                // isCancel is covered by executionCompletedExceptionally(); the null classloader
+                // map is the rollback signal and is distinct from a missing per-task entry.
+                TaskGroupContext taskGroupContext = taskGroupExecutionTracker.context;
+                Map<Long, ClassLoader> classLoaders = taskGroupContext.getClassLoaders();
+                if (classLoaders == null) {
+                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    if (null != exclusiveTaskTracker.get()) {
+                        break;
+                    } else {
+                        continue;
+                    }
+                }
+                if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
+                            taskTracker.task,
+                            taskGroupExecutionTracker.classLoadersForTaskTeardown(classLoaders));
+                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    if (null != exclusiveTaskTracker.get()) {
+                        break;
+                    } else {
+                        continue;
+                    }
+                }
+                ClassLoader classLoader = classLoaders.get(taskTracker.task.getTaskID());
                 taskGroupExecutionTracker.currRunningTaskFuture.put(
                         taskTracker.task.getTaskID(), thisTaskFuture);
+                if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    taskGroupExecutionTracker.currRunningTaskFuture.remove(
+                            taskTracker.task.getTaskID());
+                    taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
+                            taskTracker.task,
+                            taskGroupExecutionTracker.classLoadersForTaskTeardown(classLoaders));
+                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    if (null != exclusiveTaskTracker.get()) {
+                        break;
+                    } else {
+                        continue;
+                    }
+                }
                 // start timer, if it's exclusive, don't need to start
                 if (null == exclusiveTaskTracker.get()) {
                     timer.timerStart(taskTracker);
                 }
                 ProgressState call = null;
                 try {
-                    // run task
-                    myThread.setContextClassLoader(
-                            executionContexts
-                                    .get(taskGroupExecutionTracker.taskGroup.getTaskGroupLocation())
-                                    .getClassLoaders()
-                                    .get(taskTracker.task.getTaskID()));
+                    myThread.setContextClassLoader(classLoader);
                     call = taskTracker.task.call();
                     synchronized (timer) {
                         timer.timerStop();
@@ -1441,6 +1689,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             && !taskGroupExecutionTracker.isCancel.get()) {
                         taskGroupExecutionTracker.exception(e);
                     }
+                    taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
+                            taskTracker.task,
+                            taskGroupExecutionTracker.classLoadersForTaskTeardown(
+                                    taskGroupContext.getClassLoaders()));
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     logger.warning("Exception in " + taskTracker.task, e);
                     if (null != exclusiveTaskTracker.get()) {
@@ -1464,6 +1716,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 // task call finished
                 if (null != call) {
                     if (call.isDone()) {
+                        // A sibling failure or this group's rollback sets the tracker exception.
+                        // CLOSED / CANCELLING already closed before DONE; close once, not again.
+                        if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                            taskGroupExecutionTracker.closeTaskAfterRollbackIfNeeded(
+                                    taskTracker.task,
+                                    taskGroupExecutionTracker.classLoadersForTaskTeardown(
+                                            taskGroupContext.getClassLoaders()));
+                        }
                         // If it's exclusive, you need to end the work
                         taskGroupExecutionTracker.taskDone(taskTracker.task);
                         if (null != exclusiveTaskTracker.get()) {
@@ -1526,6 +1786,35 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         final CompletableFuture<TaskExecutionState> future;
         volatile List<Future<?>> blockingFutures = emptyList();
 
+        /**
+         * Blocking tasks accepted for submit in this deployment, in submission order. Populated
+         * only on the deploy thread inside {@link #registerExpectedBlockingTasks(List)} immediately
+         * before the submit loop. Used by rollback to index into {@link #blockingFutures} and to
+         * account for never-submitted tails.
+         */
+        private final List<Task> blockingTasksInSubmitOrder = new ArrayList<>();
+
+        /**
+         * Task ids that already reported {@link #taskDone(Task)} for this generation. Written by
+         * worker threads and the deploy/rollback thread; idempotent per task id via set membership.
+         */
+        private final Set<Long> tasksReportedDone = ConcurrentHashMap.newKeySet();
+
+        /**
+         * Per-task rollback vs worker ownership ({@code PENDING -> RUNNING | DROPPED}).
+         *
+         * <p>Populated on the deploy thread by {@link #registerAllDeploymentTasks(Collection)}
+         * before the active context is published. {@link #tryMarkRunning(long)} and {@link
+         * #tryMarkDropped(long)} compete via CAS; only one side owns init/close/{@link
+         * #taskDone(Task)} accounting for a given task id in the failed generation.
+         */
+        private final ConcurrentHashMap<Long, AtomicInteger> taskLifecycle =
+                new ConcurrentHashMap<>();
+
+        private static final int LIFECYCLE_PENDING = 0;
+        private static final int LIFECYCLE_RUNNING = 1;
+        private static final int LIFECYCLE_DROPPED = 2;
+
         private final AtomicInteger completionLatch;
         private final AtomicReference<Throwable> executionException = new AtomicReference<>();
 
@@ -1536,6 +1825,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
 
+        /**
+         * Classloader map captured for this generation. Used for {@link Task#close()} after
+         * rollback clears the published {@link TaskGroupContext} loader maps but RUNNING workers
+         * still own physical teardown.
+         */
+        private final ConcurrentHashMap<Long, ClassLoader> taskTeardownClassLoaders;
+
         TaskGroupExecutionTracker(
                 @NonNull CompletableFuture<Void> cancellationFuture,
                 @NonNull TaskGroupContext context,
@@ -1543,6 +1839,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             this.future = future;
             this.context = context;
             this.taskGroup = context.getTaskGroup();
+            ConcurrentHashMap<Long, ClassLoader> publishedLoaders = context.getClassLoaders();
+            this.taskTeardownClassLoaders =
+                    publishedLoaders == null
+                            ? new ConcurrentHashMap<>()
+                            : new ConcurrentHashMap<>(publishedLoaders);
             this.completionLatch = new AtomicInteger(taskGroup.getTasks().size());
             cancellationFuture.whenComplete(
                     withTryCatch(
@@ -1567,6 +1868,188 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         void exception(Throwable t) {
             executionException.compareAndSet(null, t);
+        }
+
+        /**
+         * Best-effort stops anything already submitted when deployment fails after context
+         * publication.
+         *
+         * <p>Does not set {@code isCancel}. {@link #taskDone(Task)} treats {@code isCancel} as
+         * CANCELED, which would hide a real deploy failure. The exception is recorded before
+         * workers are cancelled, so the last {@code taskDone} reports FAILED. The deploy thread
+         * completes the same future with FAILED only if no worker completed it first.
+         *
+         * @param failure the deployment failure that triggered rollback
+         */
+        void abortAfterFailedPublish(Throwable failure) {
+            // Record the failure before cancelling workers so taskDone cannot observe a clean
+            // completion and report FINISHED for a deployment that actually failed.
+            exception(failure);
+            cancelAllTask();
+        }
+
+        /**
+         * Registers every task id in this deployment before the active context is published. Must
+         * run on the deploy thread so rollback can account callback/submit failures that happen
+         * before {@link #registerExpectedBlockingTasks(List)}.
+         */
+        void registerAllDeploymentTasks(Collection<Task> tasks) {
+            for (Task task : tasks) {
+                taskLifecycle.computeIfAbsent(
+                        task.getTaskID(), ignored -> new AtomicInteger(LIFECYCLE_PENDING));
+            }
+        }
+
+        /**
+         * Records the blocking partition for mid-batch submit accounting. Called on the deploy
+         * thread only, immediately before the blocking submit loop.
+         */
+        void registerExpectedBlockingTasks(List<Task> tasks) {
+            blockingTasksInSubmitOrder.clear();
+            blockingTasksInSubmitOrder.addAll(tasks);
+        }
+
+        /**
+         * Claims physical worker execution for {@code taskId}. Returns false when rollback already
+         * accounted this task as dropped.
+         */
+        boolean tryMarkRunning(long taskId) {
+            AtomicInteger state = taskLifecycle.get(taskId);
+            if (state == null) {
+                return false;
+            }
+            int current = state.get();
+            if (current == LIFECYCLE_RUNNING) {
+                return true;
+            }
+            if (current == LIFECYCLE_DROPPED) {
+                return false;
+            }
+            return state.compareAndSet(LIFECYCLE_PENDING, LIFECYCLE_RUNNING);
+        }
+
+        /** Returns true when rollback may report {@link #taskDone(Task)} for this dropped task. */
+        boolean tryMarkDropped(long taskId) {
+            AtomicInteger state = taskLifecycle.get(taskId);
+            if (state == null) {
+                return false;
+            }
+            if (state.get() == LIFECYCLE_RUNNING) {
+                return false;
+            }
+            return state.compareAndSet(LIFECYCLE_PENDING, LIFECYCLE_DROPPED);
+        }
+
+        Map<Long, ClassLoader> classLoadersForTaskTeardown(
+                Map<Long, ClassLoader> liveContextLoaders) {
+            if (liveContextLoaders != null) {
+                return liveContextLoaders;
+            }
+            return taskTeardownClassLoaders;
+        }
+
+        private void accountDroppedTask(Task task, Throwable deploymentFailure) {
+            if (!tryMarkDropped(task.getTaskID())) {
+                return;
+            }
+            closeTaskAfterRollbackIfNeeded(
+                    task,
+                    classLoadersForTaskTeardown(context == null ? null : context.getClassLoaders()),
+                    deploymentFailure);
+            taskDone(task);
+        }
+
+        /**
+         * Accounts for tasks dropped during post-publish rollback that will not reach {@link
+         * #taskDone(Task)} through a worker thread.
+         *
+         * <p>Only these dropped paths are accounted here; blocking tasks whose worker already
+         * entered {@link BlockingWorker#run()} keep reporting via their own {@code taskDone}.
+         * Idempotent {@code taskDone} ignores duplicate reports per task id.
+         *
+         * <ol>
+         *   <li>Cooperative tasks removed from {@code threadShareTaskQueue}: {@link Task#close()}
+         *       then {@code taskDone}
+         *   <li>Blocking tasks rejected before a future was created (index beyond {@code
+         *       blockingFutures})
+         *   <li>Blocking tasks whose future was cancelled before the worker entered {@code run()}
+         * </ol>
+         */
+        void accountForTasksDroppedAfterRollback(
+                Collection<TaskTracker> removedCooperativeTrackers, Throwable deploymentFailure) {
+            for (TaskTracker tracker : removedCooperativeTrackers) {
+                accountDroppedTask(tracker.task, deploymentFailure);
+            }
+            for (int i = 0; i < blockingTasksInSubmitOrder.size(); i++) {
+                Task task = blockingTasksInSubmitOrder.get(i);
+                if (tasksReportedDone.contains(task.getTaskID())) {
+                    continue;
+                }
+                if (i >= blockingFutures.size()) {
+                    accountDroppedTask(task, deploymentFailure);
+                    continue;
+                }
+                Future<?> workerFuture = blockingFutures.get(i);
+                if (workerFuture.isCancelled()) {
+                    accountDroppedTask(task, deploymentFailure);
+                }
+            }
+            for (Task task : taskGroup.getTasks()) {
+                if (tasksReportedDone.contains(task.getTaskID())) {
+                    continue;
+                }
+                if (currRunningTaskFuture.containsKey(task.getTaskID())) {
+                    continue;
+                }
+                accountDroppedTask(task, deploymentFailure);
+            }
+        }
+
+        void closeTaskAfterRollbackIfNeeded(Task task, Map<Long, ClassLoader> classLoaders) {
+            closeTaskAfterRollbackIfNeeded(task, classLoaders, executionException.get());
+        }
+
+        void closeTaskAfterRollbackIfNeeded(
+                Task task, Map<Long, ClassLoader> classLoaders, Throwable deploymentFailure) {
+            // The task lifecycle and this helper share one close. SeaTunnelTask, the enumerator,
+            // and the aggregated committer already close before they return DONE.
+            if (task.resourcesClosed()) {
+                return;
+            }
+            Map<Long, ClassLoader> resolved = classLoadersForTaskTeardown(classLoaders);
+            if (resolved.isEmpty()) {
+                return;
+            }
+            ClassLoader taskLoader = resolved.get(task.getTaskID());
+            if (taskLoader == null) {
+                return;
+            }
+            ClassLoader previous = Thread.currentThread().getContextClassLoader();
+            try {
+                Thread.currentThread().setContextClassLoader(taskLoader);
+                task.close();
+            } catch (Throwable cleanupFailure) {
+                suppressCleanupFailure(deploymentFailure, cleanupFailure);
+                logger.severe(
+                        String.format(
+                                "Close task %d after post-publish rollback failed",
+                                task.getTaskID()),
+                        cleanupFailure);
+            } finally {
+                Thread.currentThread().setContextClassLoader(previous);
+            }
+        }
+
+        int completionLatchRemainingForTests() {
+            return completionLatch.get();
+        }
+
+        boolean classLoadersReleasedForTests() {
+            return context.getClassLoaders() == null && context.getJars() == null;
+        }
+
+        int tasksReportedDoneCountForTests() {
+            return tasksReportedDone.size();
         }
 
         /**
@@ -1628,6 +2111,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @param task the task that completed
          */
         void taskDone(Task task) {
+            if (!tasksReportedDone.add(task.getTaskID())) {
+                return;
+            }
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
             logger.info(
                     String.format(
@@ -1673,10 +2159,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private void recycleClassLoader(
                 TaskGroupLocation taskGroupLocation, TaskGroupContext context) {
-            context.setClassLoaders(null);
-            for (Collection<URL> jars : context.getJars().values()) {
-                classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
-            }
+            releaseClassLoadersOnce(taskGroupLocation, context);
         }
 
         /**
