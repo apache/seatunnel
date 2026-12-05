@@ -462,11 +462,19 @@ verify_release_sdk() {
     local classes="${RUN_DIR}/release-sdk-classes"
     local old_classpath="${OLD_DIST_DIR}/starter/seatunnel-starter.jar:${OLD_DIST_DIR}/lib/*:${OLD_DIST_DIR}/starter/logging/*"
     local current_classpath="${CURRENT_DIST_DIR}/starter/seatunnel-starter.jar:${CURRENT_DIST_DIR}/lib/*:${CURRENT_DIST_DIR}/starter/logging/*"
+    local planner_classpath="${CURRENT_DIST_DIR}/starter/seatunnel-starter.jar:${CURRENT_DIST_DIR}/starter/logging/*"
+    local hadoop_jar
+    for hadoop_jar in "${CURRENT_DIST_DIR}"/lib/seatunnel-shade-hadoop*.jar; do
+        planner_classpath+=":${hadoop_jar}"
+    done
     local streaming_job="${ROOT_DIR}/seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf"
     local java_bin="${JAVA_HOME:+${JAVA_HOME}/bin/}"
     mkdir -p "${classes}"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" -cp "${current_classpath}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/ZetaDistributionProbe.java" "${CURRENT_DIST_DIR}"
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${java_bin}java" "-DSEATUNNEL_HOME=${CURRENT_DIST_DIR}" \
+        -cp "${planner_classpath}" "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/ConnectorPlanningProbe.java" \
+        "${CURRENT_DIST_DIR}/config/upgrade-compatibility-assert.conf"
     "${java_bin}javac" --release 11 -cp "${old_classpath}" -d "${classes}" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySdkProbe.java" \
         "${ROOT_DIR}/tools/upgrade_compatibility/fixtures/LegacySlotProfileProbe.java"

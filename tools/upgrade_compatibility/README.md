@@ -42,7 +42,9 @@ The runner submits a batch job over REST and exercises submission, status and
 cancellation from a Java application compiled against 3.1.0. A mixed cluster
 runs a batch job with each version serving as master. For connectors installed
 separately from the binary, the runner carries the release JAR forward if the
-upgraded distribution does not already include that connector.
+upgraded distribution does not already include that connector. A separate JVM
+plans the output assertion job with the installed connectors and their Hadoop
+dependencies on the classpath, with the Hazelcast libraries excluded.
 
 `mysql-cdc-multitable-localfile` starts a MySQL 8 container, seeds two source
 tables, starts a multi-table `MySQL-CDC` job on the old release, writes through
