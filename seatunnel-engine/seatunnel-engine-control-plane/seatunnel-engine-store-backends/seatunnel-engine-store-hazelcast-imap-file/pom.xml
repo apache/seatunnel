@@ -36,12 +36,10 @@
             <artifactId>serializer-protobuf</artifactId>
             <version>${project.version}</version>
         </dependency>
-        <!-- Test-scoped only: production code intentionally references the pre-relocation
-             job model class names as strings; the tests bind those strings to the real
-             engine-common classes so a future rename fails the build. -->
+        <!-- WAL tests use the released job model classes to check persisted type names. -->
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-engine-common</artifactId>
+            <artifactId>seatunnel-engine-base</artifactId>
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
