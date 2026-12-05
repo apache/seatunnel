@@ -196,12 +196,15 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                         "job-metrics-partition-count is deprecated and ignored because running "
                                 + "job metrics are now partitioned by PipelineLocation.");
                 try {
+                    // Parsed directly instead of through Hazelcast's getIntegerValue(): that helper
+                    // reports a non-numeric value with InvalidConfigurationException, which is not
+                    // an
+                    // IllegalArgumentException, so a value such as "abc" would still abort the
+                    // configuration load for an option that nothing reads. Integer.parseInt throws
+                    // NumberFormatException, an IllegalArgumentException, so this single catch also
+                    // covers the positivity check of the deprecated setter.
                     engineConfig.setJobMetricsPartitionCount(
-                            getIntegerValue(
-                                    ServerConfigOptions.MasterServerConfigOptions
-                                            .JOB_METRICS_PARTITION_COUNT
-                                            .key(),
-                                    getTextContent(node)));
+                            Integer.parseInt(getTextContent(node)));
                 } catch (IllegalArgumentException e) {
                     LOGGER.warning(
                             "Ignoring the invalid job-metrics-partition-count value and keeping the"
