@@ -55,5 +55,5 @@ jobs:
         run: |
           ./mvnw -B -Pbenchmark -pl seatunnel-benchmarks clean install -DskipTests \
             -D"license.skipAddThirdParty"=true --no-snapshot-updates
-      - name: Verify Java architecture on the merge group
+      - name: Check architecture rules
         run: ./mvnw -B -pl :seatunnel-ci-tools '-Dtest=*ArchitectureTest' -Darchitecture.repoRoot="$PWD" test

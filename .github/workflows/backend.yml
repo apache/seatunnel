@@ -63,8 +63,8 @@ jobs:
       - name: Check license header
         uses: apache/skywalking-eyes@v0.5.0
 
-  java-architecture:
-    name: Java architecture
+  architecture-rules:
+    name: Architecture rules
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -76,10 +76,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: maven
-      - name: Compile Java sources and enforce Maven dependency boundaries
+      - name: Build modules and check dependency rules
         # Typesafe Config is relocated during package. ArchUnit also reads connector and test classes.
         run: ./mvnw -B -T 1C -Pci,benchmark -Dskip.ui=true -DskipTests -Dlicense.skipAddThirdParty=true package
-      - name: Verify Java architecture
+      - name: Check architecture rules
         run: ./mvnw -B -pl :seatunnel-ci-tools '-Dtest=*ArchitectureTest' -Darchitecture.repoRoot="$PWD" test
 
   code-style:
@@ -219,7 +219,7 @@ jobs:
 
   sanity-check:
     name: Sanity check results
-    needs: [ license-header, code-style, java-architecture ]
+    needs: [ license-header, code-style, architecture-rules ]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -228,7 +228,7 @@ jobs:
         run: |
           [[ ${{ needs.license-header.result }} == 'success' ]] || exit 1;
           [[ ${{ needs.code-style.result }} == 'success' ]] || exit 1;
-          [[ ${{ needs.java-architecture.result }} == 'success' ]] || exit 1;
+          [[ ${{ needs.architecture-rules.result }} == 'success' ]] || exit 1;
 
   changes:
     runs-on: ubuntu-latest
