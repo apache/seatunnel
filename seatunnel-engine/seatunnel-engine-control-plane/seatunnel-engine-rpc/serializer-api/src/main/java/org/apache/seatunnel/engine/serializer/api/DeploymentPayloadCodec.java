@@ -29,7 +29,12 @@ package org.apache.seatunnel.engine.serializer.api;
  * transport. Calls may run concurrently.
  */
 public interface DeploymentPayloadCodec {
-    /** Returns the serialized form of one deployment object. */
+    /**
+     * Encodes one deployment object for transport or later recovery.
+     *
+     * @param value object accepted by this codec's deployment format
+     * @return bytes to pass unchanged to a compatible decoder
+     */
     byte[] encode(Object value);
 
     /**

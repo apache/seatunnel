@@ -22,9 +22,11 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 
 /** Configuration for the member-local checkpoint monitoring store. */
 public final class RocksDbBackendOptions implements BackendOptions {
+    static final String IDENTIFIER = "rocksdb";
+
     @Override
     public String identifier() {
-        return "rocksdb";
+        return IDENTIFIER;
     }
 
     @Override

@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.task.error;
 
+import java.util.Locale;
+
+/** Action a task takes when processing a record fails. */
 public enum ErrorHandlerMode {
     DISABLE,
     LOG,
@@ -26,15 +29,10 @@ public enum ErrorHandlerMode {
         if (value == null) {
             return DISABLE;
         }
-        switch (value.trim().toUpperCase()) {
-            case "LOG":
-                return LOG;
-            case "ROUTE":
-                return ROUTE;
-            case "DISABLE":
-                return DISABLE;
-            default:
-                throw new IllegalArgumentException("Unsupported error handler mode: " + value);
+        try {
+            return valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("Unsupported error handler mode: " + value, invalid);
         }
     }
 }

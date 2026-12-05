@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.task.error;
 
+import java.util.Locale;
+
+/** Action taken when the error sink queue is full. */
 public enum QueueOverflowPolicy {
     FAIL,
     DROP,
@@ -26,16 +29,10 @@ public enum QueueOverflowPolicy {
         if (value == null) {
             return FAIL;
         }
-        switch (value.trim().toUpperCase()) {
-            case "DROP":
-                return DROP;
-            case "BLOCK":
-                return BLOCK;
-            case "FAIL":
-                return FAIL;
-            default:
-                throw new IllegalArgumentException(
-                        "Unsupported error handler queue_overflow_policy: " + value);
+        try {
+            return valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("Unsupported error handler queue_overflow_policy: " + value, invalid);
         }
     }
 }

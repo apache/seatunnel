@@ -29,13 +29,24 @@ import java.util.concurrent.CompletionStage;
  * owns scheduling, checkpoint deadlines and retries.
  */
 public interface CheckpointTaskGateway {
+    /** Signals that the addressed task may begin processing after initialization or restore. */
     CompletionStage<?> start(TaskLocation task);
 
+    /**
+     * Delivers the state assigned to this subtask before processing starts.
+     *
+     * @param task destination in the current execution
+     * @param states action states selected by the coordinator for this subtask
+     * @return completion of the worker's restore invocation
+     */
     CompletionStage<?> restore(TaskLocation task, List<ActionSubtaskState> states);
 
+    /** Injects the coordinator's barrier into the addressed task for propagation downstream. */
     CompletionStage<?> trigger(TaskLocation task, CheckpointBarrier barrier);
 
+    /** Notifies the task that the checkpoint succeeded so its actions may commit. */
     CompletionStage<?> completed(TaskLocation task, long checkpointId);
 
+    /** Delivers the end notification for this checkpoint to the task's action listeners. */
     CompletionStage<?> ended(TaskLocation task, long checkpointId);
 }

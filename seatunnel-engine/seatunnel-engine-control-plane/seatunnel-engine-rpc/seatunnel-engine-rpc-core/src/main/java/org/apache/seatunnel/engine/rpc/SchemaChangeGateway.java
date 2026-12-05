@@ -19,7 +19,12 @@ package org.apache.seatunnel.engine.rpc;
 
 import java.util.concurrent.CompletionStage;
 
-/** Coordinator messages that bracket a source task's schema change with checkpoint barriers. */
+/**
+ * Requests the checkpoints bracketing a schema change at the coordinator. The returned stage
+ * acknowledges the request. The checkpoint follows its own barrier lifecycle.
+ *
+ * @param <T> identity used to locate the source task within its pipeline
+ */
 public interface SchemaChangeGateway<T> {
     /** Requests the barrier that precedes the task's schema change. */
     CompletionStage<Object> schemaChangeBeforeCheckpoint(T task);

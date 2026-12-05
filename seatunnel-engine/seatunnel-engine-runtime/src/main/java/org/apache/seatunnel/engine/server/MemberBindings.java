@@ -61,6 +61,7 @@ import java.util.function.Supplier;
  * and message delivery reuse the binding.
  */
 public interface MemberBindings {
+    /** Creates the per-member service used to resolve connector packages for submitted jobs. */
     default JobConnectorPackages connectorPackages(EngineMember member) {
         return new JobConnectorPackages(member);
     }

@@ -35,7 +35,7 @@ public final class HazelcastStoreDiagnostics {
             LocalMapStats stats = member.getMap(storeName).getLocalMapStats();
             return Optional.of(
                     new LocalStoreStatistics(
-                            "hazelcast",
+                            HazelcastStoreFactory.IDENTIFIER,
                             stats.getOwnedEntryCount(),
                             OptionalLong.of(stats.getBackupEntryCount()),
                             OptionalLong.of(stats.getHeapCost())));

@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.client;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 
 import com.hazelcast.client.config.ClientConfig;
@@ -30,7 +31,7 @@ import java.util.Set;
 public final class HazelcastClientProvider implements EngineClientProvider.ReleasedMembership {
     @Override
     public String identifier() {
-        return "hazelcast";
+        return HazelcastClusterBackend.IDENTIFIER;
     }
 
     @Override

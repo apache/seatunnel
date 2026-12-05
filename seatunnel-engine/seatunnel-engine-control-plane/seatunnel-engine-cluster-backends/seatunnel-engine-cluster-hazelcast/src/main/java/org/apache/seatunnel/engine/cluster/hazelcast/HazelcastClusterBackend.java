@@ -40,6 +40,9 @@ import java.util.function.Consumer;
 /** A view of an already-running SeaTunnel member. Its lifecycle belongs to the launcher. */
 public final class HazelcastClusterBackend extends HazelcastClusterMembership
         implements ZetaClusterBackend {
+    /** Configuration and SPI identifier for the Hazelcast cluster backend. */
+    public static final String IDENTIFIER = "hazelcast";
+
     private final NodeEngineImpl nodeEngine;
     private final ClusterIdGenerator idGenerator;
 

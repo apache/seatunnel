@@ -54,7 +54,7 @@ final class RocksDbTaskMetricsStore<T, V extends Serializable> implements TaskMe
     public static final class Provider implements TaskMetricsStoreProvider {
         @Override
         public String identifier() {
-            return "rocksdb";
+            return RocksDbBackendOptions.IDENTIFIER;
         }
 
         @Override
@@ -210,7 +210,7 @@ final class RocksDbTaskMetricsStore<T, V extends Serializable> implements TaskMe
                 ? Optional.empty()
                 : Optional.of(
                         new LocalStoreStatistics(
-                                "rocksdb", tasks, OptionalLong.empty(), OptionalLong.empty()));
+                                RocksDbBackendOptions.IDENTIFIER, tasks, OptionalLong.empty(), OptionalLong.empty()));
     }
 
     private void checkOpen() {

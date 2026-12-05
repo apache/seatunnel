@@ -72,7 +72,7 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
  */
 public class HazelcastEngineStateStores implements EngineStateStores {
 
-    public static final String IDENTIFIER = "hazelcast";
+    public static final String IDENTIFIER = HazelcastStoreFactory.IDENTIFIER;
 
     private static final List<String> LOCAL_STATISTICS_NAMES =
             List.of(

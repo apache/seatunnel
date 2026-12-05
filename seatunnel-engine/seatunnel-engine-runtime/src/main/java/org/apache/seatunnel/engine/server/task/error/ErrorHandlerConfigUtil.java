@@ -60,7 +60,7 @@ public final class ErrorHandlerConfigUtil {
                 stageType == StageType.TRANSFORM ? "transform_error_handler" : "sink_error_handler";
         Map<String, Object> stage = getNestedMap(root, stageKey).orElse(Collections.emptyMap());
 
-        String modeStr = getString(stage, global, "mode", "DISABLE");
+        String modeStr = getString(stage, global, "mode", null);
         ErrorHandlerMode mode = ErrorHandlerMode.fromString(modeStr);
 
         double maxErrorRatio = getDouble(stage, global, "max_error_ratio", 0.0d);
@@ -83,14 +83,14 @@ public final class ErrorHandlerConfigUtil {
         }
 
         int queueCapacity = getNonNegativeInt(stage, global, "queue_capacity", 10000);
-        String overflowStr = getString(stage, global, "queue_overflow_policy", "FAIL");
+        String overflowStr = getString(stage, global, "queue_overflow_policy", null);
         QueueOverflowPolicy overflowPolicy = QueueOverflowPolicy.fromString(overflowStr);
 
         boolean includeStacktrace = getBoolean(stage, global, "include_stacktrace", false);
         boolean includeOriginalData = getBoolean(stage, global, "include_original_data", false);
 
-        String dataFormatStr = getString(stage, global, "original_data_format", "TEXT");
-        if (!"TEXT".equalsIgnoreCase(dataFormatStr)) {
+        String dataFormatStr = getString(stage, global, "original_data_format", OriginalDataFormat.TEXT.name());
+        if (!OriginalDataFormat.TEXT.name().equalsIgnoreCase(dataFormatStr)) {
             throw new IllegalArgumentException(
                     "Unsupported original_data_format='"
                             + dataFormatStr

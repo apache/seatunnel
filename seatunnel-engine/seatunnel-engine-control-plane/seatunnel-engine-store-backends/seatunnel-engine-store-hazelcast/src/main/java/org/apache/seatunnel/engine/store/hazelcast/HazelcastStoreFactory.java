@@ -45,6 +45,9 @@ import java.util.function.UnaryOperator;
 
 /** Opens distributed state using the physical names and data types understood by 3.1.0 members. */
 public final class HazelcastStoreFactory {
+    /** Identifier reported by the distributed store and its local statistics. */
+    public static final String IDENTIFIER = "hazelcast";
+
     private final Supplier<HazelcastInstance> member;
 
     /** Delays access to the member until the node's distributed services are ready. */

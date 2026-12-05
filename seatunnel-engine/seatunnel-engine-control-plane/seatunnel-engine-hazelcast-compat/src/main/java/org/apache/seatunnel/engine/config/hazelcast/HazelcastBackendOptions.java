@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.config.hazelcast;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
 import org.apache.seatunnel.engine.common.config.ClusterConfigurationProvider;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -34,7 +35,7 @@ import java.util.Locale;
 public final class HazelcastBackendOptions implements ClusterConfigurationProvider {
     @Override
     public String identifier() {
-        return "hazelcast";
+        return HazelcastClusterBackend.IDENTIFIER;
     }
 
     @Override
@@ -91,6 +92,6 @@ public final class HazelcastBackendOptions implements ClusterConfigurationProvid
 
     @Override
     public String servicePortName() {
-        return "hazelcast";
+        return HazelcastClusterBackend.IDENTIFIER;
     }
 }

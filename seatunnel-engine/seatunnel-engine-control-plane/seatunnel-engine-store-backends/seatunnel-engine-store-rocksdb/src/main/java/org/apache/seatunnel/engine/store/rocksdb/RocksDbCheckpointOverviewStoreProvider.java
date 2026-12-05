@@ -28,7 +28,7 @@ public final class RocksDbCheckpointOverviewStoreProvider
         implements CheckpointOverviewStoreProvider {
     @Override
     public String identifier() {
-        return "rocksdb";
+        return RocksDbBackendOptions.IDENTIFIER;
     }
 
     @Override

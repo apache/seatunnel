@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
 import org.apache.seatunnel.engine.common.config.MemberConfiguration;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDeployment;
@@ -28,7 +29,7 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 public final class HazelcastMemberProvider implements MemberProvider {
     @Override
     public String identifier() {
-        return "hazelcast";
+        return HazelcastClusterBackend.IDENTIFIER;
     }
 
     @Override

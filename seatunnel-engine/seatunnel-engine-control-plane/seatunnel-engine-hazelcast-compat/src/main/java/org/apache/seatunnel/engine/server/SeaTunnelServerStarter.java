@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastClusterBackend;
 import org.apache.seatunnel.engine.cluster.hazelcast.MemberRpcCapabilities;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -82,7 +83,8 @@ public class SeaTunnelServerStarter {
             String customInstanceName,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         seaTunnelConfig.getEngineConfig().validateBackends();
-        if (!"hazelcast".equals(seaTunnelConfig.getEngineConfig().getClusterBackend())) {
+        if (!HazelcastClusterBackend.IDENTIFIER.equals(
+                seaTunnelConfig.getEngineConfig().getClusterBackend())) {
             throw new IllegalArgumentException(
                     "The legacy member factory requires the hazelcast cluster backend");
         }

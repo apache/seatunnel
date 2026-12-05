@@ -220,7 +220,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
     public static final class Factory implements MemberBindings.Factory {
         @Override
         public String identifier() {
-            return "hazelcast";
+            return HazelcastClusterBackend.IDENTIFIER;
         }
 
         @Override
