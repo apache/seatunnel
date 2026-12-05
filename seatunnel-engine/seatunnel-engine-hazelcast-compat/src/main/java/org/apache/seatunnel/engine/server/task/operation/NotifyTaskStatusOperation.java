@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.engine.server.EngineMember;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.LegacyTaskTypeIds;
@@ -69,7 +69,7 @@ public class NotifyTaskStatusOperation extends TracingOperation
 
     @Override
     public void runInternal() throws Exception {
-        EngineMember server = getService();
+        SeaTunnelServer server = getService();
         server.getCoordinatorService().updateTaskExecutionState(taskExecutionState);
     }
 
