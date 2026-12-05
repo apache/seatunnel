@@ -72,7 +72,11 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 ### num_partitions [int]
 
-请求的时间分区数。根级分区同时包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
+请求的时间分区数。
+
+使用根级分区参数时，如果 `num_partitions <= 0` 或 `lower_bound > upper_bound`，连接器会抛出 `IotdbConnectorException`。
+
+时间范围包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
 
 例如，`lower_bound = 1`、`upper_bound = 8`、`num_partitions = 3` 生成 `[1, 4)`、`[4, 7)` 和 `[7, 9)`。
 

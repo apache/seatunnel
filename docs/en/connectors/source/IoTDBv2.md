@@ -72,7 +72,11 @@ You can use the time column to split a source query into multiple partitions. To
 
 ### num_partitions [int]
 
-The requested number of time partitions. With root-level partition options, both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+The requested number of time partitions.
+
+With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
+
+Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
 
 For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 

@@ -264,7 +264,9 @@ The data format loaded to SeaTunnelRow is as follows:
 
 `lower_bound`, `upper_bound`, and `num_partitions` together let SeaTunnel split a single bounded query into multiple sub-queries, one per time partition. The partitions are distributed across the configured `parallelism`, so each sub-task owns a non-overlapping time slice.
 
-With root-level partition options, both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
+
+Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
 
 For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 

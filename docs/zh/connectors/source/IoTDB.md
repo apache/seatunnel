@@ -265,7 +265,9 @@ IoTDB> SELECT temperature, moisture, c_int, c_bigint, c_float, c_double, c_strin
 
 `lower_bound`、`upper_bound`、`num_partitions` 三个参数联合使用，可以让 SeaTunnel 把一次有界查询拆分成多条按时间分片的子查询，再按 `parallelism` 分配到各子任务，每个子任务负责一个互不重叠的时间段。
 
-根级分区同时包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
+使用根级分区参数时，如果 `num_partitions <= 0` 或 `lower_bound > upper_bound`，连接器会抛出 `IotdbConnectorException`。
+
+时间范围包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
 
 例如，`lower_bound = 1`、`upper_bound = 8`、`num_partitions = 3` 生成 `[1, 4)`、`[4, 7)` 和 `[7, 9)`。
 

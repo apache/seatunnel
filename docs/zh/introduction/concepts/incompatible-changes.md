@@ -4,6 +4,12 @@
 
 ## dev
 
+### IoTDB 数据源拒绝无效的根级时间分区配置
+
+使用根级配置读取单表时，如果 `lower_bound > upper_bound` 或 `num_partitions <= 0`，`IoTDB` 和 `IoTDBv2` 数据源现在会在划分分区时抛出 `IotdbConnectorException`。此前，上下界颠倒或分区数为负数时可能读不到任何数据，分区数为零时会抛出 `ArithmeticException`。
+
+升级前，请将 `num_partitions` 设为正整数，并确保 `lower_bound <= upper_bound`。
+
 ### 文件连接器：ORC ZSTD 输出需要兼容的读取器
 
 - **影响组件**：`connector-file-base` 及使用其 ORC 读写实现的文件连接器。

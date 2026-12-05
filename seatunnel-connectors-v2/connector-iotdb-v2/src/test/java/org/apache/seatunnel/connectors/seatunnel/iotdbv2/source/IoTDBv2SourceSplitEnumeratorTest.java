@@ -22,10 +22,14 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
+import org.apache.seatunnel.connectors.seatunnel.iotdbv2.exception.IotdbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iotdbv2.state.IoTDBv2SourceState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -39,6 +43,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 public class IoTDBv2SourceSplitEnumeratorTest {
+
+    private static final String SQL = "select s from root.test";
 
     @Test
     public void shouldCoverSingleTableTimeRangeExactlyOnce() {
@@ -71,15 +77,30 @@ public class IoTDBv2SourceSplitEnumeratorTest {
                 "time >= 0 and time <= 9223372036854775807");
     }
 
-    private void assertPartitionQueries(long lower, long upper, int count, String... predicates) {
-        String sql = "select s from root.test";
+    @ParameterizedTest
+    @CsvSource({"9, 1, 2", "1, 8, -2", "1, 8, 0"})
+    public void shouldRejectInvalidRootTimePartitions(long lower, long upper, int count) {
+        IoTDBv2SourceSplitEnumerator enumerator =
+                new IoTDBv2SourceSplitEnumerator(
+                        new TestingContext(1), partitionConfig(lower, upper, count));
+        IotdbConnectorException exception =
+                Assertions.assertThrows(IotdbConnectorException.class, enumerator::run);
+        Assertions.assertEquals(
+                CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, exception.getSeaTunnelErrorCode());
+    }
+
+    private ReadonlyConfig partitionConfig(long lower, long upper, int count) {
         Map<String, Object> options = new HashMap<>();
-        options.put("sql", sql);
+        options.put("sql", SQL);
         options.put("lower_bound", lower);
         options.put("upper_bound", upper);
         options.put("num_partitions", count);
+        return ReadonlyConfig.fromMap(options);
+    }
+
+    private void assertPartitionQueries(long lower, long upper, int count, String... predicates) {
         TestingContext context = new TestingContext(1);
-        new IoTDBv2SourceSplitEnumerator(context, ReadonlyConfig.fromMap(options)).run();
+        new IoTDBv2SourceSplitEnumerator(context, partitionConfig(lower, upper, count)).run();
 
         List<String> queries =
                 context.assignments.getOrDefault(0, Collections.emptyList()).stream()
@@ -89,7 +110,7 @@ public class IoTDBv2SourceSplitEnumeratorTest {
                         .collect(Collectors.toList());
         List<String> expected =
                 Arrays.stream(predicates)
-                        .map(predicate -> sql + " where (" + predicate + ")")
+                        .map(predicate -> SQL + " where (" + predicate + ")")
                         .sorted()
                         .collect(Collectors.toList());
         Assertions.assertEquals(expected, queries);
