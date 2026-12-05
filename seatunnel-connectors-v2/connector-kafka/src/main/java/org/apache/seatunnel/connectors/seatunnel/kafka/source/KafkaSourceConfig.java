@@ -50,6 +50,7 @@ import org.apache.seatunnel.format.compatible.kafka.connect.json.KafkaConnectJso
 import org.apache.seatunnel.format.compatible.kafka.connect.json.NativeKafkaConnectDeserializationSchema;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 import org.apache.seatunnel.format.json.canal.CanalJsonDeserializationSchema;
+import org.apache.seatunnel.format.json.debezium.DebeziumDecimalHandlingMode;
 import org.apache.seatunnel.format.json.debezium.DebeziumJsonDeserializationSchema;
 import org.apache.seatunnel.format.json.debezium.DebeziumJsonDeserializationSchemaDispatcher;
 import org.apache.seatunnel.format.json.exception.SeaTunnelJsonFormatException;
@@ -85,6 +86,7 @@ import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSource
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.BOOTSTRAP_SERVERS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.COMMIT_ON_CHECKPOINT;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.CONSUMER_GROUP;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_DECIMAL_HANDLING_MODE;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_RECORD_INCLUDE_SCHEMA;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.DEBEZIUM_RECORD_TABLE_FILTER;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.FIELD_DELIMITER;
@@ -395,6 +397,8 @@ public class KafkaSourceConfig implements Serializable {
                     break;
                 case DEBEZIUM_JSON:
                     boolean includeSchema = readonlyConfig.get(DEBEZIUM_RECORD_INCLUDE_SCHEMA);
+                    DebeziumDecimalHandlingMode decimalHandlingMode =
+                            readonlyConfig.get(DEBEZIUM_DECIMAL_HANDLING_MODE);
                     TableIdentifierConfig tableFilter =
                             readonlyConfig.get(DEBEZIUM_RECORD_TABLE_FILTER);
                     if (tableFilter != null) {
@@ -413,14 +417,17 @@ public class KafkaSourceConfig implements Serializable {
                                 Collections.singletonMap(
                                         tablePath,
                                         new DebeziumJsonDeserializationSchema(
-                                                catalogTable, true, includeSchema));
+                                                catalogTable,
+                                                true,
+                                                includeSchema,
+                                                decimalHandlingMode));
                         schema =
                                 new DebeziumJsonDeserializationSchemaDispatcher(
                                         tableDeserializationMap, true, includeSchema);
                     } else {
                         schema =
                                 new DebeziumJsonDeserializationSchema(
-                                        catalogTable, true, includeSchema);
+                                        catalogTable, true, includeSchema, decimalHandlingMode);
                     }
                     break;
                 case AVRO:

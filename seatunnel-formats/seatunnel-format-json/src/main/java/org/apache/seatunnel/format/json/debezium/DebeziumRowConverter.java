@@ -47,10 +47,14 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 public class DebeziumRowConverter implements Serializable {
+    /** Descriptor used by the 3.1.0 converter stored in deployed jobs. */
+    private static final long serialVersionUID = -4519623276415567256L;
+
     private static final String DECIMAL_SCALE_KEY = "scale";
     private static final String DECIMAL_VALUE_KEY = "value";
 
@@ -58,11 +62,26 @@ public class DebeziumRowConverter implements Serializable {
     private final SeaTunnelRowType rowType;
     private final String[] rootFieldNames;
     private final SeaTunnelDataType<?>[] rootFieldTypes;
+    /**
+     * Text decimal handling for newly submitted jobs. An older serialized converter has no value
+     * here and uses precise decoding.
+     */
+    private final DebeziumDecimalHandlingMode decimalHandlingMode;
 
     public DebeziumRowConverter(SeaTunnelRowType rowType) {
+        this(rowType, DebeziumDecimalHandlingMode.PRECISE);
+    }
+
+    /** Creates a converter using precise decoding when no explicit mode is set. */
+    public DebeziumRowConverter(
+            SeaTunnelRowType rowType, DebeziumDecimalHandlingMode decimalHandlingMode) {
         this.rowType = rowType;
         this.rootFieldNames = rowType.getFieldNames();
         this.rootFieldTypes = rowType.getFieldTypes();
+        this.decimalHandlingMode =
+                decimalHandlingMode == null
+                        ? DebeziumDecimalHandlingMode.PRECISE
+                        : decimalHandlingMode;
     }
 
     public SeaTunnelRow parse(JsonNode node) throws IOException {
@@ -91,24 +110,7 @@ public class DebeziumRowConverter implements Serializable {
             case DOUBLE:
                 return value.doubleValue();
             case DECIMAL:
-                if (value.isNumber()) {
-                    return value.decimalValue();
-                }
-                if (value.isBinary() || value.isTextual()) {
-                    try {
-                        return new BigDecimal(
-                                new BigInteger(value.binaryValue()),
-                                ((DecimalType) dataType).getScale());
-                    } catch (Exception e) {
-                        throw new RuntimeException("Invalid bytes for Decimal field", e);
-                    }
-                }
-                if (value.has(DECIMAL_SCALE_KEY)) {
-                    return new BigDecimal(
-                            new BigInteger(value.get(DECIMAL_VALUE_KEY).binaryValue()),
-                            value.get(DECIMAL_SCALE_KEY).intValue());
-                }
-                return new BigDecimal(value.asText());
+                return convertDecimal(fieldName, (DecimalType) dataType, value);
             case STRING:
                 return value.asText();
             case BYTES:
@@ -209,7 +211,8 @@ public class DebeziumRowConverter implements Serializable {
                 SeaTunnelDataType<?> mapValueType = ((MapType) dataType).getValueType();
                 for (Iterator<Map.Entry<String, JsonNode>> it = value.fields(); it.hasNext(); ) {
                     Map.Entry<String, JsonNode> entry = it.next();
-                    mapValue.put(entry.getKey(), getValue(null, mapValueType, entry.getValue()));
+                    mapValue.put(
+                            entry.getKey(), getValue(fieldName, mapValueType, entry.getValue()));
                 }
                 return mapValue;
             case ROW:
@@ -234,5 +237,54 @@ public class DebeziumRowConverter implements Serializable {
             default:
                 throw new UnsupportedOperationException("Unsupported type: " + sqlType);
         }
+    }
+
+    /**
+     * Debezium encodes a DECIMAL according to its {@code decimal.handling.mode}: {@code precise}
+     * sends the base64 unscaled bytes (or a {@code {scale, value}} struct for variable scale),
+     * {@code double} a JSON number and {@code string} a decimal literal. A digits-only literal is
+     * also valid base64, so the two text forms can only be told apart by the configured mode.
+     */
+    private BigDecimal convertDecimal(String fieldName, DecimalType dataType, JsonNode value)
+            throws IOException {
+        if (value.isNumber()) {
+            return value.decimalValue();
+        }
+        if (value.isTextual()
+                && decimalHandlingMode != null
+                && decimalHandlingMode != DebeziumDecimalHandlingMode.PRECISE) {
+            try {
+                return new BigDecimal(value.textValue());
+            } catch (NumberFormatException e) {
+                throw new SeaTunnelJsonFormatException(
+                        CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+                        String.format(
+                                "Invalid decimal literal [%s] of field [%s] for Debezium decimal.handling.mode=%s",
+                                value.textValue(),
+                                fieldName,
+                                decimalHandlingMode.name().toLowerCase(Locale.ROOT)),
+                        e);
+            }
+        }
+        if (value.isBinary() || value.isTextual()) {
+            try {
+                return new BigDecimal(new BigInteger(value.binaryValue()), dataType.getScale());
+            } catch (Exception e) {
+                throw new SeaTunnelJsonFormatException(
+                        CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+                        String.format(
+                                "Invalid bytes [%s] of Decimal field [%s] for Debezium decimal.handling.mode=precise;"
+                                        + " set debezium_decimal_handling_mode to string or double"
+                                        + " if the connector encodes decimals that way",
+                                value.asText(), fieldName),
+                        e);
+            }
+        }
+        if (value.has(DECIMAL_SCALE_KEY)) {
+            return new BigDecimal(
+                    new BigInteger(value.get(DECIMAL_VALUE_KEY).binaryValue()),
+                    value.get(DECIMAL_SCALE_KEY).intValue());
+        }
+        return new BigDecimal(value.asText());
     }
 }

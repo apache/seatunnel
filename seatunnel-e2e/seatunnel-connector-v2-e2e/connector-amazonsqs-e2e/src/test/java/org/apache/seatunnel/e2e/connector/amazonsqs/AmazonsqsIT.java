@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.e2e.connector.amazonsqs;
 
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
@@ -40,7 +41,10 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 
+import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -155,6 +159,38 @@ public class AmazonsqsIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult = container.executeJob(AMAZONSQS_JOB_CONFIG);
         Assertions.assertEquals(0, execResult.getExitCode());
         assertHasDataAndCompareResult();
+    }
+
+    @TestTemplate
+    public void testDebeziumDecimalModes(TestContainer container) throws Exception {
+        assertDebeziumDecimalMode(container, "string", new BigDecimal("1234"));
+        assertDebeziumDecimalMode(container, "precise", new BigDecimal("-26588.24"));
+    }
+
+    private void assertDebeziumDecimalMode(
+            TestContainer container, String mode, BigDecimal expected) throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        String sourceQueue = "decimal_source_" + suffix;
+        String sinkQueue = "decimal_sink_" + suffix;
+        String inputUrl = sqsClient.createQueue(r -> r.queueName(sourceQueue)).queueUrl();
+        String outputUrl = sqsClient.createQueue(r -> r.queueName(sinkQueue)).queueUrl();
+        String body = "{\"op\":\"c\",\"before\":null,\"after\":{\"amount\":\"1234\"}}";
+        sqsClient.sendMessage(r -> r.queueUrl(inputUrl).messageBody(body));
+
+        Container.ExecResult result =
+                container.executeJob(
+                        "/amazonsqs_debezium_decimal.conf",
+                        Arrays.asList(
+                                "source_queue=" + sourceQueue,
+                                "sink_queue=" + sinkQueue,
+                                "mode=" + mode));
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        List<Message> messages =
+                sqsClient.receiveMessage(r -> r.queueUrl(outputUrl).waitTimeSeconds(5)).messages();
+        Assertions.assertEquals(1, messages.size());
+        BigDecimal amount =
+                JsonUtils.parseObject(messages.get(0).body()).get("amount").decimalValue();
+        Assertions.assertEquals(0, expected.compareTo(amount));
     }
 
     private void assertHasDataAndCompareResult() {
