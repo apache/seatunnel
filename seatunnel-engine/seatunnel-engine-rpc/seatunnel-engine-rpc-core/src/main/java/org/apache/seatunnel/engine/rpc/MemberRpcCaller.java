@@ -108,6 +108,21 @@ public final class MemberRpcCaller {
         throw new SecurityException("Member RPC caller is not a current cluster member");
     }
 
+    /**
+     * Requires the sender of a coordinator-only command to be the currently elected member.
+     * Election changes invalidate the previous coordinator's authority for subsequent requests.
+     *
+     * @param cluster current membership, election and advertised transport identities
+     * @throws SecurityException if the authenticated caller does not match the elected member
+     */
+    public static void requireCoordinator(ZetaClusterBackend cluster) {
+        MemberEndpoint coordinator = cluster.coordinatorEndpoint();
+        if (coordinator == null) {
+            throw cluster.coordinatorUnavailable("No coordinator elected for member RPC");
+        }
+        require(coordinator, cluster.rpcCertificateFingerprint(coordinator));
+    }
+
     private boolean hasRegisteredCertificate(ZetaClusterBackend cluster) {
         boolean matched = false;
         for (MemberEndpoint member : cluster.memberEndpoints()) {

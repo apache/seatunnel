@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
@@ -77,8 +78,11 @@ public final class LegacyWorkerClientProbe extends SeaTunnelHazelcastClient {
                 throw new AssertionError("Forwarded submission did not finish: " + job.getJobId());
             }
             JobClient queries = new JobClient(client);
-            if (!queries.listJobStatus(false).contains(Long.toString(job.getJobId()))
-                    || queries.getJobInfo(job.getJobId()).getJobId() != job.getJobId()) {
+            String jobId = Long.toString(job.getJobId());
+            JobDAGInfo dag = queries.getJobInfo(job.getJobId());
+            if (!queries.listJobStatus(false).contains(jobId)
+                    || dag.getJobId() != job.getJobId()
+                    || !jobId.equals(dag.toJsonObject().getString("jobId", ""))) {
                 throw new AssertionError("Wrong list or DAG reply for " + job.getJobId());
             }
         } finally {

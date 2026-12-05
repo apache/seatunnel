@@ -51,7 +51,7 @@ import java.util.concurrent.ExecutorService;
  * provider during member initialization and keeps the binding for this incarnation. Task creation
  * and message delivery reuse the binding.
  */
-public interface MemberBindings extends MemberRpcGateways {
+public interface MemberBindings {
     /**
      * Binds the platform's in-band carrier. The runtime calls this only for a cluster whose
      * coordination backend requires the native member channel.

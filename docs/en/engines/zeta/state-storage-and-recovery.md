@@ -18,33 +18,13 @@ long-running streaming jobs.
 
 ---
 
-## Cluster and monitoring stores
+## Cluster backend and control state
 
-Existing 3.1.0 configurations select Hazelcast for both cluster coordination and storage.
-The following example keeps job recovery metadata in Hazelcast and saves checkpoint monitoring
-overviews on the active coordinator's local disk.
+SeaTunnel 3.1.0 configurations continue to start the Hazelcast backend. It owns membership and ID allocation, stores control state in Hazelcast IMaps, and sends engine member commands on the Hazelcast channel. Running the default engine on Kubernetes, including Kubernetes discovery for Hazelcast members, keeps this behavior.
 
-```yaml
-seatunnel:
-  engine:
-    cluster:
-      backend: hazelcast
-    store:
-      backend: rocksdb
-      rocksdb-dir: /var/lib/seatunnel/monitoring
-```
+During a rolling upgrade with 3.1.0, old and new Hazelcast members can take either role. Rolling upgrades across coordination backends are unsupported. Two independent election systems can elect two active coordinators. Changing the backend requires a separate deployment.
 
-`store.backend` defaults to `hazelcast`. Choosing `rocksdb` requires a writable local directory.
-A new coordinator term starts a fresh monitoring view. Historical monitoring entries from an
-earlier term may be unavailable after a master change. Checkpoint payloads, savepoints and
-job recovery metadata continue using their configured storage. The Raft and ZooKeeper coordination modules are reserved for future implementations.
-
-To store only the latest per-task metrics reports in RocksDB, set
-`store.task-metrics-backend: rocksdb` and `store.rocksdb-dir`. The default is `hazelcast`.
-This option is independent of `store.backend`, which selects the checkpoint monitoring store.
-Workers read the latest report from the active coordinator on task restart. After coordinator
-failover the local view starts empty and workers repopulate it with their next reports.
-Enable this option once all members have been upgraded. Job recovery and savepoints use their existing stores.
+The additional coordinator election providers, gRPC transport and RocksDB stores are experimental components. Their component tests exercise each implementation separately. A complete Kubernetes, etcd, Raft or ZooKeeper engine backend is a future extension. Selecting an unavailable backend fails at startup. Independent backends default to gRPC and RocksDB. An implementation can select other installed transport and control-state providers through `rpc.transport` and `store.backend`. Options specific to these independent providers are set in the `rpc.options` and `store.options` mappings. Each provider owns its option names. One store owns the whole control state. Amazon S3 and Alibaba Cloud OSS are possible persistence options for a future RocksDB implementation.
 
 Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
 
@@ -56,26 +36,17 @@ The distribution installs these providers in `lib/`. Maven users can keep the 3.
 | `seatunnel-engine-store-hazelcast` | Distributed recovery metadata and the Hazelcast `MapStore` adapter |
 | `seatunnel-engine-store-hazelcast-imap-file` | File persistence and WAL replay for Hazelcast IMap. The released `IMapStorageFactory` identifier is `hdfs`. |
 | `seatunnel-engine-store-checkpoint-local-file` and `seatunnel-engine-store-checkpoint-hdfs` | Checkpoint and savepoint files selected by `localfile` or `hdfs` |
-| `seatunnel-engine-store-rocksdb` | Optional local monitoring summaries and task metrics |
+| `seatunnel-engine-store-rocksdb` | Standalone RocksDB components for checkpoint monitoring and task metrics |
 
-## Coordinator election
+### Experimental coordinator elections
 
-Existing clusters use Hazelcast election when `seatunnel.engine.cluster.backend` is omitted or set to `hazelcast`. The 3.1.0 server and client configuration files can be used as published. To enable Kubernetes Lease election, upgrade all members, then start every member with the following setting.
+These providers implement the engine’s coordinator-election interface. The elected value identifies a member’s engine RPC endpoint. Job and task messages use the same engine protocol with each provider.
 
-```yaml
-seatunnel:
-  engine:
-    cluster:
-      backend: kubernetes
-```
-
-Master-capable members compete for a single `coordination.k8s.io/v1` Lease. Workers read the elected RPC endpoint from that Lease. Member discovery, RPC transport, state storage and checkpoint storage continue to use their configured implementations. External clients only need their usual SeaTunnel connection.
-
-Grant the master ServiceAccount `get`, `create` and `update` on `leases` in API group `coordination.k8s.io` in the election namespace. A worker-only ServiceAccount needs `get`. The default namespace comes from the mounted ServiceAccount, falling back to `default`. The default Lease name is derived from the cluster name. Clusters sharing a namespace must use distinct Lease names.
-
-You can override `namespace` and `lease-name` under `seatunnel.engine.cluster.kubernetes`. Members outside Kubernetes can also set `kubeconfig` there. Use the same Kubernetes API server, namespace and Lease name for all members.
-
-Rolling changes between election backends are unsupported. Every running member of a cluster must use the same election backend. Mixing Hazelcast election and Kubernetes Lease election can produce two active coordinators. To change backends, stop all members before starting the new deployment. A 3.1.0 rolling upgrade keeps Hazelcast election on every member.
+| Provider | Election and configuration |
+|---|---|
+| Kubernetes Lease | Uses a Kubernetes Lease in the configured namespace. Eligible members renew the lease. Workers observe the holder. |
+| etcd | Set `endpoints` to a comma-separated list of etcd v3 client URLs. The lease TTL defaults to 15 seconds (`lease-ttl-seconds`, minimum 5). For token-based authentication, set `auth-token-file` and use HTTPS endpoints. |
+| ZooKeeper | Set `connect-string` to the ensemble addresses. Each candidate creates an ephemeral sequential node under the deployment’s election path. The default root is `/seatunnel/election`. The default `acl-mode` is `creator`. |
 
 ## 1. Checkpoint Storage
 

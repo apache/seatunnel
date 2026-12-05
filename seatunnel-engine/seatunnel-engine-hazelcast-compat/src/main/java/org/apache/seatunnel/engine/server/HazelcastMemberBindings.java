@@ -80,7 +80,7 @@ import java.util.concurrent.Future;
 import java.util.function.Function;
 
 /** Adapters for the local Hazelcast member behind the 3.1.0 deployment contract. */
-public final class HazelcastMemberBindings implements MemberBindings {
+public final class HazelcastMemberBindings implements MemberBindings, MemberRpcGateways {
     private final NodeEngineImpl nodeEngine;
     private HazelcastMemberRpcTransport nativeTransport;
     private final WorkerMetricQueries workerMetrics;
@@ -237,7 +237,7 @@ public final class HazelcastMemberBindings implements MemberBindings {
         }
 
         @Override
-        public MemberBindings bind(EngineMember member) {
+        public HazelcastMemberBindings bind(EngineMember member) {
             if (!(member instanceof SeaTunnelServer)) {
                 throw new IllegalArgumentException(
                         "Hazelcast bindings require a Hazelcast-managed member");

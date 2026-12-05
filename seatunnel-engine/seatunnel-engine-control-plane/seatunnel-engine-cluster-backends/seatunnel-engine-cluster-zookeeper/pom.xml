@@ -23,12 +23,130 @@
     </parent>
     <artifactId>seatunnel-engine-cluster-zookeeper</artifactId>
     <name>SeaTunnel : Engine : ZooKeeper Cluster Backend</name>
+    <properties>
+        <curator.version>5.7.1</curator.version>
+        <maven.jar.forceCreation>true</maven.jar.forceCreation>
+    </properties>
     <dependencies>
         <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-config</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-cluster-api</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>org.apache.curator</groupId>
-            <artifactId>curator-framework</artifactId>
-            <version>5.7.1</version>
+            <artifactId>curator-recipes</artifactId>
+            <version>${curator.version}</version>
             <optional>true</optional>
+            <exclusions>
+                <!-- The client uses ZooKeeper's Java NIO socket. Member logging belongs to the launcher. -->
+                <exclusion>
+                    <groupId>io.netty</groupId>
+                    <artifactId>netty-transport-native-epoll</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>io.netty</groupId>
+                    <artifactId>netty-tcnative-boringssl-static</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.curator</groupId>
+            <artifactId>curator-test</artifactId>
+            <version>${curator.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <!-- The client uses ZooKeeper's Java NIO socket. Member logging belongs to the launcher. -->
+                <exclusion>
+                    <groupId>io.netty</groupId>
+                    <artifactId>netty-transport-native-epoll</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>io.netty</groupId>
+                    <artifactId>netty-tcnative-boringssl-static</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>enforce-control-plane-boundaries</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <artifactId>maven-shade-plugin</artifactId>
+                <configuration>
+                    <artifactSet>
+                        <includes>
+                            <include>org.apache.curator:*</include>
+                            <include>org.apache.zookeeper:*</include>
+                            <include>org.apache.yetus:*</include>
+                            <include>io.netty:*</include>
+                            <include>commons-io:commons-io</include>
+                        </includes>
+                        <excludes>
+                            <exclude>io.netty:netty-tcnative*</exclude>
+                            <exclude>io.netty:netty-transport-native-epoll</exclude>
+                            <exclude>io.netty:netty-transport-classes-epoll</exclude>
+                        </excludes>
+                    </artifactSet>
+                    <relocations>
+                        <relocation>
+                            <pattern>org.apache.curator</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.zookeeper.org.apache.curator</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.apache.zookeeper</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.zookeeper.org.apache.zookeeper</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.apache.jute</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.zookeeper.org.apache.jute</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.apache.yetus</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.zookeeper.org.apache.yetus</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>io.netty</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.zookeeper.io.netty</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>org.apache.commons.io</pattern>
+                            <shadedPattern>${seatunnel.shade.package}.cluster.zookeeper.org.apache.commons.io</shadedPattern>
+                        </relocation>
+                    </relocations>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

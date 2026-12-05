@@ -26,6 +26,7 @@
     <name>SeaTunnel : Engine : Cluster Backends</name>
     <modules>
         <module>seatunnel-engine-cluster-hazelcast</module>
+        <module>seatunnel-engine-cluster-etcd</module>
         <module>seatunnel-engine-cluster-raft</module>
         <module>seatunnel-engine-cluster-zookeeper</module>
         <module>seatunnel-engine-cluster-kubernetes</module>

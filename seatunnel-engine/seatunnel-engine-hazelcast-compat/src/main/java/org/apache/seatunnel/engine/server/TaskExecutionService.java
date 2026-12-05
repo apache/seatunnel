@@ -71,7 +71,10 @@ public class TaskExecutionService extends WorkerTaskExecutor {
                 throw new IllegalStateException("Independent member RPC services are unavailable");
             }
         }
-        return engine.getMemberBindings();
+        if (engine.getMemberBindings() instanceof HazelcastMemberBindings) {
+            return (HazelcastMemberBindings) engine.getMemberBindings();
+        }
+        throw new IllegalStateException("Hazelcast member RPC services are unavailable");
     }
 
     public NodeEngineImpl getNodeEngine() {

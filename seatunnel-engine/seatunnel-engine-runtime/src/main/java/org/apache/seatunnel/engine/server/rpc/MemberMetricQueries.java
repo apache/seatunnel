@@ -124,13 +124,7 @@ final class MemberMetricQueries implements WorkerMetricQueries {
     }
 
     static List<Sample> capture(EngineMember member, Operation op, String body) {
-        MemberEndpoint coordinator = member.getClusterBackend().coordinatorEndpoint();
-        if (coordinator == null) {
-            throw member.getClusterBackend()
-                    .coordinatorUnavailable("Coordinator is unavailable for metric collection");
-        }
-        MemberRpcCaller.require(
-                coordinator, member.getClusterBackend().rpcCertificateFingerprint(coordinator));
+        MemberRpcCaller.requireCoordinator(member.getClusterBackend());
         Selection query = MemberObservabilityGateway.JSON.fromJson(body, Selection.class);
         BiPredicate<String, Map<String, String>> select =
                 op == Operation.WORKER_GROUPS

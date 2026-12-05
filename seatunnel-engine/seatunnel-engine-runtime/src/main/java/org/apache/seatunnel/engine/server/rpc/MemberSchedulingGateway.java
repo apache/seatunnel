@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.protocol.SchedulingProtocol;
 import org.apache.seatunnel.engine.protocol.SchedulingProtocol.Command;
+import org.apache.seatunnel.engine.rpc.MemberRpcCaller;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
@@ -291,6 +292,11 @@ public final class MemberSchedulingGateway
             throws IOException {
         MemberRpcFrame.Reader request = MemberRpcFrame.open(frame, SchedulingProtocol.MAGIC);
         Command command = Command.fromId(request.command());
+        if (command != Command.HEARTBEAT
+                && command != Command.SYNC
+                && command != Command.IS_EXECUTING) {
+            MemberRpcCaller.requireCoordinator(member.getClusterBackend());
+        }
         DataInputStream in = request.input();
         MemberRpcFrame.Writer reply = out -> {};
         switch (command) {
@@ -307,9 +313,10 @@ public final class MemberSchedulingGateway
             case HEARTBEAT:
                 WorkerResources worker = SchedulingProtocol.readWorker(in);
                 request.end();
-                member.getCoordinatorService()
-                        .getResourceManager()
-                        .registerWorker(Objects.requireNonNull(worker));
+                MemberEndpoint reporter = Objects.requireNonNull(worker, "worker").endpoint();
+                MemberRpcCaller.require(
+                        reporter, member.getClusterBackend().rpcCertificateFingerprint(reporter));
+                member.getCoordinatorService().getResourceManager().registerWorker(worker);
                 break;
             case RESERVE:
                 long owner = in.readLong();

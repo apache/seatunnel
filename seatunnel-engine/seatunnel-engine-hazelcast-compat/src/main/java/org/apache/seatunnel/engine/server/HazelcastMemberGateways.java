@@ -55,13 +55,13 @@ import java.util.function.Predicate;
 final class HazelcastMemberGateways
         implements MemberRpcGateways, ResourceManagerGateway, ConnectorArtifactGateway {
     private final NodeEngine node;
-    private final MemberBindings legacy;
+    private final MemberRpcGateways legacy;
     private final MemberRpcServices framed;
     private final Predicate<MemberEndpoint> supportsFrames;
 
     HazelcastMemberGateways(
             NodeEngine node,
-            MemberBindings legacy,
+            MemberRpcGateways legacy,
             MemberRpcServices framed,
             Predicate<MemberEndpoint> supportsFrames) {
         this.node = node;

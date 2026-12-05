@@ -18,10 +18,12 @@
 package org.apache.seatunnel.engine.server.rpc;
 
 import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.cluster.ZetaClusterBackend;
 import org.apache.seatunnel.engine.common.exception.EngineOperationException;
 import org.apache.seatunnel.engine.protocol.MemberReplyProtocol;
 import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.protocol.SchedulingProtocol;
+import org.apache.seatunnel.engine.rpc.MemberRpcCaller;
 import org.apache.seatunnel.engine.rpc.MemberRpcTransport;
 import org.apache.seatunnel.engine.serializer.api.DeploymentPayloadCodec;
 import org.apache.seatunnel.engine.serializer.java.JavaDeploymentPayloadCodec;
@@ -47,6 +49,7 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class MemberRpcServicesTest {
@@ -92,7 +95,26 @@ class MemberRpcServicesTest {
         try (MemberRpcServices services =
                 new MemberRpcServices(
                         member, mock(MemberRpcTransport.class), Function.identity())) {
-            byte[] response = services.handle(frame).toCompletableFuture().get();
+            byte[] unauthorized = services.handle(frame).toCompletableFuture().get();
+            assertThrows(SecurityException.class, () -> MemberReplyProtocol.decode(unauthorized));
+            verifyNoInteractions(worker);
+            ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
+            when(member.getClusterBackend()).thenReturn(cluster);
+            MemberEndpoint sender = new MemberEndpoint("master", 5810);
+            when(cluster.containsMember(sender.getHost(), sender.getPort())).thenReturn(true);
+            when(cluster.coordinatorEndpoint()).thenReturn(sender);
+            MemberEndpoint other = new MemberEndpoint("worker", 5811);
+            when(cluster.containsMember(other.getHost(), other.getPort())).thenReturn(true);
+            byte[] wrongLeader =
+                    MemberRpcCaller.fromMember(other, services::handle, frame)
+                            .toCompletableFuture()
+                            .get();
+            assertThrows(SecurityException.class, () -> MemberReplyProtocol.decode(wrongLeader));
+            verifyNoInteractions(worker);
+            byte[] response =
+                    MemberRpcCaller.fromMember(sender, services::handle, frame)
+                            .toCompletableFuture()
+                            .get();
             assertThrows(
                     EngineOperationException.class, () -> MemberReplyProtocol.decode(response));
             verify(worker).deployTask(any(byte[].class), same(JavaDeploymentPayloadCodec.INSTANCE));

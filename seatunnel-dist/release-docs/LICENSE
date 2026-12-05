@@ -504,6 +504,24 @@ appears at the beginning of this file.
      com.squareup.okio:okio and okio-jvm (3.4.0) - https://github.com/square/okio
      org.jetbrains.kotlin:kotlin-stdlib, kotlin-stdlib-common, kotlin-stdlib-jdk7, kotlin-stdlib-jdk8 (1.8.0) - https://github.com/JetBrains/kotlin
 
+========================================================================
+Experimental ZooKeeper coordinator election
+========================================================================
+
+The ZooKeeper backend includes these Apache-2.0 components:
+
+     org.apache.curator:curator-client, curator-framework, curator-recipes (5.7.1) - https://curator.apache.org/
+     com.google.guava:guava:32.0.0-jre and failureaccess:1.0.1 (embedded by Curator) - https://github.com/google/guava
+     org.apache.zookeeper:zookeeper, zookeeper-jute (3.9.2) - https://zookeeper.apache.org/
+     org.apache.yetus:audience-annotations:0.12.0 - https://yetus.apache.org/
+     commons-io:commons-io:2.11.0 - https://commons.apache.org/proper/commons-io/
+     io.netty:netty-buffer, netty-codec, netty-common, netty-handler, netty-resolver, netty-transport,
+         netty-transport-native-unix-common (4.1.105.Final) - https://netty.io/
+
+The Netty modules contain portions of Apache Harmony, Apache Commons Lang and JCTools
+(Apache-2.0), JSR-166 and Robert Harder's Base64 (public domain), SLF4J, jbzip2 and
+libdivsufsort (MIT). The additional terms are in licenses/LICENSE-netty-zookeeper.txt.
+
 Kubernetes application resource manager
 
 The seatunnel-resource-manager-kubernetes and seatunnel-engine-cluster-kubernetes modules bundle the following dependencies.

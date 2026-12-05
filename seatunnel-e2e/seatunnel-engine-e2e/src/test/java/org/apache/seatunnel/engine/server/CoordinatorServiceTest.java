@@ -786,8 +786,9 @@ public class CoordinatorServiceTest {
         Mockito.when(nodeEngine.getSerializationService())
                 .thenReturn(Mockito.mock(InternalSerializationService.class));
         Mockito.when(server.getNodeEngine()).thenReturn(nodeEngine);
-        MemberBindings bindings = new HazelcastMemberBindings.Factory().bind(server);
+        HazelcastMemberBindings bindings = new HazelcastMemberBindings.Factory().bind(server);
         Mockito.when(server.getMemberBindings()).thenReturn(bindings);
+        Mockito.when(server.getMemberGateways()).thenReturn(bindings);
         Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
         SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
         Mockito.when(server.getEngineContext()).thenReturn(engineContext);

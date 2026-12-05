@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.protocol.MemberRpcFrame;
 import org.apache.seatunnel.engine.protocol.WorkerCommandProtocol;
 import org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.Command;
 import org.apache.seatunnel.engine.protocol.WorkerMetricsProtocol;
+import org.apache.seatunnel.engine.rpc.MemberRpcCaller;
 import org.apache.seatunnel.engine.server.EngineMember;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
@@ -50,6 +51,7 @@ import java.io.IOException;
 import java.net.ProtocolException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +68,9 @@ import static org.apache.seatunnel.engine.protocol.WorkerCommandProtocol.writeEn
 /** Decodes an entire request before invoking its coordinator or worker callback. */
 @Slf4j
 final class WorkerCommandService {
+    private static final EnumSet<Command> COORDINATOR_CHECKPOINTS =
+            EnumSet.of(
+                    Command.START, Command.RESTORE, Command.TRIGGER, Command.COMPLETE, Command.END);
     private static final MemberRpcFrame.Writer EMPTY = out -> {};
     private final EngineMember member;
 
@@ -76,6 +81,9 @@ final class WorkerCommandService {
     byte[] execute(byte[] bytes) throws Exception {
         MemberRpcFrame.Reader frame = MemberRpcFrame.open(bytes, WorkerCommandProtocol.MAGIC);
         Command command = Command.fromId(frame.command());
+        if (COORDINATOR_CHECKPOINTS.contains(command)) {
+            MemberRpcCaller.requireCoordinator(member.getClusterBackend());
+        }
         Callable<MemberRpcFrame.Writer> action = decode(command, frame.input());
         frame.end();
         return MemberRpcFrame.encode(WorkerCommandProtocol.MAGIC, command.id, action.call());

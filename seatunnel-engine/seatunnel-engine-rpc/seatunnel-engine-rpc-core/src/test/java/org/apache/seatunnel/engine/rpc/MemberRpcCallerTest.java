@@ -73,4 +73,23 @@ class MemberRpcCallerTest {
         assertThrows(
                 SecurityException.class, () -> MemberRpcCaller.fromMember(member, handler, frame));
     }
+
+    @Test
+    void electionChangesRevokeCoordinatorCommandsFromTheFormerMember() throws Exception {
+        ZetaClusterBackend cluster = mock(ZetaClusterBackend.class);
+        MemberEndpoint oldCoordinator = new MemberEndpoint("localhost", 1101);
+        MemberEndpoint elected = new MemberEndpoint("localhost", 1102);
+        when(cluster.coordinatorEndpoint()).thenReturn(oldCoordinator, elected);
+        MemberRpcTransport.Handler handler =
+                frame -> {
+                    MemberRpcCaller.requireCoordinator(cluster);
+                    return CompletableFuture.completedFuture(frame);
+                };
+        byte[] frame = {};
+        MemberRpcCaller.fromMember(oldCoordinator, handler, frame);
+        assertThrows(
+                SecurityException.class,
+                () -> MemberRpcCaller.fromMember(oldCoordinator, handler, frame));
+        MemberRpcCaller.fromMember(elected, handler, frame);
+    }
 }

@@ -17,29 +17,15 @@ SeaTunnel Engine（Zeta）在作业执行过程中会持久化多类状态数据
 
 ---
 
-## 集群协调与监控存储
+## 集群后端与控制面状态
 
-沿用 3.1.0 配置时，集群协调和存储默认使用 Hazelcast。下面的配置将作业恢复元数据继续保存在
-Hazelcast 中，将 checkpoint 监控概览写入当前 Coordinator 所在节点的本地目录。
+SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管理及 ID 分配，通过 Hazelcast IMap 保存控制面状态，并通过 Hazelcast 通道传输引擎的成员命令。默认引擎部署在 Kubernetes 中时仍采用这套配置，包括通过 Kubernetes 发现 Hazelcast 成员的部署。
 
-```yaml
-seatunnel:
-  engine:
-    cluster:
-      backend: hazelcast
-    store:
-      backend: rocksdb
-      rocksdb-dir: /var/lib/seatunnel/monitoring
-```
+与 3.1.0 混合运行的滚动升级全程使用 Hazelcast 后端，新旧版本均可担任 Coordinator 或 Worker。不支持跨选主后端滚动升级，两套独立的选主系统可能同时选出各自的 Coordinator。更换后端需要单独部署。
 
-`store.backend` 默认值为 `hazelcast`。选择 `rocksdb` 时须提供可写的本地目录。Coordinator
-每次接管时开始记录新的监控视图；切换 Master 后，上一任期的监控历史可能无法查询。checkpoint
-快照、savepoint 和作业恢复元数据继续使用原有存储。Raft 和 ZooKeeper 协调模块预留给后续实现。
+新增的选主实现、gRPC 传输和 RocksDB 存储均为实验性组件，各自有独立测试。Kubernetes、etcd、Raft 和 ZooKeeper 的完整引擎后端有待后续实现，选择尚未就绪的后端会在启动时明确报错。独立后端的默认成员传输为 gRPC，默认控制面存储为 RocksDB。后续实现也可通过 `rpc.transport` 和 `store.backend` 选择其他已安装的独立服务，整个控制面使用同一个存储。两个服务各自的专用参数分别填写在 `rpc.options` 和 `store.options` 中，由选中的实现解释。Amazon S3 和阿里云 OSS 可作为未来 RocksDB 实现的持久化选项。
 
-要让 RocksDB 只保存各任务最近一次上报的指标，可设置 `store.task-metrics-backend: rocksdb` 和
-`store.rocksdb-dir`。默认使用 `hazelcast`。此选项与选择检查点监控存储的 `store.backend` 独立。
-Worker 重启任务时从当前 Coordinator 读取快照。Coordinator 切换后，本地指标从空视图开始，
-各 Worker 下次上报时重新填充。请在所有成员升级后启用此选项。作业恢复信息和 savepoint 沿用原有存储。
+升级后仍可通过原有 3.1.0 Maven 坐标加载 SDK、嵌入式服务和存储 SPI。Checkpoint 和 Savepoint 使用 `checkpoint.storage.type` 选定的插件。
 
 依赖 3.1.0 Maven 坐标 `seatunnel-engine-common`、`seatunnel-engine-core`、`seatunnel-engine-client` 或 `seatunnel-engine-server` 的应用可以直接更新版本。Maven 通过 `seatunnel-engine-hazelcast-compat` 解析原有 Java 入口和默认的内嵌 Hazelcast 实现。独立规划作业可以依赖 `seatunnel-engine-planner`。
 
@@ -51,26 +37,17 @@ Worker 重启任务时从当前 Coordinator 读取快照。Coordinator 切换后
 | `seatunnel-engine-store-hazelcast` | 分布式恢复元数据和 Hazelcast `MapStore` 适配 |
 | `seatunnel-engine-store-hazelcast-imap-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
 | `seatunnel-engine-store-checkpoint-local-file` 和 `seatunnel-engine-store-checkpoint-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
-| `seatunnel-engine-store-rocksdb` | 可选的本地监控摘要和 Task 指标 |
+| `seatunnel-engine-store-rocksdb` | 独立的 RocksDB 监控摘要和任务指标组件 |
 
-## Coordinator 选主
+### 实验性选主组件
 
-现有集群省略 `seatunnel.engine.cluster.backend` 或显式配置为 `hazelcast` 时，继续使用 Hazelcast 选主。3.1.0 的服务端和客户端配置文件可以原样使用。启用 Kubernetes Lease 选主时，先升级所有成员，再让所有成员使用下面的配置启动。
+这些组件实现引擎的 Coordinator 选主接口。选举结果指向当选成员的引擎 RPC 端点。作业和任务消息在各实现上使用同一套引擎协议。
 
-```yaml
-seatunnel:
-  engine:
-    cluster:
-      backend: kubernetes
-```
-
-具备 Master 角色的成员竞争同一个 `coordination.k8s.io/v1` Lease。Worker 从 Lease 读取当选 Coordinator 的 RPC 地址。成员发现、RPC 传输、状态存储和 Checkpoint 存储沿用各自的配置。外部客户端使用原有的 SeaTunnel 连接方式。
-
-在选主所在的命名空间，为 Master 的 ServiceAccount 授予 API 组 `coordination.k8s.io`、资源 `leases` 的 `get`、`create`、`update` 权限。仅运行 Worker 的 ServiceAccount 只需要 `get`。默认从 Pod 挂载的 ServiceAccount 读取命名空间，未挂载时使用 `default`。Lease 名称由集群名派生。同一命名空间内的不同集群须使用不同的 Lease 名称。
-
-需要自定义时，可在 `seatunnel.engine.cluster.kubernetes` 下配置 `namespace` 和 `lease-name`。集群外运行的成员也可在这里配置 `kubeconfig`。所有成员应指向同一个 Kubernetes API 服务、命名空间和 Lease。
-
-不支持在滚动升级期间更换选主后端。同一集群的所有运行中成员必须使用同一种选主机制。混用 Hazelcast 选主和 Kubernetes Lease 选主可能产生两个同时调度作业的 Coordinator。更换后端须先停止所有成员，再启动新的部署。3.1.0 的滚动升级全程使用 Hazelcast 选主。
+| 组件 | 选主与配置 |
+|---|---|
+| Kubernetes Lease | 在配置的命名空间内使用 Kubernetes Lease。候选成员续租，Worker 只观察持有者。 |
+| etcd | `endpoints` 接受用逗号分隔的 etcd v3 客户端 URL。`lease-ttl-seconds` 默认为 15 秒，最小为 5 秒。使用令牌认证时，通过 `auth-token-file` 指定令牌文件，并为所有端点启用 HTTPS。 |
+| ZooKeeper | `connect-string` 指定 ZooKeeper 集群地址。候选成员在当前部署的选主路径下创建临时顺序节点。默认根路径为 `/seatunnel/election`，默认 `acl-mode` 为 `creator`。 |
 
 ## 1. Checkpoint 存储
 
