@@ -33,6 +33,7 @@ import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DataFiles;
 import org.apache.iceberg.FileFormat;
 import org.apache.iceberg.Files;
+import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
@@ -45,6 +46,7 @@ import org.apache.iceberg.data.Record;
 import org.apache.iceberg.hadoop.HadoopInputFile;
 import org.apache.iceberg.io.FileAppender;
 import org.apache.iceberg.io.FileAppenderFactory;
+import org.apache.iceberg.io.OutputFileFactory;
 import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.AfterAll;
@@ -74,6 +76,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCatalogType.HADOOP;
 
@@ -129,6 +132,10 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
     public void startUp() throws Exception {
         initializeIcebergTable();
         batchInsertData();
+        createV3LineageTable();
+        Table orc = newV3LineageTable("lineage_orc");
+        DataFile orcFile = writeLineageFile(orc, orc.schema(), FileFormat.ORC, 0, new long[] {404});
+        orc.newAppend().appendFile(orcFile).commit();
     }
 
     @AfterAll
@@ -185,6 +192,137 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult =
                 container.executeJob("/iceberg/filter_iceberg_source_tables.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
+    @TestTemplate
+    public void testIcebergV3BatchLineageProjection(TestContainer container)
+            throws IOException, InterruptedException {
+        for (List<String> variables :
+                Arrays.asList(
+                        Arrays.asList(
+                                "lineage_table=lineage",
+                                "lineage_id=101",
+                                "row_id=0",
+                                "sequence=1"),
+                        Arrays.asList(
+                                "lineage_table=lineage",
+                                "lineage_id=111",
+                                "row_id=1",
+                                "sequence=2"),
+                        Arrays.asList(
+                                "lineage_table=lineage",
+                                "lineage_id=202",
+                                "row_id=2",
+                                "sequence=1"),
+                        Arrays.asList(
+                                "lineage_table=lineage",
+                                "lineage_id=303",
+                                "row_id=3",
+                                "sequence=2"),
+                        Arrays.asList(
+                                "lineage_table=lineage",
+                                "lineage_id=606",
+                                "row_id=5",
+                                "sequence=3"))) {
+            Container.ExecResult result =
+                    container.executeJob("/iceberg/iceberg_v3_row_lineage.conf", variables);
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        }
+    }
+
+    @TestTemplate
+    public void testIcebergV3OrcLineageIsRejected(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob(
+                        "/iceberg/iceberg_v3_row_lineage.conf",
+                        Arrays.asList(
+                                "lineage_table=lineage_orc",
+                                "lineage_id=404",
+                                "row_id=0",
+                                "sequence=1"));
+        Assertions.assertNotEquals(0, result.getExitCode());
+        Assertions.assertTrue(
+                result.getStderr()
+                        .contains(
+                                "Iceberg row lineage projection is unavailable for ORC data files"),
+                result.getStderr());
+    }
+
+    @TestTemplate
+    public void testIcebergV3ExplicitSchemaLineageIsRejected(TestContainer container)
+            throws Exception {
+        Container.ExecResult result =
+                container.executeJob("/iceberg/iceberg_v3_explicit_schema_lineage.conf");
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains("an inferred schema for table"), output);
+    }
+
+    private Table newV3LineageTable(String name) {
+        Schema schema = new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
+        return CATALOG.createTable(
+                TableIdentifier.of(TABLE.namespace(), name),
+                schema,
+                PartitionSpec.unpartitioned(),
+                Collections.singletonMap("format-version", "3"));
+    }
+
+    private void createV3LineageTable() throws IOException {
+        Table table = newV3LineageTable("lineage");
+        Schema schema = table.schema();
+        DataFile original =
+                writeLineageFile(
+                        table, schema, FileFormat.AVRO, 0, new long[] {101}, new long[] {111});
+        table.newAppend().appendFile(original).commit();
+        DataFile parquet =
+                writeLineageFile(
+                        table, schema, FileFormat.PARQUET, 1, new long[] {202}, new long[] {303});
+        table.newAppend().appendFile(parquet).commit();
+        DataFile avro =
+                writeLineageFile(
+                        table, schema, FileFormat.AVRO, 2, new long[] {505}, new long[] {606});
+        table.newAppend().appendFile(avro).commit();
+
+        // The rewritten rows keep their IDs. One keeps a stored sequence, one inherits it.
+        DataFile rewritten =
+                writeLineageFile(
+                        table,
+                        MetadataColumns.schemaWithRowLineage(schema),
+                        FileFormat.AVRO,
+                        3,
+                        new long[] {111, 1},
+                        new long[] {101, 0, 1});
+        table.newRewrite().rewriteFiles(Set.of(original), Set.of(rewritten), 2).commit();
+
+        DataFile rewrittenParquet =
+                writeLineageFile(
+                        table,
+                        MetadataColumns.schemaWithRowLineage(schema),
+                        FileFormat.PARQUET,
+                        4,
+                        new long[] {202, 2, 1},
+                        new long[] {303, 3});
+        table.newRewrite().rewriteFiles(Set.of(parquet), Set.of(rewrittenParquet), 2).commit();
+    }
+
+    private DataFile writeLineageFile(
+            Table table, Schema schema, FileFormat format, int taskId, long[]... rows)
+            throws IOException {
+        var files = OutputFileFactory.builderFor(table, 0, taskId).format(format).build();
+        var writer =
+                new GenericAppenderFactory(schema)
+                        .newDataWriter(files.newOutputFile(), format, null);
+        try (writer) {
+            for (long[] values : rows) {
+                GenericRecord row = GenericRecord.create(schema);
+                for (int column = 0; column < values.length; column++) {
+                    row.set(column, values[column]);
+                }
+                writer.write(row);
+            }
+        }
+        return writer.toDataFile();
     }
 
     private void initializeIcebergTable() {

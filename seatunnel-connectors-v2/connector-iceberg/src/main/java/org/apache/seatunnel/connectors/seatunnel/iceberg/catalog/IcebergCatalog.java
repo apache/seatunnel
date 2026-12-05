@@ -275,8 +275,9 @@ public class IcebergCatalog implements Catalog {
 
     public CatalogTable toCatalogTable(Table icebergTable, TablePath tablePath) {
         Schema schema = icebergTable.schema();
-        List<Types.NestedField> columns = schema.columns();
         List<String> selectColumns = getSelectColumns(tablePath);
+        List<Types.NestedField> columns =
+                SchemaUtils.includeRequestedRowLineage(icebergTable, selectColumns).columns();
         TableSchema.Builder builder = TableSchema.builder();
         columns.stream()
                 .filter(
@@ -347,7 +348,9 @@ public class IcebergCatalog implements Catalog {
                     readonlyConfig.get(IcebergSourceOptions.KEY_TABLE_LIST);
             if (Objects.nonNull(tableConfigs)) {
                 for (SourceTableConfig config : tableConfigs) {
-                    if (config.getTable().equals(tablePath.getTableName())) {
+                    if (config.setNamespace(readonlyConfig.get(IcebergSourceOptions.KEY_NAMESPACE))
+                            .getTablePath()
+                            .equals(tablePath)) {
                         return ExpressionUtils.parseSelectColumns(config.getQuery());
                     }
                 }

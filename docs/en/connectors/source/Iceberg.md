@@ -77,7 +77,7 @@ libfb303-xxx.jar
 
 Lists (`LIST`) are only read when the element type is one of `BOOLEAN`, `INT`, `BIGINT`, `FLOAT`, `DOUBLE` or `STRING`; lists with other element types (such as nested structs or decimals) fail the job.
 
-`TIMESTAMP_NS`, `TIMESTAMPTZ_NS` and `UNKNOWN` only exist in format version 3 tables. Nanosecond timestamps keep their nanoseconds and are reported with column scale 9. `VARIANT`, `GEOMETRY` and `GEOGRAPHY` columns are not supported yet and fail the job; leave them out with the `query` option, for example `select id, ts from table`. Rows removed by deletion vectors are not returned. Row lineage fields (`_row_id`, `_last_updated_sequence_number`) are not read.
+`TIMESTAMP_NS`, `TIMESTAMPTZ_NS` and `UNKNOWN` only exist in format version 3 tables. Nanosecond timestamps keep their nanoseconds and are reported with column scale 9. `VARIANT`, `GEOMETRY` and `GEOGRAPHY` columns are not supported yet and fail the job; leave them out with the `query` option, for example `select id, ts from table`. Rows removed by deletion vectors are not returned. Default reads omit the row lineage fields (`_row_id`, `_last_updated_sequence_number`).
 
 ## Source Options
 
@@ -118,6 +118,12 @@ The principal for Kerberos authentication.
 ### kerberos_keytab_path [string]
 
 The path to the keytab file for Kerberos authentication.
+
+### Iceberg v3 row lineage
+
+In a batch job reading a format-version 3 table with Avro or Parquet data files, let the connector infer the schema and explicitly list `_row_id` and `_last_updated_sequence_number` in the `query` select list. For example, use `select id, _row_id, _last_updated_sequence_number from table`. If this projection encounters an ORC file, the read fails with an unsupported-operation error.
+
+Both columns are `BIGINT`. The row ID identifies the row across file rewrites, and the sequence number identifies the last change to it. For snapshots retained from before the table was upgraded to v3, row IDs remain null. SeaTunnel returns the containing file's data sequence when available, following the [Iceberg rule for upgraded tables](https://iceberg.apache.org/spec/#row-lineage-for-upgraded-tables). Default reads and `select * from table` return the table's data columns.
 
 ## Task Example
 

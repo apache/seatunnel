@@ -43,14 +43,17 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.schema.SchemaChang
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.schema.SchemaDeleteColumn;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.schema.SchemaModifyColumn;
 
+import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableProperties;
+import org.apache.iceberg.TableUtil;
 import org.apache.iceberg.UpdateSchema;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.types.Type;
+import org.apache.iceberg.types.TypeUtil;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.Pair;
 import org.apache.iceberg.util.Tasks;
@@ -82,7 +85,55 @@ public class SchemaUtils {
     /** Highest table format version whose spec is finalized in the bundled Iceberg release. */
     private static final int MAX_FORMAT_VERSION = 3;
 
+    private static final List<Types.NestedField> ROW_LINEAGE_COLUMNS =
+            List.of(MetadataColumns.ROW_ID, MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER);
+
     private SchemaUtils() {}
+
+    public static boolean requestsRowLineage(List<String> selectedColumns) {
+        return ROW_LINEAGE_COLUMNS.stream()
+                .anyMatch(field -> selectedColumns.contains(field.name()));
+    }
+
+    /**
+     * Extends the table schema only for explicitly requested lineage columns. Default and wildcard
+     * queries still see only data columns. The reserved columns require a v3 table, and the source
+     * reader separately checks the data file format.
+     */
+    public static Schema includeRequestedRowLineage(Table table, List<String> selectedColumns) {
+        Schema schema = table.schema();
+        if (selectedColumns == null || selectedColumns.isEmpty()) {
+            return schema;
+        }
+
+        List<Types.NestedField> metadata =
+                ROW_LINEAGE_COLUMNS.stream()
+                        .filter(field -> selectedColumns.contains(field.name()))
+                        .filter(field -> schema.findField(field.name()) == null)
+                        .collect(toList());
+        if (metadata.isEmpty()) {
+            return schema;
+        }
+
+        int formatVersion = TableUtil.formatVersion(table);
+        if (formatVersion != 3) {
+            throw new IcebergConnectorException(
+                    IcebergConnectorErrorCode.UNSUPPORTED_TABLE_FORMAT_VERSION,
+                    String.format(
+                            "Row lineage projection requires Iceberg format version 3: table %s uses version %d",
+                            table.name(), formatVersion));
+        }
+        return TypeUtil.join(schema, new Schema(metadata));
+    }
+
+    /**
+     * Determines whether a reader projects lineage by Iceberg's reserved field IDs rather than by
+     * names that could be supplied in an ordinary schema.
+     */
+    public static boolean projectsRowLineage(Schema schema) {
+        return schema.findField(MetadataColumns.ROW_ID.fieldId()) != null
+                || schema.findField(MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.fieldId()) != null;
+    }
 
     public static Type.PrimitiveType needsDataTypeUpdate(Type currentIcebergType, Type afterType) {
         if (currentIcebergType.typeId() == Type.TypeID.FLOAT
