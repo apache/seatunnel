@@ -139,6 +139,7 @@ class JdbcOutputFormatReconnectSafetyTest {
                 new BufferReducedBatchStatementExecutor(
                         upsert, delete, Function.identity(), Function.identity()),
                 upsert);
+        Mockito.verify(delete).closeStatements();
     }
 
     private static JdbcBatchStatementExecutor<SeaTunnelRow> deadlockThenSuccessExecutor()
@@ -176,11 +177,18 @@ class JdbcOutputFormatReconnectSafetyTest {
         outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
 
         Assertions.assertThrows(JdbcConnectorException.class, outputFormat::flush);
+        Mockito.verify(connection).rollback();
+        // Rollback clears the driver's batch. Closing should only release resources.
+        Mockito.verify(child).clearBatch();
+
+        Assertions.assertThrows(JdbcConnectorException.class, outputFormat::flush);
         Assertions.assertThrows(JdbcConnectorException.class, outputFormat::close);
 
         Mockito.verify(connection).rollback();
-        Mockito.verify(child, Mockito.times(1)).executeBatch();
-        Mockito.verify(child, Mockito.times(2)).clearBatch();
+        Mockito.verify(child).executeBatch();
+        Mockito.verify(child).clearBatch();
+        Mockito.verify(child).closeStatements();
+        Mockito.verify(provider).closeConnection();
     }
 
     @Test

@@ -702,6 +702,12 @@ Restrict this comparison to plain INSERT. Rewriting changes SQL statement groupi
 
 See the [pgJDBC connection properties](https://jdbc.postgresql.org/documentation/use/#connection-parameters). Confirm the property and limits against the installed driver rather than assuming that all 42.x versions behave identically.
 
+## Flush failure and close behavior
+
+A healthy writer flushes its pending rows before closing and commits them according to its transaction mode. After a terminal flush failure, later flush and close calls report the retained failure instead of implicitly executing the failed batch again; statement and connection resources are still closed. Configured SQL retries remain part of the original flush attempt.
+
+With row-level error handling and auto-commit enabled, some rows of a failed batch may already be committed. The writer clears the batch, reports all its rows to the error collector, and continues without replaying them. With manual commit, the writer clears the batch and rolls back the transaction. It can replay rows individually only after rollback succeeds and the existing replay conditions are met. Otherwise it reports the whole batch. A failure to clear the batch, roll back, or report the rows stops recovery. An uncertain commit result remains fatal. Avoiding cleanup replay alone does not provide exactly-once delivery; XA prerequisites and retry restrictions still apply.
+
 ## Exactly-once prerequisites
 
 When `is_exactly_once = true`, JDBC Sink uses XA transactions. Before enabling it:
