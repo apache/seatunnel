@@ -113,10 +113,6 @@ public class CheckpointService {
      *   <li>sort the final result by pipeline id
      * </ul>
      */
-    CheckpointService(CheckpointStorage checkpointStorage) {
-        this.checkpointStorage = checkpointStorage;
-    }
-
     @SneakyThrows
     public List<CompletedCheckpoint> getLatestCheckpointsForRestore(
             String jobId, RestoreMode restoreMode) {
