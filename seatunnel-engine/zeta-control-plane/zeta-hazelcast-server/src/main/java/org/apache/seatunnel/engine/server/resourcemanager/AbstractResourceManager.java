@@ -20,6 +20,12 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.cluster.MemberEndpoint;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberEndpoints;
 import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastMemberMap;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -30,6 +36,11 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.List;
+import java.util.stream.Collectors;
 import java.util.concurrent.ConcurrentMap;
 
 /** SeaTunnel 3.1 worker registry and overridable operation sender for Hazelcast deployments. */
@@ -59,7 +70,7 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
                 return new SlotRatioStrategy();
             case RANDOM:
             default:
-                return new org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy();
+                return new RandomStrategy();
         }
     }
 
@@ -67,26 +78,85 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
     public SlotAllocationStrategy getSlotAllocationStrategy() {
         return (SlotAllocationStrategy) super.getWorkerSelection();
     }
-    @Override public ConcurrentMap<org.apache.seatunnel.engine.cluster.MemberEndpoint,WorkerProfile> registeredWorkerEndpoints() { return workers; }
-    @Override public java.util.Map<org.apache.seatunnel.engine.cluster.MemberEndpoint, WorkerProfile> snapshotRegisteredWorkers() { return new java.util.HashMap<>(workers); }
-    @Override public CompletableFuture<org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile> applyResource(long job, org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile resource, java.util.Map<String,String> tags) {
-        return super.requestSlot(job,resource,tags).thenApply(org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile::forWire);
+
+    @Override
+    public ConcurrentMap<MemberEndpoint, WorkerProfile> registeredWorkerEndpoints() {
+        return workers;
     }
-    @Override public CompletableFuture<java.util.List<org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile>> applyResources(long job, java.util.List<org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile> resources, java.util.Map<String,String> tags) {
-        return super.requestSlots(job,resources,tags).thenApply(slots -> slots.stream().map(org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile::forWire).collect(java.util.stream.Collectors.toList()));
+
+    @Override
+    public Map<MemberEndpoint, WorkerProfile> snapshotRegisteredWorkers() {
+        return new HashMap<>(workers);
     }
-    @Override public CompletableFuture<Void> releaseResource(long job, org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile slot) { return super.releaseSlot(job,slot); }
-    @Override public CompletableFuture<Void> releaseSlot(long job, org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAllocation slot) { return releaseResource(job, org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile.forWire(slot)); }
-    @Override public CompletableFuture<Void> releaseResources(long job, java.util.List<org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile> slots) { return super.releaseSlots(job,slots); }
-    @Override public boolean slotActiveCheck(org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile slot) { return super.isCurrentAllocation(slot); }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long job, ResourceProfile resource, Map<String, String> tags) {
+        return super.requestSlot(job, resource, tags).thenApply(SlotProfile::forWire);
+    }
+
+    @Override
+    public CompletableFuture<List<SlotProfile>> applyResources(
+            long job, List<ResourceProfile> resources, Map<String, String> tags) {
+        return super.requestSlots(job, resources, tags)
+                .thenApply(
+                        slots ->
+                                slots.stream()
+                                        .map(SlotProfile::forWire)
+                                        .collect(Collectors.toList()));
+    }
+
+    @Override
+    public CompletableFuture<Void> releaseResource(long job, SlotProfile slot) {
+        return super.releaseSlot(job, slot);
+    }
+
+    @Override
+    public CompletableFuture<Void> releaseSlot(long job, SlotAllocation slot) {
+        return releaseResource(job, SlotProfile.forWire(slot));
+    }
+
+    @Override
+    public CompletableFuture<Void> releaseResources(long job, List<SlotProfile> slots) {
+        return super.releaseSlots(job, slots);
+    }
+
+    @Override
+    public boolean slotActiveCheck(SlotProfile slot) {
+        return super.isCurrentAllocation(slot);
+    }
+
     @Override public void heartbeat(WorkerProfile worker) { super.registerWorker(worker); }
-    @Override public void registerWorker(org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerResources worker) { heartbeat(WorkerProfile.forWire(worker)); }
-    @Override public java.util.List<org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile> getAssignedSlots(java.util.Map<String,String> tags) {
-        return assignedSlots(tags).stream().map(org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile::forWire).collect(java.util.stream.Collectors.toList());
+
+    @Override
+    public void registerWorker(WorkerResources worker) {
+        heartbeat(WorkerProfile.forWire(worker));
     }
-    @Override public java.util.List<org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile> getUnassignedSlots(java.util.Map<String,String> tags) {
-        return unassignedSlots(tags).stream().map(org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile::forWire).collect(java.util.stream.Collectors.toList());
+
+    @Override
+    public List<SlotProfile> getAssignedSlots(Map<String, String> tags) {
+        return super.assignedSlots(tags).stream()
+                .map(SlotProfile::forWire)
+                .collect(Collectors.toList());
     }
+
+    @Override
+    public List<SlotProfile> getUnassignedSlots(Map<String, String> tags) {
+        return super.unassignedSlots(tags).stream()
+                .map(SlotProfile::forWire)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<SlotAllocation> assignedSlots(Map<String, String> tags) {
+        return new ArrayList<>(getAssignedSlots(tags));
+    }
+
+    @Override
+    public List<SlotAllocation> unassignedSlots(Map<String, String> tags) {
+        return new ArrayList<>(getUnassignedSlots(tags));
+    }
+
     @Override
     public ConcurrentMap<Address, WorkerProfile> getRegisterWorker() {
         return registerWorker;

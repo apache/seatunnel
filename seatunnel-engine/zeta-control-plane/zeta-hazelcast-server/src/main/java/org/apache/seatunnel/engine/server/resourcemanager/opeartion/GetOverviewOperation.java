@@ -17,15 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
-import org.apache.seatunnel.engine.core.job.JobRegistration;
-import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
-import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.store.FinishedJobStateStore;
-import org.apache.seatunnel.engine.store.JobInfoStateStore;
-import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
-import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.serializable.LegacyResourceTypeIds;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -33,13 +26,10 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
-import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.util.List;
 import java.util.Map;
 
-@Slf4j
 public class GetOverviewOperation extends Operation implements IdentifiedDataSerializable {
 
     private OverviewInfo overviewInfo;
@@ -79,50 +69,7 @@ public class GetOverviewOperation extends Operation implements IdentifiedDataSer
 
     public static OverviewInfo getOverviewInfo(
             SeaTunnelServer server, NodeEngine nodeEngine, Map<String, String> tags) {
-        OverviewInfo overviewInfo = new OverviewInfo();
-        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
-
-        List<SlotProfile> assignedSlots = resourceManager.getAssignedSlots(tags);
-
-        List<SlotProfile> unassignedSlots = resourceManager.getUnassignedSlots(tags);
-        FinishedJobStateStore<JobState, JobStatus> finishedJob =
-                server.getEngineContext().getStateStores().finishedJobStateStore();
-        JobInfoStateStore<JobRegistration> runningJobInfo =
-                server.getEngineContext().getStateStores().jobInfoStateStore();
-        overviewInfo.setTotalSlot(assignedSlots.size() + unassignedSlots.size());
-        overviewInfo.setUnassignedSlot(unassignedSlots.size());
-        overviewInfo.setWorkers(resourceManager.workerCount(tags));
-        overviewInfo.setRunningJobs(
-                runningJobInfo.keys().stream()
-                        .filter(server.getCoordinatorService()::shouldShowAsRunningJob)
-                        .count());
-        overviewInfo.setFailedJobs(
-                finishedJob.values().stream()
-                        .filter(
-                                jobState ->
-                                        jobState.getJobStatus()
-                                                .name()
-                                                .equals(JobStatus.FAILED.toString()))
-                        .count());
-        overviewInfo.setCancelledJobs(
-                finishedJob.values().stream()
-                        .filter(
-                                jobState ->
-                                        jobState.getJobStatus()
-                                                .name()
-                                                .equals(JobStatus.CANCELED.toString()))
-                        .count());
-        overviewInfo.setFinishedJobs(
-                finishedJob.values().stream()
-                        .filter(
-                                jobState ->
-                                        jobState.getJobStatus()
-                                                .name()
-                                                .equals(JobStatus.FINISHED.toString()))
-                        .count());
-        overviewInfo.setPendingJobs(server.getCoordinatorService().getPendingJobCount());
-
-        return overviewInfo;
+        return server.getCoordinatorService().getOverviewInfo(tags);
     }
 
     @Override

@@ -1257,38 +1257,41 @@ public class RestApiIT {
 
     @Test
     public void testOverviewFilterByTag() {
-        Arrays.asList(node2, node1)
-                .forEach(
-                        instance -> {
-                            ports.forEach(
-                                    (key, value) -> {
-                                        given().get(
-                                                        HOST
-                                                                + key
-                                                                + CONTEXT_PATH
-                                                                + RestConstant.REST_URL_OVERVIEW
-                                                                + "?node=node1")
-                                                .then()
-                                                .statusCode(200)
-                                                .body("projectVersion", notNullValue())
-                                                .body("totalSlot", equalTo("20"))
-                                                .body("workers", equalTo("1"));
-                                        given().get(
-                                                        HOST
-                                                                + value
-                                                                + node1Config
-                                                                        .getEngineConfig()
-                                                                        .getHttpConfig()
-                                                                        .getContextPath()
-                                                                + RestConstant.REST_URL_OVERVIEW
-                                                                + "?node=node1")
-                                                .then()
-                                                .statusCode(200)
-                                                .body("projectVersion", notNullValue())
-                                                .body("totalSlot", equalTo("20"))
-                                                .body("workers", equalTo("1"));
-                                    });
-                        });
+        ports.forEach(
+                (memberPort, httpPort) -> {
+                    for (String endpoint :
+                            Arrays.asList(
+                                    HOST
+                                            + memberPort
+                                            + CONTEXT_PATH
+                                            + RestConstant.REST_URL_OVERVIEW,
+                                    HOST
+                                            + httpPort
+                                            + node1Config
+                                                    .getEngineConfig()
+                                                    .getHttpConfig()
+                                                    .getContextPath()
+                                            + RestConstant.REST_URL_OVERVIEW)) {
+                        given().queryParam("node", "node1")
+                                .get(endpoint)
+                                .then()
+                                .statusCode(200)
+                                .body("totalSlot", equalTo("20"))
+                                .body("workers", equalTo("1"));
+
+                        // Tags select worker capacity. Both submitted jobs still count when no
+                        // worker matches.
+                        given().queryParam("node", "missing-worker")
+                                .get(endpoint)
+                                .then()
+                                .statusCode(200)
+                                .body("totalSlot", equalTo("0"))
+                                .body("unassignedSlot", equalTo("0"))
+                                .body("workers", equalTo("0"))
+                                .body("runningJobs", equalTo("1"))
+                                .body("finishedJobs", equalTo("1"));
+                    }
+                });
     }
 
     @Test

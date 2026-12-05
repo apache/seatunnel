@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.cluster.MemberEndpoint;
 
 import org.apache.seatunnel.engine.cluster.ClusterFailures;
 import org.apache.seatunnel.engine.server.master.JobHistory.JobState;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
 import org.apache.seatunnel.engine.store.JobStateStore;
 import org.apache.seatunnel.engine.store.StateTimestampStateStore;
 import org.apache.seatunnel.engine.store.SlotProfileStateStore;
@@ -104,7 +105,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -2230,6 +2230,51 @@ public class JobDispatcher {
                             .orElse(0L));
         }
         return summary;
+    }
+
+    /**
+     * Collects worker capacity for the requested tags and the job counts for this coordinator.
+     * Worker registrations, the pending queue and job history are sampled independently.
+     *
+     * @param tags worker attributes to match, or null or empty to include every worker
+     * @return current capacity and job counts for the cluster overview
+     */
+    public OverviewInfo getOverviewInfo(Map<String, String> tags) {
+        WorkerResourceManager resources = getResourceManager();
+        OverviewInfo overview = new OverviewInfo();
+        int assigned = resources.assignedSlots(tags).size();
+        int available = resources.unassignedSlots(tags).size();
+        overview.setTotalSlot(assigned + available);
+        overview.setUnassignedSlot(available);
+        overview.setWorkers(resources.workerCount(tags));
+        overview.setPendingJobs(getPendingJobCount());
+        overview.setRunningJobs(
+                engineContext.getStateStores().jobInfoStateStore().keys().stream()
+                        .filter(this::shouldShowAsRunningJob)
+                        .count());
+
+        long failed = 0;
+        long cancelled = 0;
+        long finished = 0;
+        for (JobState state : engineContext.getStateStores().finishedJobStateStore().values()) {
+            switch (state.getJobStatus()) {
+                case FAILED:
+                    failed++;
+                    break;
+                case CANCELED:
+                    cancelled++;
+                    break;
+                case FINISHED:
+                    finished++;
+                    break;
+                default:
+                    break;
+            }
+        }
+        overview.setFailedJobs(failed);
+        overview.setCancelledJobs(cancelled);
+        overview.setFinishedJobs(finished);
+        return overview;
     }
 
     public int getPendingJobCount() {
