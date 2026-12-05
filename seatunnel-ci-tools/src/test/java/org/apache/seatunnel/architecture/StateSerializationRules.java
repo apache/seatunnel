@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.ci.architecture;
+package org.apache.seatunnel.architecture;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
