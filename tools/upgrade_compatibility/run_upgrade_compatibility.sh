@@ -614,10 +614,15 @@ latest_checkpoint_id() {
 verify_persisted_job_recovery() {
     local name="persisted-job" job=873102
     local dir="${RUN_DIR}/${name}" released="${RUN_DIR}/${name}/release" upgraded="${RUN_DIR}/${name}/upgraded"
-    local job_conf="${ROOT_DIR}/seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf"
+    local job_conf="${dir}/job.conf" sink="${dir}/output" assertion="${dir}/assert.conf"
     stage "Recover a running 3.1.0 job from its file MapStore"
     stage_mixed_member "${OLD_DIST_DIR}" "${released}" "${name}"
     stage_mixed_member "${CURRENT_DIST_DIR}" "${upgraded}" "${name}"
+    mkdir -p "${sink}"
+    # Keep producing rows across the process boundary. Each of the 20 splits contains five rows.
+    sed -e "s|__SINK_DIR__|${sink}|g" -e 's/split.num = 5/split.num = 20/' \
+        "${SCENARIO_DIR}/job.conf" > "${job_conf}"
+    sed "s|__SINK_DIR__|${sink}|g" "${SCENARIO_DIR}/assert.conf" > "${assertion}"
     cat >> "${released}/config/hazelcast.yaml" <<EOF
   map:
     "engine*":
@@ -648,6 +653,9 @@ EOF
     kill -KILL "${OLD_SERVER_PID}"
     wait "${OLD_SERVER_PID}" 2>/dev/null || true
     OLD_SERVER_PID=""
+    local release_rows
+    release_rows=$(find "${sink}" -maxdepth 1 -name '*.txt' -type f -exec awk 'END {print NR}' {} +)
+    (( ${release_rows:-0} < 100 )) || fail "All test rows had already been committed before the release stopped"
     local map
     for map in engine_runningJobInfo engine_ownedSlotProfilesIMap; do
         find "${dir}/wal/${name}/${map}" -name wal.txt -size +0c -print | grep -q . \
@@ -680,6 +688,18 @@ EOF
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --list > "${dir}/list.log" 2>&1
     awk -v id="${job}" '"job:" $1 == "job:" id && $3 == "RUNNING" { found=1 } END { exit !found }' \
         "${dir}/list.log" || fail "The released client did not observe its recovered job"
+    local rows
+    deadline=$((SECONDS + JOB_TIMEOUT_SECONDS))
+    while true; do
+        rows=$(find "${sink}" -maxdepth 1 -name '*.txt' -type f -exec awk 'END {print NR}' {} +)
+        if (( ${rows:-0} >= 100 )); then
+            break
+        fi
+        (( SECONDS < deadline )) || fail "Recovered job committed ${rows:-0} of 100 rows (${release_rows:-0} before restart)"
+        sleep 1
+    done
+    run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --config "${assertion}" \
+        --name persisted-output-assert > "${dir}/output-assert.log" 2>&1
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --cancel "${job}" > "${dir}/cancel.log" 2>&1
     stop_process "${CURRENT_SERVER_PID}"
     CURRENT_SERVER_PID=""

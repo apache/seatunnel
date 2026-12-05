@@ -37,7 +37,7 @@ job is still running, starts the current `dev` distribution with the same
 checkpoint storage, restores the same job id, and verifies the restored output
 with the `Assert` sink. For 3.1.0 it also stops a running release member, starts
 the upgraded member against its file MapStore, and checks that the recovered
-job advances its checkpoint sequence and remains visible to the release client.
+job advances its checkpoint sequence, remains visible to the release client and commits all 100 output rows across the restart.
 The runner submits a batch job over REST, submits and cancels a streaming job using the packaged CLI over `/zeta/rpc`, and exercises submission, status and
 cancellation from a Java application compiled against 3.1.0. A mixed cluster
 runs a batch job with each version serving as master. For connectors installed
