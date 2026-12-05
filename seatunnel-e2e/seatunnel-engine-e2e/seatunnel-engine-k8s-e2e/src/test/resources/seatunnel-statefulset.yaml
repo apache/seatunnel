@@ -34,7 +34,7 @@ spec:
       serviceAccountName: seatunnel-discovery-e2e
       containers:
         - name: seatunnel
-          image: seatunnel-discovery-e2e:tcp
+          image: seatunnel-discovery-e2e:local
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5801
