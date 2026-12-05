@@ -26,13 +26,14 @@ import java.util.List;
  *
  * <p>A plain committer commits the information of a checkpoint from task memory once the checkpoint
  * completed. When that commit fails, or the task is lost before it runs, the restored task no
- * longer has the information and the checkpoint's data is never committed. For a committer
- * implementing this interface the Zeta engine stores the information in the checkpoint, next to the
- * writer state, and on automatic recovery from that checkpoint calls {@link #restoreCommit(List)}
- * before it creates the writer. In a job the user restored with {@code -r}, only checkpoints that
- * this run completed itself qualify, never the checkpoint the user restored from. Implementing this
- * interface is an opt in: other committers keep their current behavior, and the Flink and Spark
- * translations never call it.
+ * longer has the information and the checkpoint's data is never committed. When the sink also
+ * implements {@link SupportRestorableCommit} and returns true from {@link
+ * SupportRestorableCommit#isCommitRestorable()}, the Zeta engine stores the information in the
+ * checkpoint, next to the writer state, and on automatic recovery from that checkpoint calls {@link
+ * #restoreCommit(List)} before it creates the writer. In a job the user restored with {@code -r},
+ * only checkpoints that this run completed itself qualify, never the checkpoint the user restored
+ * from. Other sinks keep their current behavior, and the Flink and Spark translations never call
+ * it.
  */
 public interface RestorableSinkCommitter<CommitInfoT> extends SinkCommitter<CommitInfoT> {
 

@@ -21,12 +21,14 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.checkpoint.CommitInfoStateKeys;
 import org.apache.seatunnel.engine.server.checkpoint.RestoreRunRecord;
 
 import org.junit.jupiter.api.AfterEach;
@@ -35,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.mockito.Mockito;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
@@ -159,7 +162,7 @@ public class RestorableSinkCommitterTest
                                         ROWS,
                                         CommitTestStore.committedRows.size()
                                                 + CommitTestStore.failedRows.size()));
-        Thread.sleep(3000);
+        awaitCommitAfterLastRestore();
         // Not opted in: no commit info is stored or replayed, the failed transaction stays lost.
         Assertions.assertEquals(0, CommitTestStore.restoreCommitCalls.get());
         Assertions.assertNull(
@@ -171,7 +174,8 @@ public class RestorableSinkCommitterTest
     /**
      * {@code -r} from savepoint K, whose transaction holds rows and was committed when K completed:
      * neither the restore nor a pipeline restore before K+1 completes commits K again, the run's
-     * restore record is in the job state map while it runs and is removed when it ends.
+     * restore record is in the job state map while it runs and is removed when it ends with a
+     * savepoint or is cancelled.
      */
     @Test
     void testRestoredCheckpointIsNotCommittedAgain() throws Exception {
@@ -207,14 +211,41 @@ public class RestorableSinkCommitterTest
                                 Assertions.assertEquals(
                                         JobStatus.RUNNING,
                                         server.getCoordinatorService().getJobStatus(jobId)));
-        Thread.sleep(3000);
+        // A restore commits again before it restores the writer, so both restores seen above are
+        // past that point. No checkpoint follows here (interval 10 minutes), so no commit either.
         Assertions.assertEquals(0, CommitTestStore.restoreCommitCalls.get());
         Assertions.assertEquals(committedBeforeRestore, CommitTestStore.committedRows.size());
         IMap<Object, Object> jobState =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
         String restoreRunKey = "checkpoint_state_" + jobId + "_1_restore_run";
-        Assertions.assertEquals(RestoreRunRecord.start(savepoint), jobState.get(restoreRunKey));
+        RestoreRunRecord firstRun = (RestoreRunRecord) jobState.get(restoreRunKey);
+        Assertions.assertEquals(savepoint, firstRun.getBaselineCheckpointId());
 
+        // The run ends with a savepoint once its tasks write again: its record is removed.
+        int writtenAfterRestore = CommitTestStore.writtenRows.get();
+        await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(() -> CommitTestStore.writtenRows.get() > writtenAfterRestore);
+        server.getCoordinatorService().savePoint(jobId).join();
+        await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.SAVEPOINT_DONE,
+                                        server.getCoordinatorService().getJobStatus(jobId)));
+        await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(() -> Assertions.assertFalse(jobState.containsKey(restoreRunKey)));
+
+        // A new run from that savepoint has its own record, removed when it is cancelled.
+        startJob(jobId, RESTORABLE_SAVEPOINT_CONF, true);
+        await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING,
+                                        server.getCoordinatorService().getJobStatus(jobId)));
+        RestoreRunRecord secondRun = (RestoreRunRecord) jobState.get(restoreRunKey);
+        Assertions.assertTrue(secondRun.getBaselineCheckpointId() > savepoint);
+        Assertions.assertNotEquals(firstRun.getRunToken(), secondRun.getRunToken());
         server.getCoordinatorService().cancelJob(jobId).join();
         await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .untilAsserted(() -> Assertions.assertFalse(jobState.containsKey(restoreRunKey)));
@@ -299,12 +330,27 @@ public class RestorableSinkCommitterTest
         startJob(jobId, conf, false);
     }
 
-    private void awaitCommittedRows(int rows) throws InterruptedException {
+    private void awaitCommittedRows(int rows) {
         await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> Assertions.assertEquals(rows, CommitTestStore.committedRows.size()));
-        // Give a late duplicate commit time to show up.
-        Thread.sleep(3000);
+        awaitCommitAfterLastRestore();
+    }
+
+    /**
+     * Waits until a checkpoint newer than the last writer restore and the failed checkpoint has
+     * been committed. A restore commits its checkpoint again before it restores the writer, so
+     * after this no commit of that restore can still be pending.
+     */
+    private static void awaitCommitAfterLastRestore() {
+        await().atMost(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                CommitTestStore.lastRestoredCheckpointId() >= 0
+                                        && CommitTestStore.lastCommittedCheckpointId()
+                                                > Math.max(
+                                                        CommitTestStore.lastRestoredCheckpointId(),
+                                                        CommitTestStore.failedCheckpointId));
     }
 
     private static void assertEveryRowCommittedOnce() {
@@ -312,5 +358,29 @@ public class RestorableSinkCommitterTest
         Assertions.assertEquals(ROWS, committed.size(), "rows committed: " + committed);
         Assertions.assertEquals(
                 ROWS, new HashSet<>(committed).size(), "a row was committed twice: " + committed);
+    }
+
+    /**
+     * The commit information key follows the sink's declaration only. Deciding it creates no
+     * committer, and a restorable committer without the declaration (Kafka without EXACTLY_ONCE,
+     * Doris without 2PC) keeps the plain path.
+     */
+    @Test
+    void testCommitInfoKeyFollowsTheSinkDeclaration() throws Exception {
+        CommitTestSink declared = Mockito.spy(new CommitTestSink("declared", true));
+        CommitTestSink plain = Mockito.spy(new CommitTestSink("plain", false));
+        CommitTestSink undeclared = Mockito.spy(new CommitTestSink("undeclared", true));
+        Mockito.doReturn(false).when(undeclared).isCommitRestorable();
+
+        Assertions.assertTrue(CommitInfoStateKeys.hasCommitInfo(sinkAction(declared)));
+        Assertions.assertFalse(CommitInfoStateKeys.hasCommitInfo(sinkAction(plain)));
+        Assertions.assertFalse(CommitInfoStateKeys.hasCommitInfo(sinkAction(undeclared)));
+        Mockito.verify(declared, Mockito.never()).createCommitter();
+        Mockito.verify(plain, Mockito.never()).createCommitter();
+        Mockito.verify(undeclared, Mockito.never()).createCommitter();
+    }
+
+    private static SinkAction<?, ?, ?, ?> sinkAction(CommitTestSink sink) {
+        return new SinkAction<>(1L, "sink", sink, Collections.emptySet(), Collections.emptySet());
     }
 }

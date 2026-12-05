@@ -439,7 +439,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         runningJobStateIMap.put(pipelineLocation, "pipeline");
         runningJobStateIMap.put(taskGroupLocation, "task");
         runningJobStateIMap.put(checkpointStateKey, "checkpoint");
-        runningJobStateIMap.put(restoreRunKey, RestoreRunRecord.start(5L).withCompleted(6L));
+        runningJobStateIMap.put(restoreRunKey, RestoreRunRecord.of(5L, "run-token"));
 
         Long[] jobStateTimestamps = new Long[JobStatus.values().length];
         jobStateTimestamps[JobStatus.SCHEDULED.ordinal()] = 10L;

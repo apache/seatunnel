@@ -46,6 +46,7 @@ import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CommitInfoStateKeys;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.ConnectorMetricsCalcContext;
@@ -131,7 +132,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     /**
      * Whether this sink stores its commit information in each checkpoint and commits it again on
-     * restore; the same predicate as {@link SinkAction#hasRestorableCommitter()}, which the master
+     * restore; the same predicate as {@link CommitInfoStateKeys#hasCommitInfo}, which the master
      * used to register the state key.
      */
     private boolean restorableCommitter;
@@ -246,10 +247,16 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         this.writerStateSerializer = sinkAction.getSink().getWriterStateSerializer();
         this.committer = sinkAction.getSink().createCommitter();
         this.lastCommitInfo = Optional.empty();
-        this.restorableCommitter =
-                committer.isPresent()
-                        && committer.get() instanceof RestorableSinkCommitter
-                        && commitInfoSerializer.isPresent();
+        this.restorableCommitter = CommitInfoStateKeys.hasCommitInfo(sinkAction);
+        if (restorableCommitter
+                && !(committer.isPresent() && committer.get() instanceof RestorableSinkCommitter)) {
+            throw new IllegalStateException(
+                    String.format(
+                            "Sink %s declares a restorable commit, but its committer is %s, not a %s",
+                            sinkAction.getName(),
+                            committer.map(c -> c.getClass().getName()).orElse("missing"),
+                            RestorableSinkCommitter.class.getSimpleName()));
+        }
     }
 
     /**
@@ -386,9 +393,9 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
      * writer context and row-error handling are initialized before writer creation.
      *
      * <p>For a sink with a restorable committer the list can also hold the commit information of
-     * the restored checkpoint (key {@link ActionStateKey#ofCommitInfo}). It is committed again
-     * through {@link RestorableSinkCommitter#restoreCommit(List)} before the writer is created, as
-     * the aggregated committer does on restore, so a commit that failed or never ran after that
+     * the restored checkpoint (key {@link CommitInfoStateKeys#of}). It is committed again through
+     * {@link RestorableSinkCommitter#restoreCommit(List)} before the writer is created, as the
+     * aggregated committer does on restore, so a commit that failed or never ran after that
      * checkpoint completed is not lost. A failure fails this restore attempt.
      *
      * @param actionStateList checkpoint state assigned to this sink action
@@ -397,7 +404,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     @Override
     public void restoreState(List<ActionSubtaskState> actionStateList) throws Exception {
         ActionStateKey writerStateKey = ActionStateKey.of(sinkAction);
-        ActionStateKey commitInfoKey = ActionStateKey.ofCommitInfo(sinkAction);
+        ActionStateKey commitInfoKey = CommitInfoStateKeys.of(sinkAction);
         restoreCommitInfo(
                 actionStateList.stream()
                         .filter(state -> commitInfoKey.equals(state.getStateKey()))
@@ -889,7 +896,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     // it again when the commit after completion fails or never runs.
                     runningTask.addState(
                             barrier,
-                            ActionStateKey.ofCommitInfo(sinkAction),
+                            CommitInfoStateKeys.of(sinkAction),
                             lastCommitInfo.isPresent()
                                     ? serializeStates(
                                             commitInfoSerializer.get(),

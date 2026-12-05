@@ -18,18 +18,19 @@
 package org.apache.seatunnel.engine.server.checkpoint;
 
 import java.io.Serializable;
-import java.util.Arrays;
+import java.util.Objects;
 
 /**
- * The checkpoints of one pipeline that a job run started with {@code -r} completed itself.
+ * The identity of one pipeline's run that the user started with {@code -r}.
  *
  * <p>A restorable sink committer stores its commit information in the checkpoint, and an automatic
  * recovery commits it again. For a job the user restored from checkpoint K, that must not happen
- * for K: K was chosen by the user and its transactions may have expired long ago. A master that
- * takes over cannot tell from the restored checkpoint alone whether it is K or a checkpoint of this
- * run, so the coordinator records the checkpoints of the run in the job state IMap: the record is
- * written before the job is deployed, and every completed checkpoint is added before it is stored.
- * Commit information is replayed only for a checkpoint listed here.
+ * for K, nor for any checkpoint an earlier run left behind: K was chosen by the user, and a
+ * checkpoint id can be reused by a later run started from the same savepoint. So every run started
+ * with {@code -r} gets a random token, kept in the job state IMap before the job is deployed, and
+ * each checkpoint the run stores carries that token (see {@link
+ * CompletedCheckpoint#getRestoreRunToken()}). A master that takes over reads the token back from
+ * the IMap, and commit information is replayed only from a stored checkpoint with the same token.
  *
  * <p>Instances are immutable.
  */
@@ -43,47 +44,25 @@ public final class RestoreRunRecord implements Serializable {
     /** The checkpoint the user restored the job from, or {@link #NO_BASELINE}. */
     private final long baselineCheckpointId;
 
-    /** Ids of the checkpoints this run completed and may still restore from, ascending. */
-    private final long[] runCheckpointIds;
+    /** The token of this run, stamped on every checkpoint it stores. */
+    private final String runToken;
 
-    private RestoreRunRecord(long baselineCheckpointId, long[] runCheckpointIds) {
+    private RestoreRunRecord(long baselineCheckpointId, String runToken) {
         this.baselineCheckpointId = baselineCheckpointId;
-        this.runCheckpointIds = runCheckpointIds;
+        this.runToken = Objects.requireNonNull(runToken, "runToken");
     }
 
-    /** The record of a run that has not completed a checkpoint yet. */
-    public static RestoreRunRecord start(long baselineCheckpointId) {
-        return new RestoreRunRecord(baselineCheckpointId, new long[0]);
+    /** The record of a run that restored the given checkpoint and has the given token. */
+    public static RestoreRunRecord of(long baselineCheckpointId, String runToken) {
+        return new RestoreRunRecord(baselineCheckpointId, runToken);
     }
 
     public long getBaselineCheckpointId() {
         return baselineCheckpointId;
     }
 
-    /** Whether this run completed the checkpoint, so its commit information may be replayed. */
-    public boolean isCompletedByRun(long checkpointId) {
-        return Arrays.binarySearch(runCheckpointIds, checkpointId) >= 0;
-    }
-
-    /** A copy that also lists the checkpoint. */
-    public RestoreRunRecord withCompleted(long checkpointId) {
-        if (isCompletedByRun(checkpointId)) {
-            return this;
-        }
-        long[] ids = Arrays.copyOf(runCheckpointIds, runCheckpointIds.length + 1);
-        ids[ids.length - 1] = checkpointId;
-        Arrays.sort(ids);
-        return new RestoreRunRecord(baselineCheckpointId, ids);
-    }
-
-    /**
-     * A copy without the checkpoints older than the given stored one: once a checkpoint is stored,
-     * a restore picks it or a newer one, so the older ids can no longer be needed.
-     */
-    public RestoreRunRecord retainFrom(long storedCheckpointId) {
-        long[] ids =
-                Arrays.stream(runCheckpointIds).filter(id -> id >= storedCheckpointId).toArray();
-        return new RestoreRunRecord(baselineCheckpointId, ids);
+    public String getRunToken() {
+        return runToken;
     }
 
     @Override
@@ -95,21 +74,16 @@ public final class RestoreRunRecord implements Serializable {
             return false;
         }
         RestoreRunRecord that = (RestoreRunRecord) o;
-        return baselineCheckpointId == that.baselineCheckpointId
-                && Arrays.equals(runCheckpointIds, that.runCheckpointIds);
+        return baselineCheckpointId == that.baselineCheckpointId && runToken.equals(that.runToken);
     }
 
     @Override
     public int hashCode() {
-        return 31 * Long.hashCode(baselineCheckpointId) + Arrays.hashCode(runCheckpointIds);
+        return 31 * Long.hashCode(baselineCheckpointId) + runToken.hashCode();
     }
 
     @Override
     public String toString() {
-        return "RestoreRunRecord{baseline="
-                + baselineCheckpointId
-                + ", runCheckpoints="
-                + Arrays.toString(runCheckpointIds)
-                + '}';
+        return "RestoreRunRecord{baseline=" + baselineCheckpointId + ", runToken=" + runToken + '}';
     }
 }

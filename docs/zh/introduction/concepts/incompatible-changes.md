@@ -211,9 +211,9 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
 ### Zeta：Kafka 与 Doris Sink 在自动恢复时再次提交 checkpoint 的事务
 
 - **行为变更：提交失败或未执行的 checkpoint 会在恢复时被提交，否则恢复失败**
-  - **影响组件**：使用 Kafka Sink（`semantics = EXACTLY_ONCE`）或 Doris Sink（`sink.enable-2pc = true`）的 Zeta 作业。新增 API `RestorableSinkCommitter`，目前只有这两个提交器实现。Flink 与 Spark 不受影响。
+  - **影响组件**：使用 Kafka Sink（`semantics = EXACTLY_ONCE`）或 Doris Sink（`sink.enable-2pc = true`）的 Zeta 作业。新增 API `SupportRestorableCommit` 与 `RestorableSinkCommitter`；目前只有这两个 Sink 在上述模式下选择加入。Flink 与 Spark 不受影响。
   - **描述**：这些 Sink 在 checkpoint 完成后从任务内存中提交该 checkpoint 的事务。当该提交失败，或者 worker 在提交前停止时，恢复后的管道会从该 checkpoint 之后继续执行，而该事务永远不会被提交，其数据因此丢失。现在每个 checkpoint 还会在额外的状态 key 下保存提交信息，从该 checkpoint 的自动恢复（管道恢复或 master 切换）会在创建 writer 之前再次提交该事务。
-  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。无法再提交的事务（Kafka：已中止、已超时或 transactional id 已过期；Doris：已中止或已取消）现在会使本次恢复失败，`job.retry.times` 用尽后作业失败，而不是在缺少这些数据的情况下继续运行。由用户发起的恢复（`-r`）永远不会提交其恢复所用 checkpoint 的事务，该次运行之后的自动恢复只会再次提交本次运行自己完成的 checkpoint。此变更之前写入的 checkpoint 没有该额外 key，按原方式恢复；旧版本引擎会忽略该 key。
+  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。无法再提交的事务（Kafka：已中止、已超时或 transactional id 已过期；Doris：已中止或已取消）现在会使本次恢复失败，`job.retry.times` 用尽后作业失败，而不是在缺少这些数据的情况下继续运行。由用户发起的恢复（`-r`）永远不会提交其恢复所用 checkpoint 的事务，该次运行之后的自动恢复只会再次提交本次运行自己完成的 checkpoint。此变更之前写入的 checkpoint 没有该额外 key，按原方式恢复；旧版本引擎会忽略该 key 以及随其保存的运行 token。
   - **迁移指南**：无需修改配置。对于 Kafka，请让 `transaction.timeout.ms` 长于一次恢复可能花费的时间，使恢复出的 checkpoint 的事务在再次提交时仍处于打开状态。
 
 ### JSON 格式：`ARRAY` 与 `MAP` 字段拒绝容器类型不匹配的值

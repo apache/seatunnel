@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.SupportRestorableCommit;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import java.io.IOException;
@@ -35,11 +36,13 @@ import java.util.Optional;
 /**
  * A transactional test sink with writer state and a plain committer only, the shape of Kafka
  * EXACTLY_ONCE and Doris 2PC. Each checkpoint's rows form one transaction that becomes visible only
- * when committed. With {@code restorable} its committer is a {@link RestorableSinkCommitter}.
+ * when committed. With {@code restorable} it declares {@link SupportRestorableCommit} and its
+ * committer is a {@link RestorableSinkCommitter}.
  */
 public class CommitTestSink
         implements SeaTunnelSink<
-                SeaTunnelRow, CommitTestSink.State, CommitTestSink.CommitInfo, Void> {
+                        SeaTunnelRow, CommitTestSink.State, CommitTestSink.CommitInfo, Void>,
+                SupportRestorableCommit {
 
     private final String pluginName;
     private final boolean restorable;
@@ -74,6 +77,11 @@ public class CommitTestSink
     @Override
     public Optional<Serializer<State>> getWriterStateSerializer() {
         return Optional.of(new DefaultSerializer<>());
+    }
+
+    @Override
+    public boolean isCommitRestorable() {
+        return restorable;
     }
 
     @Override

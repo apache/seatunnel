@@ -23,10 +23,13 @@ import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.SupportRestorableCommit;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSemantics;
+import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaSinkState;
@@ -41,7 +44,8 @@ import java.util.Optional;
  */
 public class KafkaSink
         implements SeaTunnelSink<
-                SeaTunnelRow, KafkaSinkState, KafkaCommitInfo, KafkaAggregatedCommitInfo> {
+                        SeaTunnelRow, KafkaSinkState, KafkaCommitInfo, KafkaAggregatedCommitInfo>,
+                SupportRestorableCommit {
 
     private final ReadonlyConfig pluginConfig;
     private final SeaTunnelRowType seaTunnelRowType;
@@ -74,6 +78,14 @@ public class KafkaSink
     @Override
     public Optional<SinkCommitter<KafkaCommitInfo>> createCommitter() {
         return Optional.of(new KafkaSinkCommitter(pluginConfig));
+    }
+
+    /**
+     * Only {@code EXACTLY_ONCE} prepares a transaction per checkpoint that can be committed again.
+     */
+    @Override
+    public boolean isCommitRestorable() {
+        return KafkaSemantics.EXACTLY_ONCE == pluginConfig.get(KafkaSinkOptions.SEMANTICS);
     }
 
     @Override

@@ -35,27 +35,9 @@ import java.io.Serializable;
 @NoArgsConstructor
 @EqualsAndHashCode
 public class ActionStateKey implements Serializable {
-    private static final String COMMIT_INFO_SUFFIX = " - commit info";
-
     private String name;
 
     public static ActionStateKey of(Action action) {
         return new ActionStateKey("ActionStateKey - " + action.getName());
-    }
-
-    /**
-     * The key of the commit information a sink with a restorable committer stores in each
-     * checkpoint, next to its writer state under {@link #of(Action)}.
-     */
-    public static ActionStateKey ofCommitInfo(Action sinkAction) {
-        return new ActionStateKey("ActionStateKey - " + sinkAction.getName() + COMMIT_INFO_SUFFIX);
-    }
-
-    /**
-     * Whether the key was made by {@link #ofCommitInfo(Action)}. A static helper rather than a
-     * bean-style method, so the key's serialized forms gain no property.
-     */
-    public static boolean isCommitInfoKey(ActionStateKey key) {
-        return key.getName() != null && key.getName().endsWith(COMMIT_INFO_SUFFIX);
     }
 }

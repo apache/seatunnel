@@ -27,10 +27,12 @@ import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.TransactionState;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TransactionalIdNotFoundException;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 
@@ -52,7 +54,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * What {@link KafkaSinkCommitter#restoreCommit} does against a real broker for each state the
@@ -72,6 +78,7 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
     private static final long ID_EXPIRATION_MS = 20000;
 
     private KafkaContainer kafka;
+    private AdminClient admin;
     private KafkaSinkCommitter committer;
 
     @BeforeAll
@@ -91,21 +98,23 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
                         .withLogConsumer(
                                 new Slf4jLogConsumer(DockerLoggerFactory.getLogger(IMAGE)));
         kafka.start();
-        try (AdminClient admin =
+        admin =
                 AdminClient.create(
                         Collections.singletonMap(
                                 AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
-                                kafka.getBootstrapServers()))) {
-            admin.createTopics(Collections.singleton(new NewTopic(TOPIC, 1, (short) 1)))
-                    .all()
-                    .get(30, TimeUnit.SECONDS);
-        }
+                                kafka.getBootstrapServers()));
+        admin.createTopics(Collections.singleton(new NewTopic(TOPIC, 1, (short) 1)))
+                .all()
+                .get(30, TimeUnit.SECONDS);
         committer = new KafkaSinkCommitter(ReadonlyConfig.fromMap(new HashMap<>()));
     }
 
     @AfterAll
     @Override
     public void tearDown() {
+        if (admin != null) {
+            admin.close();
+        }
         if (kafka != null) {
             kafka.stop();
         }
@@ -113,58 +122,76 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
 
     @Test
     public void testCommittedTransactionIsCommittedAgainAndVisibleOnce() throws Exception {
-        KafkaCommitInfo info = writeOpenTransaction("restore-committed", 3, 60000);
-        committer.commit(Collections.singletonList(info));
+        OpenTransaction txn = writeOpenTransaction("restore-committed", 3, 60000);
+        committer.commit(Collections.singletonList(txn.info));
         // The commit after checkpoint completion ran; the recovery commits the same info again.
-        committer.restoreCommit(Collections.singletonList(info));
-        committer.restoreCommit(Collections.singletonList(info));
-        Assertions.assertEquals(3, committedRows("restore-committed"));
+        committer.restoreCommit(Collections.singletonList(txn.info));
+        committer.restoreCommit(Collections.singletonList(txn.info));
+        Assertions.assertEquals(3, committedRows(txn));
     }
 
     @Test
     public void testOpenTransactionIsCommittedOnRestore() throws Exception {
-        KafkaCommitInfo info = writeOpenTransaction("restore-open", 2, 60000);
+        OpenTransaction txn = writeOpenTransaction("restore-open", 2, 60000);
         // The commit after checkpoint completion never ran (failed or lost with its worker).
-        committer.restoreCommit(Collections.singletonList(info));
-        Assertions.assertEquals(2, committedRows("restore-open"));
+        committer.restoreCommit(Collections.singletonList(txn.info));
+        Assertions.assertEquals(2, committedRows(txn));
     }
 
     @Test
     public void testAbortedTransactionFailsTheRestore() throws Exception {
-        KafkaCommitInfo info = writeOpenTransaction("restore-aborted", 2, 60000);
-        committer.abort(Collections.singletonList(info));
+        OpenTransaction txn = writeOpenTransaction("restore-aborted", 2, 60000);
+        committer.abort(Collections.singletonList(txn.info));
         Assertions.assertThrows(
-                IOException.class, () -> committer.restoreCommit(Collections.singletonList(info)));
-        Assertions.assertEquals(0, committedRows("restore-aborted"));
+                IOException.class,
+                () -> committer.restoreCommit(Collections.singletonList(txn.info)));
+        Assertions.assertEquals(0, committedRows(txn));
     }
 
     @Test
     public void testTimedOutTransactionFailsTheRestore() throws Exception {
-        KafkaCommitInfo info = writeOpenTransaction("restore-timed-out", 2, TRANSACTION_TIMEOUT_MS);
+        OpenTransaction txn = writeOpenTransaction("restore-timed-out", 2, TRANSACTION_TIMEOUT_MS);
         // Past transaction.timeout.ms the broker aborts the transaction and fences its epoch.
-        Thread.sleep(TRANSACTION_TIMEOUT_MS * 4L);
+        awaitTransactionState("restore-timed-out", TransactionState.COMPLETE_ABORT);
         Assertions.assertThrows(
-                IOException.class, () -> committer.restoreCommit(Collections.singletonList(info)));
-        Assertions.assertEquals(0, committedRows("restore-timed-out"));
+                IOException.class,
+                () -> committer.restoreCommit(Collections.singletonList(txn.info)));
+        Assertions.assertEquals(0, committedRows(txn));
     }
 
     @Test
     public void testExpiredTransactionalIdFailsTheRestore() throws Exception {
-        KafkaCommitInfo info = writeOpenTransaction("restore-expired", 2, 60000);
-        committer.commit(Collections.singletonList(info));
+        OpenTransaction txn = writeOpenTransaction("restore-expired", 2, 60000);
+        committer.commit(Collections.singletonList(txn.info));
         // Past transactional.id.expiration.ms the broker forgets the producer id of the id.
-        Thread.sleep(ID_EXPIRATION_MS + 10000);
+        awaitTransactionalIdExpired("restore-expired");
         Assertions.assertThrows(
-                IOException.class, () -> committer.restoreCommit(Collections.singletonList(info)));
-        Assertions.assertEquals(2, committedRows("restore-expired"));
+                IOException.class,
+                () -> committer.restoreCommit(Collections.singletonList(txn.info)));
+        Assertions.assertEquals(2, committedRows(txn));
+    }
+
+    /** A transaction left open by a writer: its commit information and its last offset. */
+    private static final class OpenTransaction {
+        private final String transactionId;
+        private final KafkaCommitInfo info;
+        private final long lastOffset;
+
+        private OpenTransaction(String transactionId, KafkaCommitInfo info, long lastOffset) {
+            this.transactionId = transactionId;
+            this.info = info;
+            this.lastOffset = lastOffset;
+        }
     }
 
     /**
      * Writes rows in a transaction and keeps it open, as {@code KafkaSinkWriter#prepareCommit}
-     * does, and returns the commit information it would put into the checkpoint. The producer is
-     * force-closed so it does not abort the transaction, like a writer whose worker stopped.
+     * does, and returns the commit information it would put into the checkpoint with the offset of
+     * its last row. The producer is force-closed so it does not abort the transaction, like a
+     * writer whose worker stopped.
      */
-    private KafkaCommitInfo writeOpenTransaction(String transactionId, int rows, int timeoutMs) {
+    private OpenTransaction writeOpenTransaction(String transactionId, int rows, int timeoutMs)
+            throws Exception {
         Properties properties = new Properties();
         properties.put("bootstrap.servers", kafka.getBootstrapServers());
         properties.put("key.serializer", StringSerializer.class.getName());
@@ -175,10 +202,15 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
                 new KafkaInternalProducer<>(properties, transactionId);
         producer.initTransactions();
         producer.beginTransaction();
+        long lastOffset = -1;
         for (int i = 0; i < rows; i++) {
-            producer.send(new ProducerRecord<>(TOPIC, transactionId, transactionId + "-" + i));
+            lastOffset =
+                    producer.send(
+                                    new ProducerRecord<>(
+                                            TOPIC, transactionId, transactionId + "-" + i))
+                            .get(30, TimeUnit.SECONDS)
+                            .offset();
         }
-        producer.flush();
         KafkaCommitInfo info =
                 new KafkaCommitInfo(
                         transactionId,
@@ -187,11 +219,45 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
                         producer.getEpoch(),
                         producer.isTxnStarted());
         producer.close(Duration.ZERO);
-        return info;
+        return new OpenTransaction(transactionId, info, lastOffset);
     }
 
-    /** Rows of one transaction that a read_committed consumer sees. */
-    private int committedRows(String transactionId) {
+    private void awaitTransactionState(String transactionId, TransactionState state) {
+        await().atMost(60, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        state,
+                                        admin.describeTransactions(
+                                                        Collections.singleton(transactionId))
+                                                .description(transactionId)
+                                                .get(10, TimeUnit.SECONDS)
+                                                .state()));
+    }
+
+    private void awaitTransactionalIdExpired(String transactionId) {
+        await().atMost(ID_EXPIRATION_MS + 60000, TimeUnit.MILLISECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .until(
+                        () -> {
+                            try {
+                                admin.describeTransactions(Collections.singleton(transactionId))
+                                        .description(transactionId)
+                                        .get(10, TimeUnit.SECONDS);
+                                return false;
+                            } catch (ExecutionException e) {
+                                return e.getCause() instanceof TransactionalIdNotFoundException;
+                            }
+                        });
+    }
+
+    /**
+     * Rows of the transaction that a read_committed consumer sees. It first waits until the last
+     * stable offset is past the transaction's last row, so the broker has decided the transaction,
+     * then reads every record below that offset.
+     */
+    private int committedRows(OpenTransaction txn) {
         Properties properties = new Properties();
         properties.put("bootstrap.servers", kafka.getBootstrapServers());
         properties.put("key.deserializer", StringDeserializer.class.getName());
@@ -202,17 +268,29 @@ public class KafkaRestoreCommitIT extends TestSuiteBase implements TestResource 
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(properties)) {
             TopicPartition partition = new TopicPartition(TOPIC, 0);
             consumer.assign(Collections.singletonList(partition));
+            // With read_committed, the end offset is the last stable offset.
+            AtomicLong lastStableOffset = new AtomicLong();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                lastStableOffset.set(
+                                        consumer.endOffsets(Collections.singleton(partition))
+                                                .get(partition));
+                                return lastStableOffset.get() > txn.lastOffset;
+                            });
             consumer.seekToBeginning(Collections.singletonList(partition));
-            long idleUntil = System.currentTimeMillis() + 4000;
-            while (System.currentTimeMillis() < idleUntil) {
-                for (ConsumerRecord<String, String> record :
-                        consumer.poll(Duration.ofMillis(500))) {
-                    if (transactionId.equals(record.key())) {
-                        rows.add(record.value());
-                    }
-                    idleUntil = System.currentTimeMillis() + 4000;
-                }
-            }
+            await().atMost(60, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                for (ConsumerRecord<String, String> record :
+                                        consumer.poll(Duration.ofMillis(500))) {
+                                    if (record.offset() < lastStableOffset.get()
+                                            && txn.transactionId.equals(record.key())) {
+                                        rows.add(record.value());
+                                    }
+                                }
+                                return consumer.position(partition) >= lastStableOffset.get();
+                            });
         }
         return rows.size();
     }

@@ -18,8 +18,8 @@
 package org.apache.seatunnel.engine.server.dag.execution;
 
 import org.apache.seatunnel.engine.core.dag.actions.Action;
-import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.CommitInfoStateKeys;
 
 import java.util.HashMap;
 import java.util.List;
@@ -54,17 +54,16 @@ public class Pipeline {
 
     /**
      * Returns every checkpoint state key of this pipeline with the parallelism of its action. A
-     * sink with a restorable committer has a second key for its commit information, see {@link
-     * ActionStateKey#ofCommitInfo(Action)}.
+     * sink that stores its commit information has a second key for it, see {@link
+     * CommitInfoStateKeys#hasCommitInfo(Action)}.
      */
     public Map<ActionStateKey, Integer> getActions() {
         Map<ActionStateKey, Integer> actions = new HashMap<>();
         for (ExecutionVertex vertex : vertexes.values()) {
             Action action = vertex.getAction();
             putUnique(actions, ActionStateKey.of(action), action.getParallelism());
-            if (action instanceof SinkAction
-                    && ((SinkAction<?, ?, ?, ?>) action).hasRestorableCommitter()) {
-                putUnique(actions, ActionStateKey.ofCommitInfo(action), action.getParallelism());
+            if (CommitInfoStateKeys.hasCommitInfo(action)) {
+                putUnique(actions, CommitInfoStateKeys.of(action), action.getParallelism());
             }
         }
         return actions;

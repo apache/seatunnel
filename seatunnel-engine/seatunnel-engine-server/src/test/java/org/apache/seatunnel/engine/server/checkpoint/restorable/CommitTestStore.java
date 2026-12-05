@@ -137,5 +137,22 @@ public final class CommitTestStore {
         }
     }
 
+    /** The highest checkpoint id with a committed transaction, or -1. */
+    public static long lastCommittedCheckpointId() {
+        return committedTxns.keySet().stream()
+                .mapToLong(key -> Long.parseLong(key.substring(0, key.indexOf('/'))))
+                .max()
+                .orElse(-1L);
+    }
+
+    /** The checkpoint the last restored writer was restored from, or -1. */
+    public static long lastRestoredCheckpointId() {
+        synchronized (restoredWriterCheckpointIds) {
+            return restoredWriterCheckpointIds.isEmpty()
+                    ? -1L
+                    : restoredWriterCheckpointIds.get(restoredWriterCheckpointIds.size() - 1);
+        }
+    }
+
     private CommitTestStore() {}
 }

@@ -18,8 +18,14 @@
 package org.apache.seatunnel.connectors.doris.sink.committer;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
+import org.apache.seatunnel.connectors.doris.sink.DorisSink;
 import org.apache.seatunnel.connectors.doris.util.HttpUtil;
 
 import org.apache.http.Header;
@@ -439,6 +445,39 @@ public class DorisCommitterTest {
                                                 new DorisCommitInfo(
                                                         "fe1:8030", "test_db", 15L, "job_label"))));
         Assertions.assertTrue(exception.getMessage().contains("transaction [15] not found"));
+    }
+
+    /** Only with 2PC does the writer pre-commit a transaction per checkpoint to commit again. */
+    @Test
+    public void testOnlyTwoPhaseCommitDeclaresARestorableCommit() {
+        Assertions.assertTrue(dorisSink(true).isCommitRestorable());
+        Assertions.assertFalse(dorisSink(false).isCommitRestorable());
+        Assertions.assertFalse(dorisSink(null).isCommitRestorable());
+    }
+
+    private DorisSink dorisSink(Boolean enable2PC) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("fenodes", "fe1:8030");
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "test_db");
+        options.put("table", "test_table");
+        options.put("sink.label-prefix", "test_job");
+        if (enable2PC != null) {
+            options.put("sink.enable-2pc", enable2PC);
+        }
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("doris", "test_db", "test_table"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.INT_TYPE, 0, true, null, null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        return new DorisSink(ReadonlyConfig.fromMap(options), table);
     }
 
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {

@@ -18,6 +18,12 @@
 package org.apache.seatunnel.connectors.seatunnel.kafka.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSemantics;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 
 import org.junit.jupiter.api.Assertions;
@@ -26,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.Properties;
 
 class KafkaSinkCommitterTest {
@@ -50,5 +57,34 @@ class KafkaSinkCommitterTest {
 
         Assertions.assertTrue(exception.getMessage().contains("seatunnel-7-1"));
         Assertions.assertTrue(exception.getCause() instanceof RuntimeException);
+    }
+
+    /** Only EXACTLY_ONCE prepares a transaction per checkpoint, so only it declares a restore. */
+    @Test
+    void testOnlyExactlyOnceDeclaresARestorableCommit() {
+        Assertions.assertTrue(sink(KafkaSemantics.EXACTLY_ONCE).isCommitRestorable());
+        Assertions.assertFalse(sink(KafkaSemantics.AT_LEAST_ONCE).isCommitRestorable());
+        Assertions.assertFalse(sink(KafkaSemantics.NON).isCommitRestorable());
+        Assertions.assertFalse(sink(null).isCommitRestorable());
+    }
+
+    private static KafkaSink sink(KafkaSemantics semantics) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("topic", "test_topic");
+        if (semantics != null) {
+            options.put("semantics", semantics.name());
+        }
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("test", "db", "t"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.INT_TYPE, 0, true, null, null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        return new KafkaSink(ReadonlyConfig.fromMap(options), table);
     }
 }

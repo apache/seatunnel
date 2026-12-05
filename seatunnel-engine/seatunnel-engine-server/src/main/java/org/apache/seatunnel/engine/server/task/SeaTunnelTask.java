@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.CommitInfoStateKeys;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
@@ -442,15 +443,14 @@ public abstract class SeaTunnelTask extends AbstractTask {
 
     /**
      * Returns the checkpoint state keys this task reports: one per action, plus the commit
-     * information key of a sink with a restorable committer.
+     * information key of a sink that stores it, see {@link CommitInfoStateKeys#hasCommitInfo}.
      */
     public Set<ActionStateKey> getActionStateKeys() {
         return getFlowInfo(
                 (action, set) -> {
                     set.add(ActionStateKey.of(action));
-                    if (action instanceof SinkAction
-                            && ((SinkAction<?, ?, ?, ?>) action).hasRestorableCommitter()) {
-                        set.add(ActionStateKey.ofCommitInfo(action));
+                    if (CommitInfoStateKeys.hasCommitInfo(action)) {
+                        set.add(CommitInfoStateKeys.of(action));
                     }
                 });
     }
@@ -653,7 +653,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                                     // The sink separates its commit information by key.
                                     states.addAll(
                                             stateMap.getOrDefault(
-                                                    ActionStateKey.ofCommitInfo(action),
+                                                    CommitInfoStateKeys.of(action),
                                                     Collections.emptyList()));
                                 }
                                 actionFlowLifeCycle.restoreState(states);
