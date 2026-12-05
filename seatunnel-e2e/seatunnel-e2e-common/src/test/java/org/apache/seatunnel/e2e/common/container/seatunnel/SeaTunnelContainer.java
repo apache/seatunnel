@@ -96,6 +96,15 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
     // for the post-job thread-leak checks, and those tools are absent from JRE-only images.
     protected static final String JDK_DOCKER_IMAGE = "eclipse-temurin:11-jdk";
     private static final String CLIENT_SHELL = "seatunnel.sh";
+    /**
+     * Log line emitted once a cluster process serves jobs.
+     *
+     * <p>The Hazelcast plane logs the first worker registration from the resource manager; the
+     * quorum plane registers workers over its own protocol and logs the process start instead.
+     */
+    private static final String SERVER_READY_LOG =
+            ".*(received new worker register:|Quorum cluster process started).*";
+
     private static final String CONNECTOR_DIRECTORY = "/tmp/seatunnel/connectors";
     private static final String RUNTIME_LIBRARY_DIRECTORY = "/tmp/seatunnel/lib";
     private static final int REST_REQUEST_TIMEOUT_MILLIS = 5_000;
@@ -146,7 +155,7 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                                 HOST_VOLUME_MOUNT_PATH,
                                 CONTAINER_VOLUME_MOUNT_PATH,
                                 BindMode.READ_WRITE)
-                        .waitingFor(Wait.forLogMessage(".*received new worker register:.*", 1));
+                        .waitingFor(Wait.forLogMessage(SERVER_READY_LOG, 1));
         copySeaTunnelStarterToContainer(server);
         server.withCopyFileToContainer(
                 MountableFile.forHostPath(
@@ -214,7 +223,7 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                                 new Slf4jLogConsumer(
                                         DockerLoggerFactory.getLogger(
                                                 "seatunnel-engine:" + JDK_DOCKER_IMAGE)))
-                        .waitingFor(Wait.forLogMessage(".*received new worker register:.*", 1));
+                        .waitingFor(Wait.forLogMessage(SERVER_READY_LOG, 1));
         copySeaTunnelStarterToContainer(server);
 
         server.withCopyFileToContainer(
@@ -674,6 +683,12 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                 || s.startsWith("seatunnel-coordinator-service")
                 || s.startsWith("seatunnel-metrics-fetch-")
                 || s.startsWith("pending-job-schedule-runner")
+                // Engine singleton reaper for the in-memory finished-job store. It is created
+                // lazily when the first job finishes and runs for the life of the cluster.
+                || s.startsWith("seatunnel-finished-job-expiry-")
+                // Per-controller monitor thread of the quorum control plane. Scheduled executors
+                // start their worker on first use, so it appears after the job, not before it.
+                || s.startsWith("seatunnel-quorum-controller-monitor-")
                 || s.startsWith("GC task thread")
                 || s.contains("CompilerThread")
                 || s.startsWith("SeaTunnel-CompletableFuture-Thread-")
@@ -739,7 +754,20 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
         }
     }
 
+    /**
+     * Whether the cluster in this fixture exposes the Hazelcast REST map that lists live threads
+     * with their class loaders. Clusters running on another control plane answer {@code false}, and
+     * the post-job inspection then relies on thread names alone instead of failing on the missing
+     * endpoint.
+     */
+    protected boolean hasHazelcastRestThreadMap() {
+        return true;
+    }
+
     private Map<String, String> getThreadClassLoader() throws IOException {
+        if (!hasHazelcastRestThreadMap()) {
+            return Collections.emptyMap();
+        }
         // Resolve the mapped REST endpoint at runtime so E2E clusters do not collide and remote
         // Docker hosts remain reachable.
         HttpGet get =
