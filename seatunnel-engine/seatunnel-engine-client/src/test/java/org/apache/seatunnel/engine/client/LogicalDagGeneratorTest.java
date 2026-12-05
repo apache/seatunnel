@@ -23,7 +23,6 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
-import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
@@ -49,7 +48,6 @@ import org.mockito.ArgumentCaptor;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.jar.JarOutputStream;
@@ -97,15 +95,7 @@ public class LogicalDagGeneratorTest {
         config = config.withValue("env", env.root());
         JobSettings settings = new JobSettings();
         settings.setJobContext(new JobContext(42L));
-        JobDefinitionParser parser =
-                new JobDefinitionParser(
-                        config,
-                        new IdGenerator(),
-                        settings,
-                        new ArrayList<>(),
-                        false,
-                        List.of(),
-                        new MetadataConfig());
+        JobDefinitionParser parser = new JobDefinitionParser(config, new IdGenerator(), settings);
         DeploymentPayloadCodec codec = mock(DeploymentPayloadCodec.class);
         JobDeployment job =
                 parser.parseJobGraph(null).deployment("test", RestoreMode.NONE, null, codec);

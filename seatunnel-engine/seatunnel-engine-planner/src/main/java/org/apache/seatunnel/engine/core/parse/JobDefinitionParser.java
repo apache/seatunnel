@@ -142,7 +142,7 @@ public class JobDefinitionParser {
     @VisibleForTesting
     public JobDefinitionParser(
             String jobDefineFilePath, IdGenerator idGenerator, JobSettings jobConfig) {
-        this(jobDefineFilePath, idGenerator, jobConfig, Collections.emptyList(), false);
+        this(jobDefineFilePath, idGenerator, jobConfig, new ArrayList<>(), false);
     }
 
     @VisibleForTesting
@@ -152,7 +152,7 @@ public class JobDefinitionParser {
                 seaTunnelJobConfig,
                 idGenerator,
                 jobConfig,
-                Collections.emptyList(),
+                new ArrayList<>(),
                 false,
                 Collections.emptyList(),
                 new MetadataConfig());
