@@ -371,10 +371,19 @@ public class EngineMember {
 
     /** Notifies the active coordinator that a worker left the membership view. */
     public void memberRemoved(MemberEndpoint removed) {
+        if (!isRunning || coordinatorService == null) {
+            return;
+        }
         try {
-            if (isMasterNode()) {
-                getCoordinatorService().memberRemoved(removed);
+            // A coordinator can lose ownership while its recovery is completing.
+            if (clusterBackend.isLocalCoordinator()
+                    && waitForCoordinatorActivation()
+                    && isRunning
+                    && clusterBackend.isLocalCoordinator()) {
+                coordinatorService.memberRemoved(removed);
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (EngineOperationException e) {
             log.error("Error handling departed member {}", removed, e);
         }
@@ -387,24 +396,14 @@ public class EngineMember {
     }
 
     public JobDispatcher getCoordinatorService() {
-        int retryCount = 0;
         if (isMasterNode()) {
-            int maxRetry = 3;
-            int retryPause = 500;
-            while (isRunning
-                    && retryCount < maxRetry
-                    && !coordinatorService.isCoordinatorActive()
-                    && isMasterNode()) {
-                try {
-                    log.warn("This is master node, waiting the coordinator service init finished");
-                    Thread.sleep(retryPause);
-                    retryCount++;
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
+            try {
+                if (waitForCoordinatorActivation()) {
+                    return coordinatorService;
                 }
-            }
-            if (coordinatorService.isCoordinatorActive()) {
-                return coordinatorService;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
             }
 
             if (!isMasterNode()) {
@@ -418,6 +417,20 @@ public class EngineMember {
             throw new EngineOperationException(
                     "Please don't get coordinator service from an inactive master node");
         }
+    }
+
+    // The elected member may still be recovering. Membership notifications share the short
+    // activation window with RPC callers, but only the latter need a retryable response.
+    private boolean waitForCoordinatorActivation() throws InterruptedException {
+        int attempts = 3;
+        while (isRunning
+                && attempts-- > 0
+                && !coordinatorService.isCoordinatorActive()
+                && isMasterNode()) {
+            log.warn("Waiting for the elected coordinator to finish initialization");
+            Thread.sleep(500);
+        }
+        return coordinatorService.isCoordinatorActive();
     }
 
     /**
