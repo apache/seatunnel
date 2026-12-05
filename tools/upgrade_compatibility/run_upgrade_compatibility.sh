@@ -559,6 +559,10 @@ stage_mixed_member() {
     sed -i 's/enable-http: true/enable-http: false/' "${member_dir}/config/seatunnel.yaml"
 }
 
+latest_checkpoint_id() {
+    find "$1" -name '*.ser' | sed -n 's/.*-\([0-9][0-9]*\)\.ser$/\1/p' | sort -n | tail -1
+}
+
 # Recover the running release job after an abrupt stop. The new JVM receives no submit request.
 verify_persisted_job_recovery() {
     local name="persisted-job" job=873102
@@ -596,18 +600,26 @@ EOF
             || fail "Missing release WAL for ${map}"
     done
     local latest
-    latest="$(find "${CHECKPOINT_DIR}/${job}" -name '*.ser' | sed -n 's/.*-\([0-9][0-9]*\)\.ser$/\1/p' | sort -n | tail -1)"
+    latest="$(latest_checkpoint_id "${CHECKPOINT_DIR}/${job}")"
     [ -n "${latest}" ] || fail "The release checkpoint files are missing"
 
     start_cluster "${upgraded}" "${upgraded}/logs/launch.log" CURRENT_SERVER_PID
     local log="${upgraded}/logs/seatunnel-engine-server.log"
-    wait_for_log "${log}" "start notify checkpoint completed, job id: ${job}" "${JOB_TIMEOUT_SECONDS}"
+    # Recovery also re-notifies completion of the last release checkpoint.
+    local recovered deadline=$((SECONDS + JOB_TIMEOUT_SECONDS))
+    while true; do
+        recovered="$(latest_checkpoint_id "${CHECKPOINT_DIR}/${job}")"
+        if [[ -n "${recovered}" && "${recovered}" -gt "${latest}" ]]; then
+            break
+        fi
+        (( SECONDS < deadline )) || fail "The recovered job did not advance past checkpoint ${latest}"
+        sleep 1
+    done
+    wait_for_log "${log}" \
+        "start notify checkpoint completed, job id: ${job}, pipeline id: 1, checkpoint id: ${recovered}[.]" "${JOB_TIMEOUT_SECONDS}"
     if grep -q 'Could not load keys from map store' "${log}"; then
         fail "A released MapStore record could not be loaded"
     fi
-    local recovered
-    recovered="$(find "${CHECKPOINT_DIR}/${job}" -name '*.ser' | sed -n 's/.*-\([0-9][0-9]*\)\.ser$/\1/p' | sort -n | tail -1)"
-    [ "${recovered}" -gt "${latest}" ] || fail "The recovered job did not advance its checkpoint sequence"
     run_with_timeout "${JOB_TIMEOUT_SECONDS}" "${released}/bin/seatunnel.sh" --list > "${dir}/list.log" 2>&1
     awk -v id="${job}" '"job:" $1 == "job:" id && $3 == "RUNNING" { found=1 } END { exit !found }' \
         "${dir}/list.log" || fail "The released client did not observe its recovered job"
