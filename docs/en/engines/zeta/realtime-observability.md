@@ -131,7 +131,7 @@ And when creating `TransformChainAction`, write the chain's Transform `name` lis
 - Chain start: `getStartTransformName()`
 - Chain end: `getEndTransformName()`
 
-This way `PhysicalPlanGenerator` can determine whether the chain starts with a boundary via `TransformChainAction.getConfig()`.
+This way `PhysicalPlanBuilder` can determine whether the chain starts with a boundary via `TransformChainAction.getConfig()`.
 
 ---
 
@@ -139,7 +139,7 @@ This way `PhysicalPlanGenerator` can determine whether the chain starts with a b
 
 Entry class:
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanBuilder.java`
 
 ### 4.1 Insertion Point: splitAsyncBoundaryFromFlow
 
@@ -432,17 +432,17 @@ Sink side usually already has "pre-Sink queue" as natural observation point, the
 
 ### 8.1 Why Choose Master Pull + Memory Aggregation
 
-Existing engine metrics pipeline mainly uses "Master RPC pull worker metrics" (`CoordinatorService.getRunningJobMetrics()`), so current implementation follows this pipeline, avoiding introducing extra IMap/Topic/serialization protocol and write amplification.
+Existing engine metrics pipeline mainly uses "Master RPC pull worker metrics" (`JobDispatcher.getRunningJobMetrics()`), so current implementation follows this pipeline, avoiding introducing extra IMap/Topic/serialization protocol and write amplification.
 
-### 8.2 RealtimeMetricsService
+### 8.2 RealtimeJobMetrics
 
 Implementation class:
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeJobMetrics.java`
 
 Startup location (Master only):
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/EngineMember.java`
 
 Scheduling thread:
 
@@ -501,7 +501,7 @@ Route prefix:
 
 Registration location:
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyHttpServer.java`
 
 Implementation Servlet:
 
@@ -552,7 +552,7 @@ Response structure description:
   - `emitBlockedNs`, `bpRatio`
   - `queueSize`, `queueCapacity`, `queueFillRatio`
 
-> Current implementation's `queueId` is `IntermediateQueue`'s id. To avoid conflict with actionId and distinguish queue types, `PhysicalPlanGenerator` encodes queue id:
+> Current implementation's `queueId` is `IntermediateQueue`'s id. To avoid conflict with actionId and distinguish queue types, `PhysicalPlanBuilder` encodes queue id:
 >
 > - async boundary queue: `queueId = -2 * actionId` (negative even)
 > - sink split queue: `queueId = -(2 * actionId + 1)` (negative odd)
@@ -599,7 +599,7 @@ In Job Detail's DAG view:
 
 ### 11.2 Master Side Overhead
 
-- Once per second call to `CoordinatorService.getRunningJobMetrics()` (existing capability)
+- Once per second call to `JobDispatcher.getRunningJobMetrics()` (existing capability)
 - Memory: Each job max `retentionMinutes * 60 / (bucketMs/1000)` buckets, bucket saves edges/vertices aggregation results (only within window)
 
 ---

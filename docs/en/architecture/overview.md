@@ -149,8 +149,8 @@ flowchart LR
 ```
 
 **Code Reference**:
-- [seatunnel-engine/.../server/CoordinatorService.java](../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/CoordinatorService.java)
-- [seatunnel-engine/.../server/master/JobMaster.java](../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/master/JobMaster.java)
+- [JobDispatcher.java](../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JobDispatcher.java)
+- [JobController.java](../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/master/JobController.java)
 
 ### 3.3 Translation Layer
 

@@ -130,7 +130,7 @@ env.engine.observability.async_boundaries = ["t_join"]
 - chain 起点：`getStartTransformName()`
 - chain 终点：`getEndTransformName()`
 
-这样 `PhysicalPlanGenerator` 可以通过 `TransformChainAction.getConfig()` 判断该 chain 是否以 boundary 开始。
+这样 `PhysicalPlanBuilder` 可以通过 `TransformChainAction.getConfig()` 判断该 chain 是否以 boundary 开始。
 
 ---
 
@@ -138,7 +138,7 @@ env.engine.observability.async_boundaries = ["t_join"]
 
 入口类：
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanGenerator.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlanBuilder.java`
 
 ### 4.1 插入点：splitAsyncBoundaryFromFlow
 
@@ -431,17 +431,17 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 ### 8.1 为什么选择 Master pull + 内存聚合
 
-现有引擎指标链路以 “Master RPC 拉取 worker metrics” 为主（`CoordinatorService.getRunningJobMetrics()`），因此当前实现沿用该链路，避免引入额外 IMap/Topic/序列化协议与写放大。
+现有引擎指标链路以 “Master RPC 拉取 worker metrics” 为主（`JobDispatcher.getRunningJobMetrics()`），因此当前实现沿用该链路，避免引入额外 IMap/Topic/序列化协议与写放大。
 
-### 8.2 RealtimeMetricsService
+### 8.2 RealtimeJobMetrics
 
 实现类：
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeMetricsService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/observability/RealtimeJobMetrics.java`
 
 启动位置（仅 Master）：
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/SeaTunnelServer.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/EngineMember.java`
 
 调度线程：
 
@@ -500,7 +500,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 注册位置：
 
-- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyService.java`
+- `seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JettyHttpServer.java`
 
 实现 Servlet：
 
@@ -551,7 +551,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
   - `emitBlockedNs`、`bpRatio`
   - `queueSize`、`queueCapacity`、`queueFillRatio`
 
-> 当前实现的 `queueId` 是 `IntermediateQueue` 的 id。为了避免与 actionId 冲突并区分队列类型，`PhysicalPlanGenerator` 对队列 id 做了编码：
+> 当前实现的 `queueId` 是 `IntermediateQueue` 的 id。为了避免与 actionId 冲突并区分队列类型，`PhysicalPlanBuilder` 对队列 id 做了编码：
 >
 > - async boundary queue：`queueId = -2 * actionId`（负偶数）
 > - sink split queue：`queueId = -(2 * actionId + 1)`（负奇数）
@@ -598,7 +598,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 ### 11.2 Master 侧开销
 
-- 每秒一次调用 `CoordinatorService.getRunningJobMetrics()`（已有能力）
+- 每秒一次调用 `JobDispatcher.getRunningJobMetrics()`（已有能力）
 - 内存：每个 job 最多 `retentionMinutes * 60 / (bucketMs/1000)` 个 bucket，bucket 保存 edges/vertices 的聚合结果（只保留窗口内）
 
 ---

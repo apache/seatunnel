@@ -35,8 +35,8 @@ import static com.hazelcast.client.impl.protocol.codec.builtin.FixedSizeTypesCod
 import static com.hazelcast.client.impl.protocol.codec.builtin.FixedSizeTypesCodec.encodeLong;
 
 /*
- * definitions on the https://github.com/hazelcast/hazelcast-client-protocol
- * to seatunnel-engine/seatunnel-engine-core/src/main/resources/client-protocol-definition/SeaTunnelEngine.yaml
+ * Generated from src/main/resources/client-protocol-definition/SeaTunnelEngine.yaml
+ * with https://github.com/hazelcast/hazelcast-client-protocol.
  */
 
 @Generated("069a370867d61e85d3d51ea5453d880a")

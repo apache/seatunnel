@@ -113,7 +113,7 @@ IMap<Long, JobInfo> completedJobInfoIMap;
 ```
 
 **Code Reference**:
-- [CoordinatorService.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/CoordinatorService.java)
+- [JobDispatcher.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/JobDispatcher.java) · [3.1.0 CoordinatorService.java](../../../../seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/CoordinatorService.java)
 
 #### JobMaster
 
@@ -136,7 +136,7 @@ Manages single job execution lifecycle.
 3. `handleFailure()`: Restart failed tasks, restore from checkpoint
 
 **Code Reference**:
-- [JobMaster.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/master/JobMaster.java)
+- [JobController.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/master/JobController.java) · [3.1.0 JobMaster.java](../../../../seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/master/JobMaster.java)
 
 #### ResourceManager
 
@@ -157,8 +157,8 @@ Manages worker resources and slot allocation.
 ```
 
 **Code Reference**:
-- [ResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/ResourceManager.java)
-- [AbstractResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/AbstractResourceManager.java)
+- [WorkerResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/WorkerResourceManager.java) · [3.1.0 ResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/ResourceManager.java)
+- [WorkerResourceScheduler.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/WorkerResourceScheduler.java) · [3.1.0 AbstractResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/AbstractResourceManager.java)
 
 ## 3. DAG Execution Model
 
@@ -438,7 +438,7 @@ public class CheckpointCoordinator {
 7. Create CompletedCheckpoint, persist to storage
 
 **Code Reference**:
-- [CheckpointCoordinator.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/CheckpointCoordinator.java)
+- [PipelineCheckpointCoordinator.java](../../../../seatunnel-engine/seatunnel-engine-runtime/src/main/java/org/apache/seatunnel/engine/server/checkpoint/PipelineCheckpointCoordinator.java) · [3.1.0 CheckpointCoordinator.java](../../../../seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/java/org/apache/seatunnel/engine/server/checkpoint/CheckpointCoordinator.java)
 
 ### 5.2 Checkpoint Barrier
 
