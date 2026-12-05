@@ -69,6 +69,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
+    /** Listener fired after every worker-truth update; see {@link #setResourceTruthListener}. */
+    private volatile Runnable resourceTruthListener;
+
     // Track master-side slot request cost without changing allocation behavior.
     private final AtomicLong requestSlotOperationSuccessCount = new AtomicLong();
     private final AtomicLong requestSlotOperationNoSlotCount = new AtomicLong();
@@ -331,6 +334,33 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
+        notifyResourceTruthListener();
+    }
+
+    /**
+     * Registers a callback fired after every worker-truth update (periodic heartbeats, slot request
+     * responses, and slot release acknowledgments all flow through {@link #heartbeat}).
+     *
+     * <p>This is the single trigger point for declarative slot consumers (e.g. the fixed-slot
+     * {@code ResourceMatcher}): every heartbeat is a fresh, complete view of free slots, so a
+     * listener that re-evaluates its waiters on each call can never miss a state change. The
+     * callback runs synchronously on the heartbeat thread and must be cheap and non-blocking;
+     * listeners should hand work to their own executor.
+     */
+    public void setResourceTruthListener(Runnable listener) {
+        this.resourceTruthListener = listener;
+    }
+
+    private void notifyResourceTruthListener() {
+        Runnable listener = resourceTruthListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.run();
+        } catch (Throwable e) {
+            log.warn("resource truth listener failed: {}", e.getMessage());
+        }
     }
 
     /** Update worker load info. */

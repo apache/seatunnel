@@ -170,7 +170,9 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile) {
-        initStatus = false;
+        // No initStatus mutation here: marking the service uninitialized on any slot request
+        // would let a later master-failover ResetResourceOperation close() and init() the
+        // service, wiping the assigned-slot table while running tasks still own those slots.
         SlotProfile profile = selectBestMatchSlot(resourceProfile);
         if (profile != null) {
             // A fixed slot can return to the same job after release, so every assignment needs a

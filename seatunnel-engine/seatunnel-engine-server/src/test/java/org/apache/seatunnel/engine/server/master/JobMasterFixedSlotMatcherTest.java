@@ -1,0 +1,421 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.master;
+
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.map.IMap;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Fixed-slot declarative matching: a pipeline that cannot be satisfied registers into the {@link
+ * ResourceMatcher} without sending any request, and the matcher grants its whole slot set once the
+ * worker truth can satisfy it.
+ */
+public class JobMasterFixedSlotMatcherTest
+        extends AbstractSeaTunnelServerTest<JobMasterFixedSlotMatcherTest> {
+
+    private static final int SLOT_NUM = 5;
+
+    @Override
+    public SeaTunnelConfig loadSeaTunnelConfig() {
+        SeaTunnelConfig seaTunnelConfig = super.loadSeaTunnelConfig();
+        SlotServiceConfig slotServiceConfig =
+                seaTunnelConfig.getEngineConfig().getSlotServiceConfig();
+        slotServiceConfig.setDynamicSlot(false);
+        slotServiceConfig.setSlotNum(SLOT_NUM);
+        return seaTunnelConfig;
+    }
+
+    /** With zero free slots the whole-job pre-apply must decline instead of starting empty. */
+    @Test
+    void wholeJobStaysPendingWhenNoFreeSlotsRemain() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-matcher-guard").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        List<SlotProfile> blockerSlots = occupySlots(resourceManager, jobId + 1, SLOT_NUM);
+
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        try {
+            Assertions.assertFalse(jobMaster.preApplyResources());
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+        } finally {
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+        }
+    }
+
+    /**
+     * A job or pipeline that has left the allocatable state must not take a grant: publishing one
+     * after cancellation would recreate ownership for a job that is already tearing down.
+     */
+    @Test
+    void endingJobDoesNotAllocateSlots() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-ending-job").newId();
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        jobMaster.getPhysicalPlan().updateJobState(JobStatus.FAILING);
+        try {
+            Assertions.assertFalse(
+                    jobMaster.tryAllocateWaitingPipeline(subPlan),
+                    "a FAILING job must not take a grant");
+            Assertions.assertTrue(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+            Assertions.assertEquals(
+                    0,
+                    ((DefaultSlotService) server.getSlotService())
+                            .getWorkerProfile()
+                            .getAssignedSlots()
+                            .length,
+                    "the worker must keep every slot free after the rejected grant");
+        } finally {
+            releasePreAppliedSlots(
+                    server.getCoordinatorService().getResourceManager(), jobMaster, jobId);
+        }
+    }
+
+    /**
+     * The check-grant-publish allocation sequence is single-owner per execution attempt: the
+     * whole-job pre-apply, per-pipeline restore and the matcher all reach the same routine, and two
+     * concurrent callers must not each take the same missing-slot decision (which would over-assign
+     * the pool and overwrite each other's futures).
+     */
+    @Test
+    void concurrentAllocationIsSingleOwner() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-single-owner").newId();
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            CyclicBarrier barrier = new CyclicBarrier(2);
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            Future<Boolean> first =
+                    executor.submit(() -> allocateBehindBarrier(jobMaster, subPlan, barrier));
+            Future<Boolean> second =
+                    executor.submit(() -> allocateBehindBarrier(jobMaster, subPlan, barrier));
+            Assertions.assertTrue(first.get(30, TimeUnit.SECONDS));
+            Assertions.assertTrue(second.get(30, TimeUnit.SECONDS));
+            executor.shutdownNow();
+
+            int assigned =
+                    ((DefaultSlotService) server.getSlotService())
+                            .getWorkerProfile()
+                            .getAssignedSlots()
+                            .length;
+            Assertions.assertEquals(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().size(),
+                    assigned,
+                    "one execution attempt must hold exactly its own demand, no double grant");
+        } finally {
+            releasePreAppliedSlots(
+                    server.getCoordinatorService().getResourceManager(), jobMaster, jobId);
+        }
+    }
+
+    private boolean allocateBehindBarrier(
+            JobMaster jobMaster, SubPlan subPlan, CyclicBarrier barrier) throws Exception {
+        barrier.await(10, TimeUnit.SECONDS);
+        return jobMaster.tryAllocateWaitingPipeline(subPlan);
+    }
+
+    /**
+     * A waiting pipeline registered into the matcher is granted its whole slot set by one
+     * synchronous match attempt once the free-slot view can satisfy it — no partial holding.
+     */
+    @Test
+    void tryAllocateGrantsWholePipelineWhenFreeSlotsSuffice() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-matcher-grant").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        // Leave one free slot: less than the pipeline's task-group demand.
+        List<SlotProfile> blockerSlots = occupySlots(resourceManager, jobId + 1, SLOT_NUM - 1);
+
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            Assertions.assertFalse(jobMaster.preApplyResources());
+            Assertions.assertFalse(jobMaster.prepareWaitingPipeline(subPlan));
+            Assertions.assertFalse(jobMaster.isPipelinePreApplied(subPlan));
+
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+
+            Assertions.assertTrue(jobMaster.tryAllocateWaitingPipeline(subPlan));
+            Assertions.assertFalse(
+                    jobMaster.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+            Assertions.assertTrue(jobMaster.isPipelinePreApplied(subPlan));
+        } finally {
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
+     * The matcher trigger fires on worker-truth updates: a registered pipeline is granted without
+     * any explicit caller action once slots free up (release acknowledgments flow through the same
+     * heartbeat path).
+     */
+    @Test
+    void matcherGrantsRegisteredPipelineOnTruthChange() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-matcher-trigger").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        List<SlotProfile> blockerSlots = occupySlots(resourceManager, jobId + 1, SLOT_NUM);
+
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            Assertions.assertFalse(jobMaster.preApplyResources());
+            // production flow: the pipeline state process registers itself when it reaches the
+            // SCHEDULED branch and finds no pre-applied slots
+            subPlan.startSubPlanStateProcess();
+            Assertions.assertFalse(jobMaster.isPipelinePreApplied(subPlan));
+
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+
+            // Release acknowledgments flow through the heartbeat path, so the truth listener is
+            // already triggered; poll for the asynchronous match round to grant the pipeline.
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (!jobMaster.isPipelinePreApplied(subPlan)
+                    && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200);
+            }
+            assertTrue(
+                    jobMaster.isPipelinePreApplied(subPlan),
+                    "matcher should grant the registered pipeline after slots were freed");
+        } finally {
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
+     * A slot request must not mark the worker slot service uninitialized: a later master-failover
+     * reset would otherwise close() and init() the service and wipe the assigned-slot table while
+     * running tasks still own those slots.
+     */
+    @Test
+    void slotRequestKeepsServiceInitializedAgainstFailoverReset() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-service-reset").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        SlotProfile slot = resourceManager.applyResource(jobId, new ResourceProfile(), null).get();
+        try {
+            SlotService slotService = server.getSlotService();
+            Assertions.assertNotNull(slotService);
+
+            slotService.reset();
+
+            Assertions.assertTrue(resourceManager.slotActiveCheck(slot));
+        } finally {
+            resourceManager.releaseResource(jobId, slot).join();
+        }
+    }
+
+    /**
+     * Releasing a pipeline's slots must invalidate its pre-applied futures: after the release the
+     * task groups are no longer covered, so a following in-place restore re-allocates fresh slots
+     * instead of redeploying onto profiles the worker no longer owns.
+     */
+    @Test
+    void releasedPipelineFuturesAreInvalidated() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-release-invalidate").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            Assertions.assertTrue(jobMaster.preApplyResources());
+            Assertions.assertTrue(jobMaster.isPipelinePreApplied(subPlan));
+
+            // Simulate the pipeline ending: publish the owned slot profiles as the state process
+            // does, then run the release path of the restore branch.
+            Map<TaskGroupLocation, SlotProfile> owned = new HashMap<>();
+            jobMaster
+                    .getPhysicalPlan()
+                    .getPreApplyResourceFutures()
+                    .forEach((location, future) -> owned.put(location, future.join()));
+            Assertions.assertFalse(owned.isEmpty(), "the pipeline must own slots here");
+            jobMaster.setOwnedSlotProfiles(subPlan.getPipelineLocation(), owned);
+
+            jobMaster.releasePipelineResource(subPlan);
+
+            Assertions.assertFalse(
+                    jobMaster.isPipelinePreApplied(subPlan),
+                    "released slots must not count as pre-applied coverage");
+
+            // The restore branch re-applies right after the release: the pool has the slots back
+            // and the pipeline gets a fresh grant.
+            Assertions.assertTrue(jobMaster.tryAllocateWaitingPipeline(subPlan));
+        } finally {
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    /**
+     * The grant attempt must not be gated on the master's heartbeat view of free slots: release
+     * acknowledgments can reorder, leaving the view transiently behind the worker's live slot
+     * state. The real grant decision happens on the worker, so a stale view must not turn into a
+     * rejection (fatal under the REJECT schedule strategy).
+     */
+    @Test
+    void allocationSurvivesStaleFreeSlotView() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-stale-view").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        AbstractResourceManager abstractResourceManager = (AbstractResourceManager) resourceManager;
+
+        // Leave one slot free and capture this mid-occupied worker profile.
+        List<SlotProfile> blockerSlots = occupySlots(resourceManager, jobId + 1, SLOT_NUM - 1);
+        Address workerAddress =
+                abstractResourceManager.getRegisterWorker().keySet().iterator().next();
+        WorkerProfile staleView = abstractResourceManager.getRegisterWorker().get(workerAddress);
+
+        // Saturate the pool, then release everything: the worker's live state is fully free now,
+        // but the master view is rewound to the captured mid-occupied snapshot.
+        List<SlotProfile> lastSlot =
+                occupySlots(resourceManager, jobId + 1, SLOT_NUM - blockerSlots.size());
+        blockerSlots.addAll(lastSlot);
+        resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+        abstractResourceManager.getRegisterWorker().put(workerAddress, staleView);
+
+        JobMaster jobMaster = newJobMaster(jobId);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+        try {
+            // The stale view shows fewer free slots than the pipeline needs, yet the worker can
+            // satisfy the whole demand from its live state.
+            Assertions.assertTrue(
+                    jobMaster.tryAllocateWaitingPipeline(subPlan),
+                    "a stale master view must not veto an allocation the worker can grant");
+        } finally {
+            releasePreAppliedSlots(resourceManager, jobMaster, jobId);
+        }
+    }
+
+    private Data createJobImmutableInformationData(long jobId) {
+        LogicalDag logicalDag =
+                TestUtils.createTestLogicalPlan(
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        "fixed_slot_matcher_deployment",
+                        jobId);
+        JobImmutableInformation jobImmutableInformation =
+                new JobImmutableInformation(
+                        jobId,
+                        "Test",
+                        nodeEngine.getSerializationService(),
+                        logicalDag,
+                        Collections.emptyList(),
+                        Collections.emptyList());
+        return nodeEngine.getSerializationService().toData(jobImmutableInformation);
+    }
+
+    private JobMaster newJobMaster(long jobId) {
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap("runningJobState");
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap("stateTimestamps");
+        IMap<PipelineLocation, java.util.Map<TaskGroupLocation, SlotProfile>>
+                ownedSlotProfilesIMap =
+                        nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+
+        return new JobMaster(
+                jobId,
+                createJobImmutableInformationData(jobId),
+                nodeEngine,
+                ForkJoinPool.commonPool(),
+                server.getCoordinatorService().getResourceManager(),
+                server.getCoordinatorService().getJobHistoryService(),
+                runningJobStateIMap,
+                runningJobStateTimestampsIMap,
+                ownedSlotProfilesIMap,
+                nodeEngine.getHazelcastInstance().getMap("runningJobInfo"),
+                loadSeaTunnelConfig().getEngineConfig(),
+                server);
+    }
+
+    /** Occupies up to {@code max} fixed slots and stops when allocation is exhausted. */
+    private List<SlotProfile> occupySlots(ResourceManager resourceManager, long jobId, int max)
+            throws Exception {
+        List<SlotProfile> slots = new ArrayList<>();
+        for (int index = 0; index < max; index++) {
+            try {
+                slots.add(resourceManager.applyResource(jobId, new ResourceProfile(), null).get());
+            } catch (ExecutionException exception) {
+                if (exception.getCause() instanceof NoEnoughResourceException) {
+                    return slots;
+                }
+                throw exception;
+            }
+        }
+        return slots;
+    }
+
+    private void releasePreAppliedSlots(
+            ResourceManager resourceManager, JobMaster jobMaster, long jobId) {
+        List<SlotProfile> slots = new ArrayList<>();
+        jobMaster
+                .getPhysicalPlan()
+                .getPreApplyResourceFutures()
+                .forEach(
+                        (location, future) -> {
+                            try {
+                                if (future != null && future.join() != null) {
+                                    slots.add(future.join());
+                                }
+                            } catch (Exception ignored) {
+                                // failed futures hold no slots
+                            }
+                        });
+        if (!slots.isEmpty()) {
+            resourceManager.releaseResources(jobId, slots).join();
+        }
+    }
+}

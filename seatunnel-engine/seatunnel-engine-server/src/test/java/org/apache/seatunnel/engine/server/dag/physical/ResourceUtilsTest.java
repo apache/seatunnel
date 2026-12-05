@@ -21,19 +21,29 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -119,5 +129,52 @@ class ResourceUtilsTest {
         when(subPlan.getPhysicalVertexList()).thenReturn(vertices);
         when(subPlan.getJobMaster()).thenReturn(jobMaster);
         when(subPlan.getPipelineLocation()).thenReturn(new PipelineLocation(1L, 2));
+    }
+
+    @Test
+    void aggregateApplyRequestsWholePipelineInOneCall() {
+        ResourceManager resourceManager = mock(ResourceManager.class);
+        List<TaskGroupLocation> taskGroups =
+                Arrays.asList(
+                        new TaskGroupLocation(1L, 2, 3L),
+                        new TaskGroupLocation(1L, 2, 4L),
+                        new TaskGroupLocation(1L, 2, 5L));
+        List<SlotProfile> slots =
+                Arrays.asList(
+                        mock(SlotProfile.class), mock(SlotProfile.class), mock(SlotProfile.class));
+        when(resourceManager.applyResources(eq(1L), anyList(), eq(null)))
+                .thenReturn(CompletableFuture.completedFuture(slots));
+
+        CompletableFuture<List<SlotProfile>> aggregate =
+                ResourceUtils.applyResourceForSubPlan(resourceManager, 1L, taskGroups, null);
+
+        // One all-or-nothing request for the whole pipeline instead of one per task group
+        verify(resourceManager, times(1)).applyResources(eq(1L), anyList(), eq(null));
+        verify(resourceManager, times(0))
+                .applyResource(anyLong(), any(ResourceProfile.class), eq(null));
+        assertEquals(slots, aggregate.join());
+    }
+
+    @Test
+    void aggregateApplyReturnsNullOnSynchronousRejection() {
+        ResourceManager resourceManager = mock(ResourceManager.class);
+        when(resourceManager.applyResources(eq(1L), anyList(), eq(null)))
+                .thenThrow(new NoEnoughResourceException());
+
+        List<TaskGroupLocation> taskGroups =
+                Arrays.asList(new TaskGroupLocation(1L, 2, 3L), new TaskGroupLocation(1L, 2, 4L));
+
+        assertNull(ResourceUtils.applyResourceForSubPlan(resourceManager, 1L, taskGroups, null));
+    }
+
+    @Test
+    void aggregateApplyOfEmptyPipelineCompletesImmediately() {
+        ResourceManager resourceManager = mock(ResourceManager.class);
+
+        CompletableFuture<List<SlotProfile>> aggregate =
+                ResourceUtils.applyResourceForSubPlan(resourceManager, 1L, new ArrayList<>(), null);
+
+        verify(resourceManager, times(0)).applyResources(anyLong(), anyList(), eq(null));
+        assertTrue(aggregate.join().isEmpty());
     }
 }
