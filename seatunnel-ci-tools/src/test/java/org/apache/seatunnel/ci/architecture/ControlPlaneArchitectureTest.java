@@ -82,7 +82,8 @@ class ControlPlaneArchitectureTest {
                                 engine.resolve("seatunnel-engine-client"),
                                 engine.resolve("seatunnel-engine-server"),
                                 engine.resolve("seatunnel-engine-core"),
-                                engine.resolve("seatunnel-engine-common")));
+                                engine.resolve("seatunnel-engine-common"),
+                                Paths.get(root).resolve("seatunnel-core/seatunnel-starter")));
         DescribedPredicate<JavaClass> backend =
                 DescribedPredicate.describe(
                         "are provided by a concrete backend, Hazelcast SDK or RocksDB JNI",

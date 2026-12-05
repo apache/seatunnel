@@ -77,7 +77,8 @@ jobs:
           java-version: '17'
           cache: maven
       - name: Compile protected engine modules and enforce their Maven dependencies
-        run: ./mvnw -B -pl :seatunnel-engine-runtime,:serializer-api -am -Dskip.ui=true compile
+        # Typesafe Config is relocated by seatunnel-config-base during package.
+        run: ./mvnw -B -pl :seatunnel-engine-runtime,:serializer-api -am -Dskip.ui=true -DskipTests package
       - name: Check production bytecode against control-plane boundaries
         run: ./mvnw -B -pl :seatunnel-ci-tools -Dtest=ControlPlaneArchitectureTest -Darchitecture.repoRoot="$PWD" test
 
