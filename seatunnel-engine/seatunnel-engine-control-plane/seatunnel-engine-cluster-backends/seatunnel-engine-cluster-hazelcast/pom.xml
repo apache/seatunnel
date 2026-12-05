@@ -18,8 +18,9 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.apache.seatunnel</groupId>
-        <artifactId>seatunnel-engine-cluster-backends</artifactId>
+        <artifactId>seatunnel-engine-control-plane</artifactId>
         <version>${revision}</version>
+        <relativePath>../../pom.xml</relativePath>
     </parent>
     <artifactId>seatunnel-engine-cluster-hazelcast</artifactId>
     <name>SeaTunnel : Engine : Cluster : Hazelcast</name>

@@ -130,16 +130,12 @@ class ControlPlaneArchitectureTest {
                                 module ->
                                         DynamicTest.dynamicTest(
                                                 module.getFileName().toString(),
-                                                () -> {
-                                                    if (hasProductionSources(module)
-                                                            || hasGeneratedClasses(module)) {
+                                                () ->
                                                         checkProductionClasses(
                                                                 module,
                                                                 transports.contains(module)
                                                                         ? clusterOrStore
-                                                                        : hazelcast);
-                                                    }
-                                                }));
+                                                                        : hazelcast)));
         return Stream.concat(coreRules, backendRules);
     }
 
@@ -173,14 +169,11 @@ class ControlPlaneArchitectureTest {
                 target -> types.contains(target.getBaseComponentType().getName()));
     }
 
-    private static void checkProductionClasses(
-            Path module, DescribedPredicate<JavaClass> forbidden) {
-        Path classes = module.resolve("target/classes");
-        assertTrue(
-                Files.isDirectory(classes),
-                () -> "Missing compiled production classes: " + classes);
-        JavaClasses production = new ClassFileImporter().importPath(classes);
-        assertTrue(production.iterator().hasNext(), () -> "No production classes in " + classes);
+    private static void checkProductionClasses(Path module, DescribedPredicate<JavaClass> forbidden)
+            throws IOException {
+        JavaClasses production =
+                new ClassFileImporter()
+                        .importPaths(compiledClassFiles(module.resolve("target/classes")));
         noClasses()
                 .should()
                 .dependOnClassesThat(forbidden)
@@ -195,27 +188,22 @@ class ControlPlaneArchitectureTest {
         }
     }
 
-    /** A dependency-only backend is still checked if a generator emits production bytecode. */
-    private static boolean hasGeneratedClasses(Path module) throws IOException {
-        Path classes = module.resolve("target/classes");
-        if (!Files.isDirectory(classes)) {
-            return false;
-        }
-        try (Stream<Path> files = Files.walk(classes)) {
-            return files.anyMatch(path -> path.toString().endsWith(".class"));
-        }
-    }
-
-    private static boolean hasProductionSources(Path module) throws IOException {
-        Path sources = module.resolve("src/main/java");
-        if (!Files.isDirectory(sources)) {
-            return false;
-        }
-        try (Stream<Path> files = Files.walk(sources)) {
-            return files.anyMatch(
-                    path ->
-                            path.toString().endsWith(".java")
-                                    && !path.endsWith("package-info.java"));
+    private static List<Path> compiledClassFiles(Path output) throws IOException {
+        assertTrue(
+                Files.isDirectory(output), () -> "Missing compiled production classes: " + output);
+        try (Stream<Path> files = Files.walk(output)) {
+            List<Path> classes =
+                    files.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".class"))
+                            .collect(Collectors.toList());
+            assertTrue(
+                    classes.stream()
+                            .anyMatch(
+                                    path ->
+                                            !path.endsWith("package-info.class")
+                                                    && !path.endsWith("module-info.class")),
+                    () -> "No production classes in " + output);
+            return classes;
         }
     }
 
@@ -228,25 +216,12 @@ class ControlPlaneArchitectureTest {
             assertTrue(
                     Files.isRegularFile(module.resolve("pom.xml")),
                     () -> "Missing Maven module: " + module);
-            if (!hasProductionSources(module)) {
-                continue;
-            }
             Path output = module.resolve("target/classes");
-            assertTrue(
-                    Files.isDirectory(output),
-                    () -> "Missing compiled production classes: " + output);
-            try (Stream<Path> files = Files.walk(output)) {
-                Set<String> owned =
-                        files.filter(path -> path.toString().endsWith(".class"))
-                                .map(output::relativize)
-                                .map(Path::toString)
-                                .map(
-                                        name ->
-                                                name.substring(0, name.length() - ".class".length())
-                                                        .replace(File.separatorChar, '.'))
-                                .collect(Collectors.toSet());
-                assertTrue(!owned.isEmpty(), () -> "No production classes in " + output);
-                names.addAll(owned);
+            for (Path file : compiledClassFiles(output)) {
+                String name = output.relativize(file).toString();
+                names.add(
+                        name.substring(0, name.length() - ".class".length())
+                                .replace(File.separatorChar, '.'));
             }
         }
         return names;
