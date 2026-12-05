@@ -57,6 +57,7 @@ import org.junit.jupiter.api.TestInstance;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.instance.impl.Node;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -147,6 +148,34 @@ public class RestApiSubmitJobStartWithSavePointTest {
             // Best-effort cleanup; avoid masking test assertion failures.
             System.err.println(ExceptionUtils.getMessage(e));
         }
+    }
+
+    @Test
+    public void retainsPublishedRestConstructorDescriptors() throws NoSuchMethodException {
+        Class<?> definition = org.apache.seatunnel.shade.com.typesafe.config.Config.class;
+        Class<RestJobExecutionEnvironment> type = RestJobExecutionEnvironment.class;
+        type.getConstructor(
+                SeaTunnelServer.class,
+                JobConfig.class,
+                definition,
+                Node.class,
+                boolean.class,
+                Long.class);
+        type.getConstructor(
+                SeaTunnelServer.class,
+                JobConfig.class,
+                definition,
+                Node.class,
+                RestoreMode.class,
+                Long.class);
+        type.getConstructor(
+                SeaTunnelServer.class,
+                JobConfig.class,
+                definition,
+                Node.class,
+                RestoreMode.class,
+                Long.class,
+                Long.class);
     }
 
     @Test

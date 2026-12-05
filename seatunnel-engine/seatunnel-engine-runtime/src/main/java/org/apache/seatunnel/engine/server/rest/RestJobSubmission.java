@@ -59,7 +59,8 @@ public final class RestJobSubmission {
         return plan.deployment(jobName, mode, restoreSourceJobId, jobs.payloadCodec());
     }
 
-    static long resolveJobId(
+    /** Resolves the submitted ID, retaining the source job ID for savepoint restores. */
+    public static long resolveJobId(
             EngineMember member, RestoreMode mode, Long restoreSourceJobId, Long requestedJobId) {
         if (mode == RestoreMode.SAVEPOINT) {
             return Objects.requireNonNull(restoreSourceJobId);
@@ -69,7 +70,8 @@ public final class RestJobSubmission {
                 : requestedJobId;
     }
 
-    static List<JobPipelineCheckpointData> loadCheckpoints(
+    /** Reads from the local coordinator when available, otherwise through the submission gateway. */
+    public static List<JobPipelineCheckpointData> loadCheckpoints(
             EngineMember member, RestJobGateway jobs, RestoreMode mode, Long restoreSourceJobId) {
         if (member.isMasterNode() && member.getCheckpointService() != null) {
             return member.getCheckpointService()

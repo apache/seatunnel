@@ -65,7 +65,7 @@ public final class ApplicationJobSubmission {
     }
 
     /** Checks for cancellation after planning and before encoding the connector payloads. */
-    static CompletableFuture<JobResult> submit(
+    public static CompletableFuture<JobResult> submit(
             EngineMember server,
             long jobId,
             CompletableFuture<Void> cancellation,
