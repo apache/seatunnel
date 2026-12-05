@@ -53,7 +53,10 @@ controller or worker the client called. The cluster-wide log listing (`/logs`) i
 leader and fans out to every member whose REST port can be resolved: controllers and workers each
 bind their own listener and answer the node-local port lookup, so a worker's logs are included no
 matter which node served the request. Reading a single log file (`/logs/<file>`) stays on the node
-the client called.
+the client called. In a single process that runs both a controller and a worker
+(`master_and_worker`, the packaged default), the controller keeps the configured REST port and the
+worker binds the next free port in the configured range, because two listeners cannot share one
+port; peers still reach the worker through the port lookup.
 
 The following remain Hazelcast-only:
 

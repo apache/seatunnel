@@ -220,6 +220,14 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         taskExecutionService.start();
         if (engineConfig.getHttpConfig().isEnabled()
                 || engineConfig.getHttpConfig().isEnableHttps()) {
+            if (engineConfig.getClusterRole() == EngineConfig.ClusterRole.MASTER_AND_WORKER
+                    && engineConfig.getHttpConfig().isEnabled()
+                    && !engineConfig.getHttpConfig().isEnableDynamicPort()) {
+                // In a merged process the controller has already bound the configured REST port,
+                // so a second listener on it cannot start. Peers learn the worker's port from the
+                // node-local NODE_HTTP_PORT lookup, so the next free port in the range is enough.
+                engineConfig.getHttpConfig().setEnableDynamicPort(true);
+            }
             // The worker exposes its node-local endpoints; coordinator-bound requests are
             // forwarded to the leader by the REST forwarding filter.
             jettyService =

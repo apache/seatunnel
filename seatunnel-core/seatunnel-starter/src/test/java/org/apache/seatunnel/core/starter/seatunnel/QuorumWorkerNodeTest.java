@@ -185,6 +185,44 @@ class QuorumWorkerNodeTest {
     }
 
     @Test
+    void startsBothRestListenersWhenTheControllerSharesTheProcess() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("merged-rest");
+        SeaTunnelConfig config =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+        int raftPort = Integer.parseInt(raftAddress.substring(raftAddress.lastIndexOf(':') + 1));
+        int httpPort =
+                freePortExcluding(
+                        config.getEngineConfig().getClusterConfig().getController().getRpcPort(),
+                        raftPort);
+        HttpConfig httpConfig = new HttpConfig();
+        httpConfig.setEnabled(true);
+        httpConfig.setPort(httpPort);
+        config.getEngineConfig().setHttpConfig(httpConfig);
+        config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(config);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(config, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            Assertions.assertEquals(httpPort, controllerRpc.getNode().getHttpPort());
+
+            // Starting the controller pins the role to MASTER; the merged process restores it for
+            // the worker that runs in the same JVM.
+            config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+            try (QuorumWorkerNode node = QuorumWorkerNode.start(config)) {
+                Assertions.assertTrue(node.isRunning());
+                Assertions.assertTrue(node.getHttpPort() > 0);
+                Assertions.assertNotEquals(httpPort, node.getHttpPort());
+
+                HttpResponse<String> threads =
+                        get(HttpClient.newHttpClient(), node.getHttpPort(), "/thread-dump");
+                Assertions.assertEquals(200, threads.statusCode(), threads.body());
+            }
+        }
+    }
+
+    @Test
     void servesRestApiOnTheQuorumWorkerAndForwardsCoordinatorReads() throws Exception {
         String raftAddress = "127.0.0.1:" + freePort();
         Path metadataDirectory = tempDir.resolve("worker-rest");
