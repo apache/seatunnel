@@ -42,6 +42,8 @@ import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -196,11 +198,48 @@ class ResourceRequestHandlerTest {
                                 resourceManager,
                                 new RandomStrategy())
                         .request(Collections.emptyMap())
-                        .join();
+                        .get(10, TimeUnit.SECONDS);
 
         assertEquals(Arrays.asList(initiallyAllocated, dynamicallyAllocated), result);
         assertEquals(1, resourceManager.requestedDynamicResources.size());
         assertSame(missing, resourceManager.requestedDynamicResources.get(0));
+    }
+
+    @Test
+    void dynamicWorkerFailureReleasesPreviouslyAllocatedSlots() throws Exception {
+        Address address = new Address("localhost", 5801);
+        ResourceProfile available = resource(1, 1);
+        ResourceProfile missing = resource(2, 2);
+        SlotProfile allocated = new SlotProfile(address, 1, available, "initial");
+        List<SlotProfile> released = new ArrayList<>();
+        IllegalStateException failure = new IllegalStateException("worker provisioning failed");
+        DynamicResourceManager manager =
+                new DynamicResourceManager(allocated, slot(address, 2)) {
+                    @Override
+                    protected void findNewWorker(
+                            List<ResourceProfile> profiles, Map<String, String> tags) {
+                        throw failure;
+                    }
+
+                    @Override
+                    public CompletableFuture<Void> releaseResource(long jobId, SlotProfile slot) {
+                        released.add(slot);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        CompletableFuture<List<SlotProfile>> request =
+                new ResourceRequestHandler(
+                                103L,
+                                Arrays.asList(available, missing),
+                                workers(address, allocated),
+                                manager,
+                                new RandomStrategy())
+                        .request(Collections.emptyMap());
+
+        ExecutionException error =
+                assertThrows(ExecutionException.class, () -> request.get(10, TimeUnit.SECONDS));
+        assertSame(failure, error.getCause());
+        assertEquals(Collections.singletonList(allocated), released);
     }
 
     private static CompletableFuture<List<SlotProfile>> requestTwoSlots(

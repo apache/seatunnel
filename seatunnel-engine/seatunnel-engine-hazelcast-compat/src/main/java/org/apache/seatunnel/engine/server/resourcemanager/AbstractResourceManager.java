@@ -45,7 +45,12 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Collectors;
 
-/** SeaTunnel 3.1 worker registry and overridable operation sender for Hazelcast deployments. */
+/**
+ * SeaTunnel 3.1 worker registry and overridable operation sender for Hazelcast deployments.
+ *
+ * <p>Engine slot requests dispatch to the 3.1 allocation and release methods so existing resource
+ * managers can override them. Their default implementations use the engine scheduler.
+ */
 public abstract class AbstractResourceManager extends WorkerResourceScheduler<WorkerProfile>
         implements ResourceManager {
     public final ConcurrentMap<Address, WorkerProfile> registerWorker =
@@ -102,6 +107,12 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
     }
 
     @Override
+    public CompletableFuture<SlotAllocation> requestSlot(
+            long job, ResourceProfile resource, Map<String, String> tags) {
+        return ResourceManager.super.requestSlot(job, resource, tags);
+    }
+
+    @Override
     public CompletableFuture<List<SlotProfile>> applyResources(
             long job, List<ResourceProfile> resources, Map<String, String> tags) {
         return super.requestSlots(job, resources, tags)
@@ -110,6 +121,12 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
                                 slots.stream()
                                         .map(SlotProfile::forWire)
                                         .collect(Collectors.toList()));
+    }
+
+    @Override
+    public CompletableFuture<List<SlotAllocation>> requestSlots(
+            long job, List<ResourceProfile> resources, Map<String, String> tags) {
+        return ResourceManager.super.requestSlots(job, resources, tags);
     }
 
     @Override
@@ -128,8 +145,18 @@ public abstract class AbstractResourceManager extends WorkerResourceScheduler<Wo
     }
 
     @Override
+    public CompletableFuture<Void> releaseSlots(long job, List<? extends SlotAllocation> slots) {
+        return ResourceManager.super.releaseSlots(job, slots);
+    }
+
+    @Override
     public boolean slotActiveCheck(SlotProfile slot) {
         return super.isCurrentAllocation(slot);
+    }
+
+    @Override
+    public boolean isCurrentAllocation(SlotAllocation slot) {
+        return ResourceManager.super.isCurrentAllocation(slot);
     }
 
     @Override

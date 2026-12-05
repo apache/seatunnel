@@ -327,20 +327,25 @@ public class SlotRequestBatch {
                 needApplyIndex.add(i);
             }
         }
-        resourceManager.findNewWorker(needApplyResource, tags);
-        resourceManager
-                .requestSlots(jobId, needApplyResource, tags)
-                .whenComplete(
-                        logCallbackFailure(
-                                (s, e) -> {
-                                    if (e != null) {
-                                        completeRequestWithException(e);
-                                        return;
-                                    }
-                                    for (int i = 0; i < s.size(); i++) {
-                                        addSlotToCacheMap(needApplyIndex.get(i), s.get(i));
-                                    }
-                                }));
+        CompletableFuture<List<SlotAllocation>> request;
+        try {
+            resourceManager.findNewWorker(needApplyResource, tags);
+            request = resourceManager.requestSlots(jobId, needApplyResource, tags);
+        } catch (Exception failure) {
+            completeRequestWithException(failure);
+            return;
+        }
+        request.whenComplete(
+                logCallbackFailure(
+                        (s, e) -> {
+                            if (e != null) {
+                                completeRequestWithException(e);
+                                return;
+                            }
+                            for (int i = 0; i < s.size(); i++) {
+                                addSlotToCacheMap(needApplyIndex.get(i), s.get(i));
+                            }
+                        }));
     }
 
     private CompletableFuture<Void> releaseAllResourceInternal() {
