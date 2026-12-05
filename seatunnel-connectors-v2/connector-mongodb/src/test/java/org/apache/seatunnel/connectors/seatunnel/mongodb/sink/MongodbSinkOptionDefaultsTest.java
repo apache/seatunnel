@@ -32,6 +32,7 @@ import org.apache.seatunnel.connectors.seatunnel.mongodb.internal.MongodbSingleC
 import org.bson.BsonDocument;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
@@ -40,10 +41,8 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.BulkWriteOptions;
 
 import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -112,7 +111,7 @@ class MongodbSinkOptionDefaultsTest {
         Map<String, Object> config = baseConfig();
         config.put(MongodbSinkOptions.RETRY_INTERVAL.key(), 1L);
         // Default retry.max = 3: one attempt plus three retries.
-        Assertions.assertEquals(4, attemptTimesUntilFailure(config).size());
+        assertRetryDelays(config, 1L, 2L, 3L);
     }
 
     @Test
@@ -120,17 +119,14 @@ class MongodbSinkOptionDefaultsTest {
         Map<String, Object> config = baseConfig();
         config.put(MongodbSinkOptions.RETRY_MAX.key(), 1);
         config.put(MongodbSinkOptions.RETRY_INTERVAL.key(), 1L);
-        Assertions.assertEquals(2, attemptTimesUntilFailure(config).size());
+        assertRetryDelays(config, 1L);
     }
 
     @Test
     void omittedRetryIntervalUsesDeclaredDefault() throws Exception {
         Map<String, Object> config = baseConfig();
         config.put(MongodbSinkOptions.RETRY_MAX.key(), 1);
-        List<Long> attempts = attemptTimesUntilFailure(config);
-        Assertions.assertEquals(2, attempts.size());
-        // Default retry.interval = 1000 ms before the first retry.
-        assertBackOffAtLeast(attempts, 0, 1000);
+        assertRetryDelays(config, 1000L);
     }
 
     @Test
@@ -138,11 +134,7 @@ class MongodbSinkOptionDefaultsTest {
         Map<String, Object> config = baseConfig();
         config.put(MongodbSinkOptions.RETRY_MAX.key(), 2);
         config.put(MongodbSinkOptions.RETRY_INTERVAL.key(), 50L);
-        List<Long> attempts = attemptTimesUntilFailure(config);
-        Assertions.assertEquals(3, attempts.size());
-        // Linear back-off: retry.interval * attempt number.
-        assertBackOffAtLeast(attempts, 0, 50);
-        assertBackOffAtLeast(attempts, 1, 100);
+        assertRetryDelays(config, 50L, 100L);
     }
 
     private static Map<String, Object> baseConfig() {
@@ -204,40 +196,31 @@ class MongodbSinkOptionDefaultsTest {
         }
     }
 
-    /** Lets every bulk write fail and returns the time of each attempt in nanoseconds. */
+    /** Checks the requested delays in order without relying on the OS timer resolution. */
     @SuppressWarnings("unchecked")
-    private static List<Long> attemptTimesUntilFailure(Map<String, Object> config)
+    private static void assertRetryDelays(Map<String, Object> config, Long... expected)
             throws Exception {
-        List<Long> attempts = Collections.synchronizedList(new ArrayList<>());
         MongoCollection<BsonDocument> collection = mock(MongoCollection.class);
-        doAnswer(
-                        invocation -> {
-                            attempts.add(System.nanoTime());
-                            throw new MongoException("simulated failure");
-                        })
-                .when(collection)
-                .bulkWrite(anyList(), any(BulkWriteOptions.class));
+        when(collection.bulkWrite(anyList(), any(BulkWriteOptions.class)))
+                .thenThrow(new MongoException("simulated failure"));
         try (MockedConstruction<MongodbSingleCollectionProvider> ignored =
                 mockCollectionProvider(collection)) {
-            MongodbWriter writer = createSink(config).createWriter(mock(SinkWriter.Context.class));
-            Assertions.assertThrows(MongodbConnectorException.class, () -> writer.write(row(1)));
-            List<Long> result = new ArrayList<>(attempts);
-            closeQuietly(writer);
-            return result;
+            MongodbWriter writer =
+                    Mockito.spy(createSink(config).createWriter(mock(SinkWriter.Context.class)));
+            Mockito.doNothing().when(writer).waitBeforeRetry(Mockito.anyLong());
+            try {
+                Assertions.assertThrows(
+                        MongodbConnectorException.class, () -> writer.write(row(1)));
+                Mockito.verify(collection, Mockito.times(expected.length + 1))
+                        .bulkWrite(anyList(), any(BulkWriteOptions.class));
+                ArgumentCaptor<Long> delays = ArgumentCaptor.forClass(Long.class);
+                Mockito.verify(writer, Mockito.times(expected.length))
+                        .waitBeforeRetry(delays.capture());
+                Assertions.assertEquals(Arrays.asList(expected), delays.getAllValues());
+            } finally {
+                closeQuietly(writer);
+            }
         }
-    }
-
-    private static void assertBackOffAtLeast(List<Long> attempts, int retry, long minMs) {
-        long gapMs = (attempts.get(retry + 1) - attempts.get(retry)) / 1_000_000;
-        Assertions.assertTrue(
-                gapMs >= minMs,
-                "expected a back-off of at least "
-                        + minMs
-                        + " ms before retry "
-                        + (retry + 1)
-                        + ", got "
-                        + gapMs
-                        + " ms");
     }
 
     @SuppressWarnings("unchecked")

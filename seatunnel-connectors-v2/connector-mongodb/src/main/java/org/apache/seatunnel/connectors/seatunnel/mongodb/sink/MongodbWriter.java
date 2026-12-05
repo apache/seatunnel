@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.mongodb.sink;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.table.type.RowKind;
@@ -198,7 +200,7 @@ public class MongodbWriter
                                                     e);
                                         }
                                         try {
-                                            TimeUnit.MILLISECONDS.sleep(retryIntervalMs * (i + 1));
+                                            waitBeforeRetry(retryIntervalMs * (i + 1));
                                         } catch (InterruptedException ex) {
                                             Thread.currentThread().interrupt();
                                             throw new MongodbConnectorException(
@@ -214,6 +216,11 @@ public class MongodbWriter
             throw new MongodbConnectorException(
                     WRITER_OPERATION_FAILED, "Bulk Write to MongoDB failed after max retries");
         }
+    }
+
+    @VisibleForTesting
+    void waitBeforeRetry(long delayMillis) throws InterruptedException {
+        TimeUnit.MILLISECONDS.sleep(delayMillis);
     }
 
     private boolean isOverMaxBatchSizeLimit() {
