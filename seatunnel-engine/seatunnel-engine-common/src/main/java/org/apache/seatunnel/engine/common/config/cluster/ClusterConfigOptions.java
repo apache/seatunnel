@@ -28,10 +28,12 @@ public final class ClusterConfigOptions {
     public static final Option<ClusterBackend> BACKEND =
             Options.key("backend")
                     .enumType(ClusterBackend.class)
-                    .defaultValue(ClusterBackend.HAZELCAST)
+                    .defaultValue(ClusterBackend.RAFT)
                     .withDescription(
-                            "Cluster control plane. 'hazelcast' keeps the existing behaviour; "
-                                    + "'raft' selects the embedded quorum control plane.");
+                            "Cluster control plane. 'raft' selects the embedded quorum control "
+                                    + "plane and is the default; 'hazelcast' keeps the existing "
+                                    + "behaviour and must be set explicitly when upgrading a "
+                                    + "Hazelcast cluster.");
 
     public static final Option<String> NAME =
             Options.key("name")

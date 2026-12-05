@@ -58,7 +58,7 @@ public final class ClusterConfigurationValidator {
         if (engineConfig.getWorkerMode() != WorkerMode.DEDICATED) {
             return;
         }
-        ControlPlaneCapabilities capabilities = engineConfig.getControlPlaneCapabilities();
+        ControlPlaneCapabilities capabilities = engineConfig.getClusterConfig().capabilities();
         if (!capabilities.supportsDedicatedWorkers()) {
             throw new IllegalStateException(
                     "worker-mode=dedicated requires a control plane that can launch workers for a "
@@ -111,7 +111,12 @@ public final class ClusterConfigurationValidator {
         if (controller.getVoters().isEmpty()) {
             throw new IllegalStateException(
                     "cluster.backend=raft requires cluster.controller.voters; list every voting "
-                            + "controller as id@host:port");
+                            + "controller as id@host:port. If this installation used the "
+                            + "Hazelcast control plane before, either add "
+                            + "cluster.backend: hazelcast to seatunnel.yaml to keep it, or run "
+                            + "seatunnel-config-convert.sh --input hazelcast.yaml "
+                            + "--metadata-dir <dir> to translate the Hazelcast members into "
+                            + "controller voters.");
         }
         Set<String> ids = new HashSet<>();
         Set<String> addresses = new HashSet<>();

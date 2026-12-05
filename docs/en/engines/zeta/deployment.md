@@ -30,9 +30,9 @@ changed while the cluster is running.
 - `shared` (default): every job schedules its tasks on the cluster's long-lived workers. This is the
   existing behaviour and the only mode supported by the Hazelcast control plane.
 - `dedicated`: each job runs only on workers launched for that job. This mode requires a control
-  plane that supports per-job worker provisioning. It belongs to the Raft control plane planned for
-  the 5.0.0 line; with the Hazelcast control plane a node configured as `dedicated` fails at startup
-  instead of silently falling back to shared mode.
+  plane that supports per-job worker provisioning, which is the Raft control plane (the default
+  backend in 5.0.0). With the Hazelcast control plane a node configured as `dedicated` fails at
+  startup instead of silently falling back to shared mode.
 
 Local mode (`-e local`) runs in a single process, does not read `worker-mode`, and performs no
 startup validation of it.

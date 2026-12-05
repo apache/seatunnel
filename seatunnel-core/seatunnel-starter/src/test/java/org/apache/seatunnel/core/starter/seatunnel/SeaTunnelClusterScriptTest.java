@@ -278,6 +278,37 @@ public class SeaTunnelClusterScriptTest {
                 "SeaTunnel home JVM options should be appended before later JVM options");
     }
 
+    @Test
+    public void testClusterScriptSkipsHazelcastConfigOnQuorumBackend() throws Exception {
+        Path appDirectory = createMinimalDistribution();
+        Files.write(
+                appDirectory.resolve("config/seatunnel.yaml"),
+                ("seatunnel:\n" + "  engine:\n" + "    cluster:\n" + "      backend: raft\n")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        List<String> arguments = runClusterScript(appDirectory, null);
+
+        Assertions.assertFalse(
+                arguments.stream().anyMatch(a -> a.startsWith("-Dhazelcast.config=")),
+                "The quorum control plane reads seatunnel.yaml only");
+    }
+
+    @Test
+    public void testClusterScriptPassesHazelcastConfigOnHazelcastBackend() throws Exception {
+        Path appDirectory = createMinimalDistribution();
+        Files.write(
+                appDirectory.resolve("config/seatunnel.yaml"),
+                ("seatunnel:\n" + "  engine:\n" + "    cluster:\n" + "      backend: hazelcast\n")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        List<String> arguments = runClusterScript(appDirectory, null);
+
+        Assertions.assertTrue(
+                arguments.contains(
+                        "-Dhazelcast.config=" + appDirectory.resolve("config/hazelcast.yaml")),
+                "The Hazelcast control plane still reads its member configuration");
+    }
+
     private List<String> runClusterScript(Path appDirectory, Path seaTunnelHome) throws Exception {
         Path capturedArguments = temporaryDirectory.resolve("java-args.txt");
         Path fakeJavaDirectory = createFakeJava(capturedArguments);

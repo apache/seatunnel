@@ -68,9 +68,11 @@ if test ${JvmOption} ;then
     JAVA_OPTS="${JAVA_OPTS} ${JvmOption}"
 fi
 
-JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.client.config=${HAZELCAST_CLIENT_CONFIG}"
 JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config=${SEATUNNEL_CONFIG}"
-JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
+if [ -f "$SEATUNNEL_CONFIG" ] && grep -Eq '^[[:space:]]*backend:[[:space:]]*"?hazelcast"?[[:space:]]*$' "$SEATUNNEL_CONFIG"; then
+  JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.client.config=${HAZELCAST_CLIENT_CONFIG}"
+  JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
+fi
 
 # Client Debug Config
 # Usage instructions:

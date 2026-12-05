@@ -27,7 +27,7 @@ Local模式：只用于测试，每个任务都会启动一个独立的进程，
 `seatunnel.engine.worker-mode` 决定作业如何使用 Worker。它是启动期配置，集群运行中不能修改。
 
 - `shared`（默认）：所有作业都在集群常驻的 Worker 上运行任务。这是现有行为，也是 Hazelcast 控制面唯一支持的模式。
-- `dedicated`：每个作业只运行在为自己拉起的 Worker 上。该模式要求控制面具备按作业拉起 Worker 的能力，属于 5.0.0 规划的 Raft 控制面能力；使用 Hazelcast 控制面时，配置为 `dedicated` 的节点会在启动阶段直接报错，不会悄悄退回共享模式。
+- `dedicated`：每个作业只运行在为自己拉起的 Worker 上。该模式要求控制面具备按作业拉起 Worker 的能力，即 5.0.0 默认的 Raft 控制面；使用 Hazelcast 控制面时，配置为 `dedicated` 的节点会在启动阶段直接报错，不会悄悄退回共享模式。
 
 Local 模式（`-e local`）在单个进程内运行，不读取 `worker-mode`，也不对它做启动校验。
 

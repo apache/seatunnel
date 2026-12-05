@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
@@ -707,6 +708,7 @@ class ApplicationLifecycleTest {
 
     private static SeaTunnelConfig engineConfig() {
         SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         CheckpointStorageConfig storage = new CheckpointStorageConfig();
         storage.setStorage("localfile");
         Map<String, String> storageOptions = new HashMap<>();

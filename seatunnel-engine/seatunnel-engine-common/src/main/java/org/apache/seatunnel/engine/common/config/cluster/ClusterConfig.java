@@ -25,13 +25,14 @@ import java.util.Objects;
  * The {@code seatunnel.engine.cluster} section.
  *
  * <p>{@code backend} selects the control plane; everything else describes the quorum plane and is
- * ignored by the Hazelcast plane, which keeps reading {@code hazelcast*.yaml}. The default stays
- * {@code hazelcast} so an existing deployment that upgrades without editing its configuration keeps
- * its behaviour.
+ * ignored by the Hazelcast plane, which keeps reading {@code hazelcast*.yaml}. The default is
+ * {@code raft}: a deployment that upgrades an existing multi-node Hazelcast cluster must declare
+ * {@code backend: hazelcast} explicitly, otherwise it fails validation instead of silently becoming
+ * a set of single-node quorum clusters.
  */
 public class ClusterConfig {
 
-    private ClusterBackend backend = ClusterBackend.HAZELCAST;
+    private ClusterBackend backend = ClusterBackend.RAFT;
     private String name = "seatunnel";
     private String nodeId;
     private ControllerConfig controller = new ControllerConfig();

@@ -14,7 +14,12 @@ long-running streaming jobs.
 |---|---|---|
 | Checkpoint | Fault-tolerant snapshots of pipeline operator state | `seatunnel.yaml` `checkpoint.storage` |
 | Savepoint | User-triggered named checkpoint for planned stop/restart | Same checkpoint storage, under the job's own directory |
-| IMap / MapStore | Distributed in-memory state (job metadata, job state, history) | In memory; optionally persisted through the Hazelcast MapStore configured in `hazelcast.yaml` |
+| IMap / MapStore | Distributed in-memory state (job metadata, job state, history) on the Hazelcast plane | In memory; optionally persisted through the Hazelcast MapStore configured in `hazelcast.yaml` |
+| Raft metadata log | Job metadata, membership and fencing records on the quorum plane (the default) | `cluster.controller.metadata-dir` on every controller |
+
+Checkpoint and savepoint files are independent of the control plane, so a job can be restored on either
+plane from the same storage. See [Cluster Control Plane](cluster-control-plane.md) for the backend
+selection and the metadata directories of the quorum plane.
 
 ---
 

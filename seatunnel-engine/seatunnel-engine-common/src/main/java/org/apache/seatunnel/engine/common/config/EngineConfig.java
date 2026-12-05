@@ -154,7 +154,7 @@ public class EngineConfig {
      * <p>It always mirrors {@link #clusterConfig}, so selecting a backend in {@code seatunnel.yaml}
      * is the only place a deployment changes the control plane; engine code reads the capabilities.
      */
-    private ControlPlaneCapabilities controlPlaneCapabilities = ControlPlaneCapabilities.HAZELCAST;
+    private ControlPlaneCapabilities controlPlaneCapabilities = ControlPlaneCapabilities.RAFT;
 
     /** Control-plane selection and quorum settings from the {@code cluster} section. */
     private ClusterConfig clusterConfig = new ClusterConfig();

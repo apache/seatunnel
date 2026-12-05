@@ -36,12 +36,15 @@ class ClusterConfigurationValidationTest {
 
     @Test
     void sharedModeStartsWithExistingControlPlane() {
-        assertDoesNotThrow(() -> new SeaTunnelServer(new SeaTunnelConfig()));
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
+        assertDoesNotThrow(() -> new SeaTunnelServer(config));
     }
 
     @Test
     void dedicatedModeFailsBeforeTheNodeStarts() {
         SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         config.getEngineConfig().setWorkerMode(WorkerMode.DEDICATED);
 
         IllegalStateException failure =

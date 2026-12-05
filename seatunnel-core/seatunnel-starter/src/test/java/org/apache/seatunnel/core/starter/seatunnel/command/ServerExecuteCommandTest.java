@@ -105,6 +105,8 @@ public class ServerExecuteCommandTest {
     public void testMemberList() throws InterruptedException {
         String clusterName = getClusterName("ServerExecuteCommandTest");
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        // This test starts Hazelcast members; the distribution default is the quorum plane.
+        seaTunnelConfig.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnableDynamicPort(true);
 

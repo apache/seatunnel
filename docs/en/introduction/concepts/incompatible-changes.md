@@ -5,6 +5,26 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: the quorum control plane is the default backend
+
+- **Affected component**: Zeta cluster mode, `seatunnel.yaml`, and the cluster start scripts.
+- **Description**: `cluster.backend` now defaults to `raft` (the embedded quorum control plane)
+  instead of `hazelcast`. The packaged `seatunnel.yaml` contains a single-controller quorum
+  configuration (`1@localhost:5803`) and formats its metadata directory on first start. The
+  packaged Kubernetes configuration sets `backend: hazelcast`. `seatunnel-cluster.sh` and
+  `seatunnel.sh` only pass `-Dhazelcast.config` when the configuration selects the Hazelcast
+  backend. An existing cluster that does not declare `backend` and has no `controller.voters`
+  fails startup with a message naming both migration paths instead of silently becoming several
+  single-node quorum clusters.
+- **Impact**: A deployment that relied on the old default and has no `cluster` section no longer
+  starts. Local mode (`-m local`) still uses its in-process Hazelcast member. REST v2 is now also
+  served by quorum controllers; REST v1, worker tags and the cluster-wide health metrics fan-out
+  remain Hazelcast-only.
+- **Migration Guide**: Add `cluster.backend: hazelcast` to keep the Hazelcast control plane
+  unchanged, or run `seatunnel-config-convert.sh --input hazelcast.yaml --metadata-dir <dir>` to
+  translate the Hazelcast members into controller voters, then initialize every controller's
+  metadata directory with the same `--cluster-id`. See `docs/en/engines/zeta/cluster-control-plane.md`.
+
 ### Engine client: control-plane-neutral client APIs
 
 - **Affected component**: `seatunnel-engine-client` and code that constructs its classes directly.

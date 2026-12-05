@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.config.server.WorkerMode;
-import org.apache.seatunnel.engine.common.runtime.ControlPlaneCapabilities;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import org.junit.jupiter.api.Test;
@@ -39,6 +38,7 @@ class ClusterConfigurationValidatorTest {
     @Test
     void sharedModeIsAcceptedByHazelcastControlPlane() {
         EngineConfig config = new EngineConfig();
+        config.getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         config.setWorkerMode(WorkerMode.SHARED);
 
         assertDoesNotThrow(() -> ClusterConfigurationValidator.validate(config));
@@ -47,6 +47,7 @@ class ClusterConfigurationValidatorTest {
     @Test
     void dedicatedModeIsRejectedByHazelcastControlPlane() {
         EngineConfig config = new EngineConfig();
+        config.getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         config.setWorkerMode(WorkerMode.DEDICATED);
 
         IllegalStateException failure =
@@ -61,9 +62,8 @@ class ClusterConfigurationValidatorTest {
 
     @Test
     void dedicatedModeIsAcceptedWhenControlPlaneDeclaresSupport() {
-        EngineConfig config = new EngineConfig();
+        EngineConfig config = raftConfig("1", "1@host1:5803");
         config.setWorkerMode(WorkerMode.DEDICATED);
-        config.setControlPlaneCapabilities(ControlPlaneCapabilities.RAFT);
 
         assertDoesNotThrow(() -> ClusterConfigurationValidator.validate(config));
     }

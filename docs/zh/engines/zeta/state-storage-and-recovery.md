@@ -13,7 +13,11 @@ SeaTunnel Engine（Zeta）在作业执行过程中会持久化多类状态数据
 |---|---|---|
 | Checkpoint（检查点）| 流水线算子状态的容错快照 | `seatunnel.yaml` `checkpoint.storage` 配置路径 |
 | Savepoint（保存点）| 用户手动触发的命名检查点，用于计划性停止或重启 | 与 Checkpoint 同一存储，位于所属作业自身的目录下 |
-| IMap / MapStore | 分布式内存状态（作业元数据、作业状态、历史记录）| 默认仅存于内存；可通过 `hazelcast.yaml` 中的 Hazelcast MapStore 配置持久化 |
+| IMap / MapStore | Hazelcast 控制面上的分布式内存状态（作业元数据、作业状态、历史记录）| 默认仅存于内存；可通过 `hazelcast.yaml` 中的 Hazelcast MapStore 配置持久化 |
+| Raft 元数据日志 | 仲裁控制面（默认）上的作业元数据、成员关系与围栏记录 | 每个控制器的 `cluster.controller.metadata-dir` |
+
+检查点与保存点文件不依赖控制面，同一份存储可以在任一控制面上恢复作业。后端选择与仲裁面元数据目录见
+[集群控制面](cluster-control-plane.md)。
 
 ---
 
