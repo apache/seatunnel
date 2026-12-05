@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -55,6 +56,17 @@ import java.util.concurrent.atomic.AtomicReference;
 @Data
 @Slf4j
 public class SubPlan {
+
+    /**
+     * Bounded number of admission attempts of one restore. The first attempt is the normal one; the
+     * remaining two only have to survive a transient ownership-write failure, because a rejected
+     * round keeps its slots allocated to this job and a longer wait would hold the pipeline for a
+     * storage outage that the job-level retry handles better. A capacity shortfall is not retried
+     * here at all: it goes back to the configured {@code job.retry.times} restore lifecycle.
+     */
+    private static final int RESTORE_ADMISSION_ATTEMPT = 3;
+
+    private static final long RESTORE_ADMISSION_RETRY_SLEEP_MS = 1000L;
 
     /** The max num pipeline can restore. */
     private final int pipelineMaxRestoreNum;
@@ -638,6 +650,130 @@ public class SubPlan {
         }
     }
 
+    /**
+     * Waits the configured restore interval before the next capacity-rejected admission round.
+     *
+     * <p>The first restore round already reset this run to {@code CREATED} through {@link
+     * #prepareRestorePipeline()}. A capacity-rejected round keeps that state and its retained
+     * replacement slots, so the next round must not call {@link #prepareRestorePipeline()} again:
+     * its reset only accepts an end state, would throw on {@code CREATED}, and the catch would
+     * return without waiting, exhausting the remaining budget back-to-back. This round still
+     * consumes one of {@code job.retry.times} and waits {@code job.retry.interval.seconds}, so a
+     * capacity shortfall rides out the configured restore budget at its configured pace.
+     *
+     * @return true if another admission round may run, false if the wait was interrupted
+     */
+    private boolean awaitNextCapacityRestoreRound() {
+        synchronized (restoreLock) {
+            pipelineRestoreNum.getAndIncrement();
+            retainRestoreCause(pipelineRestoreNum.get(), errorByPhysicalVertex.get());
+            log.info(
+                    "Wait {}s and then retry the replacement admission of pipeline {} (restore time {})",
+                    pipelineRestoreIntervalSeconds,
+                    getPipelineFullName(),
+                    pipelineRestoreNum);
+            try {
+                Thread.sleep(pipelineRestoreIntervalSeconds * 1000);
+                return true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Applies the resources a restoring pipeline needs and reports why the replacement allocation
+     * was not admitted.
+     *
+     * <p>The JobMaster confirms the ownership of the new slots before it admits a round, and it
+     * keeps the slots of a rejected round allocated to this job so a later attempt can reuse them.
+     * Only an unconfirmed ownership write is retried here: it is a storage-side symptom that the
+     * same master can ride out with the slots it already retained, so a short in-place retry is
+     * enough. A capacity shortfall is different in kind: the cluster has no free slot yet, the job
+     * may have to wait far longer than this loop, and the configured restore budget is what has to
+     * apply, so the result is returned to the caller instead of being retried here.
+     *
+     * @return the outcome of the admission attempts
+     */
+    private JobMaster.PreApplyResult applyRestoreResources() {
+        JobMaster.PreApplyResult result = JobMaster.PreApplyResult.JOB_TERMINATED;
+        for (int attempt = 1; attempt <= RESTORE_ADMISSION_ATTEMPT; attempt++) {
+            result = jobMaster.preApplyResourcesWithCause(this);
+            if (result != JobMaster.PreApplyResult.OWNERSHIP_UNCONFIRMED) {
+                return result;
+            }
+            if (!isRunning || !checkNeedRestore(getPipelineState())) {
+                return result;
+            }
+            if (attempt < RESTORE_ADMISSION_ATTEMPT) {
+                try {
+                    Thread.sleep(RESTORE_ADMISSION_RETRY_SLEEP_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return result;
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Ends a pipeline whose replacement admission was rejected in a terminal state.
+     *
+     * <p>{@link #prepareRestorePipeline()} reset this run to {@code CREATED} and installed a new
+     * completion future, so stopping after a rejected admission without a transition would publish
+     * {@code CREATED} as the result of the pipeline. This is reached when the admission is rejected
+     * for good (an unconfirmed ownership write that outlived the in-place retries, a terminal job,
+     * or a capacity shortfall that outlived the configured restore budget). {@link
+     * PhysicalPlan#addPipelineEndCallback(SubPlan)} counts every completed pipeline as a finished
+     * one and only {@code FAILED} and {@code CANCELED} as failures or cancellations, so a
+     * single-pipeline job would be reported {@code FINISHED} and the job-level checkpoint cleanup
+     * could delete retained recovery data. The run is therefore ended as {@code FAILED}, or as
+     * {@code CANCELED} when a cancellation or stop request arrived while the admission was pending,
+     * which is the precedence {@link #determinePipelineEndState()} already uses for worker
+     * failures.
+     *
+     * @return the terminal status the pipeline ended with
+     */
+    private PipelineStatus endRejectedRestoreAdmission() {
+        PipelineStatus endState =
+                isCancelOrStopRequested() ? PipelineStatus.CANCELED : PipelineStatus.FAILED;
+        errorByPhysicalVertex.compareAndSet(
+                null,
+                String.format(
+                        "Pipeline %s was not restored: the resources of its replacement allocation were not admitted before the restore attempts of the job were exhausted",
+                        pipelineFullName));
+        // Stop the state process first: updatePipelineState() re-enters stateProcess(), and a
+        // transition out of CREATED would otherwise start another restore round (and another
+        // admission) for a pipeline that just failed admission.
+        stopSubPlanStateProcess();
+        updatePipelineState(endState);
+        PipelineStatus publishedState = getPipelineState();
+        if (publishedState != null && publishedState.isEndState()) {
+            // A concurrent terminal transition (for example a cancellation) already published the
+            // end state of this run; never report a non-terminal result to the plan.
+            return publishedState;
+        }
+        return endState;
+    }
+
+    /**
+     * Whether this pipeline is being cancelled or stopped, in which case a failed run must end as
+     * {@code CANCELED} instead of {@code FAILED}.
+     */
+    @VisibleForTesting
+    boolean isCancelOrStopRequested() {
+        if (cancelRequested) {
+            return true;
+        }
+        JobStatus jobStatus =
+                jobMaster.getPhysicalPlan() == null
+                        ? null
+                        : jobMaster.getPhysicalPlan().getJobStatus();
+        return JobStatus.CANCELING.equals(jobStatus) || JobStatus.CANCELED.equals(jobStatus);
+    }
+
     /** restore the pipeline when pipeline failed or canceled by error. */
     public void restorePipeline() {
         try {
@@ -878,10 +1014,50 @@ public class SubPlan {
             case FAILED:
             case CANCELED:
                 if (checkNeedRestore(state) && prepareRestorePipeline()) {
+                    // The previous allocation is released once, before the first admission: a
+                    // capacity-rejected round keeps its replacement slots allocated to this job,
+                    // and releasing the pipeline again would give those slots up before the retry
+                    // can reuse them.
                     jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
-                    restorePipeline();
-                    return;
+                    while (true) {
+                        // The previous allocation is released by now, so the restore must be
+                        // admitted on the replacement one. A rejected round keeps its replacement
+                        // slots allocated to this job and reports that the ownership of those
+                        // slots is not confirmed; deploying anyway would run the pipeline on the
+                        // identities that were just released and could later overwrite the
+                        // retained mapping with them.
+                        JobMaster.PreApplyResult admission = applyRestoreResources();
+                        if (admission == JobMaster.PreApplyResult.ADMITTED) {
+                            restorePipeline();
+                            return;
+                        }
+                        if (admission == JobMaster.PreApplyResult.CAPACITY_REJECTED
+                                && checkNeedRestore(state)
+                                && awaitNextCapacityRestoreRound()) {
+                            // The replacement capacity is not free yet. Return to the configured
+                            // restore lifecycle instead of ending the pipeline: the next round
+                            // waits job.retry.interval.seconds and consumes one of
+                            // job.retry.times, exactly as a deployment that found no slot did
+                            // before the replacement allocation was admitted explicitly.
+                            log.info(
+                                    "The replacement capacity of pipeline {} is not available yet; waiting for the next restore round",
+                                    pipelineFullName);
+                            continue;
+                        }
+                        // The run was reset to CREATED for the replacement admission, so it has no
+                        // terminal state of its own yet. Publishing CREATED here would count as a
+                        // successful completion in PhysicalPlan; end the run explicitly instead.
+                        PipelineStatus rejectedState = endRejectedRestoreAdmission();
+                        log.error(
+                                "Could not apply the resources needed to restore pipeline {}, ending it as {}; the slots the rejected round retained are released with the pipeline",
+                                pipelineFullName,
+                                rejectedState);
+                        subPlanDone(rejectedState);
+                        pipelineFuture.complete(
+                                new PipelineExecutionState(
+                                        pipelineId, rejectedState, errorByPhysicalVertex.get()));
+                        return;
+                    }
                 }
                 subPlanDone(state);
                 stopSubPlanStateProcess();
