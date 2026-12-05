@@ -104,6 +104,7 @@
         <module>connector-sls</module>
         <module>connector-typesense</module>
         <module>connector-graphql</module>
+        <module>connector-sendgrid</module>
         <module>connector-aerospike</module>
         <module>connector-sensorsdata</module>
         <module>connector-fluss</module>
