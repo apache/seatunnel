@@ -137,7 +137,7 @@ schema {
 
 ### 文本或CSV文件类型
 
-如果您将`file_format_type`设置为`text`、`excel`、`csv`、`xml`。那么需要设置`schema`字段来告诉连接器如何将数据解析为行。
+如果将 `file_format_type` 设置为 `json`、`excel` 或 `xml`，则必须设置 `schema` 字段来告诉连接器如何将数据解析为行。对于 `text` 和 `csv`，`schema` 字段是可选的：不配置时，连接器会把每行输入读取为一个 `content` 字符串列。
 
 如果您设置了`schema`字段，您还应该设置选项`field_delimiter`，除非`file_format_type`是`csv`、`xml`、`excel`
 
@@ -408,10 +408,10 @@ abc.*
 
 | archive_compress_codec | file_format | archive_compress_suffix |
 |------------------------|------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，例如e2e.xls ->e2e_test.xls.gz
@@ -497,7 +497,7 @@ PDF 特有的解析行为如下：
 
 ### schema [config]
 
-仅在文件格式类型为 text、json、excel、xml 或 csv（或其他无法从元数据中读取 schema 的格式）时需要配置。
+文件格式类型为 `json`、`excel` 或 `xml` 时必须配置；`text` 和 `csv` 可选，未配置时每个输入行会被读取为一个 string 类型的 `content` 字段。`parquet`、`orc` 和 `binary` 格式不支持自定义 schema，schema 会从文件元数据中读取。
 
 上游数据的 schema 信息。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。
 
