@@ -363,6 +363,10 @@ The target key columns used to generate database-native UPSERT, UPDATE, and DELE
 
 With `multi_table_sink_replica` above 1 and `is_exactly_once = false`, the sink sends each row to one of the writers of its table by the first column of the table's primary key, or, when the table has none, by the first column of `primary_keys`, configured or inherited from a unique key. The changes of one key then reach the same writer, in order. When that key column holds binary values (SeaTunnel type `BYTES`, for example `BINARY`, `VARBINARY` or `BYTEA`), the writer is chosen by the identity of each row's value instead of its content, so the changes of one key can still reach different writers; keep `multi_table_sink_replica` at 1 for such tables. Rows of a table without such a key, and all rows with `is_exactly_once = true`, are spread over the writers without regard to the key. An update that changes the key value can move the record to another writer, and rows in different writers have no order.
 
+### DELETE statement preparation
+
+Keyed JDBC writes prepare DELETE statements only when flushing a deletion retained after batch reduction. INSERT/UPDATE-only workloads do not require DELETE privileges solely to prepare an unused statement. When a reduced batch contains a DELETE, the writer prepares the DELETE statement before executing any part of that batch. If the database rejects preparation, earlier upserts in the same batch have not been executed.
+
 ### connection_check_timeout_sec [int]
 
 The time in seconds to wait for the database operation used to validate the connection to complete.
