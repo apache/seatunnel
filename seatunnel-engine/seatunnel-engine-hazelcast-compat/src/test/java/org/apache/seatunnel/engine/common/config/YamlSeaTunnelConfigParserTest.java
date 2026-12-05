@@ -44,15 +44,13 @@ public class YamlSeaTunnelConfigParserTest {
         Assertions.assertEquals("hazelcast", defaults.getStoreBackend());
         Assertions.assertThrows(
                 IllegalArgumentException.class,
-                () -> parseBackends("    store:\n      backend: rocksdb\n"));
+                () -> parseBackends("    store:\n      backend: external-store\n"));
         Assertions.assertThrows(
                 InvalidConfigurationException.class,
-                () -> parseBackends("    store:\n      task-metrics-backend: rocksdb\n"));
-        for (String backend : new String[] {"raft", "etcd", "kubernetes"}) {
-            Assertions.assertThrows(
-                    IllegalArgumentException.class,
-                    () -> parseBackends("    cluster:\n      backend: " + backend + "\n"));
-        }
+                () -> parseBackends("    store:\n      task-metrics-backend: external-store\n"));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> parseBackends("    cluster:\n      backend: uninstalled-cluster\n"));
     }
 
     @Test
@@ -61,16 +59,16 @@ public class YamlSeaTunnelConfigParserTest {
         Assertions.assertEquals("hazelcast", defaults.getRpcTransport());
         Assertions.assertThrows(
                 IllegalArgumentException.class,
-                () -> parseBackends("    rpc:\n      transport: grpc\n"));
+                () -> parseBackends("    rpc:\n      transport: external-transport\n"));
         EngineConfig selected =
-                parseBackends(
-                        "    rpc:\n      port: 6101\n      request-timeout-millis: 1200\n"
-                                + "      certificate-chain: chain.pem\n      private-key: key.pem\n      trust-bundle: ca.pem\n");
+                parseBackends("    rpc:\n      port: 6101\n      request-timeout-millis: 1200\n");
         Assertions.assertEquals("hazelcast", selected.getRpcTransport());
         Assertions.assertEquals("hazelcast", selected.getStoreBackend());
         Assertions.assertEquals(6101, selected.getRpcPort());
         Assertions.assertEquals(1200, selected.getRpcRequestTimeoutMillis());
-        Assertions.assertEquals("ca.pem", selected.getRpcTrustBundle());
+        Assertions.assertThrows(
+                InvalidConfigurationException.class,
+                () -> parseBackends("    rpc:\n      unknown-option: value\n"));
         Assertions.assertThrows(
                 IllegalArgumentException.class,
                 () -> parseBackends("    rpc:\n      port: 65536\n"));

@@ -23,7 +23,7 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 
 与 3.1.0 混合运行的滚动升级全程使用 Hazelcast 后端，新旧版本均可担任 Coordinator 或 Worker。不支持跨选主后端滚动升级，两套独立的选主系统可能同时选出各自的 Coordinator。更换后端需要单独部署。
 
-新增的选主实现、gRPC 传输和 RocksDB 存储均为实验性组件，各自有独立测试。Kubernetes、etcd 和 Raft 的完整引擎后端有待后续实现，选择尚未就绪的后端会在启动时明确报错。独立后端的默认成员传输为 gRPC，默认控制面存储为 RocksDB。后续实现也可通过 `rpc.transport` 和 `store.backend` 选择其他已安装的独立服务，整个控制面使用同一个存储。两个服务各自的专用参数分别填写在 `rpc.options` 和 `store.options` 中，由选中的实现解释。
+发行包内置 Hazelcast 成员后端。扩展可以通过 `BackendOptions` 注册集群配置，并提供自己的成员服务。使用独立服务的集群通过 `rpc.transport` 选择成员间传输方式，通过 `store.backend` 选择保存全部控制面状态的存储。省略配置项时使用集群后端声明的默认值。后端未提供默认值时，需要显式配置对应服务。`rpc.options` 和 `store.options` 分别由选定的实现解析。
 
 升级后仍可通过原有 3.1.0 Maven 坐标加载 SDK、嵌入式服务和存储 SPI。Checkpoint 和 Savepoint 使用 `checkpoint.storage.type` 选定的插件。
 
@@ -39,35 +39,6 @@ SeaTunnel 3.1.0 配置继续启动 Hazelcast 后端。该后端负责成员管�
 | `seatunnel-engine-store-hazelcast` | 分布式恢复元数据和 Hazelcast `MapStore` 适配 |
 | `seatunnel-engine-store-hazelcast-imap-file` | Hazelcast IMap 的文件持久化和 WAL 重放，保留原 `IMapStorageFactory` 工厂标识 `hdfs` |
 | `seatunnel-engine-store-checkpoint-local-file` 和 `seatunnel-engine-store-checkpoint-hdfs` | 通过 `localfile` 或 `hdfs` 读写 Checkpoint 和 Savepoint |
-| `seatunnel-engine-store-rocksdb` | 由 Coordinator 持有的 RocksDB 控制状态，包括作业恢复、调度、清理、历史和监控 |
-
-### 实验性 RocksDB 控制状态
-
-独立成员后端可通过 RocksDB 保存完整的控制状态。当选 Coordinator 写入已受理的作业描述、作业和任务状态、Slot 分配、待清理记录、连接器引用、计数器、历史执行图、指标及 Checkpoint 协调记录。写入成功返回前，变更会同步到 RocksDB 的 WAL。算子仍通过 `checkpoint.storage` 恢复 Checkpoint 和 Savepoint。
-
-每个集群使用独立的绝对路径。所有 Master 候选都需要能在接管后通过该路径打开**同一个持久卷**。
-
-```yaml
-seatunnel:
-  engine:
-    store:
-      backend: rocksdb
-      options:
-        rocksdb.control-state-path: /var/lib/seatunnel/control
-```
-
-卷需要支持同步写和 RocksDB 的独占文件锁。替换 Pod 时，应先确保旧 Pod 已失去卷的写权限，再将同一个持久卷挂载到接管者。每个 Pod 单独使用的 `emptyDir` 或独立卷各有一份状态。原进程仍持锁时，接管者需要等待锁释放。选主决定哪个成员有资格写入，卷负责保证只有一个写者。
-
-如需备份到 Amazon S3 或阿里云 OSS，先停止所有写者，对**完整且已关闭的数据库目录**归档，再用对象存储客户端上传归档及 SHA-256 摘要。恢复时先校验摘要，解包到持久卷上的空目录，然后启动一个当选写者。在线 RocksDB 的目录需要位于支持文件锁的文件系统。恢复作业时还需要对应的算子 Checkpoint 和连接器文件。
-
-### 实验性选主组件
-
-这些组件实现引擎的 Coordinator 选主接口。选举结果指向当选成员的引擎 RPC 端点。作业和任务消息在各实现上使用同一套引擎协议。
-
-| 组件 | 选主与配置 |
-|---|---|
-| Kubernetes Lease | 在配置的命名空间内使用 Kubernetes Lease。候选成员续租，Worker 只观察持有者。 |
-| etcd | `endpoints` 接受用逗号分隔的 etcd v3 客户端 URL。`lease-ttl-seconds` 默认为 15 秒，最小为 5 秒。使用令牌认证时，通过 `auth-token-file` 指定令牌文件，并为所有端点启用 HTTPS。 |
 
 ## 1. Checkpoint 存储
 

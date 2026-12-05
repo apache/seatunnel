@@ -24,7 +24,7 @@ SeaTunnel 3.1.0 configurations continue to start the Hazelcast backend. It owns 
 
 During a rolling upgrade with 3.1.0, old and new Hazelcast members can take either role. Rolling upgrades across coordination backends are unsupported. Two independent election systems can elect two active coordinators. Changing the backend requires a separate deployment.
 
-The additional coordinator election providers, gRPC transport and RocksDB stores are experimental components. Their component tests exercise each implementation separately. A complete Kubernetes, etcd or Raft engine backend is a future extension. Selecting an unavailable backend fails at startup. Independent backends default to gRPC and RocksDB. An implementation can select other installed transport and control-state providers through `rpc.transport` and `store.backend`. Options specific to these independent providers are set in the `rpc.options` and `store.options` mappings. Each provider owns its option names. One store owns the whole control state.
+The distribution includes the Hazelcast member backend. An extension can register a cluster configuration provider with `BackendOptions` and supply its own member services. For a cluster with independent services, `rpc.transport` selects its member transport and `store.backend` selects the store for all control state. An omitted setting uses the default declared by the cluster provider. If the provider declares no default, configure the service explicitly. The selected providers interpret `rpc.options` and `store.options`.
 
 Applications that depend on the 3.1.0 Maven artifacts `seatunnel-engine-common`, `seatunnel-engine-core`, `seatunnel-engine-client` or `seatunnel-engine-server` can update the version in place. Maven resolves the released Java entry points and default embedded Hazelcast provider through `seatunnel-engine-hazelcast-compat`. For backend-independent planning, depend on `seatunnel-engine-planner`.
 
@@ -38,35 +38,6 @@ The distribution installs these providers in `lib/`. Maven users can keep the 3.
 | `seatunnel-engine-store-hazelcast` | Distributed recovery metadata and the Hazelcast `MapStore` adapter |
 | `seatunnel-engine-store-hazelcast-imap-file` | File persistence and WAL replay for Hazelcast IMap. The released `IMapStorageFactory` identifier is `hdfs`. |
 | `seatunnel-engine-store-checkpoint-local-file` and `seatunnel-engine-store-checkpoint-hdfs` | Checkpoint and savepoint files selected by `localfile` or `hdfs` |
-| `seatunnel-engine-store-rocksdb` | Coordinator-owned RocksDB tables for job recovery, scheduling, cleanup, history and monitoring |
-
-### Experimental RocksDB control state
-
-An independent member backend can select RocksDB for the complete control-state store. The elected coordinator writes accepted deployments, job and task states, slot assignments, cleanup records, connector references, counters, retained graphs, metrics and checkpoint coordination records. Each acknowledged write is synced to the database WAL. Operators still restore their checkpoint and savepoint data through `checkpoint.storage`.
-
-Configure a dedicated absolute path for each cluster. All master candidates must be able to reopen the **same persistent volume** at that path after a handoff.
-
-```yaml
-seatunnel:
-  engine:
-    store:
-      backend: rocksdb
-      options:
-        rocksdb.control-state-path: /var/lib/seatunnel/control
-```
-
-The volume must preserve synchronous writes and enforce the RocksDB exclusive writer lock. For a Pod replacement, fence the former attachment before mounting the persistent volume on the successor. A per-Pod `emptyDir` or independent volume starts with its own state. If the previous process still holds the lock, the successor must wait for it to be released. The election identifies the candidate and the volume enforces single-writer ownership.
-
-For an offline backup to Amazon S3 or Alibaba Cloud OSS, stop all writers, archive the **entire closed database directory**, and upload the archive and its SHA-256 digest using your object-storage client. To restore, verify the digest, extract to an empty directory on the persistent volume, then start one elected writer. A bucket URI cannot serve as the live RocksDB directory. Restoring this archive also requires the corresponding operator checkpoints and connector artifacts for the jobs being recovered.
-
-### Experimental coordinator elections
-
-These providers implement the engine’s coordinator-election interface. The elected value identifies a member’s engine RPC endpoint. Job and task messages use the same engine protocol with each provider.
-
-| Provider | Election and configuration |
-|---|---|
-| Kubernetes Lease | Uses a Kubernetes Lease in the configured namespace. Eligible members renew the lease. Workers observe the holder. |
-| etcd | Set `endpoints` to a comma-separated list of etcd v3 client URLs. The lease TTL defaults to 15 seconds (`lease-ttl-seconds`, minimum 5). For token-based authentication, set `auth-token-file` and use HTTPS endpoints. |
 
 ## 1. Checkpoint Storage
 

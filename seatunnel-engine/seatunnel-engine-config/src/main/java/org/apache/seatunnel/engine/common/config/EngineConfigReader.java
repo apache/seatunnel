@@ -226,15 +226,6 @@ final class EngineConfigReader {
                 case "request-timeout-millis":
                     config.setRpcRequestTimeoutMillis(getIntegerValue(field.key(), value));
                     break;
-                case "certificate-chain":
-                    config.setRpcCertificateChain(value);
-                    break;
-                case "private-key":
-                    config.setRpcPrivateKey(value);
-                    break;
-                case "trust-bundle":
-                    config.setRpcTrustBundle(value);
-                    break;
                 default:
                     throw new IllegalArgumentException(
                             "Unknown seatunnel.engine.rpc option: " + field.key());
