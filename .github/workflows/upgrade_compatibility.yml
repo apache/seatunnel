@@ -70,7 +70,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Fetch verified Maven wrapper
-        run: bash tools/github/prepare_maven_wrapper.sh
+        run: |
+          bash tools/github/prepare_maven_wrapper.sh "$RUNNER_TEMP/maven-wrapper"
+          cp "$RUNNER_TEMP/maven-wrapper/"* .mvn/wrapper/
 
       - uses: actions/setup-java@v4
         with:

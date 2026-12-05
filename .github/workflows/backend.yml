@@ -58,12 +58,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fetch verified Maven wrapper
-        run: bash tools/github/prepare_maven_wrapper.sh
+        run: bash tools/github/prepare_maven_wrapper.sh "$RUNNER_TEMP/maven-wrapper"
       - uses: actions/upload-artifact@v4
         with:
           name: maven-wrapper
-          path: .mvn/wrapper/maven-wrapper.jar
-          include-hidden-files: true
+          path: ${{ runner.temp }}/maven-wrapper
+          compression-level: 0
           if-no-files-found: error
           overwrite: true
 
