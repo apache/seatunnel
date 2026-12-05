@@ -210,6 +210,48 @@ public class CheckpointCoordinator {
 
     private final String readyToCloseImapKey;
 
+    /**
+     * Status this pipeline's coordinator had in the running job state map when this coordinator was
+     * created, or {@code null} when no coordinator has been created for this job and pipeline yet
+     * (or the entry was already cleaned). A pipeline that ran without completing a checkpoint
+     * yields {@code RUNNING} rather than {@code null}, because a fresh run seeds its own entry.
+     */
+    private final CheckpointCoordinatorStatus statusBeforeRestore;
+
+    /**
+     * Terminal status of the current run that this coordinator kept when it took that run over
+     * after a master switch, or {@code null} when no terminal status was preserved. While it is set
+     * the coordinator behaves like one that completed its final checkpoint on the original master.
+     */
+    private volatile CheckpointCoordinatorStatus preservedTerminalStatus;
+
+    public CheckpointCoordinator(
+            CheckpointManager manager,
+            CheckpointStorage checkpointStorage,
+            CheckpointConfig checkpointConfig,
+            long jobId,
+            CheckpointPlan plan,
+            CheckpointIDCounter checkpointIdCounter,
+            PipelineState pipelineState,
+            ExecutorService executorService,
+            IMap<Object, Object> runningJobStateIMap,
+            boolean isStartWithSavePoint,
+            CheckpointMonitorService checkpointMonitorService) {
+        this(
+                manager,
+                checkpointStorage,
+                checkpointConfig,
+                jobId,
+                plan,
+                checkpointIdCounter,
+                pipelineState,
+                executorService,
+                runningJobStateIMap,
+                isStartWithSavePoint,
+                false,
+                checkpointMonitorService);
+    }
+
     @SneakyThrows
     public CheckpointCoordinator(
             CheckpointManager manager,
@@ -222,6 +264,7 @@ public class CheckpointCoordinator {
             ExecutorService executorService,
             IMap<Object, Object> runningJobStateIMap,
             boolean isStartWithSavePoint,
+            boolean masterFailoverRestore,
             CheckpointMonitorService checkpointMonitorService) {
 
         this.executorService = executorService;
@@ -267,21 +310,38 @@ public class CheckpointCoordinator {
         this.checkpointCoordinatorFuture = new CompletableFuture();
 
         // For job restore from master node active switch
-        CheckpointCoordinatorStatus checkpointCoordinatorStatus =
+        this.statusBeforeRestore =
                 (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+
+        // A coordinator created for a fresh run has to seed its own status. The terminal status
+        // written when the final checkpoint completes is the only durable proof of that completion
+        // (the COMPLETED_POINT checkpoint itself is not kept in checkpoint storage), and a master
+        // switch happening after it can only be resolved by reading that status back.
+        if (statusBeforeRestore == null) {
+            // Written directly instead of through updateStatus(): that method deliberately treats a
+            // missing entry as "already cleaned" and refuses to recreate it.
+            runningJobStateIMap.set(checkpointStateImapKey, CheckpointCoordinatorStatus.RUNNING);
+        }
 
         // This is not a new job
         if (isStartWithSavePoint) {
-            updateStatus(CheckpointCoordinatorStatus.RUNNING);
+            // A coordinator rebuilt after a master switch must not downgrade a terminal status the
+            // run had already reached: that status is the only durable proof of the completion, and
+            // downgrading it here would leave it in this master's memory only until
+            // restoreCoordinator() runs. A second master lost inside that window would then read
+            // RUNNING and hang the job again.
+            if (!(masterFailoverRestore && isPreservableTerminalStatus(statusBeforeRestore))) {
+                updateStatus(CheckpointCoordinatorStatus.RUNNING);
+            }
             return;
         }
 
-        // If checkpointCoordinatorStatus is not null it means this CheckpointCoordinator is created
+        // If statusBeforeRestore is not null it means this CheckpointCoordinator is created
         // by job restore from master node active switch
-        if (checkpointCoordinatorStatus != null) {
-            if (checkpointCoordinatorStatus.isEndState()) {
+        if (statusBeforeRestore != null) {
+            if (statusBeforeRestore.isEndState()) {
                 this.checkpointCoordinatorFuture.complete(
-                        new CheckpointCoordinatorState(checkpointCoordinatorStatus, null));
+                        new CheckpointCoordinatorState(statusBeforeRestore, null));
             } else {
                 updateStatus(CheckpointCoordinatorStatus.RUNNING);
             }
@@ -724,8 +784,67 @@ public class CheckpointCoordinator {
     }
 
     protected void restoreCoordinator(boolean alreadyStarted) {
+        restoreCoordinator(alreadyStarted, false);
+    }
+
+    /**
+     * Whether a terminal status may be kept when this coordinator takes the current run over after
+     * a master switch.
+     *
+     * <p>Only a completed run is preserved, which is the same pair {@link #isNoErrorCompleted()}
+     * accepts. {@code FAILED} and {@code CANCELED} are written before the pipeline leaves RUNNING,
+     * so a master lost between those two writes hands the new master a RUNNING pipeline whose error
+     * or cancel handling was never re-driven: keeping such a status would leave the pipeline
+     * running with a coordinator that never restarts checkpointing. Those two fall through to the
+     * reset path, exactly as before this takeover branch existed.
+     */
+    private static boolean isPreservableTerminalStatus(CheckpointCoordinatorStatus status) {
+        return CheckpointCoordinatorStatus.FINISHED.equals(status)
+                || CheckpointCoordinatorStatus.SUSPEND.equals(status);
+    }
+
+    /**
+     * Restores this coordinator for a pipeline that is taken over again.
+     *
+     * <p>When the coordinator is recreated because the active master was lost while this run had
+     * already reached a completed checkpoint status, that status is the only durable proof that the
+     * pipeline finished its checkpoint work. A {@code COMPLETED_POINT_TYPE} checkpoint is not
+     * written to checkpoint storage, so the restored coordinator cannot re-derive the completion
+     * from the checkpoint it loads, and the ready-to-close handshake that triggers a new final
+     * checkpoint was already consumed by the completed one. Resetting the coordinator to RUNNING in
+     * that case leaves the pipeline end-state computation waiting forever on a checkpoint future
+     * that can never complete, which keeps the job RUNNING although every task has finished.
+     * Keeping the terminal status lets the pipeline end as soon as its remaining tasks close.
+     *
+     * @param alreadyStarted whether the pipeline was already running before the restore
+     * @param masterFailoverTakeover whether this restore takes over the current run after a master
+     *     switch. A completed terminal status is only kept for that takeover: an ordinary retry of
+     *     the same pipeline has to reset the coordinator to RUNNING, otherwise it would complete
+     *     the new attempt with the previous attempt's terminal result.
+     */
+    protected void restoreCoordinator(boolean alreadyStarted, boolean masterFailoverTakeover) {
+        if (masterFailoverTakeover && isPreservableTerminalStatus(statusBeforeRestore)) {
+            // Mirror what completing the final checkpoint does on the original master: shut the
+            // coordinator down so no late callback can start a new checkpoint, then publish the
+            // terminal result. Without this the coordinator would be terminal in its future only,
+            // while isCompleted() and isNoErrorCompleted() still report a live coordinator.
+            cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_COMPLETED);
+            preservedTerminalStatus = statusBeforeRestore;
+            updateStatus(statusBeforeRestore);
+            checkpointCoordinatorFuture = new CompletableFuture<>();
+            checkpointCoordinatorFuture.complete(
+                    new CheckpointCoordinatorState(statusBeforeRestore, null));
+            LOG.info(
+                    "Restored CheckpointCoordinator keeps the terminal status {} reached before the"
+                            + " master switch, job id: {}, pipeline id: {}",
+                    statusBeforeRestore,
+                    jobId,
+                    pipelineId);
+            return;
+        }
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
+        preservedTerminalStatus = null;
         checkpointCoordinatorFuture = new CompletableFuture<>();
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
@@ -1528,7 +1647,15 @@ public class CheckpointCoordinator {
         return new InvocationFuture[0];
     }
 
+    /**
+     * Whether this coordinator has completed its checkpoint work for the current run. A coordinator
+     * that kept the completed terminal status of the run it took over after a master switch reports
+     * {@code true} as well, because the completion happened on the master it replaced.
+     */
     public boolean isCompleted() {
+        if (preservedTerminalStatus != null) {
+            return true;
+        }
         if (latestCompletedCheckpoint == null) {
             return false;
         }
@@ -1536,7 +1663,15 @@ public class CheckpointCoordinator {
                 && !latestCompletedCheckpoint.isRestored();
     }
 
+    /**
+     * Whether this coordinator completed its checkpoint work without an error, which is what lets a
+     * pipeline finish instead of being redeployed. A preserved {@code FINISHED} or {@code SUSPEND}
+     * status of the run taken over after a master switch counts as completed.
+     */
     public boolean isNoErrorCompleted() {
+        if (preservedTerminalStatus != null) {
+            return isPreservableTerminalStatus(preservedTerminalStatus);
+        }
         if (latestCompletedCheckpoint == null) {
             return false;
         }
