@@ -42,6 +42,12 @@
         </dependencies>
     </dependencyManagement>
     <dependencies>
+        <!-- MockWebServer needs OkHttp's Okio ahead of the copy bundled with Hadoop. -->
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>mockwebserver</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-engine-hazelcast-compat</artifactId>
@@ -94,11 +100,6 @@
             <artifactId>seatunnel-e2e-common</artifactId>
             <version>${project.version}</version>
             <type>test-jar</type>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.squareup.okhttp3</groupId>
-            <artifactId>mockwebserver</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
