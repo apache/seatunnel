@@ -19,8 +19,8 @@
 
 SeaTunnel Engine 在控制面中保存集群元数据。目前提供两种后端：
 
-- `hazelcast`：现有的 Hazelcast 控制面。读取 `hazelcast*.yaml`，维护成员视图，不持久化权威元数据。
-- `raft`：内嵌仲裁控制面。控制器通过 Apache Ratis 复制强类型元数据日志，Worker 通过心跳与租约注册，过期进程会被围栏隔离，节点之间使用引擎自有的 gRPC 协议通信。
+- `raft`：内嵌仲裁控制面，也是默认值。控制器通过 Apache Ratis 复制强类型元数据日志，Worker 通过心跳与租约注册，过期进程会被围栏隔离，节点之间使用引擎自有的 gRPC 协议通信。
+- `hazelcast`：现有的 Hazelcast 控制面。读取 `hazelcast*.yaml`，维护成员视图，不持久化权威元数据。需要显式选择。
 
 在 `seatunnel.yaml` 中选择后端：
 
@@ -28,17 +28,29 @@ SeaTunnel Engine 在控制面中保存集群元数据。目前提供两种后端
 seatunnel:
   engine:
     cluster:
-      backend: hazelcast
+      backend: raft
 ```
+
+发行包自带的 `seatunnel.yaml` 已包含单控制器的 `raft` 配置，全新安装无需额外配置即可启动仲裁面。
+需要保留 Hazelcast 控制面时（例如升级已有集群或在 Kubernetes 上部署），显式设置 `backend: hazelcast`。
 
 ## 当前可用性
 
 `backend: raft` 在独立进程中运行仲裁面：控制器复制元数据、选举协调者并围栏过期 Worker，Worker 不启动 Hazelcast 成员。引擎客户端提交的作业已能在这套控制面上部署、运行并结束，包括成员定向的任务通信，以及流水线清理阶段仍会拉取的任务指标。
 
-以下能力仍只在 Hazelcast 控制面上提供，因此默认后端目前仍是 `hazelcast`：
+REST v2 在两套控制面上都提供，路径与返回结构相同。仲裁面上，协调者绑定的请求由 leader 直接处理；
+follower 会把请求代理到 leader 的 REST 端口，端口通过协调者 RPC 面查询，因此动态 REST 端口也能工作。
+日志、线程栈、日志级别和本节点指标等节点本地接口由客户端实际访问的控制器或 Worker 直接处理。
+集群级日志列表（`/logs/all`）只汇总能解析出 REST 端口的节点：实际应答的节点与 leader。Worker 的
+REST 端口尚未登记到租约信息中，因此不会出现在其他节点的汇总列表里。
 
-- 仲裁控制器与 Worker 尚未提供 REST v2，节点接口报告没有 HTTP 端口。
-- 仲裁控制面本期不支持 Kubernetes 部署与混合集群。
+以下能力仍只在 Hazelcast 控制面上提供：
+
+- 已废弃且默认关闭的 REST v1 不提供。
+- 仲裁控制面本期不支持 Kubernetes 部署与混合集群；发行包中的 Kubernetes 配置显式设置
+  `backend: hazelcast`。
+- 不支持 Worker 标签（`/update-tags`），接口会返回可操作的错误。
+- 仲裁面暂不收集集群健康指标（`/system-monitoring`）；节点上的 `/metrics` 仍返回本节点样本。
 - `cluster.backend` 为 `raft` 时 Hazelcast 成员仍会拒绝启动，避免节点静默运行第二套未复制的控制面。
 
 动态上传连接器包在仲裁控制面上可用。开启 `connector-jar-storage.enable` 后，引擎客户端把包发给
@@ -74,7 +86,7 @@ seatunnel:
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `cluster.backend` | `hazelcast` | 控制面后端，可选 `hazelcast` 或 `raft`。 |
+| `cluster.backend` | `raft` | 控制面后端，可选 `raft` 或 `hazelcast`。 |
 | `cluster.name` | `seatunnel` | 集群名称，名称不同的节点不会加入同一集群。 |
 | `cluster.node-id` | 无 | 本节点在 `controller.voters` 中的 id，控制器角色必填。 |
 | `cluster.controller.voters` | 无 | 有投票权的控制器，格式 `id@host:port`，端口为 Ratis 传输端口。 |
@@ -94,6 +106,18 @@ seatunnel:
 未续约的 Worker 会被写入元数据日志并被围栏隔离，下一个 Leader 看到的是同一份成员状态；失去
 Leader 身份的控制器同时停止接受写入和评估租约。已结束作业的历史只能由 Leader 提交一条指明
 作业 ID 的记录来清理，因此各副本删除的是完全相同的条目，不会按本机定时器各自清理而分叉。
+
+## 从 Hazelcast 控制面升级
+
+5.0.0 起默认后端改为 `raft`。已有集群如果既没有声明 `backend`，也没有控制器 voter 列表，启动会直接
+报错，而不会静默拆成多个单节点仲裁集群。报错会给出两条出路：
+
+- 在 `seatunnel.yaml` 中加入 `cluster.backend: hazelcast`，保持 Hazelcast 控制面不变；
+- 用 `seatunnel-config-convert.sh --input hazelcast.yaml --metadata-dir <dir>` 把 Hazelcast 成员
+  转换为控制器 voter，并用相同的 `--cluster-id` 初始化每个控制器的元数据目录。
+
+全新单节点安装不需要上述步骤：发行包的 `seatunnel.yaml` 已列出 `1@localhost:5803`，首次启动会自动
+初始化元数据目录。
 
 ## 启动校验
 

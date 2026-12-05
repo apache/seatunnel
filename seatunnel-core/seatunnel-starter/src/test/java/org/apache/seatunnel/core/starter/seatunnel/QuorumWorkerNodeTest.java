@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
@@ -64,6 +65,10 @@ import com.hazelcast.cluster.Address;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -126,6 +131,120 @@ class QuorumWorkerNodeTest {
                 }
             }
         }
+    }
+
+    @Test
+    void servesRestApiOnTheQuorumController() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("rest");
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+        int httpPort =
+                freePortExcluding(
+                        controllerConfig
+                                .getEngineConfig()
+                                .getClusterConfig()
+                                .getController()
+                                .getRpcPort());
+        controllerConfig.getEngineConfig().setHttpConfig(new HttpConfig());
+        controllerConfig.getEngineConfig().getHttpConfig().setEnabled(true);
+        controllerConfig.getEngineConfig().getHttpConfig().setPort(httpPort);
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            Assertions.assertEquals(httpPort, controllerRpc.getNode().getHttpPort());
+
+            HttpClient client = HttpClient.newHttpClient();
+
+            HttpResponse<String> overview = get(client, httpPort, "/overview");
+            Assertions.assertEquals(200, overview.statusCode(), overview.body());
+            Assertions.assertTrue(
+                    overview.body().contains("\"runningJobs\":\"0\""), overview.body());
+            Assertions.assertTrue(overview.body().contains("\"totalSlot\":\"0\""), overview.body());
+
+            HttpResponse<String> runningJobs = get(client, httpPort, "/running-jobs");
+            Assertions.assertEquals(200, runningJobs.statusCode(), runningJobs.body());
+            Assertions.assertEquals("[]", runningJobs.body().trim());
+
+            HttpResponse<String> workerResources = get(client, httpPort, "/resource/workers");
+            Assertions.assertEquals(200, workerResources.statusCode(), workerResources.body());
+            Assertions.assertTrue(
+                    workerResources.body().contains("\"workers\""), workerResources.body());
+        }
+    }
+
+    @Test
+    void servesRestApiOnTheQuorumWorkerAndForwardsCoordinatorReads() throws Exception {
+        String raftAddress = "127.0.0.1:" + freePort();
+        Path metadataDirectory = tempDir.resolve("worker-rest");
+        SeaTunnelConfig controllerConfig =
+                controllerConfig(metadataDirectory, ControllerVoter.parse("1@" + raftAddress));
+        int controllerHttpPort =
+                freePortExcluding(
+                        controllerConfig
+                                .getEngineConfig()
+                                .getClusterConfig()
+                                .getController()
+                                .getRpcPort());
+        controllerConfig.getEngineConfig().setHttpConfig(new HttpConfig());
+        controllerConfig.getEngineConfig().getHttpConfig().setEnabled(true);
+        controllerConfig.getEngineConfig().getHttpConfig().setPort(controllerHttpPort);
+
+        SeaTunnelConfig workerConfig = workerConfig(controllerConfig);
+        int workerHttpPort =
+                freePortExcluding(
+                        controllerConfig
+                                .getEngineConfig()
+                                .getClusterConfig()
+                                .getController()
+                                .getRpcPort(),
+                        controllerHttpPort);
+        workerConfig.getEngineConfig().setHttpConfig(new HttpConfig());
+        workerConfig.getEngineConfig().getHttpConfig().setEnabled(true);
+        workerConfig.getEngineConfig().getHttpConfig().setPort(workerHttpPort);
+
+        try (RatisControlPlane plane = SeaTunnelQuorumController.start(controllerConfig);
+                SeaTunnelQuorumController.ControllerRpc controllerRpc =
+                        SeaTunnelQuorumController.startRpc(controllerConfig, plane)) {
+            await(plane.server()::isLeaderReady, 30_000, "ready leader");
+            try (QuorumWorkerNode node = QuorumWorkerNode.start(workerConfig)) {
+                Assertions.assertEquals(workerHttpPort, node.getHttpPort());
+
+                HttpClient client = HttpClient.newHttpClient();
+
+                HttpResponse<String> threadDump = get(client, workerHttpPort, "/thread-dump");
+                Assertions.assertEquals(200, threadDump.statusCode(), threadDump.body());
+                Assertions.assertTrue(
+                        threadDump.body().contains("\"threadName\""), threadDump.body());
+
+                HttpResponse<String> runningThreads =
+                        get(client, workerHttpPort, "/running-threads");
+                Assertions.assertEquals(200, runningThreads.statusCode(), runningThreads.body());
+
+                HttpResponse<String> metrics = get(client, workerHttpPort, "/metrics");
+                Assertions.assertEquals(200, metrics.statusCode(), metrics.body());
+
+                // Coordinator-bound reads are proxied to the leader and must look identical.
+                HttpResponse<String> overview = get(client, workerHttpPort, "/overview");
+                Assertions.assertEquals(200, overview.statusCode(), overview.body());
+                Assertions.assertTrue(
+                        overview.body().contains("\"runningJobs\":\"0\""), overview.body());
+                Assertions.assertEquals(
+                        "[]", get(client, workerHttpPort, "/running-jobs").body().trim());
+            }
+        }
+    }
+
+    private static HttpResponse<String> get(HttpClient client, int port, String path)
+            throws Exception {
+        return client.send(
+                HttpRequest.newBuilder()
+                        .uri(URI.create("http://127.0.0.1:" + port + path))
+                        .GET()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     @Test
@@ -441,6 +560,11 @@ class QuorumWorkerNodeTest {
     }
 
     private SeaTunnelConfig controllerConfig(Path metadataDirectory, ControllerVoter voter) {
+        return controllerConfig(metadataDirectory, "1", Collections.singletonList(voter));
+    }
+
+    private SeaTunnelConfig controllerConfig(
+            Path metadataDirectory, String nodeId, List<ControllerVoter> voters) {
         SeaTunnelConfig config = new SeaTunnelConfig();
         EngineConfig engine = config.getEngineConfig();
         engine.setMode(ExecutionMode.CLUSTER);
@@ -448,9 +572,9 @@ class QuorumWorkerNodeTest {
         ClusterConfig cluster = engine.getClusterConfig();
         cluster.setBackend(ClusterBackend.RAFT);
         cluster.setName("worker-node-test");
-        cluster.setNodeId("1");
+        cluster.setNodeId(nodeId);
         ControllerConfig controller = cluster.getController();
-        controller.setVoters(Collections.singletonList(voter));
+        controller.setVoters(voters);
         controller.setMetadataDirectory(metadataDirectory.toString());
         controller.setRpcPort(freePort());
         return config;
@@ -505,5 +629,28 @@ class QuorumWorkerNodeTest {
         } catch (IOException e) {
             throw new IllegalStateException("Cannot allocate a free port", e);
         }
+    }
+
+    /**
+     * Allocates a port that is not one of the ports already chosen for this test.
+     *
+     * <p>Ports are released as soon as {@link #freePort()} closes its probe socket, so two calls
+     * can return the same number before either is bound.
+     */
+    private static int freePortExcluding(int... reserved) {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            int port = freePort();
+            boolean taken = false;
+            for (int reservedPort : reserved) {
+                if (port == reservedPort) {
+                    taken = true;
+                    break;
+                }
+            }
+            if (!taken) {
+                return port;
+            }
+        }
+        throw new IllegalStateException("Cannot allocate a distinct free port");
     }
 }

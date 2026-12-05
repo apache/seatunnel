@@ -20,13 +20,12 @@ package org.apache.seatunnel.engine.server.rest.service;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Optional;
 
@@ -46,20 +45,16 @@ public class CheckpointMonitorRestServiceTest {
     private static final long JOB_ID = 852L;
 
     /**
-     * Overrides the server lookup so the response can be built without a running cluster. {@code
-     * getSeaTunnelServer} is protected for this reason; {@code getMonitorService} below it is
-     * private and reaches the mock through it.
+     * Supplies the monitor through the node context so the response can be built without a running
+     * cluster. {@code getMonitorService} is private and reaches the mock through the context.
      */
     private static CheckpointMonitorRestService serviceReturning(
             CheckpointMonitorService monitorService) {
-        SeaTunnelServer server = mock(SeaTunnelServer.class);
-        when(server.getCheckpointMonitorService()).thenReturn(monitorService);
-        return new CheckpointMonitorRestService(mock(NodeEngineImpl.class)) {
-            @Override
-            protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
-                return server;
-            }
-        };
+        CoordinatorHost host = mock(CoordinatorHost.class);
+        when(host.getCheckpointMonitorService()).thenReturn(monitorService);
+        RestNodeContext nodeContext = mock(RestNodeContext.class);
+        when(nodeContext.coordinatorHost(false)).thenReturn(host);
+        return new CheckpointMonitorRestService(nodeContext);
     }
 
     @Test

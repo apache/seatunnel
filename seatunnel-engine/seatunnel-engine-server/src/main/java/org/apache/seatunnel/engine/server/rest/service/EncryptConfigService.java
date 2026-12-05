@@ -23,13 +23,24 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 public class EncryptConfigService extends BaseService {
+    public EncryptConfigService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public EncryptConfigService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     public ObjectNode encryptConfig(byte[] requestBody) {

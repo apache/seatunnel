@@ -89,6 +89,7 @@ public final class QuorumControllerNode implements EngineRpcTarget, CoordinatorH
     private final TaskMetricsSource taskMetricsSource = new NoPullTaskMetrics();
 
     private volatile CoordinatorService coordinatorService;
+    private volatile int httpPort = -1;
     private volatile boolean running = true;
 
     private QuorumControllerNode(
@@ -278,8 +279,16 @@ public final class QuorumControllerNode implements EngineRpcTarget, CoordinatorH
 
     @Override
     public int getHttpPort() {
-        // The controller serves no REST endpoint on the quorum control plane yet.
-        return -1;
+        return httpPort;
+    }
+
+    /**
+     * Records the port the controller's REST endpoint bound.
+     *
+     * @param httpPort bound port, or a non-positive value when REST is disabled
+     */
+    void setHttpPort(int httpPort) {
+        this.httpPort = httpPort;
     }
 
     @Override

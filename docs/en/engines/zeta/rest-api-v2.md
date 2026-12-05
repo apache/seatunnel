@@ -9,6 +9,15 @@ engine. It is not available when a job runs on the Flink or Spark engine; use th
 and monitor jobs in that case.
 :::
 
+:::tip
+REST v2 is available on both Zeta control planes. On the quorum plane a request that needs the
+coordinator may be sent to any controller: a follower proxies it to the leader's REST port. The
+endpoints that read node-local state (logs, thread dumps, logger levels, local metrics) are
+answered by the node that receives the request. REST v1, worker tags and the cluster-wide health
+metrics fan-out are not available on the quorum plane; see
+[Cluster Control Plane](cluster-control-plane.md).
+:::
+
 ## Overview
 
 The v2 API and the Web UI are both served by the embedded Jetty server. Jetty starts only when

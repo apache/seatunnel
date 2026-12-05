@@ -19,11 +19,11 @@
 
 SeaTunnel Engine keeps cluster metadata on a control plane. Two backends exist:
 
+- `raft` — the embedded quorum control plane and the default. Controllers replicate a typed
+  metadata log with Apache Ratis, workers register with heartbeats and leases that can fence a
+  stale process, and nodes talk over the engine gRPC protocol.
 - `hazelcast` — the existing Hazelcast-backed control plane. It reads `hazelcast*.yaml`, keeps the
-  member view, and does not persist authoritative metadata.
-- `raft` — the embedded quorum control plane. Controllers replicate a typed metadata log with
-  Apache Ratis, workers register with heartbeats and leases that can fence a stale process, and
-  nodes talk over the engine gRPC protocol.
+  member view, and does not persist authoritative metadata. It must be selected explicitly.
 
 Select the backend in `seatunnel.yaml`:
 
@@ -31,8 +31,12 @@ Select the backend in `seatunnel.yaml`:
 seatunnel:
   engine:
     cluster:
-      backend: hazelcast
+      backend: raft
 ```
+
+The packaged `seatunnel.yaml` contains a single-controller `raft` configuration, so a fresh
+installation starts on the quorum plane without extra setup. Set `backend: hazelcast` to keep the
+Hazelcast plane, for example when upgrading an existing cluster or when deploying on Kubernetes.
 
 ## Current availability
 
@@ -41,10 +45,22 @@ the coordinator and fence stale workers, while workers start no Hazelcast member
 by the engine client can be deployed, run and finish on this control plane, including
 member-directed task traffic and the metrics a pipeline still pulls while it cleans up.
 
-The following remain Hazelcast-only, and `hazelcast` is therefore still the default backend:
+REST v2 is served on both control planes with the same paths and response bodies. On the quorum
+plane the leader answers coordinator-bound requests; a follower proxies them to the leader's REST
+port, which it discovers over the coordinator RPC surface, so a dynamic REST port works. Node-local
+endpoints such as logs, thread dumps, logger levels and local metrics are answered by the
+controller or worker the client called. The cluster-wide log listing (`/logs/all`) aggregates only
+nodes whose REST port can be resolved: the node that answered and the leader. A worker's REST port
+is not part of the lease registry yet, so it does not appear in another node's listing.
 
-- REST v2 is not served by quorum controllers or workers; their node API reports no HTTP port.
-- Kubernetes deployment and hybrid clusters are out of scope for the quorum plane.
+The following remain Hazelcast-only:
+
+- REST v1 (deprecated and disabled by default) is not provided.
+- Kubernetes deployment and hybrid clusters are out of scope for the quorum plane; the packaged
+  Kubernetes configuration sets `backend: hazelcast`.
+- Worker tags (`/update-tags`) are not supported; the endpoint reports an actionable error.
+- The cluster health fan-out (`/system-monitoring`) is not collected on the quorum plane yet;
+  `/metrics` on a node still returns that node's local samples.
 - A Hazelcast member refuses to start when `cluster.backend` is `raft`, so a node cannot silently
   run a second, unreplicated control plane.
 
@@ -83,7 +99,7 @@ seatunnel:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `cluster.backend` | `hazelcast` | Control plane backend, `hazelcast` or `raft`. |
+| `cluster.backend` | `raft` | Control plane backend, `raft` or `hazelcast`. |
 | `cluster.name` | `seatunnel` | Cluster name. Nodes with different names never join. |
 | `cluster.node-id` | none | This node's id in `controller.voters`. Required for a controller role. |
 | `cluster.controller.voters` | none | Voting controllers as `id@host:port`; the port is the Raft transport port. |
@@ -106,6 +122,21 @@ leader sees the same membership; a controller that loses leadership stops both a
 and evaluating leases. Finished-job history is removed only through a leader-committed record that
 names the jobs, so every replica drops exactly the same entries instead of diverging on local
 timers.
+
+## Upgrading from the Hazelcast plane
+
+The default changed to `raft` in 5.0.0. An existing cluster that does not declare `backend` and has
+no controller voters fails validation instead of silently becoming several single-node quorum
+clusters. The error names both ways forward:
+
+- add `cluster.backend: hazelcast` to `seatunnel.yaml` to keep the Hazelcast control plane
+  unchanged, or
+- translate the Hazelcast members into controller voters with
+  `seatunnel-config-convert.sh --input hazelcast.yaml --metadata-dir <dir>` and initialize every
+  controller's metadata directory with the same `--cluster-id`.
+
+A fresh single-node installation needs neither step: the packaged `seatunnel.yaml` already lists
+`1@localhost:5803` and formats its metadata directory on first start.
 
 ## Startup validation
 

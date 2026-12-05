@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.rpc.NodeRole;
 import org.apache.seatunnel.engine.server.CheckpointService;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.EngineRpcTarget;
+import org.apache.seatunnel.engine.server.JettyService;
 import org.apache.seatunnel.engine.server.SeaTunnelHealthMonitor;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
@@ -102,6 +103,8 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
     private GrpcTaskRpcTransport taskRpcTransport;
     private QuorumWorkerMembership.WorkerDiscovery discovery;
     private String workerAddress;
+    private JettyService jettyService;
+    private volatile int httpPort = -1;
 
     private QuorumWorkerNode(SeaTunnelConfig seaTunnelConfig) {
         this.seaTunnelConfig = seaTunnelConfig;
@@ -206,13 +209,32 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
         taskExecutionService.setCoordinatorReporter(reporter);
         taskExecutionService.setTaskRpcTransport(taskRpcTransport);
         taskExecutionService.start();
+        if (engineConfig.getHttpConfig().isEnabled()
+                || engineConfig.getHttpConfig().isEnableHttps()) {
+            // The worker exposes its node-local endpoints; coordinator-bound requests are
+            // forwarded to the leader by the REST forwarding filter.
+            jettyService =
+                    new JettyService(
+                            new QuorumWorkerRestNodeContext(
+                                    this,
+                                    seaTunnelConfig,
+                                    new Address(advertisedHost, rpcServer.getPort()),
+                                    client,
+                                    membership::getCoordinatorGeneration,
+                                    membership),
+                            seaTunnelConfig);
+            jettyService.createJettyServer();
+            httpPort = jettyService.getHttpPort();
+        }
         running = true;
 
         LOG.info(
-                "Quorum worker {} started at {} with {} fixed slot(s); report generation {}",
+                "Quorum worker {} started at {} with {} fixed slot(s), REST port {}; report "
+                        + "generation {}",
                 membership.getWorkerId(),
                 workerAddress,
                 engineConfig.getSlotServiceConfig().getSlotNum(),
+                httpPort,
                 generation);
     }
 
@@ -343,8 +365,12 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
 
     @Override
     public int getHttpPort() {
-        // The worker serves no REST endpoint on the quorum control plane yet.
-        return -1;
+        return httpPort;
+    }
+
+    /** @return class loader service used to load connector jars in this worker */
+    public ClassLoaderService getClassLoaderService() {
+        return classLoaderService;
     }
 
     @Override
@@ -356,6 +382,14 @@ public final class QuorumWorkerNode implements EngineRpcTarget, AutoCloseable {
     @Override
     public void close() {
         running = false;
+        if (jettyService != null) {
+            try {
+                jettyService.shutdownJettyServer();
+            } catch (Exception e) {
+                LOG.warn("Failed to stop the worker REST server: {}", e.getMessage());
+            }
+            jettyService = null;
+        }
         QuorumWorkerMembership currentMembership = membership;
         if (currentMembership != null) {
             LOG.info(

@@ -6,6 +6,13 @@ SeaTunnel有一个用于监控的API，可用于查询运行作业的状态和�
 该 API 由 SeaTunnel Engine（Zeta）的 server 提供，因此只在作业运行于 Zeta 引擎时可用；作业运行在 Flink 或 Spark 引擎上时不可用，此时请使用对应引擎自身的工具提交和监控作业。
 :::
 
+:::tip
+REST v2 在两套 Zeta 控制面上都可用。在仲裁面上，需要协调者的请求可以发给任意控制器，follower 会把它
+代理到 leader 的 REST 端口；日志、线程栈、日志级别和本节点指标等读取节点本地状态的接口由实际收到请求
+的节点处理。REST v1、Worker 标签和集群级健康指标聚合在仲裁面上不可用，详见
+[集群控制面](cluster-control-plane.md)。
+:::
+
 ## 概述
 
 v2 版本的 API 和 Web UI 都由内嵌 Jetty 提供，与 v1 版本保持相同的接口规范。只有当

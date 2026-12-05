@@ -27,8 +27,10 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
@@ -38,8 +40,17 @@ import java.util.Optional;
 
 public class CheckpointMonitorRestService extends BaseService {
 
+    public CheckpointMonitorRestService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public CheckpointMonitorRestService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     public ObjectNode getOverview(long jobId) {
@@ -93,11 +104,10 @@ public class CheckpointMonitorRestService extends BaseService {
     }
 
     private CheckpointMonitorService getMonitorService() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        if (seaTunnelServer == null) {
-            seaTunnelServer = getSeaTunnelServer(false);
-        }
-        return seaTunnelServer.getCheckpointMonitorService();
+        // The checkpoint endpoints are served by the active coordinator, so this host is either
+        // the local SeaTunnelServer or the quorum controller that owns the job.
+        CoordinatorHost host = nodeContext.coordinatorHost(false);
+        return host == null ? null : host.getCheckpointMonitorService();
     }
 
     private ObjectNode pipelineOverviewToJson(int pipelineId, PipelineCheckpointOverview overview) {

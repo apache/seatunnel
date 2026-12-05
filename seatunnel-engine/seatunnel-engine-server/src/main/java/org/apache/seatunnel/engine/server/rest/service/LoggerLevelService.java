@@ -22,15 +22,14 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.log.LogLevels;
-import org.apache.seatunnel.engine.server.operation.GetNodeHttpPortOperation;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import org.apache.logging.log4j.Level;
 
-import com.hazelcast.cluster.Member;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -72,8 +71,17 @@ public class LoggerLevelService extends BaseService {
     private static final String NO_OVERRIDE = "NO_OVERRIDE";
     private static final int REQUEST_TIMEOUT_MS = 5000;
 
+    public LoggerLevelService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public LoggerLevelService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /** Every logger of the running configuration of this node. */
@@ -171,20 +179,14 @@ public class LoggerLevelService extends BaseService {
         ArrayNode nodes = JsonUtils.createArrayNode();
         int reached = 0;
         int failed = 0;
-        for (Member member : nodeEngine.getClusterService().getMembers()) {
-            String memberId = member.getAddress().getHost();
+        for (Address memberAddress : nodeContext.memberAddresses()) {
+            String memberId = memberAddress.getHost();
             try {
-                int httpPort =
-                        (int)
-                                NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
-                                                new GetNodeHttpPortOperation(),
-                                                member.getAddress())
-                                        .get();
-                memberId = member.getAddress().getHost() + ":" + httpPort;
+                int httpPort = nodeContext.nodeHttpPort(memberAddress);
+                memberId = memberAddress.getHost() + ":" + httpPort;
                 String url =
                         "http://"
-                                + member.getAddress().getHost()
+                                + memberAddress.getHost()
                                 + ":"
                                 + httpPort
                                 + httpConfig.getContextPath()
@@ -259,19 +261,11 @@ public class LoggerLevelService extends BaseService {
     }
 
     private HttpConfig httpConfig() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        if (seaTunnelServer == null) {
-            throw new IllegalStateException("SeaTunnel server is not available on this node.");
-        }
-        return seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
+        return nodeContext.seaTunnelConfig().getEngineConfig().getHttpConfig();
     }
 
     private String nodeId() {
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        if (seaTunnelServer == null) {
-            throw new IllegalStateException("SeaTunnel server is not available on this node.");
-        }
-        return nodeEngine.getThisAddress().getHost() + ":" + seaTunnelServer.getHttpPort();
+        return nodeContext.localAddress().getHost() + ":" + nodeContext.httpPort();
     }
 
     /**

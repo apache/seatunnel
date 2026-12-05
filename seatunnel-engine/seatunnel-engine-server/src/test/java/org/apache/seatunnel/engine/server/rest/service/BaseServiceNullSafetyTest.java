@@ -119,7 +119,7 @@ public class BaseServiceNullSafetyTest {
         // 1. We create an anonymous subclass of BaseService if it's abstract,
         // or just instantiate it if it's concrete.
         // Passing null for dependencies since metricsToJsonObject doesn't rely on them.
-        BaseService baseService = new BaseService(null) {
+        BaseService baseService = new BaseService((NodeEngineImpl) null) {
                     // Dummy anonymous class in case BaseService is abstract in the codebase
                 };
 

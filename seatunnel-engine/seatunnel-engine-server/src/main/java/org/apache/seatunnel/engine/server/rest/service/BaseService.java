@@ -33,10 +33,8 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.ExecutionAddress;
@@ -45,32 +43,20 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.CoordinatorService;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.EngineRpcTarget;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
-import org.apache.seatunnel.engine.server.operation.CancelJobOperation;
-import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
-import org.apache.seatunnel.engine.server.operation.GetJobDiagnosticsOperation;
-import org.apache.seatunnel.engine.server.operation.GetJobInfoOperation;
-import org.apache.seatunnel.engine.server.operation.GetJobMetricsOperation;
-import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
-import org.apache.seatunnel.engine.server.operation.SavePointJobOperation;
-import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.RestJobExecutionEnvironment;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.cluster.Cluster;
-import com.hazelcast.cluster.Member;
-import com.hazelcast.instance.impl.Node;
-import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.spi.impl.InternalCompletableFuture;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -84,7 +70,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
@@ -145,7 +131,7 @@ public abstract class BaseService {
     private static final Pattern VERTEX_IDENTIFIER_PATTERN =
             Pattern.compile("((?:Sink|Source|Transform)\\[(\\d+)\\])");
 
-    protected final NodeEngineImpl nodeEngine;
+    protected final RestNodeContext nodeContext;
 
     private static final int RUNNING_JOB_DAG_CACHE_MAX_ENTRIES = 500;
     private static final long RUNNING_JOB_DAG_CACHE_TTL_MS = TimeUnit.MINUTES.toMillis(10);
@@ -178,8 +164,17 @@ public abstract class BaseService {
         }
     }
 
+    public BaseService(RestNodeContext nodeContext) {
+        this.nodeContext = nodeContext;
+    }
+
+    /**
+     * Creates a service on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public BaseService(NodeEngineImpl nodeEngine) {
-        this.nodeEngine = nodeEngine;
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     public static void retainRunningJobDagJsonCache() {
@@ -327,37 +322,7 @@ public abstract class BaseService {
      * @return state stores of the local node
      */
     protected EngineStateStores stateStores() {
-        return EngineStateStoresAccess.fromNodeEngine(nodeEngine);
-    }
-
-    protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
-        SeaTunnelServer seaTunnelServer = null;
-        try {
-            com.hazelcast.instance.impl.NodeExtension nodeExtension =
-                    nodeEngine.getNode().getNodeExtension();
-            if (nodeExtension instanceof org.apache.seatunnel.engine.server.NodeExtension) {
-                seaTunnelServer =
-                        ((org.apache.seatunnel.engine.server.NodeExtension) nodeExtension)
-                                .getSeaTunnelServer();
-            }
-        } catch (Throwable ignored) {
-            // ignore
-        }
-
-        if (seaTunnelServer == null) {
-            Map<String, Object> extensionServices =
-                    nodeEngine.getNode().getNodeExtension().createExtensionServices();
-            seaTunnelServer =
-                    (SeaTunnelServer) extensionServices.get(Constant.SEATUNNEL_SERVICE_NAME);
-        }
-
-        if (seaTunnelServer == null) {
-            return null;
-        }
-        if (shouldBeMaster && !seaTunnelServer.isMasterNode()) {
-            return null;
-        }
-        return seaTunnelServer;
+        return nodeContext.stateStores();
     }
 
     protected ObjectNode convertToJson(JobInfo jobInfo, long jobId) {
@@ -374,37 +339,25 @@ public abstract class BaseService {
 
         ObjectNode jobInfoJson = JsonUtils.createObjectNode();
         JobImmutableInformation jobImmutableInformation =
-                nodeEngine.getSerializationService().toObject(jobInfo.getJobImmutableInformation());
+                nodeContext.deserializeJob(jobInfo.getJobImmutableInformation());
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        ClassLoaderService classLoaderService =
-                seaTunnelServer == null
-                        ? getSeaTunnelServer(false).getClassLoaderService()
-                        : seaTunnelServer.getClassLoaderService();
+        CoordinatorHost coordinatorHost = nodeContext.coordinatorHost(true);
+        ClassLoaderService classLoaderService = nodeContext.classLoaderService();
         LogicalDag logicalDag =
                 DAGUtils.restoreLogicalDag(
                         jobImmutableInformation,
-                        nodeEngine.getSerializationService(),
+                        nodeContext.taskPayloadSerializer(),
                         classLoaderService);
 
         String jobMetrics;
         JobStatus jobStatus;
-        if (seaTunnelServer == null) {
-            jobMetrics =
-                    (String)
-                            NodeEngineUtil.sendOperationToMasterNode(
-                                            nodeEngine, new GetJobMetricsOperation(jobId))
-                                    .join();
-            jobStatus =
-                    JobStatus.values()[
-                            (int)
-                                    NodeEngineUtil.sendOperationToMasterNode(
-                                                    nodeEngine, new GetJobStatusOperation(jobId))
-                                            .join()];
+        if (coordinatorHost == null) {
+            jobMetrics = nodeContext.jobMetricsJson(jobId);
+            jobStatus = JobStatus.values()[nodeContext.jobStatus(jobId)];
         } else {
             jobMetrics =
-                    seaTunnelServer.getCoordinatorService().getJobMetrics(jobId).toJsonString();
-            jobStatus = seaTunnelServer.getCoordinatorService().getJobStatus(jobId);
+                    coordinatorHost.getCoordinatorService().getJobMetrics(jobId).toJsonString();
+            jobStatus = coordinatorHost.getCoordinatorService().getJobStatus(jobId);
         }
 
         long nowMs = System.currentTimeMillis();
@@ -415,18 +368,21 @@ public abstract class BaseService {
             cached.lastAccessMs = nowMs;
         }
         if (jobDagJson == null) {
-            jobDAGInfo = getRunningJobDAGInfo(jobId, seaTunnelServer);
+            jobDAGInfo = getRunningJobDAGInfo(jobId, coordinatorHost);
             if (jobDAGInfo == null) {
                 // fallback for compatibility: regenerate (may be slow and nondeterministic)
+                Address coordinatorAddress = nodeContext.masterAddress();
+                if (coordinatorAddress == null) {
+                    coordinatorAddress = nodeContext.localAddress();
+                }
                 jobDAGInfo =
                         DAGUtils.getJobDAGInfo(
                                 logicalDag,
                                 jobImmutableInformation,
-                                getSeaTunnelServer(false).getSeaTunnelConfig().getEngineConfig(),
+                                nodeContext.seaTunnelConfig().getEngineConfig(),
                                 true,
                                 new ExecutionAddress(
-                                        this.nodeEngine.getMasterAddress().getHost(),
-                                        this.nodeEngine.getMasterAddress().getPort()),
+                                        coordinatorAddress.getHost(), coordinatorAddress.getPort()),
                                 new HashSet<>());
             }
             jobDagJson = jobDAGInfo.toJsonObject();
@@ -479,7 +435,7 @@ public abstract class BaseService {
                 RestConstant.METRICS, metricsToJsonObject(getJobMetrics(jobMetrics, jobDAGInfo)));
 
         if (withDiagnostics) {
-            ObjectNode diagnostics = getJobDiagnostics(jobId, seaTunnelServer);
+            ObjectNode diagnostics = getJobDiagnostics(jobId, coordinatorHost);
             if (diagnostics != null) {
                 jobInfoJson.set(RestConstant.DIAGNOSTICS, diagnostics);
             }
@@ -497,18 +453,14 @@ public abstract class BaseService {
      * be obtained. Diagnostics are auxiliary information, so a failure here never fails the
      * job-info response.
      */
-    private ObjectNode getJobDiagnostics(long jobId, SeaTunnelServer masterSeaTunnelServer) {
+    private ObjectNode getJobDiagnostics(long jobId, CoordinatorHost masterHost) {
         try {
-            // the caller resolved it with getSeaTunnelServer(true), so it is either null or this
-            // node is the master and no further isMasterNode() check is needed
-            if (masterSeaTunnelServer != null) {
-                return JobRuntimeDiagnostics.build(masterSeaTunnelServer, jobId);
+            // the caller resolved the host with coordinatorHost(true), so it is either null or this
+            // node is the coordinator and no further isMasterNode() check is needed
+            if (masterHost instanceof EngineRpcTarget) {
+                return JobRuntimeDiagnostics.build((EngineRpcTarget) masterHost, jobId);
             }
-            String response =
-                    (String)
-                            NodeEngineUtil.sendOperationToMasterNode(
-                                            nodeEngine, new GetJobDiagnosticsOperation(jobId))
-                                    .join();
+            String response = nodeContext.jobDiagnostics(jobId);
             return response == null ? null : (ObjectNode) JsonUtils.stringToJsonNode(response);
         } catch (Throwable t) {
             log.debug("Get job {} diagnostics failed: {}", jobId, t.getMessage());
@@ -516,10 +468,10 @@ public abstract class BaseService {
         }
     }
 
-    private JobDAGInfo getRunningJobDAGInfo(long jobId, SeaTunnelServer masterSeaTunnelServer) {
+    private JobDAGInfo getRunningJobDAGInfo(long jobId, CoordinatorHost masterHost) {
         try {
-            if (masterSeaTunnelServer != null && masterSeaTunnelServer.isMasterNode()) {
-                JobDAGInfo info = masterSeaTunnelServer.getCoordinatorService().getJobInfo(jobId);
+            if (masterHost != null && masterHost.isMasterNode()) {
+                JobDAGInfo info = masterHost.getCoordinatorService().getJobInfo(jobId);
                 if (info == null) {
                     return null;
                 }
@@ -530,22 +482,9 @@ public abstract class BaseService {
         }
 
         try {
-            Object response =
-                    NodeEngineUtil.sendOperationToMasterNode(
-                                    nodeEngine, new GetJobInfoOperation(jobId))
-                            .join();
-            if (response == null) {
-                return null;
-            }
-            if (response instanceof JobDAGInfo) {
-                return (JobDAGInfo) response;
-            }
-            if (response instanceof Data) {
-                return nodeEngine.getSerializationService().toObject((Data) response);
-            }
-            return null;
+            return nodeContext.jobInfo(jobId);
         } catch (Throwable t) {
-            log.debug("Get running job dag info from master operation failed: {}", t.getMessage());
+            log.debug("Get running job dag info from master failed: {}", t.getMessage());
             return null;
         }
     }
@@ -1270,8 +1209,7 @@ public abstract class BaseService {
         return requestBodyJsonNode;
     }
 
-    protected void handleStopJob(
-            Map<String, Object> map, SeaTunnelServer seaTunnelServer, Node node) {
+    protected void handleStopJob(Map<String, Object> map, CoordinatorHost host) {
         boolean isStopWithSavePoint = false;
         if (map.get(RestConstant.JOB_ID) == null) {
             throw new IllegalArgumentException("jobId cannot be empty.");
@@ -1286,34 +1224,24 @@ public abstract class BaseService {
             forceStop = Boolean.parseBoolean(map.get(RestConstant.FORCE).toString());
         }
 
-        if (!seaTunnelServer.isMasterNode()) {
-            if (forceStop) {
-                NodeEngineUtil.sendOperationToMasterNode(
-                                node.nodeEngine, new CancelJobOperation(jobId, true))
-                        .join();
-                return;
-            }
-            if (isStopWithSavePoint) {
-                NodeEngineUtil.sendOperationToMasterNode(
-                                node.nodeEngine, new SavePointJobOperation(jobId))
-                        .join();
+        if (host == null) {
+            if (isStopWithSavePoint && !forceStop) {
+                nodeContext.savePointJob(jobId);
             } else {
-                NodeEngineUtil.sendOperationToMasterNode(
-                                node.nodeEngine, new CancelJobOperation(jobId, false))
-                        .join();
+                nodeContext.cancelJob(jobId, forceStop);
             }
+            return;
+        }
 
+        CoordinatorService coordinatorService = host.getCoordinatorService();
+        if (forceStop) {
+            coordinatorService.stopJob(jobId);
+            return;
+        }
+        if (isStopWithSavePoint) {
+            coordinatorService.savePoint(jobId);
         } else {
-            CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
-            if (forceStop) {
-                coordinatorService.stopJob(jobId);
-                return;
-            }
-            if (isStopWithSavePoint) {
-                coordinatorService.savePoint(jobId);
-            } else {
-                coordinatorService.cancelJob(jobId);
-            }
+            coordinatorService.cancelJob(jobId);
         }
     }
 
@@ -1324,10 +1252,7 @@ public abstract class BaseService {
     }
 
     protected ObjectNode submitJobInternal(
-            Config config,
-            Map<String, String> requestParams,
-            SeaTunnelServer seaTunnelServer,
-            Node node) {
+            Config config, Map<String, String> requestParams, CoordinatorHost host) {
         ReadonlyConfig envOptions = ReadonlyConfig.fromConfig(config.getConfig("env"));
         String jobName = envOptions.get(EnvCommonOptions.JOB_NAME);
 
@@ -1355,28 +1280,16 @@ public abstract class BaseService {
         }
         RestJobExecutionEnvironment restJobExecutionEnvironment =
                 new RestJobExecutionEnvironment(
-                        seaTunnelServer,
+                        host,
+                        nodeContext,
                         jobConfig,
                         config,
-                        node,
                         restoreMode,
                         restoreSourceJobId,
                         finalJobId);
         JobImmutableInformation jobImmutableInformation = restJobExecutionEnvironment.build();
         long jobId = jobImmutableInformation.getJobId();
-        if (!seaTunnelServer.isMasterNode()) {
-
-            NodeEngineUtil.sendOperationToMasterNode(
-                            node.nodeEngine,
-                            new SubmitJobOperation(
-                                    jobId,
-                                    node.nodeEngine.toData(jobImmutableInformation),
-                                    jobImmutableInformation.isStartWithSavePoint()))
-                    .join();
-
-        } else {
-            submitJob(node, seaTunnelServer, jobImmutableInformation, jobConfig);
-        }
+        nodeContext.submitJob(jobImmutableInformation);
 
         ObjectNode result = JsonUtils.createObjectNode();
         result.put(RestConstant.JOB_ID, String.valueOf(jobId));
@@ -1395,25 +1308,6 @@ public abstract class BaseService {
         return RestoreMode.NONE;
     }
 
-    private void submitJob(
-            Node node,
-            SeaTunnelServer seaTunnelServer,
-            JobImmutableInformation jobImmutableInformation,
-            JobConfig jobConfig) {
-        CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
-        byte[] data =
-                node.nodeEngine
-                        .getSerializationService()
-                        .toData(jobImmutableInformation)
-                        .toByteArray();
-        PassiveCompletableFuture<Void> voidPassiveCompletableFuture =
-                coordinatorService.submitJob(
-                        Long.parseLong(jobConfig.getJobContext().getJobId()),
-                        data,
-                        jobImmutableInformation.isStartWithSavePoint());
-        voidPassiveCompletableFuture.join();
-    }
-
     /**
      * Collects one health-metrics entry per cluster member for the system-monitoring-information
      * REST API.
@@ -1426,17 +1320,10 @@ public abstract class BaseService {
      * and why instead of receiving an anonymous empty object.
      */
     protected ArrayNode getSystemMonitoringInformationJsonValues() {
-        Cluster cluster = nodeEngine.getHazelcastInstance().getCluster();
-
-        Set<Member> members = cluster.getMembers();
-        Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
-        for (Member member : members) {
-            Address address = member.getAddress();
+        Map<Address, CompletableFuture<String>> futures = new LinkedHashMap<>();
+        for (Address address : nodeContext.memberAddresses()) {
             try {
-                futures.put(
-                        address,
-                        NodeEngineUtil.sendOperationToMemberNode(
-                                nodeEngine, new GetClusterHealthMetricsOperation(), address));
+                futures.put(address, nodeContext.healthMetrics(address));
             } catch (Exception e) {
                 log.error("Failed to send cluster health metrics request to {}", address, e);
                 futures.put(address, null);
@@ -1446,10 +1333,7 @@ public abstract class BaseService {
     }
 
     int getHealthMetricsTimeoutSeconds() {
-        return getSeaTunnelServer(false)
-                .getSeaTunnelConfig()
-                .getEngineConfig()
-                .getHealthMetricsTimeoutSeconds();
+        return nodeContext.seaTunnelConfig().getEngineConfig().getHealthMetricsTimeoutSeconds();
     }
 
     private ObjectNode unfinishedMember(Address address, String reason) {
@@ -1462,13 +1346,13 @@ public abstract class BaseService {
         return memberInfo;
     }
 
-    ArrayNode collectHealthMetrics(Map<Address, InternalCompletableFuture<Object>> futures) {
+    ArrayNode collectHealthMetrics(Map<Address, CompletableFuture<String>> futures) {
         int timeoutSeconds = getHealthMetricsTimeoutSeconds();
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         ArrayNode jsonValues = JsonUtils.createArrayNode();
-        for (Map.Entry<Address, InternalCompletableFuture<Object>> entry : futures.entrySet()) {
+        for (Map.Entry<Address, CompletableFuture<String>> entry : futures.entrySet()) {
             Address address = entry.getKey();
-            InternalCompletableFuture<Object> future = entry.getValue();
+            CompletableFuture<String> future = entry.getValue();
             if (future == null) {
                 jsonValues.add(unfinishedMember(address, "dispatch-failure"));
                 continue;
@@ -1477,7 +1361,7 @@ public abstract class BaseService {
             // once the shared deadline has passed
             long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
             try {
-                String input = (String) future.get(remainingNanos, TimeUnit.NANOSECONDS);
+                String input = future.get(remainingNanos, TimeUnit.NANOSECONDS);
                 jsonValues.add(parseSystemMonitoringMetrics(input, address));
             } catch (TimeoutException e) {
                 log.warn(

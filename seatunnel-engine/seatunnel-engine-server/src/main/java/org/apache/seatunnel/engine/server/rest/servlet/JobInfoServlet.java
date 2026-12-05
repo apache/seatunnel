@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -31,9 +33,18 @@ public class JobInfoServlet extends BaseServlet {
 
     private final JobInfoService jobInfoService;
 
+    public JobInfoServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.jobInfoService = new JobInfoService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public JobInfoServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

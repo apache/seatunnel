@@ -22,6 +22,8 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.log.LogLevels;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.LoggerLevelService;
 
 import org.apache.logging.log4j.Level;
@@ -45,9 +47,18 @@ public class LoggersServlet extends BaseServlet {
 
     private final LoggerLevelService loggerLevelService;
 
+    public LoggersServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.loggerLevelService = new LoggerLevelService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public LoggersServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.loggerLevelService = new LoggerLevelService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

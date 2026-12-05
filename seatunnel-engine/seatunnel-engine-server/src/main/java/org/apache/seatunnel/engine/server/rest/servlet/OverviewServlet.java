@@ -21,6 +21,8 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Request;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.OverviewService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -39,9 +41,18 @@ public class OverviewServlet extends BaseServlet {
 
     private final OverviewService overviewService;
 
+    public OverviewServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.overviewService = new OverviewService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public OverviewServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.overviewService = new OverviewService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

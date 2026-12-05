@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
 import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.NodeRole;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.JettyService;
 import org.apache.seatunnel.engine.server.event.JobEventProcessor;
 import org.apache.seatunnel.engine.server.resourcemanager.QuorumResourceManager;
 import org.apache.seatunnel.engine.server.rpc.CheckpointRpcService;
@@ -266,6 +267,7 @@ public class SeaTunnelQuorumController {
         GrpcRpcClient workerClient = null;
         GrpcWorkerRpcTransport workerTransport = null;
         QuorumControllerNode node = null;
+        JettyService jettyService = null;
         GrpcRpcServer rpcServer;
         try {
             workerClient =
@@ -316,6 +318,23 @@ public class SeaTunnelQuorumController {
             // and the checkpoint coordinator receives the reports tasks send to the master.
             TaskRpcService.registerCoordinatorMethods(dispatcher, node);
             CheckpointRpcService.register(dispatcher, node);
+            if (engineConfig.getHttpConfig().isEnabled()
+                    || engineConfig.getHttpConfig().isEnableHttps()) {
+                jettyService =
+                        new JettyService(
+                                new QuorumRestNodeContext(
+                                        node,
+                                        seaTunnelConfig,
+                                        coordinatorAddress,
+                                        directory,
+                                        workerClient,
+                                        plane.coordinator().idGenerator(),
+                                        plane.coordinator().membership(),
+                                        () -> plane.coordinator().epoch()),
+                                seaTunnelConfig);
+                jettyService.createJettyServer();
+                node.setHttpPort(jettyService.getHttpPort());
+            }
             rpcServer =
                     GrpcRpcServer.builder()
                             .setClusterId(clusterId)
@@ -334,6 +353,13 @@ public class SeaTunnelQuorumController {
                             .setGeneration(directory::generation)
                             .build();
         } catch (RuntimeException e) {
+            if (jettyService != null) {
+                try {
+                    jettyService.shutdownJettyServer();
+                } catch (Exception ignored) {
+                    // The failure that brought us here is the one worth reporting.
+                }
+            }
             if (node != null) {
                 node.close();
             }
@@ -350,7 +376,7 @@ public class SeaTunnelQuorumController {
                 clusterConfig.getNodeId(),
                 self.getHost(),
                 controller.getRpcPort());
-        return new ControllerRpc(rpcServer, node, workerTransport, workerClient);
+        return new ControllerRpc(rpcServer, node, workerTransport, workerClient, jettyService);
     }
 
     /**
@@ -366,16 +392,19 @@ public class SeaTunnelQuorumController {
         private final QuorumControllerNode node;
         private final GrpcWorkerRpcTransport workerTransport;
         private final GrpcRpcClient workerClient;
+        private final JettyService jettyService;
 
         private ControllerRpc(
                 GrpcRpcServer server,
                 QuorumControllerNode node,
                 GrpcWorkerRpcTransport workerTransport,
-                GrpcRpcClient workerClient) {
+                GrpcRpcClient workerClient,
+                JettyService jettyService) {
             this.server = server;
             this.node = node;
             this.workerTransport = workerTransport;
             this.workerClient = workerClient;
+            this.jettyService = jettyService;
         }
 
         /** @return the engine RPC listener */
@@ -400,6 +429,9 @@ public class SeaTunnelQuorumController {
 
         @Override
         public void close() {
+            if (jettyService != null) {
+                jettyService.shutdownJettyServer();
+            }
             server.close();
             node.close();
             workerTransport.close();

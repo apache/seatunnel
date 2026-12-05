@@ -28,6 +28,8 @@ import org.apache.seatunnel.api.configuration.util.ConditionRule;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
 import org.apache.seatunnel.common.constants.PluginType;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.response.OptionRuleResponse;
 import org.apache.seatunnel.plugin.discovery.PluginDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
@@ -71,8 +73,8 @@ public class OptionRulesService extends BaseService {
     private final ConcurrentMap<PluginType, ConcurrentMap<String, OptionRuleResponse>>
             responseCache;
 
-    public OptionRulesService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public OptionRulesService(RestNodeContext nodeContext) {
+        super(nodeContext);
         Map<PluginType, PluginDiscovery<?>> discoveries = new EnumMap<>(PluginType.class);
         discoveries.put(PluginType.SOURCE, new SeaTunnelSourcePluginDiscovery());
         discoveries.put(PluginType.SINK, new SeaTunnelSinkPluginDiscovery());
@@ -80,6 +82,15 @@ public class OptionRulesService extends BaseService {
         this.pluginDiscoveries = Collections.unmodifiableMap(discoveries);
         this.discoveredPluginsCache = new ConcurrentHashMap<>();
         this.responseCache = new ConcurrentHashMap<>();
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
+    public OptionRulesService(NodeEngineImpl nodeEngine) {
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /**

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.EncryptConfigService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -30,9 +32,18 @@ public class EncryptConfigServlet extends BaseServlet {
 
     private final EncryptConfigService encryptConfigService;
 
+    public EncryptConfigServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.encryptConfigService = new EncryptConfigService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public EncryptConfigServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.encryptConfigService = new EncryptConfigService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

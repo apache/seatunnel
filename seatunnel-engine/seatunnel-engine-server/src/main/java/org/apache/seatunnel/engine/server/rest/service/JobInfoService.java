@@ -32,20 +32,19 @@ import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
 import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
-import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
@@ -72,8 +71,17 @@ public class JobInfoService extends BaseService {
     private final ConcurrentMap<Long, JobBasicInfo> runningJobBasicInfoCache =
             new ConcurrentHashMap<>();
 
+    public JobInfoService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public JobInfoService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     public ObjectNode getJobInfoJson(Long jobId) {
@@ -218,7 +226,7 @@ public class JobInfoService extends BaseService {
 
     public ArrayNode getRunningJobsJson() {
         JobInfoStateStore values = getRunningJobInfoStore();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        CoordinatorHost seaTunnelServer = nodeContext.coordinatorHost(true);
         return values.entrySet().stream()
                 .filter(entry -> shouldShowAsRunningJob(seaTunnelServer, entry.getKey()))
                 .sorted(
@@ -241,7 +249,7 @@ public class JobInfoService extends BaseService {
         long startNs = System.nanoTime();
         JobInfoStateStore values = getRunningJobInfoStore();
         JobStateStore jobStateStore = getRunningJobStateStore();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        CoordinatorHost seaTunnelServer = nodeContext.coordinatorHost(true);
 
         long decodeTotalNs = 0L;
         ArrayNode out = JsonUtils.createArrayNode();
@@ -344,33 +352,25 @@ public class JobInfoService extends BaseService {
             return null;
         }
 
-        // Fast path: only read jobName/createTime from the beginning of JobImmutableInformation.
-        // Avoid deserializing the whole JobImmutableInformation which includes LogicalDag and
-        // JobConfig (can be very large).
+        // Fast path: only read jobName/createTime from the beginning of the serialized
+        // description. Avoid deserializing the whole JobImmutableInformation which includes
+        // LogicalDag and JobConfig (can be very large). Planes whose wire format does not allow
+        // it return null and fall back to full deserialization.
         try {
-            InternalSerializationService serializationService =
-                    (InternalSerializationService) nodeEngine.getSerializationService();
-            Data data = jobInfo.getJobImmutableInformation();
-            com.hazelcast.internal.nio.BufferObjectDataInput in =
-                    serializationService.createObjectDataInput(data);
-
-            // IdentifiedDataSerializable header: factoryId + classId.
-            in.readInt();
-            in.readInt();
-            in.readLong(); // jobId
-            String jobName = in.readString();
-            in.readBoolean(); // isStartWithSavePoint
-            long createTime = in.readLong();
-            return new JobBasicInfo(jobName, createTime);
-        } catch (Throwable t) {
-            // Fallback to full deserialization for compatibility.
-            try {
-                Data data = jobInfo.getJobImmutableInformation();
-                JobImmutableInformation obj = nodeEngine.getSerializationService().toObject(data);
-                return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
-            } catch (Throwable ignored) {
-                return null;
+            RestNodeContext.JobBasicMetadata metadata =
+                    nodeContext.decodeJobBasicMetadata(jobInfo.getJobImmutableInformation());
+            if (metadata != null) {
+                return new JobBasicInfo(metadata.getJobName(), metadata.getCreateTime());
             }
+        } catch (Throwable ignored) {
+            // Fall through to full deserialization.
+        }
+        try {
+            Data data = jobInfo.getJobImmutableInformation();
+            JobImmutableInformation obj = nodeContext.deserializeJob(data);
+            return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -380,7 +380,7 @@ public class JobInfoService extends BaseService {
         }
         try {
             Data data = jobInfo.getJobImmutableInformation();
-            return nodeEngine.getSerializationService().toObject(data);
+            return nodeContext.deserializeJob(data);
         } catch (Exception e) {
             log.debug("Decode JobImmutableInformation failed: {}", e.getMessage());
             return null;
@@ -397,23 +397,13 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    private boolean shouldShowAsRunningJob(SeaTunnelServer seaTunnelServer, long jobId) {
-        if (seaTunnelServer != null) {
-            return seaTunnelServer.getCoordinatorService().shouldShowAsRunningJob(jobId);
-        }
-        Integer statusOrdinal =
-                (Integer)
-                        NodeEngineUtil.sendOperationToMasterNode(
-                                        nodeEngine, new GetJobStatusOperation(jobId))
-                                .join();
-        JobStatus status = JobStatus.values()[statusOrdinal];
-        return !status.isEndState();
+    private boolean shouldShowAsRunningJob(CoordinatorHost host, long jobId) {
+        return nodeContext.shouldShowAsRunningJob(jobId);
     }
 
     public ObjectNode stopJob(byte[] requestBody) {
         Map<String, Object> map = JsonUtils.toMap(requestHandle(requestBody));
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        handleStopJob(map, seaTunnelServer, nodeEngine.getNode());
+        handleStopJob(map, nodeContext.coordinatorHost(false));
         ObjectNode result = JsonUtils.createObjectNode();
         result.put(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
         return result;
@@ -425,7 +415,7 @@ public class JobInfoService extends BaseService {
 
         jobList.forEach(
                 job -> {
-                    handleStopJob(job, getSeaTunnelServer(false), nodeEngine.getNode());
+                    handleStopJob(job, nodeContext.coordinatorHost(false));
                     ObjectNode stopped = JsonUtils.createObjectNode();
                     stopped.put(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID));
                     jsonResponse.add(stopped);
@@ -463,9 +453,7 @@ public class JobInfoService extends BaseService {
 
         config = ConfigShadeUtils.decryptConfig(config);
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
+        return submitJobInternal(config, requestParams, nodeContext.coordinatorHost(false));
     }
 
     public ObjectNode submitJob(Map<String, String> requestParams, Config config) {
@@ -478,8 +466,7 @@ public class JobInfoService extends BaseService {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
         validateCheckpointRestoreRequest(requestParams);
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
+        return submitJobInternal(config, requestParams, nodeContext.coordinatorHost(false));
     }
 
     public ArrayNode submitJobs(byte[] requestBody) {
@@ -498,13 +485,11 @@ public class JobInfoService extends BaseService {
                                         "Dry-run is only supported via CLI");
                             }
                             validateCheckpointRestoreRequest(requestParams);
-                            SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
                             Config decryptConfig = ConfigShadeUtils.decryptConfig(tuple._2);
                             return submitJobInternal(
                                     decryptConfig,
                                     requestParams,
-                                    seaTunnelServer,
-                                    nodeEngine.getNode());
+                                    nodeContext.coordinatorHost(false));
                         })
                 .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }

@@ -19,11 +19,23 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 public class SystemMonitoringService extends BaseService {
+    public SystemMonitoringService(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public SystemMonitoringService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     public ArrayNode getSystemMonitoringInformationJsonValues() {

@@ -20,7 +20,8 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -37,18 +38,25 @@ public class CurrentNodeLogServlet extends LogBaseServlet {
 
     private final LogService logService;
 
+    public CurrentNodeLogServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.logService = new LogService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public CurrentNodeLogServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.logService = new LogService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        HttpConfig httpConfig =
-                seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getHttpConfig();
+        HttpConfig httpConfig = nodeContext.seaTunnelConfig().getEngineConfig().getHttpConfig();
         String contextPath = httpConfig.getContextPath();
         String uri = req.getRequestURI();
         String logName = logService.getLogParam(uri, contextPath);
