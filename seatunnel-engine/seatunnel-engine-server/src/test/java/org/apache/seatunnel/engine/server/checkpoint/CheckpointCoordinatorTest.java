@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -1549,6 +1550,446 @@ public class CheckpointCoordinatorTest
                 expected,
                 delivered,
                 scenario + ": every checkpointed subtask state must be restored exactly once");
+    }
+
+    private static final ActionStateKey SINK_WRITER_KEY =
+            new ActionStateKey("ActionStateKey - sink");
+    private static final ActionStateKey SINK_COMMIT_INFO_KEY =
+            new ActionStateKey("ActionStateKey - sink - commit info");
+    private static final Set<ActionStateKey> WRITER_ONLY = Collections.singleton(SINK_WRITER_KEY);
+    private static final Set<ActionStateKey> WRITER_AND_COMMIT_INFO =
+            new HashSet<>(Arrays.asList(SINK_WRITER_KEY, SINK_COMMIT_INFO_KEY));
+    private static final TaskLocation COMMIT_INFO_SINK =
+            new TaskLocation(new TaskGroupLocation(1L, 1, 20), 0, 0);
+    private static final String RESTORE_RUN_KEY = "checkpoint_state_1_1_restore_run";
+
+    /**
+     * {@code -r} from checkpoint 5: the first deployment, a pipeline restore and a new master that
+     * takes over after the store of checkpoint 6 failed all restore 5 without replaying its commit
+     * info.
+     */
+    @Test
+    void testRestoreRunNeverReplaysItsBaseline() throws Exception {
+        Assertions.assertTrue(CommitInfoStateKeys.isCommitInfoKey(SINK_COMMIT_INFO_KEY));
+        Assertions.assertFalse(CommitInfoStateKeys.isCommitInfoKey(SINK_WRITER_KEY));
+        IMap<Object, Object> jobState = newJobStateMap();
+        Map<Long, PipelineState> storedStates = new ConcurrentHashMap<>();
+        CheckpointStorage storage = capturingStorage(storedStates, 6L);
+        RestoreRunRecord record;
+        try (CommitInfoRestoreProbe run =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), false, true)) {
+            Assertions.assertEquals(RESTORE_RUN_KEY, run.coordinator.getRestoreRunImapKey());
+            // Written when the coordinator is created, before any task asks for its state.
+            record = (RestoreRunRecord) jobState.get(RESTORE_RUN_KEY);
+            Assertions.assertEquals(5L, record.getBaselineCheckpointId());
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(false));
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(true));
+            Assertions.assertThrows(IllegalStateException.class, () -> run.complete(6L));
+        }
+        Assertions.assertTrue(storedStates.isEmpty());
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), true, true)) {
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(false));
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(true));
+            // The new master keeps the record of the run instead of starting a new one.
+            Assertions.assertEquals(record, jobState.get(RESTORE_RUN_KEY));
+        }
+        // Without its record a new master starts a new token and replays nothing stored before.
+        jobState.remove(RESTORE_RUN_KEY);
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), true, true)) {
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(false));
+            Assertions.assertNotEquals(
+                    record.getRunToken(),
+                    ((RestoreRunRecord) jobState.get(RESTORE_RUN_KEY)).getRunToken());
+        }
+    }
+
+    /**
+     * {@code -r} from checkpoint 5, then the run stores checkpoint 6 with its token: a pipeline
+     * restore and a new master replay the commit info of 6, never the one of 5.
+     */
+    @Test
+    void testRestoreRunReplaysOnlyCheckpointsItStored() throws Exception {
+        IMap<Object, Object> jobState = newJobStateMap();
+        Map<Long, PipelineState> storedStates = new ConcurrentHashMap<>();
+        CheckpointStorage storage = capturingStorage(storedStates, -1L);
+        try (CommitInfoRestoreProbe run =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), false, true)) {
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(false));
+            run.complete(6L);
+            Assertions.assertEquals(
+                    ((RestoreRunRecord) jobState.get(RESTORE_RUN_KEY)).getRunToken(),
+                    restoreRunToken(storedStates.get(6L)));
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, run.restoredKeys(true));
+        }
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, storedStates.get(6L), true, true)) {
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, newMaster.restoredKeys(false));
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, newMaster.restoredKeys(true));
+        }
+        // A master that restores 5 again still does not replay it.
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), true, true)) {
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(false));
+        }
+    }
+
+    /**
+     * The master is lost while it stores checkpoint 7: the new master restores the latest stored
+     * checkpoint 6, which the run stored, and replays its commit info.
+     */
+    @Test
+    void testCheckpointNotStoredKeepsTheStoredOneReplayable() throws Exception {
+        IMap<Object, Object> jobState = newJobStateMap();
+        Map<Long, PipelineState> storedStates = new ConcurrentHashMap<>();
+        CheckpointStorage storage = capturingStorage(storedStates, 7L);
+        try (CommitInfoRestoreProbe run =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), false, true)) {
+            run.complete(6L);
+            Assertions.assertThrows(IllegalStateException.class, () -> run.complete(7L));
+        }
+        Assertions.assertFalse(storedStates.containsKey(7L));
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, storedStates.get(6L), true, true)) {
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, newMaster.restoredKeys(false));
+        }
+    }
+
+    /**
+     * A run started with {@code -r} from 5 stores 6 and ends. The user starts the job from 5 again,
+     * and the new run reuses id 6. The master is lost before the new run stored its own 6, so the
+     * new master restores the earlier run's 6: its commit info is not replayed. Once the new run
+     * stored its own 6, a restore from it replays.
+     */
+    @Test
+    void testCheckpointOfAnEarlierRunAtAReusedIdIsNotReplayed() throws Exception {
+        IMap<Object, Object> jobState = newJobStateMap();
+        Map<Long, PipelineState> storedStates = new ConcurrentHashMap<>();
+        CheckpointStorage storage = capturingStorage(storedStates, -1L);
+        try (CommitInfoRestoreProbe firstRun =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), false, true)) {
+            firstRun.complete(6L);
+        }
+        PipelineState earlierRunsCheckpoint6 = storedStates.remove(6L);
+        try (CommitInfoRestoreProbe secondRun =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), false, true)) {
+            Assertions.assertEquals(WRITER_ONLY, secondRun.restoredKeys(false));
+        }
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, earlierRunsCheckpoint6, true, true)) {
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(false));
+            newMaster.complete(6L);
+        }
+        Assertions.assertNotEquals(
+                restoreRunToken(earlierRunsCheckpoint6), restoreRunToken(storedStates.get(6L)));
+        try (CommitInfoRestoreProbe nextMaster =
+                new CommitInfoRestoreProbe(jobState, storage, storedStates.get(6L), true, true)) {
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, nextMaster.restoredKeys(false));
+        }
+    }
+
+    /**
+     * The token keeps the stored format: a checkpoint stored before it existed reads back with no
+     * token, and a checkpoint with a token reads back in the previous class shape.
+     */
+    @Test
+    void testRestoreRunTokenKeepsTheStoredCheckpointFormat() {
+        ProtoStuffSerializer serializer = new ProtoStuffSerializer();
+        CompletedCheckpoint current = checkpointWithCommitInfo(6L);
+        current.setRestoreRunToken("run-1");
+        LegacyCompletedCheckpoint legacy = new LegacyCompletedCheckpoint(current);
+
+        CompletedCheckpoint fromLegacy =
+                serializer.deserialize(serializer.serialize(legacy), CompletedCheckpoint.class);
+        Assertions.assertNull(fromLegacy.getRestoreRunToken());
+        Assertions.assertEquals(6L, fromLegacy.getCheckpointId());
+        Assertions.assertEquals(2L, fromLegacy.getCompletedTimestamp());
+        Assertions.assertEquals(
+                current.getTaskStates().keySet(), fromLegacy.getTaskStates().keySet());
+
+        LegacyCompletedCheckpoint fromCurrent =
+                serializer.deserialize(
+                        serializer.serialize(current), LegacyCompletedCheckpoint.class);
+        Assertions.assertEquals(6L, fromCurrent.checkpointId);
+        Assertions.assertEquals(2L, fromCurrent.completedTimestamp);
+        Assertions.assertEquals(current.getTaskStates().keySet(), fromCurrent.taskStates.keySet());
+    }
+
+    /**
+     * A checkpoint stored before this change, in the previous class shape and without the commit
+     * info key, restores only the writer state, on an automatic recovery and on a {@code -r} run.
+     */
+    @Test
+    void testCheckpointStoredBeforeTheCommitInfoRestoresAsBefore() throws Exception {
+        IMap<Object, Object> jobState = newJobStateMap();
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(
+                        jobState, storage, storedBeforeTheCommitInfo(5L), true, false)) {
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(false));
+            Assertions.assertEquals(WRITER_ONLY, newMaster.restoredKeys(true));
+        }
+        try (CommitInfoRestoreProbe run =
+                new CommitInfoRestoreProbe(
+                        jobState, storage, storedBeforeTheCommitInfo(5L), false, true)) {
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(false));
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(true));
+        }
+    }
+
+    /**
+     * A {@code -r} run whose sink has no restorable committer keeps no record: its checkpoints hold
+     * no commit info, so nothing changes for it.
+     */
+    @Test
+    void testRestoreRunWithoutRestorableSinkKeepsNoRecord() throws Exception {
+        IMap<Object, Object> jobState = newJobStateMap();
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        try (CommitInfoRestoreProbe run =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), false, true, false)) {
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(false));
+            run.complete(6L);
+            Assertions.assertEquals(WRITER_ONLY, run.restoredKeys(true));
+        }
+        Assertions.assertFalse(jobState.containsKey(RESTORE_RUN_KEY));
+    }
+
+    /**
+     * A job not started with {@code -r} replays on every automatic recovery and keeps no record.
+     */
+    @Test
+    void testRunWithoutRestoreReplaysOnAutomaticRecovery() throws Exception {
+        IMap<Object, Object> jobState = newJobStateMap();
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        try (CommitInfoRestoreProbe newMaster =
+                new CommitInfoRestoreProbe(jobState, storage, stored(5L), true, false)) {
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, newMaster.restoredKeys(false));
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, newMaster.restoredKeys(true));
+            newMaster.complete(6L);
+            Assertions.assertEquals(WRITER_AND_COMMIT_INFO, newMaster.restoredKeys(true));
+        }
+        Assertions.assertFalse(jobState.containsKey(RESTORE_RUN_KEY));
+    }
+
+    /**
+     * Storage that keeps each stored checkpoint by id and fails the store of {@code failingId},
+     * like a master lost while storing it.
+     */
+    private static CheckpointStorage capturingStorage(
+            Map<Long, PipelineState> storedStates, long failingId) throws Exception {
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        Mockito.when(storage.storeCheckPoint(Mockito.any()))
+                .thenAnswer(
+                        invocation -> {
+                            PipelineState state = invocation.getArgument(0);
+                            if (state.getCheckpointId() == failingId) {
+                                throw new IllegalStateException(
+                                        "master lost while storing " + failingId);
+                            }
+                            storedStates.put(state.getCheckpointId(), state);
+                            return "stored";
+                        });
+        return storage;
+    }
+
+    private static String restoreRunToken(PipelineState state) {
+        return new ProtoStuffSerializer()
+                .deserialize(state.getStates(), CompletedCheckpoint.class)
+                .getRestoreRunToken();
+    }
+
+    /** The fields of {@link CompletedCheckpoint} before the restore run token, in their order. */
+    private static final class LegacyCompletedCheckpoint {
+        private long jobId;
+        private int pipelineId;
+        private long checkpointId;
+        private long triggerTimestamp;
+        private CheckpointType checkpointType;
+        private long completedTimestamp;
+        private Map<ActionStateKey, ActionState> taskStates;
+        private Map<Long, TaskStatistics> taskStatistics;
+        private volatile boolean isRestored;
+
+        LegacyCompletedCheckpoint(CompletedCheckpoint checkpoint) {
+            this.jobId = checkpoint.getJobId();
+            this.pipelineId = checkpoint.getPipelineId();
+            this.checkpointId = checkpoint.getCheckpointId();
+            this.triggerTimestamp = checkpoint.getCheckpointTimestamp();
+            this.checkpointType = checkpoint.getCheckpointType();
+            this.completedTimestamp = checkpoint.getCompletedTimestamp();
+            this.taskStates = checkpoint.getTaskStates();
+            this.taskStatistics = checkpoint.getTaskStatistics();
+            this.isRestored = checkpoint.isRestored();
+        }
+    }
+
+    private IMap<Object, Object> newJobStateMap() {
+        return nodeEngine.getHazelcastInstance().getMap("commit-info-restore-" + UUID.randomUUID());
+    }
+
+    /** A checkpoint of pipeline 1 of job 1 holding a sink's writer state and commit info. */
+    private static CompletedCheckpoint checkpointWithCommitInfo(long checkpointId) {
+        Map<ActionStateKey, ActionState> taskStates = new HashMap<>();
+        for (ActionStateKey key : Arrays.asList(SINK_WRITER_KEY, SINK_COMMIT_INFO_KEY)) {
+            ActionState actionState = new ActionState(key, 1);
+            actionState.reportState(
+                    0,
+                    new ActionSubtaskState(
+                            key,
+                            0,
+                            Collections.singletonList(
+                                    key.getName().getBytes(StandardCharsets.UTF_8))));
+            taskStates.put(key, actionState);
+        }
+        return new CompletedCheckpoint(
+                1L,
+                1,
+                checkpointId,
+                1L,
+                CheckpointType.CHECKPOINT_TYPE,
+                2L,
+                taskStates,
+                Collections.emptyMap());
+    }
+
+    private static PipelineState storedBeforeTheCommitInfo(long checkpointId) {
+        CompletedCheckpoint checkpoint = checkpointWithCommitInfo(checkpointId);
+        checkpoint.getTaskStates().remove(SINK_COMMIT_INFO_KEY);
+        return PipelineState.builder()
+                .jobId("1")
+                .pipelineId(1)
+                .checkpointId(checkpointId)
+                .states(
+                        new ProtoStuffSerializer()
+                                .serialize(new LegacyCompletedCheckpoint(checkpoint)))
+                .build();
+    }
+
+    private static PipelineState stored(long checkpointId) {
+        return PipelineState.builder()
+                .jobId("1")
+                .pipelineId(1)
+                .checkpointId(checkpointId)
+                .states(
+                        new ProtoStuffSerializer()
+                                .serialize(checkpointWithCommitInfo(checkpointId)))
+                .build();
+    }
+
+    /**
+     * A real coordinator of a one-sink pipeline, restored from a stored checkpoint, whose task
+     * restores are captured instead of being sent to a worker.
+     */
+    private static final class CommitInfoRestoreProbe implements AutoCloseable {
+        private final List<NotifyTaskRestoreOperation> sent =
+                Collections.synchronizedList(new ArrayList<>());
+        private final ExecutorService executor = Executors.newCachedThreadPool();
+        private final CheckpointCoordinator coordinator;
+
+        CommitInfoRestoreProbe(
+                IMap<Object, Object> jobState,
+                CheckpointStorage storage,
+                PipelineState restoredFrom,
+                boolean masterFailoverRestore,
+                boolean explicitRestoreRun) {
+            this(jobState, storage, restoredFrom, masterFailoverRestore, explicitRestoreRun, true);
+        }
+
+        /**
+         * @param restorableSink false for a sink without a restorable committer (no commit info
+         *     key)
+         */
+        CommitInfoRestoreProbe(
+                IMap<Object, Object> jobState,
+                CheckpointStorage storage,
+                PipelineState restoredFrom,
+                boolean masterFailoverRestore,
+                boolean explicitRestoreRun,
+                boolean restorableSink) {
+            Map<ActionStateKey, Integer> pipelineActions = new HashMap<>();
+            pipelineActions.put(SINK_WRITER_KEY, 1);
+            Set<Tuple2<ActionStateKey, Integer>> sinkActions = new HashSet<>();
+            sinkActions.add(Tuple2.tuple2(SINK_WRITER_KEY, 0));
+            if (restorableSink) {
+                pipelineActions.put(SINK_COMMIT_INFO_KEY, 1);
+                sinkActions.add(Tuple2.tuple2(SINK_COMMIT_INFO_KEY, 0));
+            }
+            Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions =
+                    new HashMap<>();
+            subtaskActions.put(COMMIT_INFO_SINK, sinkActions);
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(Collections.singleton(COMMIT_INFO_SINK))
+                            .startingSubtasks(Collections.emptySet())
+                            .pipelineActions(pipelineActions)
+                            .subtaskActions(subtaskActions)
+                            .build();
+            CheckpointConfig config = new CheckpointConfig();
+            config.setStorage(new CheckpointStorageConfig());
+            config.setCheckpointInterval(60000);
+            CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+            Mockito.when(manager.sendOperationToMemberNode(Mockito.any()))
+                    .thenAnswer(
+                            invocation -> {
+                                if (invocation.getArgument(0)
+                                        instanceof NotifyTaskRestoreOperation) {
+                                    sent.add(invocation.getArgument(0));
+                                }
+                                return Mockito.mock(InvocationFuture.class);
+                            });
+            coordinator =
+                    Mockito.spy(
+                            new CheckpointCoordinator(
+                                    manager,
+                                    storage,
+                                    config,
+                                    1L,
+                                    plan,
+                                    Mockito.mock(CheckpointIDCounter.class),
+                                    restoredFrom,
+                                    executor,
+                                    jobState,
+                                    true,
+                                    masterFailoverRestore,
+                                    explicitRestoreRun,
+                                    null));
+            Mockito.doNothing().when(coordinator).tryTriggerPendingCheckpoint(Mockito.any());
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+        }
+
+        /**
+         * The state keys of the next restore of the sink task, after a pipeline restore if asked.
+         */
+        Set<ActionStateKey> restoredKeys(boolean pipelineRestore) throws Exception {
+            int before = sent.size();
+            if (pipelineRestore) {
+                coordinator.restoreCoordinator(false);
+            }
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(
+                            COMMIT_INFO_SINK, SeaTunnelTaskState.WAITING_RESTORE));
+            long deadline = System.currentTimeMillis() + 10000;
+            while (sent.size() <= before && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            Assertions.assertEquals(before + 1, sent.size());
+            List<ActionSubtaskState> states =
+                    (List<ActionSubtaskState>)
+                            ReflectionUtils.getField(sent.get(before), "restoredState").get();
+            return states.stream().map(ActionSubtaskState::getStateKey).collect(Collectors.toSet());
+        }
+
+        void complete(long checkpointId) {
+            coordinator.completePendingCheckpoint(checkpointWithCommitInfo(checkpointId));
+        }
+
+        @Override
+        public void close() {
+            coordinator.cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            executor.shutdownNow();
+        }
     }
 }
 

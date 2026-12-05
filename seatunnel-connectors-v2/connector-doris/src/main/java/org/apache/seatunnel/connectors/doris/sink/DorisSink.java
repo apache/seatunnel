@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSink;
+import org.apache.seatunnel.api.sink.SupportRestorableCommit;
 import org.apache.seatunnel.api.sink.SupportSaveMode;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -60,7 +61,8 @@ public class DorisSink
         implements SeaTunnelSink<SeaTunnelRow, DorisSinkState, DorisCommitInfo, DorisCommitInfo>,
                 SupportSaveMode,
                 SupportMultiTableSink,
-                SupportSchemaEvolutionSink {
+                SupportSchemaEvolutionSink,
+                SupportRestorableCommit {
 
     private final DorisSinkConfig dorisSinkConfig;
     private final ReadonlyConfig config;
@@ -139,6 +141,14 @@ public class DorisSink
             log.warn("Failed to load JDBC driver com.mysql.cj.jdbc.Driver ", e);
         }
         return Optional.of(new DorisCommitter(dorisSinkConfig));
+    }
+
+    /**
+     * Only with {@code sink.enable-2pc} does the writer pre-commit a transaction per checkpoint.
+     */
+    @Override
+    public boolean isCommitRestorable() {
+        return Boolean.TRUE.equals(dorisSinkConfig.getEnable2PC());
     }
 
     @Override

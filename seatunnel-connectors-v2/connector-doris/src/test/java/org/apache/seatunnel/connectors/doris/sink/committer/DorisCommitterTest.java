@@ -18,8 +18,14 @@
 package org.apache.seatunnel.connectors.doris.sink.committer;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
+import org.apache.seatunnel.connectors.doris.sink.DorisSink;
 import org.apache.seatunnel.connectors.doris.util.HttpUtil;
 
 import org.apache.http.Header;
@@ -387,6 +393,91 @@ public class DorisCommitterTest {
 
         verify(failedResponse, times(1)).close();
         verify(successResponse, times(1)).close();
+    }
+
+    @Test
+    void testRestoreCommitAcceptsATransactionCommittedBeforeTheRestore() throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse alreadyVisible =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of a visible transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [14] is already visible,"
+                                        + " not pre-committed.\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(alreadyVisible)
+                .thenReturn(loadStateResponse("VISIBLE"));
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        committer.restoreCommit(
+                Collections.singletonList(
+                        new DorisCommitInfo("fe1:8030", "test_db", 14L, "job_label")));
+
+        verify(httpClient, times(2)).execute(any(HttpUriRequest.class), any(HttpContext.class));
+    }
+
+    @Test
+    void testRestoreCommitFailsForATransactionDorisDoesNotReportCommitted() throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse notFound =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of an unknown transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [15] not found\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(notFound);
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        DorisConnectorException exception =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () ->
+                                committer.restoreCommit(
+                                        Collections.singletonList(
+                                                new DorisCommitInfo(
+                                                        "fe1:8030", "test_db", 15L, "job_label"))));
+        Assertions.assertTrue(exception.getMessage().contains("transaction [15] not found"));
+    }
+
+    /** Only with 2PC does the writer pre-commit a transaction per checkpoint to commit again. */
+    @Test
+    public void testOnlyTwoPhaseCommitDeclaresARestorableCommit() {
+        Assertions.assertTrue(dorisSink(true).isCommitRestorable());
+        Assertions.assertFalse(dorisSink(false).isCommitRestorable());
+        Assertions.assertFalse(dorisSink(null).isCommitRestorable());
+    }
+
+    private DorisSink dorisSink(Boolean enable2PC) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("fenodes", "fe1:8030");
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "test_db");
+        options.put("table", "test_table");
+        options.put("sink.label-prefix", "test_job");
+        if (enable2PC != null) {
+            options.put("sink.enable-2pc", enable2PC);
+        }
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("doris", "test_db", "test_table"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.INT_TYPE, 0, true, null, null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        return new DorisSink(ReadonlyConfig.fromMap(options), table);
     }
 
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {

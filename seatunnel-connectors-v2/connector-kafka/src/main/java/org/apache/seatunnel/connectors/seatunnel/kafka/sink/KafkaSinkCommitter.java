@@ -18,7 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.kafka.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.sink.SinkCommitter;
+import org.apache.seatunnel.api.sink.RestorableSinkCommitter;
 import org.apache.seatunnel.connectors.seatunnel.kafka.KafkaClientUtils;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 
@@ -27,11 +27,13 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Properties;
+import java.util.stream.Collectors;
 
 @Slf4j
-public class KafkaSinkCommitter implements SinkCommitter<KafkaCommitInfo> {
+public class KafkaSinkCommitter implements RestorableSinkCommitter<KafkaCommitInfo> {
 
     private final ReadonlyConfig pluginConfig;
 
@@ -57,6 +59,31 @@ public class KafkaSinkCommitter implements SinkCommitter<KafkaCommitInfo> {
         }
         closeProducer();
         return commitInfos;
+    }
+
+    /**
+     * Commits the transactions of a restored checkpoint again.
+     *
+     * <p>Committing a transaction that the broker already committed succeeds, so this returns
+     * normally whether the commit ran before the restore or not. A transaction that was aborted,
+     * timed out or whose transactional id expired cannot be committed: the broker rejects it and
+     * this method throws, so the recovery attempt fails instead of dropping the checkpoint's rows.
+     */
+    @Override
+    public void restoreCommit(List<KafkaCommitInfo> commitInfos) throws IOException {
+        try {
+            commit(commitInfos);
+        } catch (RuntimeException e) {
+            throw new IOException(
+                    "Kafka transactions "
+                            + commitInfos.stream()
+                                    .map(KafkaCommitInfo::getTransactionId)
+                                    .collect(Collectors.toList())
+                            + " of the restored checkpoint could not be committed",
+                    e);
+        } finally {
+            closeProducer();
+        }
     }
 
     @Override
