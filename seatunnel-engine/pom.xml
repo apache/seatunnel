@@ -82,6 +82,7 @@
                     <executions>
                         <execution>
                             <id>enforce-control-plane-boundaries</id>
+                            <phase>validate</phase>
                             <configuration>
                                 <rules>
                                     <bannedDependencies>
@@ -89,7 +90,13 @@
                                         <excludes>
                                             <exclude>com.hazelcast:*</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
-                                            <exclude>org.apache.seatunnel:seatunnel-engine-hazelcast-compat</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-*hazelcast*</exclude>
+                                            <exclude>org.apache.seatunnel:zeta-*hazelcast*</exclude>
+                                            <exclude>org.rocksdb:*</exclude>
+                                            <exclude>org.apache.seatunnel:zeta-store-rocksdb</exclude>
+                                            <exclude>org.apache.seatunnel:imap-storage-file</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-cluster-*</exclude>
                                             <exclude>org.apache.seatunnel:seatunnel-engine-store-*</exclude>
                                         </excludes>
@@ -99,6 +106,31 @@
                                             <include>*:*:*:*:test</include>
                                         </includes>
                                         <message>Bind concrete cluster and storage providers at engine startup.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>enforce-control-plane-api-direction</id>
+                            <phase>validate</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-runtime</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-planner</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-rpc</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-common</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-core</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-client</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-server</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-starter</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Control-plane APIs must be usable independently of the engine runtime and its launchers.</message>
                                     </bannedDependencies>
                                 </rules>
                             </configuration>

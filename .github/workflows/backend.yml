@@ -63,6 +63,24 @@ jobs:
       - name: Check license header
         uses: apache/skywalking-eyes@v0.5.0
 
+  control-plane-architecture:
+    name: Control plane architecture
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: maven
+      - name: Compile protected engine modules and enforce their Maven dependencies
+        run: ./mvnw -B -pl :seatunnel-engine-runtime,:serializer-api -am -Dskip.ui=true compile
+      - name: Check production bytecode against control-plane boundaries
+        run: ./mvnw -B -pl :seatunnel-ci-tools -Dtest=ControlPlaneArchitectureTest -Darchitecture.repoRoot="$PWD" test
+
   code-style:
     name: Code style
     runs-on: ubuntu-latest
@@ -200,7 +218,8 @@ jobs:
 
   sanity-check:
     name: Sanity check results
-    needs: [ license-header, code-style ]
+    needs: [ license-header, code-style, control-plane-architecture ]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -208,6 +227,7 @@ jobs:
         run: |
           [[ ${{ needs.license-header.result }} == 'success' ]] || exit 1;
           [[ ${{ needs.code-style.result }} == 'success' ]] || exit 1;
+          [[ ${{ needs.control-plane-architecture.result }} == 'success' ]] || exit 1;
 
   changes:
     runs-on: ubuntu-latest
