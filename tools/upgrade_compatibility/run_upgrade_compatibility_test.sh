@@ -148,11 +148,32 @@ EOF
     fi
 }
 
+test_waits_for_child_exit_and_cleans_up_on_timeout() {
+    local status=0 pid_file="${TEST_ROOT}/timed-child"
+    run_with_timeout 5 bash -c 'exit 17' || status=$?
+    assert_equals 17 "${status}"
+
+    bash -c 'exit 19' &
+    wait_for_process "$!" 5 "" any
+
+    status=0
+    run_with_timeout 2 bash -c 'sleep 60 & echo "$!" > "$1"; wait' _ "${pid_file}" \
+        > "${TEST_ROOT}/timeout.log" 2>&1 || status=$?
+    assert_equals 124 "${status}"
+    local child
+    read -r child < "${pid_file}"
+    if kill -0 "${child}" 2>/dev/null; then
+        echo "Timed-out command left child ${child} running" >&2
+        exit 1
+    fi
+}
+
 test_selects_regular_distribution
 test_uses_explicit_distribution
 test_rejects_missing_regular_distribution
 test_rejects_multiple_regular_distributions
 test_carries_forward_external_connectors
 test_waits_for_engine_log
+test_waits_for_child_exit_and_cleans_up_on_timeout
 
 echo "Upgrade compatibility runner tests passed"

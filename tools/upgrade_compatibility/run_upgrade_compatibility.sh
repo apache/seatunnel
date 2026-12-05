@@ -75,16 +75,18 @@ cleanup() {
 
 stop_process() {
     local pid="$1"
-    local child_pid
+    local signal="${2:-TERM}" children child_pid
 
     [ -n "${pid}" ] || return 0
 
-    while IFS= read -r child_pid; do
-        stop_process "${child_pid}"
-    done < <(pgrep -P "${pid}" 2>/dev/null || true)
+    # Take the snapshot before recursing so there is no live process substitution to reap.
+    children="$(pgrep -P "${pid}" 2>/dev/null || true)"
+    while IFS= read -r child_pid && [ -n "${child_pid}" ]; do
+        stop_process "${child_pid}" "${signal}"
+    done <<< "${children}"
 
     if kill -0 "${pid}" >/dev/null 2>&1; then
-        kill "${pid}" >/dev/null 2>&1 || true
+        kill -s "${signal}" "${pid}" >/dev/null 2>&1 || true
         if ! wait "${pid}" >/dev/null 2>&1; then
             # A descendant belongs to its immediate parent. Let that parent reap it
             # before signalling the parent, including when this script runs as PID 1.
@@ -267,97 +269,35 @@ wait_for_log() {
 run_with_timeout() {
     local timeout_seconds="$1"
     shift
-
     "$@" &
-    local pid="$!"
-    local timeout_marker="${WORK_DIR}/run-${pid}.timeout"
-    local watcher_pid
-    local status=0
+    local pid=$!
+    wait_for_process "${pid}" "${timeout_seconds}"
+}
 
-    rm -f "${timeout_marker}"
-    (
-        sleep "${timeout_seconds}"
-        if kill -0 "${pid}" >/dev/null 2>&1; then
-            touch "${timeout_marker}"
-            kill "${pid}" >/dev/null 2>&1 || true
+# All watched PIDs are direct children. Poll in the parent so a successful command
+# cannot leave a watchdog's sleep behind in a container.
+wait_for_process() {
+    local pid="$1" timeout_seconds="$2" log_file="${3:-}" expected_exit="${4:-success}"
+    local deadline=$((SECONDS + timeout_seconds)) status=0
+    while kill -0 "${pid}" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            stop_process "${pid}" KILL
+            echo "Timed out waiting for process ${pid}" >&2
+            if [ -n "${log_file}" ]; then
+                tail -n 200 "${log_file}" >&2 || true
+            fi
+            return 124
         fi
-    ) &
-    watcher_pid="$!"
-
-    wait "${pid}" || status="$?"
-    kill "${watcher_pid}" >/dev/null 2>&1 || true
-    wait "${watcher_pid}" >/dev/null 2>&1 || true
-
-    if [ -f "${timeout_marker}" ]; then
-        rm -f "${timeout_marker}"
-        return 124
+        sleep 0.2
+    done
+    wait "${pid}" 2>/dev/null || status=$?
+    if [ "${expected_exit}" = "any" ]; then
+        return 0
+    fi
+    if [ "${status}" -ne 0 ] && [ -n "${log_file}" ]; then
+        tail -n 200 "${log_file}" >&2 || true
     fi
     return "${status}"
-}
-
-wait_for_process() {
-    local pid="$1"
-    local timeout_seconds="$2"
-    local log_file="$3"
-    local timeout_marker="${log_file}.timeout"
-    local watcher_pid
-    local status=0
-
-    rm -f "${timeout_marker}"
-    (
-        sleep "${timeout_seconds}"
-        if kill -0 "${pid}" >/dev/null 2>&1; then
-            touch "${timeout_marker}"
-            kill "${pid}" >/dev/null 2>&1 || true
-        fi
-    ) &
-    watcher_pid="$!"
-
-    wait "${pid}" || status="$?"
-    kill "${watcher_pid}" >/dev/null 2>&1 || true
-    wait "${watcher_pid}" >/dev/null 2>&1 || true
-
-    if [ -f "${timeout_marker}" ]; then
-        rm -f "${timeout_marker}"
-        echo "Timed out waiting for process ${pid}" >&2
-        tail -n 200 "${log_file}" >&2 || true
-        return 124
-    fi
-    if [ "${status}" -ne 0 ]; then
-        tail -n 200 "${log_file}" >&2 || true
-        return "${status}"
-    fi
-    return 0
-}
-
-wait_for_process_to_stop() {
-    local pid="$1"
-    local timeout_seconds="$2"
-    local log_file="$3"
-    local timeout_marker="${log_file}.timeout"
-    local watcher_pid
-
-    rm -f "${timeout_marker}"
-    (
-        sleep "${timeout_seconds}"
-        if kill -0 "${pid}" >/dev/null 2>&1; then
-            touch "${timeout_marker}"
-            kill "${pid}" >/dev/null 2>&1 || true
-        fi
-    ) &
-    watcher_pid="$!"
-
-    wait "${pid}" >/dev/null 2>&1 || true
-    kill "${watcher_pid}" >/dev/null 2>&1 || true
-    wait "${watcher_pid}" >/dev/null 2>&1 || true
-
-    if [ -f "${timeout_marker}" ]; then
-        rm -f "${timeout_marker}"
-        echo "Timed out waiting for process ${pid} to stop" >&2
-        tail -n 200 "${log_file}" >&2 || true
-        return 124
-    fi
-    return 0
 }
 
 start_cluster() {
@@ -528,7 +468,7 @@ run_scenario() {
     fi
     if is_endless_job; then
         cancel_job "${OLD_DIST_DIR}" "${RUN_DIR}/logs/old-cancel.log" || true
-        wait_for_process_to_stop "${OLD_JOB_PID}" "${JOB_TIMEOUT_SECONDS}" "${RUN_DIR}/logs/old-job.log"
+        wait_for_process "${OLD_JOB_PID}" "${JOB_TIMEOUT_SECONDS}" "${RUN_DIR}/logs/old-job.log" any
     else
         wait_for_process "${OLD_JOB_PID}" "${JOB_TIMEOUT_SECONDS}" "${RUN_DIR}/logs/old-job.log"
     fi
@@ -575,7 +515,7 @@ run_scenario() {
         if ! cancel_job "${verification_client}" "${RUN_DIR}/logs/current-cancel.log" && [ "${OLD_SEATUNNEL_VERSION}" = "3.1.0" ]; then
             fail "SeaTunnel 3.1.0 client could not cancel the restored job"
         fi
-        wait_for_process_to_stop "${CURRENT_RESTORE_PID}" "${JOB_TIMEOUT_SECONDS}" "${RUN_DIR}/logs/current-restore.log"
+        wait_for_process "${CURRENT_RESTORE_PID}" "${JOB_TIMEOUT_SECONDS}" "${RUN_DIR}/logs/current-restore.log" any
         CURRENT_RESTORE_PID=""
     fi
     stop_process "${CURRENT_SERVER_PID}"
