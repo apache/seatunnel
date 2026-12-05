@@ -1180,6 +1180,95 @@ public class CheckpointCoordinatorTest
     }
 
     /**
+     * {@code SUSPEND} is the second successful terminal status this takeover branch preserves, and
+     * a run that ended through a stop-with-savepoint has a real checkpoint in storage. The restored
+     * coordinator must keep the completed future, must keep that checkpoint classified as a
+     * savepoint, and must not delete it while it takes the run over.
+     */
+    @Test
+    void testMasterFailoverRestoreKeepsSuspendStatusWithStoredSavepoint() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointConfig checkpointConfig = new CheckpointConfig();
+            checkpointConfig.setStorage(new CheckpointStorageConfig());
+            TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(Collections.singleton(taskLocation))
+                            .startingSubtasks(Collections.singleton(taskLocation))
+                            .build();
+
+            long now = System.currentTimeMillis();
+            CompletedCheckpoint storedSavepoint =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            7L,
+                            now,
+                            CheckpointType.SAVEPOINT_TYPE,
+                            now,
+                            new HashMap<>(),
+                            new HashMap<>());
+            PipelineState pipelineState =
+                    PipelineState.builder()
+                            .jobId("1")
+                            .pipelineId(1)
+                            .checkpointId(7L)
+                            .states(new ProtoStuffSerializer().serialize(storedSavepoint))
+                            .build();
+
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> runningJobStateIMap = Mockito.mock(IMap.class);
+            Mockito.when(runningJobStateIMap.get("checkpoint_state_1_1"))
+                    .thenReturn(CheckpointCoordinatorStatus.SUSPEND);
+            CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+
+            CheckpointCoordinator coordinator =
+                    new CheckpointCoordinator(
+                            Mockito.mock(CheckpointManager.class),
+                            storage,
+                            checkpointConfig,
+                            1L,
+                            plan,
+                            Mockito.mock(CheckpointIDCounter.class),
+                            pipelineState,
+                            executorService,
+                            runningJobStateIMap,
+                            true,
+                            true,
+                            null);
+
+            coordinator.restoreCoordinator(false, true);
+
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.SUSPEND,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .get(10, TimeUnit.SECONDS)
+                            .getCheckpointCoordinatorStatus(),
+                    "A master-failover takeover must keep the SUSPEND status of a savepointed run");
+            Assertions.assertTrue(
+                    coordinator.isCompleted(),
+                    "A coordinator that kept a completed status must report itself completed");
+            Assertions.assertTrue(
+                    coordinator.isNoErrorCompleted(),
+                    "A preserved SUSPEND status must count as a completion without error");
+            Assertions.assertTrue(
+                    coordinator.isEndOfSavePoint(),
+                    "the stored savepoint must stay classified as a savepoint after the takeover");
+            Mockito.verify(storage, Mockito.never()).deleteCheckpoint(Mockito.anyString());
+            Mockito.verify(storage, Mockito.never())
+                    .deleteCheckpoint(
+                            Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
+            Mockito.verify(storage, Mockito.never())
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
      * Regression: only a completed run may be preserved by a master-failover takeover. {@code
      * FAILED} and {@code CANCELED} are written before the pipeline leaves RUNNING, so a master lost
      * between those two writes hands the new master a RUNNING pipeline whose error or cancel
