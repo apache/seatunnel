@@ -1399,7 +1399,8 @@ class FacebookPagesIT extends TestSuiteBase {
             Path template = ContainerUtil.getResourcesFile(settings.file()).toPath();
             String configText =
                     Files.readString(template)
-                            .replace("${api.source}", settings.sourceConfig().toString());
+                            .replace(
+                                    "FacebookPages {}", "FacebookPages " + settings.sourceConfig());
             // Jar discovery reads the config from the test resources before SeaTunnel applies CLI
             // variables.
             Path config = Files.createTempFile(template.getParent(), "facebookpages-", ".conf");
