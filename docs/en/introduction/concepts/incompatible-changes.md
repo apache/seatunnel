@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: `--restore` now resumes an interval-less BATCH job from its stored savepoint
+
+- **Affected component**: `seatunnel-engine` (state storage and recovery).
+- **Behavior change**: A BATCH job that omits `env.checkpoint.interval` can still be stopped with a savepoint, and the engine stores it. `--restore <job-id>` used to ignore that savepoint, because the restore path required periodic checkpointing to be enabled, and replayed the whole source. The restore path now loads the savepoint whenever the submission names a restore source job, so the restored run continues from the saved offset.
+- **Impact**: A savepoint written by such a job, including one written by an older engine version and still present in storage, becomes the restore base for its job id. A restore of that job id now emits only the rows after the saved offset instead of the whole source, and the savepoint is retained after the restored run finishes, because job-end cleanup still only deletes the checkpoint data of jobs with periodic checkpointing enabled. Restoring the same job id twice therefore re-emits the rows written after the saved offset twice.
+- **Migration Guide**: To get a full replay, submit the job without `--restore` instead. To discard a stored savepoint, delete the job directory `<namespace>/<job-id>/` from the checkpoint storage. See `docs/en/engines/zeta/state-storage-and-recovery.md` for details.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
