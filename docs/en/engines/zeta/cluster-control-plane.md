@@ -36,15 +36,19 @@ seatunnel:
 
 ## Current availability
 
-`backend: raft` is parsed and validated, but engine nodes still start the Hazelcast control plane.
-Selecting `raft` on an engine node therefore fails at startup with an explicit message instead of
-silently running Hazelcast while the operator believes metadata is replicated. The quorum
-controller (`seatunnel-quorum-controller.sh`) and the quorum worker
-(`seatunnel-quorum-worker.sh`, below) run as their own processes and talk over the engine gRPC
-protocol. The worker starts no Hazelcast member and serves the worker-facing RPC methods, but jobs
-cannot run end to end yet: the coordinator-side services (job scheduling, checkpoint coordination)
-and member-directed task routing are still being wired. Keep `hazelcast` in production until the
-quorum control plane is complete.
+`backend: raft` runs the quorum plane in its own processes: controllers replicate metadata, elect
+the coordinator and fence stale workers, while workers start no Hazelcast member. A job submitted
+by the engine client can be deployed, run and finish on this control plane, including
+member-directed task traffic and the metrics a pipeline still pulls while it cleans up.
+
+The following remain Hazelcast-only, and `hazelcast` is therefore still the default backend:
+
+- REST v2 is not served by quorum controllers or workers; their node API reports no HTTP port.
+- Dynamic connector jar upload (`connector-jar-storage.enable`) is refused by the engine client on
+  this control plane; install connector jars on every node instead.
+- Kubernetes deployment and hybrid clusters are out of scope for the quorum plane.
+- A Hazelcast member refuses to start when `cluster.backend` is `raft`, so a node cannot silently
+  run a second, unreplicated control plane.
 
 ## Quorum settings
 
@@ -110,6 +114,9 @@ With `backend: raft`, startup fails with an actionable message when:
 - `worker.heartbeat-interval` or `controller.election-timeout` is not shorter than
   `worker.lease-timeout`.
 
+Starting a Hazelcast member itself is refused when `cluster.backend` is `raft`. The error names the
+scripts that start a quorum node, so a misassembled process cannot serve a second control plane.
+
 With `backend: hazelcast` this section is not validated, so an existing configuration that already
 has unrelated keys under `cluster` keeps working.
 
@@ -126,15 +133,39 @@ service. When no transport is configured the same operations keep using the Haze
 their serialized form is unchanged.
 
 A quorum worker also reports its metric snapshots and job events to the coordinator over the same
-surface, so task progress does not need a Hazelcast event buffer. Pulling metrics from a worker
-with the Hazelcast API is refused with an explicit error instead of returning an empty sample; read
-them from the coordinator.
+surface, so task progress does not need a Hazelcast event buffer. The coordinator can still pull
+the metrics of one task group or job from the worker; the worker answers from the metric contexts
+of its tasks with the same compressed payload the Hazelcast control plane returns.
 
-Member-directed operations, such as split delivery from an enumerator to a reader on another
-worker, still need the Hazelcast operation service; a task that runs without a Hazelcast node
-fails such a send with a control-plane error instead of a null pointer. This is one of the pieces
-still missing before `backend: raft` can carry the data plane, as described in
-[Current availability](#current-availability).
+Member-directed operations, such as a source reader registering with its enumerator on another
+worker, are routed by the transport as well: they carry the sender address in the frame, so a
+reader, sink writer or committer can find its counterpart without the Hazelcast operation service.
+
+A node registers only the RPC surface it serves. Controllers answer coordinator methods; workers
+answer the worker-facing task, resource and checkpoint methods. A coordinator-only handler that is
+called on a worker, or the reverse, returns a control-plane error naming the node.
+
+## Starting with the cluster role flags
+
+`seatunnel-cluster.sh` keeps its `-r/--role` flags on the quorum control plane; the role selects
+which quorum component the process runs and no Hazelcast member is started:
+
+| Role | Component |
+| --- | --- |
+| `master` | One controller: metadata replication and job coordination only. |
+| `worker` | One data-plane worker. |
+| `master_and_worker` | Controller and worker in one process, for a single-controller installation. |
+
+```bash
+./bin/seatunnel-cluster.sh -r master
+./bin/seatunnel-cluster.sh -r worker
+```
+
+A multi-controller cluster must run `master` and `worker` as separate processes; a combined node
+with more than one voter is refused at startup. Local mode (`-m local`) always keeps its in-process
+Hazelcast member, even when the Raft backend is selected. The dedicated
+`seatunnel-quorum-controller.sh` and `seatunnel-quorum-worker.sh` launchers start the same
+components directly.
 
 ## Running a controller process
 

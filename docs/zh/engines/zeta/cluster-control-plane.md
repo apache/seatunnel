@@ -33,7 +33,14 @@ seatunnel:
 
 ## 当前可用性
 
-`backend: raft` 会被解析并校验，但引擎节点仍然启动 Hazelcast 控制面。因此引擎节点选择 `raft` 会在启动时明确报错，而不是在运维人员以为元数据已复制的情况下静默运行 Hazelcast。仲裁控制器（`seatunnel-quorum-controller.sh`）与仲裁 Worker（`seatunnel-quorum-worker.sh`，见下文）都可作为独立进程运行，并通过引擎 gRPC 协议通信。Worker 不启动 Hazelcast 成员，会提供面向 Worker 的 RPC 方法，但作业尚不能端到端运行：协调者侧的作业调度与检查点协调、成员定向的任务路由仍在接入中。在仲裁控制面完成之前，生产环境请保持 `hazelcast`。
+`backend: raft` 在独立进程中运行仲裁面：控制器复制元数据、选举协调者并围栏过期 Worker，Worker 不启动 Hazelcast 成员。引擎客户端提交的作业已能在这套控制面上部署、运行并结束，包括成员定向的任务通信，以及流水线清理阶段仍会拉取的任务指标。
+
+以下能力仍只在 Hazelcast 控制面上提供，因此默认后端目前仍是 `hazelcast`：
+
+- 仲裁控制器与 Worker 尚未提供 REST v2，节点接口报告没有 HTTP 端口。
+- 引擎客户端在仲裁控制面上拒绝动态上传连接器包（`connector-jar-storage.enable`），请把连接器包装到每个节点上。
+- 仲裁控制面本期不支持 Kubernetes 部署与混合集群。
+- `cluster.backend` 为 `raft` 时 Hazelcast 成员仍会拒绝启动，避免节点静默运行第二套未复制的控制面。
 
 ## 仲裁配置
 
@@ -92,6 +99,8 @@ Leader 身份的控制器同时停止接受写入和评估租约。已结束作�
 - 多于一个 voter 的节点使用 `master_and_worker`：合并节点上的数据面停顿会引发反复选举，应把控制器与 Worker 分进程部署；
 - `worker.heartbeat-interval` 或 `controller.election-timeout` 不短于 `worker.lease-timeout`。
 
+`cluster.backend` 为 `raft` 时，直接启动 Hazelcast 成员会被拒绝，报错中会给出启动仲裁节点的脚本，避免装配错误的进程再提供一套控制面。
+
 当 `backend: hazelcast` 时不校验该节，因此已有配置中无关的 `cluster` 键不受影响。
 
 引擎 RPC 握手还会校验 `worker-mode`：声明不同模式的节点会被拒绝，报错中给出双方的模式，避免混合
@@ -104,11 +113,34 @@ Leader 身份的控制器同时停止接受写入和评估租约。已结束作�
 传输时仍走原有的 Hazelcast 路径，序列化格式保持不变。
 
 仲裁 Worker 还通过同一套接口把指标快照与作业事件上报给协调者，因此任务进度不再依赖 Hazelcast
-事件缓冲。通过 Hazelcast 接口从 Worker 拉取指标会返回明确错误，而不是空样本；请从协调者读取。
+事件缓冲。协调者仍可向 Worker 拉取某个任务组或作业的指标，Worker 用其任务持有的指标上下文生成
+与 Hazelcast 控制面一致的压缩载荷返回。
 
-成员定向操作（例如枚举器把分片下发给另一个 Worker 上的 Reader）目前仍依赖 Hazelcast 操作服务。
-没有 Hazelcast 节点的任务执行到此类发送时会得到明确的控制面错误，而不是空指针。这也是
-`backend: raft` 承载数据面之前仍缺少的能力之一，详见[当前可用性](#当前可用性)。
+成员定向操作（例如 Source Reader 向另一个 Worker 上的枚举器注册）同样由传输层路由：帧里带有发送方
+地址，Reader、Writer 与 Committer 无需 Hazelcast 操作服务即可找到对端。
+
+节点只注册自己提供的 RPC 表面：控制器响应协调者方法，Worker 响应面向 Worker 的任务、资源与检查点
+方法。协调者专用的处理器在 Worker 上被调用（或反之）时，会返回指明节点角色的控制面错误。
+
+## 使用集群角色参数启动
+
+在仲裁控制面上，`seatunnel-cluster.sh` 保留 `-r/--role` 参数，角色决定本进程启动哪个仲裁组件，
+并且不会启动 Hazelcast 成员：
+
+| 角色 | 组件 |
+| --- | --- |
+| `master` | 一个控制器：只做元数据复制与作业协调。 |
+| `worker` | 一个数据面 Worker。 |
+| `master_and_worker` | 同一进程内启动控制器与 Worker，用于单控制器安装。 |
+
+```bash
+./bin/seatunnel-cluster.sh -r master
+./bin/seatunnel-cluster.sh -r worker
+```
+
+多控制器集群必须把 `master` 与 `worker` 分进程部署；voter 多于一个时，合并角色节点会在启动时报错。
+本地模式（`-m local`）即使选择 `raft` 后端也始终使用进程内的 Hazelcast 成员。专用的
+`seatunnel-quorum-controller.sh` 与 `seatunnel-quorum-worker.sh` 可直接启动同样的组件。
 
 ## 运行控制器进程
 

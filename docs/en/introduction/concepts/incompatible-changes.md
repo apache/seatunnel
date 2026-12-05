@@ -5,6 +5,25 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Engine client: control-plane-neutral client APIs
+
+- **Affected component**: `seatunnel-engine-client` and code that constructs its classes directly.
+- **Description**: The engine client gained an `EngineClient` seam so the same client code can reach
+  a Hazelcast cluster or the quorum (`cluster.backend: raft`) control plane. The public entry points
+  `SeaTunnelClient(ClientConfig)`, `SeaTunnelClient#getJobClient()`, `JobClient`, `ClientJobProxy`
+  and `ClientJobExecutionEnvironment` keep their names and business methods, but the direct
+  constructors now take an `EngineClient` instead of a `SeaTunnelHazelcastClient`.
+  `SeaTunnelClient#getLogger()` now returns an SLF4J `Logger` instead of Hazelcast `ILogger`, in
+  line with the engine no longer exposing Hazelcast types to business code.
+- **Impact**: Source-compatible only for callers that use `SeaTunnelClient` and `JobClient` through
+  their public entry points. A caller that instantiates `JobClient`, `ClientJobProxy` or
+  `ClientJobExecutionEnvironment` itself must compile against the new constructors, and a caller
+  that used the Hazelcast `ILogger` returned by `getLogger()` must switch to SLF4J.
+- **Migration Guide**: Keep using `new SeaTunnelClient(clientConfig)` for a Hazelcast cluster, or
+  use `new SeaTunnelClient(EngineClientConfig)` with the controller addresses for a quorum cluster.
+  Read the job client from `SeaTunnelClient#getJobClient()` instead of constructing it.
+  Replace `ILogger` calls with the equivalent SLF4J methods (`info`, `warn`, `error`, `debug`).
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
