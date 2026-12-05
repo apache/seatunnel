@@ -49,17 +49,22 @@ public final class SavepointSnapshotHoldGate {
     /** Upper bound for a single hold so that a broken test cannot block a task thread forever. */
     private static final long MAX_HOLD_MILLIS = TimeUnit.MINUTES.toMillis(10);
 
+    /**
+     * All bookkeeping of one hold key.
+     *
+     * <p>The registry keeps exactly one object per key so that a writer either sees the whole state
+     * of a key or none of it. With one map per counter a writer could read the armed latch, then
+     * re-create the counter entries a concurrent {@link #clear(String)} had just removed.
+     */
+    private static final class GateState {
+        private final CountDownLatch latch = new CountDownLatch(1);
+        private final AtomicInteger holdingWriters = new AtomicInteger();
+        private final AtomicLong heldCheckpointId = new AtomicLong(-1L);
+        private final AtomicLong writtenRows = new AtomicLong();
+    }
+
     /** Armed gates keyed by hold key; a missing entry means "never hold". */
-    private static final Map<String, CountDownLatch> GATES = new ConcurrentHashMap<>();
-
-    /** Number of writers currently blocked inside snapshotState per hold key. */
-    private static final Map<String, AtomicInteger> HOLDING_WRITERS = new ConcurrentHashMap<>();
-
-    /** Checkpoint id of the barrier each hold key is currently holding. */
-    private static final Map<String, AtomicLong> HELD_CHECKPOINT_IDS = new ConcurrentHashMap<>();
-
-    /** Number of rows the writer bound to each hold key has received. */
-    private static final Map<String, AtomicLong> WRITTEN_ROWS = new ConcurrentHashMap<>();
+    private static final Map<String, GateState> GATES = new ConcurrentHashMap<>();
 
     private SavepointSnapshotHoldGate() {}
 
@@ -69,10 +74,7 @@ public final class SavepointSnapshotHoldGate {
      * @param holdKey unique key shared between the test and the sink configuration
      */
     public static void arm(String holdKey) {
-        GATES.put(holdKey, new CountDownLatch(1));
-        HOLDING_WRITERS.put(holdKey, new AtomicInteger());
-        HELD_CHECKPOINT_IDS.put(holdKey, new AtomicLong(-1L));
-        WRITTEN_ROWS.put(holdKey, new AtomicLong());
+        GATES.put(holdKey, new GateState());
     }
 
     /**
@@ -82,9 +84,9 @@ public final class SavepointSnapshotHoldGate {
      * @param holdKey the key passed to {@link #arm(String)}
      */
     public static void release(String holdKey) {
-        CountDownLatch latch = GATES.get(holdKey);
-        if (latch != null) {
-            latch.countDown();
+        GateState state = GATES.get(holdKey);
+        if (state != null) {
+            state.latch.countDown();
         }
     }
 
@@ -97,9 +99,6 @@ public final class SavepointSnapshotHoldGate {
     public static void clear(String holdKey) {
         release(holdKey);
         GATES.remove(holdKey);
-        HOLDING_WRITERS.remove(holdKey);
-        HELD_CHECKPOINT_IDS.remove(holdKey);
-        WRITTEN_ROWS.remove(holdKey);
     }
 
     /**
@@ -109,8 +108,8 @@ public final class SavepointSnapshotHoldGate {
      * @return number of held writers, zero when the key is unknown
      */
     public static int holdingWriters(String holdKey) {
-        AtomicInteger counter = HOLDING_WRITERS.get(holdKey);
-        return counter == null ? 0 : counter.get();
+        GateState state = GATES.get(holdKey);
+        return state == null ? 0 : state.holdingWriters.get();
     }
 
     /**
@@ -120,8 +119,8 @@ public final class SavepointSnapshotHoldGate {
      * @return the held checkpoint id, or {@code -1} when no barrier was reached yet
      */
     public static long heldCheckpointId(String holdKey) {
-        AtomicLong checkpointId = HELD_CHECKPOINT_IDS.get(holdKey);
-        return checkpointId == null ? -1L : checkpointId.get();
+        GateState state = GATES.get(holdKey);
+        return state == null ? -1L : state.heldCheckpointId.get();
     }
 
     /**
@@ -130,9 +129,9 @@ public final class SavepointSnapshotHoldGate {
      * @param holdKey the key passed to {@link #arm(String)}
      */
     public static void onRow(String holdKey) {
-        AtomicLong rows = WRITTEN_ROWS.get(holdKey);
-        if (rows != null) {
-            rows.incrementAndGet();
+        GateState state = GATES.get(holdKey);
+        if (state != null) {
+            state.writtenRows.incrementAndGet();
         }
     }
 
@@ -143,8 +142,8 @@ public final class SavepointSnapshotHoldGate {
      * @return written row count, zero when the key is unknown
      */
     public static long writtenRows(String holdKey) {
-        AtomicLong rows = WRITTEN_ROWS.get(holdKey);
-        return rows == null ? 0L : rows.get();
+        GateState state = GATES.get(holdKey);
+        return state == null ? 0L : state.writtenRows.get();
     }
 
     /**
@@ -157,13 +156,15 @@ public final class SavepointSnapshotHoldGate {
      * @param checkpointId the checkpoint whose barrier reached this writer
      */
     static void awaitRelease(String holdKey, long checkpointId) {
-        CountDownLatch latch = GATES.get(holdKey);
-        if (latch == null) {
+        // One lookup for the whole state: a key that was cleared concurrently stays cleared
+        // instead of having its counters re-created by this writer.
+        GateState state = GATES.get(holdKey);
+        if (state == null) {
             return;
         }
-        AtomicInteger counter =
-                HOLDING_WRITERS.computeIfAbsent(holdKey, key -> new AtomicInteger());
-        HELD_CHECKPOINT_IDS.computeIfAbsent(holdKey, key -> new AtomicLong(-1L)).set(checkpointId);
+        CountDownLatch latch = state.latch;
+        AtomicInteger counter = state.holdingWriters;
+        state.heldCheckpointId.set(checkpointId);
         counter.incrementAndGet();
         boolean interrupted = false;
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_HOLD_MILLIS);

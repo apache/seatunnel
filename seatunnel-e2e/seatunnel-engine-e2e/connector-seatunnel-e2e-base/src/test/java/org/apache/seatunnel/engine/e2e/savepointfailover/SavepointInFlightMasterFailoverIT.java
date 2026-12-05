@@ -301,9 +301,10 @@ public class SavepointInFlightMasterFailoverIT {
             awaitJobStatus(clientJobProxy, JobStatus.CANCELED);
         } finally {
             SavepointSnapshotHoldGate.clear(holdKey);
-            if (engineClient != null) {
-                engineClient.close();
-            }
+            // Every teardown step has to run on its own: a client close that throws must not skip
+            // the four member shutdowns, otherwise the in-JVM nodes of this test leak into the
+            // tests that follow.
+            closeQuietly(engineClient);
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
             shutdownQuietly(workerNode1);
@@ -453,6 +454,17 @@ public class SavepointInFlightMasterFailoverIT {
             node.shutdown();
         } catch (Exception e) {
             log.warn("Failed to shut down test node: {}", ExceptionUtils.getMessage(e));
+        }
+    }
+
+    private static void closeQuietly(SeaTunnelClient client) {
+        if (client == null) {
+            return;
+        }
+        try {
+            client.close();
+        } catch (Exception e) {
+            log.warn("Failed to close the test client: {}", ExceptionUtils.getMessage(e));
         }
     }
 }
