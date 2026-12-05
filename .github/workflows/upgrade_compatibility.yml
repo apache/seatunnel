@@ -18,15 +18,23 @@
 name: Upgrade Compatibility
 
 on:
-  # Fork builds run on push. Exercise the released distribution when the election or
-  # its client protocol changes, including updates to the compatibility tests themselves.
+  # Forks run the released distribution against changes to the engine, its packaging and fixtures.
   push:
     branches-ignore:
       - 'gh-readonly-queue/**'
     paths:
-      - 'seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-api/**'
-      - 'seatunnel-engine/seatunnel-engine-control-plane/seatunnel-engine-cluster-backends/**'
-      - 'seatunnel-engine/seatunnel-engine-hazelcast-compat/src/main/resources/client-protocol-definition/**'
+      - 'pom.xml'
+      - 'seatunnel-engine/**'
+      - '!seatunnel-engine/seatunnel-engine-ui/**'
+      - '!seatunnel-engine/**/*.md'
+      - 'seatunnel-core/seatunnel-starter/pom.xml'
+      - 'seatunnel-core/seatunnel-starter/src/main/**'
+      - 'seatunnel-dist/pom.xml'
+      - 'seatunnel-dist/src/main/assembly/**'
+      - 'config/seatunnel.yaml'
+      - 'config/hazelcast*.yaml'
+      - 'config/v2.batch.config.template'
+      - 'seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stream_fake_to_console_savepoint_cluster_restart.conf'
       - 'seatunnel-e2e/seatunnel-engine-e2e/seatunnel-engine-k8s-e2e/src/test/**'
       - 'tools/upgrade_compatibility/**'
       - '.github/workflows/upgrade_compatibility.yml'
