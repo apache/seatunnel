@@ -31,7 +31,7 @@ import org.apache.seatunnel.engine.core.job.ExecutionAddress;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobDeployment;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+import org.apache.seatunnel.engine.store.JobHistoryStoreNames;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
@@ -212,12 +212,12 @@ public abstract class JobHistory implements AutoCloseable {
                     this.finishedJobStateStore.addExpiryListener(
                             (jobId, jobState) ->
                                     incrementFinishedJobCleanupTotal(
-                                            EngineStateStoreNames.FINISHED_JOB_STATE));
+                                            JobHistoryStoreNames.FINISHED_JOB_STATE));
             metricsListenerId =
                     this.finishedJobMetricsStore.addExpiryListener(
                             (jobId, jobMetrics) ->
                                     incrementFinishedJobCleanupTotal(
-                                            EngineStateStoreNames.FINISHED_JOB_METRICS));
+                                            JobHistoryStoreNames.FINISHED_JOB_METRICS));
             dagInfoListenerId =
                     this.finishedJobDAGInfoStore.addExpiryListener(this::onDagInfoExpired);
         } catch (RuntimeException e) {
@@ -226,11 +226,11 @@ public abstract class JobHistory implements AutoCloseable {
             removeExpiryListenerQuietly(
                     this.finishedJobStateStore,
                     stateListenerId,
-                    EngineStateStoreNames.FINISHED_JOB_STATE);
+                    JobHistoryStoreNames.FINISHED_JOB_STATE);
             removeExpiryListenerQuietly(
                     this.finishedJobMetricsStore,
                     metricsListenerId,
-                    EngineStateStoreNames.FINISHED_JOB_METRICS);
+                    JobHistoryStoreNames.FINISHED_JOB_METRICS);
             throw e;
         }
         this.finishedJobStateListenerId = stateListenerId;
@@ -259,15 +259,15 @@ public abstract class JobHistory implements AutoCloseable {
         removeExpiryListenerQuietly(
                 finishedJobStateStore,
                 finishedJobStateListenerId,
-                EngineStateStoreNames.FINISHED_JOB_STATE);
+                JobHistoryStoreNames.FINISHED_JOB_STATE);
         removeExpiryListenerQuietly(
                 finishedJobMetricsStore,
                 finishedJobMetricsListenerId,
-                EngineStateStoreNames.FINISHED_JOB_METRICS);
+                JobHistoryStoreNames.FINISHED_JOB_METRICS);
         removeExpiryListenerQuietly(
                 finishedJobDAGInfoStore,
                 finishedJobDAGInfoListenerId,
-                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO);
+                JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO);
     }
 
     /**
@@ -508,11 +508,11 @@ public abstract class JobHistory implements AutoCloseable {
 
     public Map<String, Long> getFinishedJobRecordCounts() {
         Map<String, Long> counts = new HashMap<>();
-        counts.put(EngineStateStoreNames.FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
+        counts.put(JobHistoryStoreNames.FINISHED_JOB_STATE, (long) finishedJobStateStore.size());
         counts.put(
-                EngineStateStoreNames.FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
+                JobHistoryStoreNames.FINISHED_JOB_METRICS, (long) finishedJobMetricsStore.size());
         counts.put(
-                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
+                JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO,
                 (long) finishedJobDAGInfoStore.size());
         return counts;
     }
@@ -520,14 +520,14 @@ public abstract class JobHistory implements AutoCloseable {
     public Map<String, Long> getFinishedJobCleanupTotals() {
         Map<String, Long> counts = new HashMap<>();
         counts.put(
-                EngineStateStoreNames.FINISHED_JOB_STATE,
-                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_STATE));
+                JobHistoryStoreNames.FINISHED_JOB_STATE,
+                getFinishedJobCleanupTotal(JobHistoryStoreNames.FINISHED_JOB_STATE));
         counts.put(
-                EngineStateStoreNames.FINISHED_JOB_METRICS,
-                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_METRICS));
+                JobHistoryStoreNames.FINISHED_JOB_METRICS,
+                getFinishedJobCleanupTotal(JobHistoryStoreNames.FINISHED_JOB_METRICS));
         counts.put(
-                EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
-                getFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO));
+                JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO,
+                getFinishedJobCleanupTotal(JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO));
         return counts;
     }
 
@@ -571,7 +571,7 @@ public abstract class JobHistory implements AutoCloseable {
      * @param jobDagInfo expired DAG information
      */
     private void onDagInfoExpired(Long jobId, JobDAGInfo jobDagInfo) {
-        incrementFinishedJobCleanupTotal(EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO);
+        incrementFinishedJobCleanupTotal(JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO);
         if (jobDagInfo == null) {
             return;
         }

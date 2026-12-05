@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
-/** Stable logical names used in SeaTunnel 3.1.0 engine state and persisted map configuration. */
+import org.apache.seatunnel.engine.store.JobHistoryStoreNames;
+
+/** Map names used by released members and by their persistence configuration. */
 public class EngineStateStoreNames {
     private EngineStateStoreNames() {}
 
@@ -31,11 +33,12 @@ public class EngineStateStoreNames {
 
     public static final String STATE_TIMESTAMPS = "engine_stateTimestamps";
 
-    public static final String FINISHED_JOB_VERTEX_INFO = "engine_finishedJobVertexInfo";
+    public static final String FINISHED_JOB_VERTEX_INFO =
+            JobHistoryStoreNames.FINISHED_JOB_VERTEX_INFO;
 
-    public static final String FINISHED_JOB_METRICS = "engine_finishedJobMetrics";
+    public static final String FINISHED_JOB_METRICS = JobHistoryStoreNames.FINISHED_JOB_METRICS;
 
-    public static final String FINISHED_JOB_STATE = "engine_finishedJobState";
+    public static final String FINISHED_JOB_STATE = JobHistoryStoreNames.FINISHED_JOB_STATE;
 
     public static final String RUNNING_JOB_STATE = "engine_runningJobState";
 

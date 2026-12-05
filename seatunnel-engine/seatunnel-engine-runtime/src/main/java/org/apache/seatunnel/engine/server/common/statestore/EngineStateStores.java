@@ -46,16 +46,14 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.store.CheckpointControlStore;
 import org.apache.seatunnel.engine.store.LocalStoreStatistics;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
  * Top-level bundle of state stores used directly by the engine.
  *
- * <p>This is the high-level port that lets engine code depend on state semantics rather than
- * concrete implementations such as {@code HazelcastRuntimeStateStore}.
- *
- * <p>Implementation construction is expected to stay in Hazelcast/RocksDB-specific providers, while
- * engine code depends only on this interface.
+ * <p>The member owns these stores. Callers use the typed accessors for engine state and the
+ * diagnostics methods to sample local resource usage.
  */
 public interface EngineStateStores extends AutoCloseable {
     /** Name of the backend providing distributed runtime state, used as the metric label. */
@@ -63,8 +61,17 @@ public interface EngineStateStores extends AutoCloseable {
         return "unknown";
     }
 
+    /**
+     * Returns the store names this member exposes to the physical state-store metrics collector.
+     *
+     * <p>Each name is a stable metric label that can be passed to {@link #localStatistics}.
+     * Implementations without local measurements return an empty list.
+     */
+    default List<String> localStatisticsNames() {
+        return List.of();
+    }
 
-    /** Physical measurements for the named engine store on this member, when available. */
+    /** Returns measurements for the named local store, or an empty result if unavailable. */
     default Optional<LocalStoreStatistics> localStatistics(String storeName) {
         return Optional.empty();
     }

@@ -52,6 +52,7 @@ import org.apache.seatunnel.engine.store.hazelcast.HazelcastStoreFactory;
 
 import com.hazelcast.spi.impl.NodeEngine;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -65,6 +66,22 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
  * created only during bootstrap and injected through interfaces.
  */
 public class HazelcastEngineStateStores implements EngineStateStores {
+
+    private static final List<String> LOCAL_STATISTICS_NAMES =
+            List.of(
+                    EngineStateStoreNames.RUNNING_JOB_INFO,
+                    EngineStateStoreNames.RUNNING_JOB_STATE,
+                    EngineStateStoreNames.STATE_TIMESTAMPS,
+                    EngineStateStoreNames.OWNED_SLOT_PROFILES,
+                    EngineStateStoreNames.RUNNING_JOB_METRICS,
+                    EngineStateStoreNames.FINISHED_JOB_STATE,
+                    EngineStateStoreNames.FINISHED_JOB_METRICS,
+                    EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
+                    EngineStateStoreNames.CHECKPOINT_MONITOR,
+                    EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS,
+                    EngineStateStoreNames.CHECKPOINT_ID,
+                    EngineStateStoreNames.ERROR_HANDLER_COUNTER,
+                    EngineStateStoreNames.PENDING_PIPELINE_CLEANUP);
 
     private final NodeEngine nodeEngine;
     private final HazelcastStoreFactory stores;
@@ -150,6 +167,11 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     public CheckpointControlStore<TaskLocation, TaskGroupLocation> checkpointControlStore(
             long jobId, int pipelineId) {
         return stores.checkpoint(jobId, pipelineId);
+    }
+
+    @Override
+    public List<String> localStatisticsNames() {
+        return LOCAL_STATISTICS_NAMES;
     }
 
     @Override

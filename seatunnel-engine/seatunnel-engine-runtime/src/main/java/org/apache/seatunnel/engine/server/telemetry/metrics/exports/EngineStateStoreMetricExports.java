@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
 import org.apache.seatunnel.engine.server.telemetry.metrics.EngineMetricContext;
 
@@ -27,22 +27,6 @@ import java.util.Arrays;
 import java.util.List;
 
 public class EngineStateStoreMetricExports extends AbstractCollector {
-
-    private static final List<String> ENGINE_STATE_STORES =
-            Arrays.asList(
-                    EngineStateStoreNames.RUNNING_JOB_INFO,
-                    EngineStateStoreNames.RUNNING_JOB_STATE,
-                    EngineStateStoreNames.STATE_TIMESTAMPS,
-                    EngineStateStoreNames.OWNED_SLOT_PROFILES,
-                    EngineStateStoreNames.RUNNING_JOB_METRICS,
-                    EngineStateStoreNames.FINISHED_JOB_STATE,
-                    EngineStateStoreNames.FINISHED_JOB_METRICS,
-                    EngineStateStoreNames.FINISHED_JOB_VERTEX_INFO,
-                    EngineStateStoreNames.CHECKPOINT_MONITOR,
-                    EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS,
-                    EngineStateStoreNames.CHECKPOINT_ID,
-                    EngineStateStoreNames.ERROR_HANDLER_COUNTER,
-                    EngineStateStoreNames.PENDING_PIPELINE_CLEANUP);
 
     public EngineStateStoreMetricExports(EngineMetricContext context) {
         super(context);
@@ -67,24 +51,23 @@ public class EngineStateStoreMetricExports extends AbstractCollector {
                         "Local heap cost in bytes of an engine state store on this node",
                         localLabelNames);
 
-        for (String storeName : ENGINE_STATE_STORES) {
+        EngineStateStores stores = getServer().getEngineContext().getStateStores();
+        for (String storeName : stores.localStatisticsNames()) {
             collectStoreMetrics(
-                    storeName, localOwnedEntries, localBackupEntries, localHeapCostBytes);
+                    stores, storeName, localOwnedEntries, localBackupEntries, localHeapCostBytes);
         }
 
         return Arrays.asList(localOwnedEntries, localBackupEntries, localHeapCostBytes);
     }
 
     private void collectStoreMetrics(
+            EngineStateStores stores,
             String storeName,
             GaugeMetricFamily localOwnedEntries,
             GaugeMetricFamily localBackupEntries,
             GaugeMetricFamily localHeapCostBytes) {
         try {
-            getServer()
-                    .getEngineContext()
-                    .getStateStores()
-                    .localStatistics(storeName)
+            stores.localStatistics(storeName)
                     .ifPresent(
                             stats -> {
                                 List<String> labels =
